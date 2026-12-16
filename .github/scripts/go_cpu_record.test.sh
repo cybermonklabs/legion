@@ -2661,6 +2661,12 @@ jq -cn '{total_count: 2, jobs: [range(1; 3) as $leg | {id: (94100 + $leg), name:
   status: "completed", conclusion: "success", run_attempt: 1,
   started_at: "2026-12-15T05:00:00Z", completed_at: "2026-12-15T05:10:00Z",
   steps: [{name: "Keep this leg\u0027s evidence", conclusion: "success"}]}]}' > "$graph_go/jobs-94001-all-p1.json"
+# The targets job's manifest, as .github/scripts/ci-targets/targets.py writes it into ci-targets:
+# the run, complete, and every leg of every test job.
+mkdir -p "$graph_go/artifacts/ci-targets"
+jq -n '{run_id: 94001, run_attempt: 1, complete: true,
+  legs: {"test-arm64": {"1": {labels: ["//pkg:plain_test"]}, "2": {labels: []}}}}' \
+  > "$graph_go/artifacts/ci-targets/selection.json"
 # go_ledger <go-test-events dir> <label>=<kind>=<executed|reused>[=go]...: one invocation's ledger,
 # test-arm64-1, as ci-leg.sh writes it: the labels as targets.txt, those marked go as go-targets.txt
 # (without the main repository's @@), a passed BEP of each (its configuration, its one result and
@@ -2755,6 +2761,47 @@ for missing in ledger go-targets record artifacts; do
   esac
   read_with "$graph_variant" coverage --run 94001 --root "$module"
   check "with no $missing, coverage exits 1 naming only that" "$(is "$status|$err" "1|$want")"
+done
+
+echo "case G4: the run's selection is the inventory of its legs, and a sample short of it is partial"
+# A failed upload fails no test-arm64 or test-x86_64 leg (continue-on-error), so the run holds every
+# other leg's artifact: only the manifest every leg validates, ci-targets' selection.json, names the
+# missing one, whatever its job is called.
+graph_variant="$work/graph-go-leg-missing"
+cp -R "$graph_go" "$graph_variant"
+rm -r -- "$graph_variant/artifacts/bazel-bep-test-arm64-2"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+leg_missing="the run's selection names this leg, and the run holds no artifact bazel-bep-test-arm64-2: the sample is partial"
+check "with leg 2's artifact gone, coverage exits 1 naming that leg's artifact as partial, and nothing else" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-2: UNKNOWN: $leg_missing")"
+check "and prints that leg's row as UNKNOWN" \
+  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-2 run verdict)" $'-\t'"UNKNOWN: $leg_missing")"
+check "leg 1 is still read" \
+  "$(is "$(pick 'coverage: test legs of run 94001' run=ordinary artifact verdict)" $'bazel-bep-test-arm64-1\tread: 2 executed, 1 reused')"
+graph_variant="$work/graph-go-leg-other-job"
+cp -R "$graph_go" "$graph_variant"
+jq '.legs["test-x86_64"] = {"3": {labels: ["//pkg:x_test"]}}' "$graph_go/artifacts/ci-targets/selection.json" \
+  > "$graph_variant/artifacts/ci-targets/selection.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a selected leg of a job no other leg ran, with no artifact and no job of its own, is UNKNOWN" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-x86_64-3: UNKNOWN: the run's selection names this leg, and the run holds no artifact bazel-bep-test-x86_64-3: the sample is partial")"
+for refusal in absent other-run incomplete; do
+  graph_variant="$work/graph-go-selection-$refusal"
+  cp -R "$graph_go" "$graph_variant"
+  case $refusal in
+    absent)
+      rm -r -- "$graph_variant/artifacts/ci-targets"
+      why="no artifact ci-targets" ;;
+    other-run)
+      jq '.run_id = 94002' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
+      why="ci-targets's selection.json names run 94002, not run 94001" ;;
+    incomplete)
+      jq '.complete = false' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
+      why="ci-targets's selection.json does not say its selection is complete" ;;
+  esac
+  read_with "$graph_variant" coverage --run 94001 --root "$module"
+  check "with the selection $refusal, every leg read is still not a complete sample: UNKNOWN" \
+    "$(is "$status|$err" "1|go_cpu_record.py coverage: run 94001's selection: UNKNOWN: $why, so whether every leg kept its artifact is unknown")"
 done
 
 echo "case Bars1: every requested package ran and ended before time is judged"

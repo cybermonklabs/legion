@@ -1,0 +1,17 @@
+{
+  "complete": true,
+  "legs": {
+    "test-arm64": {
+      "1": {
+        "labels": []
+      }
+    },
+    "test-x86_64": {
+      "1": {
+        "labels": []
+      }
+    }
+  },
+  "run_attempt": 1,
+  "run_id": 47158748266
+}

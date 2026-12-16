@@ -75,13 +75,23 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run and rejects incomplete streams.
+// readRun reads every build-event stream under a run and rejects incomplete streams, and a run
+// short of a leg its selection names (selectedLegs): its samples would be partial.
 func readRun(artifacts, id, event string) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(artifacts, id)
+	legs, err := selectedLegs(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, leg := range legs {
+		if stat, err := os.Stat(filepath.Join(dir, leg)); err != nil || !stat.IsDir() {
+			return nil, fmt.Errorf("run %s: UNKNOWN: its selection names %s, and the run holds no such artifact, so its samples would be partial", id, leg)
+		}
+	}
 	var streams []string
 	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -139,6 +149,42 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		}
 	}
 	return r, nil
+}
+
+// selectedLegs is the bazel-bep-<job>-<leg> artifact name of every leg <dir>/ci-targets/selection.json
+// names: legs.<job>.<leg> of the targets job's manifest, which every leg validates before it runs
+// and which `gh run download <run> -n ci-targets` puts there. Every leg a run starts uploads one,
+// an empty part included, and a failed upload fails no test-arm64 or test-x86_64 leg, so only the
+// manifest says which legs a complete sample holds. A manifest that is missing, names another
+// run, or does not say its selection is complete is an error.
+func selectedLegs(dir, id string) ([]string, error) {
+	var selection struct {
+		RunID    json.Number                           `json:"run_id"`
+		Complete *bool                                 `json:"complete"`
+		Legs     map[string]map[string]json.RawMessage `json:"legs"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "ci-targets", "selection.json"))
+	if err != nil {
+		return nil, fmt.Errorf("run %s: UNKNOWN: %w, so which legs the run has is unknown; download it beside them: gh run download %s -n ci-targets", id, err, id)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	switch err := decoder.Decode(&selection); {
+	case err != nil:
+		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: %w", id, err)
+	case selection.RunID.String() != id:
+		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json names run %s", id, selection.RunID)
+	case selection.Complete == nil || !*selection.Complete:
+		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json does not say its selection is complete", id)
+	}
+	var legs []string
+	for job, byLeg := range selection.Legs {
+		for leg := range byLeg {
+			legs = append(legs, "bazel-bep-"+job+"-"+leg)
+		}
+	}
+	slices.Sort(legs)
+	return legs, nil
 }
 
 // job is the part of the jobs API used to calculate leg limits.

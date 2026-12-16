@@ -79,7 +79,7 @@ With `.github/ci/test-times.json`, longest-processing-time packing uses each tes
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without the table, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
-The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts. It is committed deliberately; there is no scheduled writer.
+The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts, and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or names a leg whose artifact the run's directory lacks: its samples would be partial. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
@@ -182,7 +182,7 @@ The independent private-names check keeps the [merge-group shape](private-names.
 ## Reading a scheduled run's coverage
 
 The daily full selection tests main's tip even when no recent change reached a target.
-Download that run's `bazel-bep-*` artifacts, then run `bazel/coverage-list.py --from-bep <directory>` and `bazel/coverage-list.py --from-graph` at its head.
+Download that run's `bazel-bep-*` artifacts and its `ci-targets` (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <directory>`), then run `bazel/coverage-list.py --from-bep <directory>` and `bazel/coverage-list.py --from-graph` at its head. `--from-bep` refuses, as UNKNOWN, a directory short of a leg the run's `selection.json` names, or with no complete manifest: its list would be partial.
 `bazel/coverage-list.py --compare <run-list> <head-list>` reports held, deleted and missing tests and fails on `MISSING`.
 Its legacy-run reader remains for comparing records made before graph selection.
 

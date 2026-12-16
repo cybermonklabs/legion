@@ -50,17 +50,32 @@ func (f *fixture) write(path, value string) {
 		f.t.Fatal(err)
 	}
 }
-func (f *fixture) run(id int, head string, streams map[string][]result) {
+
+// run writes a run's run.json, a leg artifact for each stream, and ci-targets/selection.json
+// naming exactly those legs, as the targets job writes it; selection, where given, replaces the
+// manifest's legs.<job>.<leg>.
+func (f *fixture) run(id int, head string, streams map[string][]result, selection ...map[string]map[string]any) {
 	f.t.Helper()
 	meta, _ := json.Marshal(map[string]any{"id": id, "event": "workflow_dispatch", "head_sha": head, "path": workflowPath})
 	f.write(fmt.Sprintf("%d/run.json", id), string(meta))
+	legs := map[string]map[string]any{}
 	for name, results := range streams {
 		var lines []string
 		for _, result := range results {
 			lines = append(lines, result.line())
 		}
 		f.write(fmt.Sprintf("%d/%s/ordinary/bep.json", id, name), strings.Join(lines, "\n")+"\n")
+		job, leg := name[len("bazel-bep-"):strings.LastIndex(name, "-")], name[strings.LastIndex(name, "-")+1:]
+		if legs[job] == nil {
+			legs[job] = map[string]any{}
+		}
+		legs[job][leg] = map[string]any{"labels": []string{}}
 	}
+	if len(selection) > 0 {
+		legs = selection[0]
+	}
+	manifest, _ := json.Marshal(map[string]any{"run_id": id, "run_attempt": 1, "complete": true, "legs": legs})
+	f.write(fmt.Sprintf("%d/ci-targets/selection.json", id), string(manifest))
 }
 func (f *fixture) table(args ...string) (*table, int, string, string) {
 	f.t.Helper()
@@ -268,6 +283,42 @@ func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	l := got.Limits["test-arm64"]
 	if l.PairMinutes == nil || *l.PairMinutes != 45 || l.OrdinaryMinutes != nil {
 		t.Fatalf("limits = %+v", l)
+	}
+}
+
+// A failed upload fails no test-arm64 or test-x86_64 leg, so a run can lack one leg's artifact and
+// hold every other: only the run's selection says the sample is partial, and the table refuses it.
+func TestRunShortOfASelectedLegIsPartialAndRefused(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}},
+		map[string]map[string]any{"test-arm64": {"1": map[string]any{}}, "test-x86_64": {"2": map[string]any{}}})
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "run 100: UNKNOWN: its selection names bazel-bep-test-x86_64-2, and the run holds no such artifact, so its samples would be partial") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
+	for name, c := range map[string]struct{ manifest, want string }{
+		"absent":     {"", "so which legs the run has is unknown"},
+		"other run":  {`{"run_id": 101, "complete": true, "legs": {}}`, "ci-targets/selection.json names run 101"},
+		"incomplete": {`{"run_id": 100, "complete": false, "legs": {}}`, "does not say its selection is complete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+			path := filepath.Join(f.dir, "100", "ci-targets", "selection.json")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if c.manifest != "" {
+				f.write("100/ci-targets/selection.json", c.manifest)
+			}
+			_, status, _, stderr := f.table("--pack-runs", "100")
+			if status != 1 || !strings.Contains(stderr, "run 100: UNKNOWN: ") || !strings.Contains(stderr, c.want) {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+		})
 	}
 }
 

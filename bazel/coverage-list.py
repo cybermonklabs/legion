@@ -94,15 +94,18 @@ output shapes of the CI before Bazel chose the jobs' work):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
-'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<leg> artifact a test leg of ci.yaml uploads
-(.github/scripts/ci-leg.sh), its ordinary/bep.json and, where the leg ran the daily fresh pair,
-its fresh/bep.json, its job read against the units (a job id holds dashes) and its unit the job's
-one unit. Its testResult events are the targets the leg ran; its canonical command line, which
-holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the
-tags and race those Go targets ran under, with each target's own gotags and race. The tests each
-target holds are read from the head's graph, as --from-graph reads them (`bazel query` of those
-labels and of the inner tests in their data).
+--from-bep <dir>: the head's list from a run under Bazel, from what `gh run download <run> -p
+'bazel-bep-*' -p ci-targets` put in <dir>: each bazel-bep-<job>-<leg> artifact a test leg of
+ci.yaml uploads (.github/scripts/ci-leg.sh), its ordinary/bep.json and, where the leg ran the
+daily fresh pair, its fresh/bep.json, its job read against the units (a job id holds dashes) and
+its unit the job's one unit; and ci-targets/selection.json, the targets job's manifest, which
+names every leg of the run. A leg it names whose artifact <dir> lacks makes the list partial, and
+it is refused as UNKNOWN, never listed: a failed upload fails no test-arm64 or test-x86_64 leg.
+So is a <dir> with no readable, complete manifest. Its testResult events are the targets the leg
+ran; its canonical command line, which holds the build settings each --config expands to
+(`--@@rules_go+//go/config:race=true`), says the tags and race those Go targets ran under, with
+each target's own gotags and race. The tests each target holds are read from the head's graph, as
+--from-graph reads them (`bazel query` of those labels and of the inner tests in their data).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
@@ -1420,6 +1423,24 @@ def bep_legs(directory, units):
                 yield (job, unit, int(path.name[len(prefix):])), bep
 
 
+def selected_legs(directory):
+    """The bazel-bep-<job>-<leg> of every leg the run's selection names: legs.<job>.<leg> of the
+    ci-targets artifact's selection.json, which `gh run download <run> -p ci-targets` puts in
+    <directory>/ci-targets/. Every leg a graph run starts uploads one, an empty part included."""
+    path = Path(directory) / "ci-targets" / "selection.json"
+    try:
+        selection = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Failed(f"UNKNOWN: {path} cannot be read ({error}), so whether {directory} holds every leg of its run "
+                     f"is unknown: download it beside them, gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>")
+    if not isinstance(selection, dict) or selection.get("complete") is not True:
+        raise Failed(f"UNKNOWN: {path} does not say its selection is complete")
+    legs = selection.get("legs")
+    if not isinstance(legs, dict) or not all(isinstance(by_leg, dict) for by_leg in legs.values()):
+        raise Failed(f"UNKNOWN: {path} holds no legs.<job>.<leg>")
+    return {f"bazel-bep-{job}-{leg}" for job, by_leg in legs.items() for leg in by_leg}
+
+
 def read_bep(path):
     """(the options of the command as Bazel ran it, the canonical command line, which holds the
     build settings a --config expands to; the labels of its testResult events)."""
@@ -1442,6 +1463,10 @@ def read_bep(path):
 
 def from_bep(directory, checkout, units_file):
     units = load_units(units_file, {})
+    missing = sorted(name for name in selected_legs(directory) if not (Path(directory) / name).is_dir())
+    if missing:
+        raise Failed(f"UNKNOWN: the run's selection names {', '.join(missing)}, and {directory} holds no such "
+                     f"artifact: the list would be partial, never complete")
     legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
