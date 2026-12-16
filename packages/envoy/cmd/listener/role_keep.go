@@ -1445,9 +1445,9 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 // again, those of its token's projects alone at the edge, but the role its claim took when that
 // claim lands; the registration route's; the keep's; the session relay's; and a takeover pass's);
 // tests call it directly for one role. runTakenRoleDrain, the claim route's start for the role a
-// claim that lands took, does not call it: it takes the role's guard itself and runs the role's
-// takeover passes and then handOverKeptRole under it. The sweep reads each lane's outcome
-// (keptRoleHandover); no caller of this function reads it.
+// claim that lands took, does not call it: it runs the role's takeover passes holding no guard, and
+// then takes the role's guard itself and runs handOverKeptRole under it. The sweep reads each
+// lane's outcome (keptRoleHandover); no caller of this function reads it.
 //
 // The guard is held for the handover rather than for each of its walks, so two handovers of one
 // role inside this listener run one after the other and the sweep can tell that a role's lanes are

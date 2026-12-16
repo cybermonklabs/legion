@@ -164,18 +164,22 @@ func newKeptRoleSweep() *keptRoleSweep {
 // of the hold every copy below it (keptSweepHold.leaveOutCopiesThatLeft,
 // bus.Client.FirstStoredSequence).
 //
-// The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
-// role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
-// and holds no guard while it waits, so a handover of a role that the claim route, a keep or a
-// registration started waits only for the sweep's reads of that role's lane heads and for the
-// handover the sweep starts on it, never for the whole pool nor for the wake read after that
-// handover. A role whose handover is already running on this listener is left to it: the sweep
-// takes that role's guard or passes the role over, and it never waits for one
-// (roleKeepGuards.tryHold), so one slow handover holds up no other role's sweep; such a lane raises
-// no wake report in this pass, and its lane head is still read, with no guard, since where the next
-// walk starts rests on it. A lane whose head read did not answer is passed over under a debug line,
-// and the next pass reads it again. A lane its cursor has finished costs its two reads and no
-// goroutine. Each of those gives its guard and its slot back at once.
+// The pass waits for a slot of sweep's pool, which its loop shares across passes, before it reads a
+// role's lane heads: a pass whose pool is full waits for the sweep's work on a role to end, or for
+// ctx. It reads them holding no guard of the role's, so a handover of the role that the claim
+// route, a keep or a registration started waits for none of the pass's reads, nor for the whole
+// pool, nor for the wake read after the sweep's handover; only the handover the sweep starts holds
+// the guard. The pass takes the role's guard once those reads find work to hand over - a lane with
+// copies left, or a takeover record of the role - and it never waits for it
+// (roleKeepGuards.tryHold): a role whose handover is already running on this listener is left to
+// it, so one slow handover holds up no other role's sweep, and such a lane raises no wake report in
+// this pass. What the reads found authorizes nothing under the guard: another handover can have
+// ended those copies between the reads and the take, so the sweep's handover reads each lane's head
+// again and claims each copy through the lane's drain cursor, and a takeover pass of a record
+// another pass wrote since the pass listed it writes nothing over it (writeTakeoverRecord). A lane
+// whose head read did not answer is passed over under a debug line, and the next pass reads it
+// again. A lane its cursor has finished costs its two reads and no goroutine. Each of those gives
+// its slot back at once.
 //
 // The lanes of one role with copies left are handed over in a goroutine of their own, under the
 // guard and the slot the sweep took. A listener whose stop has closed handover admission
@@ -229,27 +233,21 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		case <-ctx.Done():
 			return
 		}
-		release, held := cfg.roleKeepDrains.tryHold(role)
 		lanes := walk.lanes[role]
-		// A head read made under the guard is made under a context marked so (bus.WithLockHeld):
-		// one made while the main connection is down answers the loss at once and is passed over as
-		// a read that did not answer, and the next pass reads the lane again.
-		headCtx := ctx
-		if held {
-			headCtx = bus.WithLockHeld(ctx)
-		}
 		var left []keptLane
 		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
 			lane := keptLane{role: role, keepFor: keepFor}
-			if laneHasCopiesLeft(headCtx, cfg, lane, lanes[keepFor], &hold) {
+			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
 				left = append(left, lane)
 			}
 		}
 		records, takenRole := taken[role]
-		if !held || (!takenRole && len(left) == 0) {
-			if held {
-				release()
-			}
+		if !takenRole && len(left) == 0 {
+			<-sweep.slots
+			continue
+		}
+		release, held := cfg.roleKeepDrains.tryHold(role)
+		if !held {
 			<-sweep.slots
 			continue
 		}

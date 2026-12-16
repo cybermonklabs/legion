@@ -304,12 +304,13 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 	}
 }
 
-// A sweep lets a role's keep guard go across every wait for the main client's connection, in both
-// places it holds the guard (handOverSweptRole, sweepKeptRoleLanes), so another handover of the role
-// takes the guard while the connection is down, and once the connection is back the role's kept
-// copies reach its holder. Each subtest cuts the main connection and refuses every reconnect, takes
-// the guard within lockLetGoBound while the connection is still down
-// (sweptGuardRig.takeGuardWhileDown), gives it back, and lets the connection back.
+// A sweep's handover lets a role's keep guard go across every wait for the main client's connection
+// (handOverSweptRole), so another handover of the role takes the guard while the connection is
+// down, and once the connection is back the role's kept copies reach its holder. The row cuts the
+// main connection and refuses every reconnect, takes the guard within lockLetGoBound while the
+// connection is still down (sweptGuardRig.takeGuardWhileDown), gives it back, and lets the
+// connection back. The sweep reads a role's lane heads holding no guard at all
+// (TestTheSweepReadsARolesLaneHeadsHoldingNoGuard).
 //
 // The sweep's handover of a role that holds a takeover record runs the record's pass first, under
 // the guard (sweptRoleHandover). With the connection already down that pass answers the loss at
@@ -317,16 +318,9 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 // connection is back it takes the guard again, runs the pass, and hands the role's lane, the copy
 // the pass took from the previous holder among it, to the holder.
 //
-// The sweep reads the head of each lane of a role under the role's guard. The proxy holds back the
-// read of the default lane's head, so the sweep holds the guard with that read in flight, which the
-// row reads as a guard it cannot take (the control); the cut then loses that read, and the sweep
-// reads the head of the role's 30-minute lane with the connection down, which answers the loss at
-// once, and lets the guard go. The sweep's next pass, on the connection that came back, reads both
-// lanes again and hands them over.
-//
-// The negative control of each subtest is its mark taken out (bus.WithLockHeld in
-// sweptRoleHandover, and the head reads' in sweepKeptRoleLanes): the call made with the connection
-// down waits for it with the guard held, and the subtest fails at its take of the guard.
+// The negative control is the mark taken out (bus.WithLockHeld in sweptRoleHandover): the pass
+// made with the connection down waits for it with the guard held, and the row fails at its take of
+// the guard.
 func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	t.Run("handOverSweptRole", func(t *testing.T) {
@@ -369,34 +363,6 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to return once the connection was back", ended)
 		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, ack.Sequence))
-	})
-	t.Run("sweepKeptRoleLanes", func(t *testing.T) {
-		t.Parallel()
-		proxy := testnats.StartProxy(t, testnats.URL(t))
-		rig := newSweptGuardRig(t, proxy.URL(), "guard-loss-sweep", "ses_guard_loss_sweep")
-		first := rig.keep(t, bus.Keep{}, "default")
-		second := rig.keep(t, bus.Keep{For: 30 * time.Minute}, "30m")
-		head := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"last_by_subj":"`+bus.KeptRoleSubject(rig.role)+`"`)
-		t.Cleanup(head.Release)
-		ctx := testwait.Context(t)
-		sweep := newKeptRoleSweep()
-		passed := make(chan struct{})
-		go func() {
-			defer close(passed)
-			sweepKeptRoleLanes(ctx, rig.cfg, sweep)
-		}()
-		testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
-		if release, free := rig.cfg.roleKeepDrains.tryHold(rig.role); free {
-			release()
-			t.Fatal("control: the role's guard was free while the sweep read the default lane's head under it")
-		}
-		cutMainConnection(t, rig.hold, rig.client)
-		head.Release()
-		rig.takeGuardWhileDown(t, "the sweep")()
-		rig.hold.Restore()
-		testwait.Receive(t, "the sweep's pass to end once the connection was back", passed)
-		sweepPassEnded(ctx, rig.cfg, sweep)
-		rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
 	})
 }
 
