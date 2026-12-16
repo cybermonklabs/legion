@@ -137,14 +137,20 @@ func (w *writer) holdsGapsOf(key string) bool {
 	return slices.ContainsFunc(w.gaps, func(g heldGap) bool { return g.stream == key })
 }
 
-// expiryGap is the gap [p + 1, last] of an expiry in key (steps 2.4 and 2.6). While rows no mark
-// claims are stored above p, by the tail, a re-read or rule 7's fallback, its reason says the
-// range may hold stored rows, so the gap alert can tell a precision cost from a loss.
+// holdsRestoreGapOf reports whether a "stream restored" gap of key waits for quorum.
+func (w *writer) holdsRestoreGapOf(key string) bool {
+	return slices.ContainsFunc(w.gaps, func(g heldGap) bool { return g.stream == key && g.base == reasonRestored })
+}
+
+// expiryGap is the gap [p + 1, last] of an expiry in key (steps 2.4 and 2.6). When rule 7's
+// fallback stored rows inside that range while their quorum failed, rows no mark claims, its reason
+// says the range may hold stored rows, so the gap alert can tell a precision cost from a loss.
+// Rows the tail stored with quorum above the range leave the reason a loss.
 func (w *writer) expiryGap(key string, last uint64, captured capture) heldGap {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	base := reasonExpired
-	if w.storedAbove > w.p {
+	if w.fallbackThrough > w.p && max(w.fallbackFrom, w.p+1) <= last {
 		base = reasonExpiredNoQuorum
 	}
 	return heldGap{stream: key, first: w.p + 1, last: last, base: base, ending: endingFor(base, captured)}
@@ -208,12 +214,19 @@ func (w *writer) insertBatch(ctx context.Context, loop loopName, rows []busRow, 
 	return false, n > 0
 }
 
-// noteStored records rows no mark claims, stored above p through seq.
-func (w *writer) noteStored(key string, seq uint64) {
+// noteFallback records the sequences from through through of current, stored above p by rule 7's
+// fallback while their quorum failed, which no mark claims. The range is kept as one span, so it
+// may name sequences no row was stored at; a reason that says "rows may be stored" stays true.
+func (w *writer) noteFallback(key string, from, through uint64) {
 	w.locked(func() {
-		if key == w.current {
-			w.storedAbove = max(w.storedAbove, seq)
+		if key != w.current {
+			return
 		}
+		if w.fallbackThrough <= w.p {
+			w.fallbackFrom, w.fallbackThrough = from, through
+			return
+		}
+		w.fallbackFrom, w.fallbackThrough = min(w.fallbackFrom, from), max(w.fallbackThrough, through)
 	})
 }
 
@@ -356,8 +369,9 @@ func (w *writer) round(ctx context.Context) (roundOutcome, error) {
 		if !landed {
 			out.missed = true
 			w.startTail(tailState{key: key, q: read.through, qKey: bKey, created: info.created})
+			w.rereadBelowTail(key, read.through)
 			if stored {
-				w.noteStored(key, read.through)
+				w.noteFallback(key, read.rows[0].seq, read.through)
 			}
 		}
 	}
@@ -437,7 +451,11 @@ func (w *writer) round(ctx context.Context) (roundOutcome, error) {
 		return out, nil
 	}
 	out.missed = true
-	if quorum > 0 && w.newest != nil && (seen.seq > w.newest.seen || len(w.claimed) > 0 || due) {
+	// Not while a "stream restored" gap of the key is held: setup holds it with seen lowered to p,
+	// found from a higher seen of an older mark, and a mark now would be the newest at its through
+	// and hide that seen from a restart, which would then never write the gap. Another held gap
+	// leaves the stream's sequences in place, so a restart finds it again.
+	if quorum > 0 && w.newest != nil && !w.holdsRestoreGapOf(key) && (seen.seq > w.newest.seen || len(w.claimed) > 0 || due) {
 		if w.noInsertMark(ctx, quorum) {
 			out.mark = noInsertMark
 		}
@@ -584,4 +602,30 @@ func (w *writer) refresh(ctx context.Context) (bool, error) {
 	}
 	w.locked(func() { w.refreshAt = time.Now().Add(w.timing.refreshEvery) })
 	return true, nil
+}
+
+// markHeldSeen appends, with quorum, a mark of a key the stream no longer carries that records the
+// seen the writer holds for it in memory and no mark records: the key's newest mark with that seen,
+// or, for a key no mark names, a mark through 0. Without it a restart before that key's "stream
+// recreated" gap lands would find no record of the range. A mark that does not land leaves the
+// seen in memory, as "When no insert lands" does.
+func (w *writer) markHeldSeen(ctx context.Context, key string, held seenState) error {
+	quorum, err := w.readQuorum(ctx)
+	if err != nil || quorum == 0 {
+		return err
+	}
+	newest, err := w.newestMark(ctx, key)
+	if err != nil {
+		return err
+	}
+	m := mark{stream: key, filters: w.filterList, created: held.created, canaries: []string{}, prevCanaries: []string{}}
+	if newest != nil {
+		m = newest.clone()
+		m.prevCanaries = slices.Clone(m.canaries)
+	}
+	m.seen, m.seenKey = held.seq, held.key
+	if _, err := w.appendMark(ctx, loopRefresh, m, quorum); err != nil {
+		slog.Warn("no mark of a key the stream no longer carries landed; the writer holds its seen in memory", "key", key, "error", err)
+	}
+	return nil
 }

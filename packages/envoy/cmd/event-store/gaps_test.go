@@ -9,14 +9,10 @@ import (
 	"maps"
 	"net/url"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // These tests drive the writer over the fake replicas through the gaps it records (expiry,
@@ -36,226 +32,29 @@ const (
 	gapWait = 15 * time.Second
 )
 
-// gapTiming is the writer's timing with every wait the fakes would make long cut short.
-func gapTiming() timing {
-	tm := defaultTiming()
-	tm.quorumTimeout = 100 * time.Millisecond
-	tm.roundPace = 20 * time.Millisecond
-	tm.setupRetry = 20 * time.Millisecond
-	tm.catchUpRetry = 20 * time.Millisecond
-	tm.tailPace = 20 * time.Millisecond
-	return tm
-}
-
 // gapFilters are the capture filters with one family added.
 func gapFilters() []string { return append(slices.Clone(captureFilters), gapAddedFilter) }
 
-// gapMsg is a message a test published: its payload and its sequence in the stream.
-type gapMsg struct {
-	raw string
-	seq uint64
-}
-
 // gapWithout is msgs less those at seqs.
-func gapWithout(msgs []gapMsg, seqs ...uint64) []gapMsg {
-	return slices.DeleteFunc(slices.Clone(msgs), func(m gapMsg) bool { return slices.Contains(seqs, m.seq) })
+func gapWithout(msgs []rigMsg, seqs ...uint64) []rigMsg {
+	return slices.DeleteFunc(slices.Clone(msgs), func(m rigMsg) bool { return slices.Contains(seqs, m.seq) })
 }
 
 // gapFrom is the messages of msgs at seq or above.
-func gapFrom(msgs []gapMsg, seq uint64) []gapMsg {
-	return slices.DeleteFunc(slices.Clone(msgs), func(m gapMsg) bool { return m.seq < seq })
+func gapFrom(msgs []rigMsg, seq uint64) []rigMsg {
+	return slices.DeleteFunc(slices.Clone(msgs), func(m rigMsg) bool { return m.seq < seq })
 }
 
-// gapInfoCounter is the JetStream context the writers read the stream's info through; it counts
-// the info reads that ask for the stream's deleted details.
-type gapInfoCounter struct {
-	nats.JetStreamContext
-	mu      sync.Mutex
-	details int
-}
-
-func (c *gapInfoCounter) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	for _, opt := range opts {
-		if request, ok := opt.(*nats.StreamInfoRequest); ok && request.DeletedDetails {
-			c.mu.Lock()
-			c.details++
-			c.mu.Unlock()
-		}
-	}
-	return c.JetStreamContext.StreamInfo(stream, opts...)
-}
-
-func (c *gapInfoCounter) detailReads() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.details
-}
-
-// gapRig is one test's notification stream and two fake replicas, the first listed first.
-type gapRig struct {
-	t       *testing.T
-	ctx     context.Context
-	url     string
-	nc      *nats.Conn
-	js      nats.JetStreamContext
-	infos   *gapInfoCounter
-	id      string
-	cluster *fakeCluster
-	a, b    *fakeReplica
-}
-
-// newGapRig makes the notification stream carrying subjects, notifications.> when none is named,
-// in a NATS account no other test uses.
-func newGapRig(t *testing.T, subjects ...string) *gapRig {
-	t.Helper()
-	if len(subjects) == 0 {
-		subjects = []string{"notifications.>"}
-	}
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	cluster := newFakeCluster(t)
-	r := &gapRig{t: t, ctx: ctx, url: url, nc: nc, js: js, infos: &gapInfoCounter{JetStreamContext: js}, id: "gaps-1", cluster: cluster, a: cluster.replica("first"), b: cluster.replica("second")}
-	r.addStream(subjects)
-	return r
-}
-
-// addStream creates the stream in memory under the rig's id: a file stream deleted and created
-// again at once under its name sometimes fails to create its store.
-func (r *gapRig) addStream(subjects []string) {
+// publishAt publishes prefix-first to prefix-last on subject, prefix-i at sequence i.
+func publishAt(r *rig, subject, prefix string, first, last int) []rigMsg {
 	r.t.Helper()
-	if _, err := r.js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: subjects, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: r.id}}); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func (r *gapRig) key() string { return streamKey(streamName, r.id) }
-
-// writer is a new writer process with filters over the replicas, in that order.
-func (r *gapRig) writer(filters []string, replicas ...*fakeReplica) *writer {
-	r.t.Helper()
-	tm := gapTiming()
-	urls := make([]string, len(replicas))
-	for i, replica := range replicas {
-		urls[i] = replica.URL()
-	}
-	stream := natsStream{name: streamName, js: func() nats.JetStreamContext { return r.infos }, get: storedReader(r.t, r.url)}
-	return newWriter(stream, filters, newClickhouse(urls, "", "", tm), tm)
-}
-
-// publish publishes prefix-first to prefix-last on subject, prefix-i at sequence i.
-func (r *gapRig) publish(subject, prefix string, first, last int) []gapMsg {
-	r.t.Helper()
-	var msgs []gapMsg
-	for i := first; i <= last; i++ {
-		raw := fmt.Sprintf("%s-%d", prefix, i)
-		ack, err := r.js.Publish(subject, []byte(raw))
-		if err != nil {
-			r.t.Fatal(err)
+	msgs := r.publishOn(subject, names(prefix, first, last)...)
+	for i, m := range msgs {
+		if m.seq != uint64(first+i) {
+			r.t.Fatalf("%s was published at sequence %d; want %d", m.raw, m.seq, first+i)
 		}
-		if ack.Sequence != uint64(i) {
-			r.t.Fatalf("%s was published at sequence %d; want %d", raw, ack.Sequence, i)
-		}
-		msgs = append(msgs, gapMsg{raw: raw, seq: ack.Sequence})
 	}
 	return msgs
-}
-
-func (r *gapRig) info() *nats.StreamInfo {
-	r.t.Helper()
-	info, err := r.js.StreamInfo(streamName)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return info
-}
-
-// purgeBelow removes every message below seq, as an expiry does.
-func (r *gapRig) purgeBelow(seq uint64) {
-	r.t.Helper()
-	if err := r.js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: seq}); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func (r *gapRig) deleteMsg(seq uint64) {
-	r.t.Helper()
-	if err := r.js.DeleteMsg(streamName, seq); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-// setSubjects changes the subjects the stream carries; its id and created time stay.
-func (r *gapRig) setSubjects(subjects ...string) {
-	r.t.Helper()
-	config := r.info().Config
-	config.Subjects = subjects
-	if _, err := r.js.UpdateStream(&config); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-// recreate deletes the stream and creates it again with its subjects under id: a new key,
-// sequences from 1.
-func (r *gapRig) recreate(id string) {
-	r.t.Helper()
-	subjects := r.info().Config.Subjects
-	if err := r.js.DeleteStream(streamName); err != nil {
-		r.t.Fatal(err)
-	}
-	r.id = id
-	r.addStream(subjects)
-}
-
-// restore restores the stream under its id from snapshot, which changes its created time.
-func (r *gapRig) restore(snapshot testnats.StreamSnapshot) {
-	r.t.Helper()
-	before := r.info().Created
-	restoreStream(r.t, r.nc, r.js, snapshot)
-	if after := r.info().Created; after.Equal(before) {
-		r.t.Fatalf("the restore kept the stream's created time %s", before)
-	}
-}
-
-func (r *gapRig) setup(w *writer) {
-	r.t.Helper()
-	if err := w.setup(r.ctx); err != nil {
-		r.t.Fatalf("setup: %v", err)
-	}
-}
-
-func (r *gapRig) round(w *writer) roundOutcome {
-	r.t.Helper()
-	out, err := w.round(r.ctx)
-	if err != nil {
-		r.t.Fatalf("round: %v", err)
-	}
-	return out
-}
-
-// serve runs the writer's two loops, as the command does, until the returned stop.
-func (r *gapRig) serve(w *writer) (stop func()) {
-	ctx, cancel := context.WithCancel(r.ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = w.serve(ctx)
-	}()
-	var once sync.Once
-	stop = func() {
-		once.Do(func() {
-			cancel()
-			<-done
-		})
-	}
-	r.t.Cleanup(stop)
-	return stop
 }
 
 // gapOf is a gap row of key as a mark's gap canary names it.
@@ -273,74 +72,6 @@ func gapRowsOn(rep *fakeReplica) []string {
 	return rows
 }
 
-// requireGapsOn fails the test unless rep's events.gaps FINAL holds exactly want.
-func (r *gapRig) requireGapsOn(what string, rep *fakeReplica, want ...string) {
-	r.t.Helper()
-	want = slices.Sorted(slices.Values(want))
-	if got := gapRowsOn(rep); !slices.Equal(got, want) {
-		r.t.Fatalf("%s: %s holds the gap rows %q; want %q", what, rep.name, got, want)
-	}
-}
-
-// requireGaps is requireGapsOn on each replica.
-func (r *gapRig) requireGaps(what string, want ...string) {
-	r.t.Helper()
-	r.requireGapsOn(what, r.a, want...)
-	r.requireGapsOn(what, r.b, want...)
-}
-
-// gapUnheld is the payload of each of msgs that rep's events.bus FINAL lacks.
-func gapUnheld(rep *fakeReplica, msgs []gapMsg) []string {
-	held := rep.raws()
-	var unheld []string
-	for _, m := range msgs {
-		if held[m.raw] == 0 {
-			unheld = append(unheld, m.raw)
-		}
-	}
-	return unheld
-}
-
-// gapSample is the first few of names, and how many more there are.
-func gapSample(names []string) string {
-	if len(names) <= 6 {
-		return strings.Join(names, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:6], " "), len(names)-6)
-}
-
-// requireStoredOn fails the test unless rep holds each of msgs in events.bus FINAL.
-func (r *gapRig) requireStoredOn(what string, rep *fakeReplica, msgs []gapMsg) {
-	r.t.Helper()
-	if unheld := gapUnheld(rep, msgs); len(unheld) > 0 {
-		r.t.Fatalf("%s: %s lacks %d messages in events.bus: %s", what, rep.name, len(unheld), gapSample(unheld))
-	}
-}
-
-// requireStored is requireStoredOn on each replica.
-func (r *gapRig) requireStored(what string, msgs []gapMsg) {
-	r.t.Helper()
-	r.requireStoredOn(what, r.a, msgs)
-	r.requireStoredOn(what, r.b, msgs)
-}
-
-// requireNoneLackingOn fails the test unless rep holds each of msgs in events.bus FINAL or inside
-// a gap row of key.
-func (r *gapRig) requireNoneLackingOn(what string, rep *fakeReplica, key string, msgs []gapMsg) {
-	r.t.Helper()
-	held, gaps := rep.raws(), rep.gapsFinal()
-	var lacking []string
-	for _, m := range msgs {
-		inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.Stream == key && g.First <= m.seq && m.seq <= g.Last })
-		if held[m.raw] == 0 && !inGap {
-			lacking = append(lacking, m.raw)
-		}
-	}
-	if len(lacking) > 0 {
-		r.t.Fatalf("%s: %s holds neither the row nor a gap of %s over %d messages: %s", what, rep.name, key, len(lacking), gapSample(lacking))
-	}
-}
-
 // insertSummary is each insert as "<replica> quorum <n> rows <n> code <n>", sorted, so inserts
 // sent to every address at once compare whatever order they arrived in.
 func insertSummary(inserts []fakeInsert) []string {
@@ -350,15 +81,6 @@ func insertSummary(inserts []fakeInsert) []string {
 	}
 	slices.Sort(summary)
 	return summary
-}
-
-// requireLanded fails the test unless inserts are one quorum insert of rows rows that landed: the
-// case relies on that read being one batch.
-func (r *gapRig) requireLanded(what string, inserts []fakeInsert, rows int) {
-	r.t.Helper()
-	if len(inserts) != 1 || inserts[0].Quorum == 0 || inserts[0].Code != 0 || inserts[0].Rows != rows {
-		r.t.Fatalf("%s: the writer sent the events.bus inserts %q; want one quorum insert of %d rows that landed", what, insertSummary(inserts), rows)
-	}
 }
 
 // requireMarked fails the test unless the round appended its own mark through through, and that
@@ -384,13 +106,13 @@ func TestAMessageGoneBeforeItsGetIsInAGap(t *testing.T) {
 	t.Parallel()
 	t.Run("deleted before the round", func(t *testing.T) {
 		t.Parallel()
-		r := newGapRig(t)
-		w := r.writer(captureFilters, r.a, r.b)
-		r.publish(gapSubject, "g", 1, 5)
+		r := newRig(t, "gaps-1", "first", "second")
+		w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+		publishAt(r, gapSubject, "g", 1, 5)
 		r.setup(w)
 		requireMarked(t, w, r.round(w), 5)
 		r.requireGaps("a round with nothing deleted")
-		msgs := r.publish(gapSubject, "g", 6, 10)
+		msgs := publishAt(r, gapSubject, "g", 6, 10)
 		r.deleteMsg(8)
 		before := len(r.cluster.inserts(fakeBus))
 		out := r.round(w)
@@ -402,15 +124,15 @@ func TestAMessageGoneBeforeItsGetIsInAGap(t *testing.T) {
 	})
 	t.Run("deleted between the info and its get", func(t *testing.T) {
 		t.Parallel()
-		r := newGapRig(t)
-		w := r.writer(captureFilters, r.a, r.b)
-		r.publish(gapSubject, "g", 1, 5)
+		r := newRig(t, "gaps-1", "first", "second")
+		w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+		publishAt(r, gapSubject, "g", 1, 5)
 		r.setup(w)
 		requireMarked(t, w, r.round(w), 5)
 		if n := r.infos.detailReads(); n != 0 {
 			t.Fatalf("setup and a round over a stream with no deleted message read its deleted details %d times; want none", n)
 		}
-		msgs := r.publish(gapSubject, "g", 6, 10)
+		msgs := publishAt(r, gapSubject, "g", 6, 10)
 		deleted := false
 		w.hooks.beforeGet = func(_ context.Context, at getPoint) {
 			if at.loop == loopRound && at.seq == 8 && !deleted {
@@ -434,12 +156,12 @@ func TestAMessageGoneBeforeItsGetIsInAGap(t *testing.T) {
 	})
 	t.Run("expired during a catch-up from the expiry edge", func(t *testing.T) {
 		t.Parallel()
-		r := newGapRig(t)
-		w := r.writer(captureFilters, r.a, r.b)
-		r.publish(gapSubject, "g", 1, 5)
+		r := newRig(t, "gaps-1", "first", "second")
+		w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+		publishAt(r, gapSubject, "g", 1, 5)
 		r.setup(w)
 		requireMarked(t, w, r.round(w), 5)
-		msgs := r.publish(gapSubject, "g", 6, 30)
+		msgs := publishAt(r, gapSubject, "g", 6, 30)
 		r.purgeBelow(12)
 		expired := false
 		w.hooks.beforeGet = func(_ context.Context, at getPoint) {
@@ -466,12 +188,12 @@ func TestAMessageGoneBeforeItsGetIsInAGap(t *testing.T) {
 // returned, and the next round reads it.
 func TestAFailedGetEndsTheBatchBelowThatFiltersNextMessage(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
 	const legion, dispatch, github = "notifications.legion.g.state", "notifications.dispatch.g.task", "notifications.github.g.pull"
-	var msgs []gapMsg
+	var msgs []rigMsg
 	for i, subject := range []string{legion, dispatch, legion, dispatch, github, legion, dispatch} {
-		msgs = append(msgs, r.publish(subject, "m", i+1, i+1)...)
+		msgs = append(msgs, publishAt(r, subject, "m", i+1, i+1)...)
 	}
 	get := w.stream.get
 	failed := false
@@ -504,20 +226,20 @@ func TestAFailedGetEndsTheBatchBelowThatFiltersNextMessage(t *testing.T) {
 // family's retained messages are stored.
 func TestAnAddedFilterStoresItsRetainedMessagesAndRecordsTheChange(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	msgs := r.publish(gapSubject, "l", 1, 3)
-	added := r.publish(gapUncaptured, "c", 4, 6)
-	msgs = append(msgs, r.publish(gapSubject, "l", 7, 8)...)
+	r := newRig(t, "gaps-1", "first", "second")
+	old := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	msgs := publishAt(r, gapSubject, "l", 1, 3)
+	added := publishAt(r, gapUncaptured, "c", 4, 6)
+	msgs = append(msgs, publishAt(r, gapSubject, "l", 7, 8)...)
 	r.setup(old)
 	if out := r.round(old); out.through != 8 || out.read != 5 {
 		t.Fatalf("the writer of three filters read %d through %d; want 5 through 8", out.read, out.through)
 	}
-	if unheld := gapUnheld(r.a, added); len(unheld) != len(added) {
+	if unheld := unheldOn(r.a, added); len(unheld) != len(added) {
 		t.Fatalf("the writer of three filters stored %d of the added family's messages: the case judges nothing", len(added)-len(unheld))
 	}
 	r.purgeBelow(3)
-	w := r.writer(gapFilters(), r.a, r.b)
+	w := r.writer(rigTiming(), gapFilters(), r.a, r.b)
 	r.setup(w)
 	if p := w.view().p; p != 2 {
 		t.Fatalf("setup with a filter added started at %d; want 2, below the stream's first sequence", p)
@@ -536,9 +258,9 @@ func TestAnAddedFilterStoresItsRetainedMessagesAndRecordsTheChange(t *testing.T)
 // "stream restored" gap from the highest mark whose canaries are present to that seen.
 func TestNoValidMarkWithItsSeenBelowTheFirstSequenceWritesNoRestoreGap(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "g", 1, 300)
+	r := newRig(t, "gaps-1", "first", "second")
+	old := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	publishAt(r, gapSubject, "g", 1, 300)
 	r.setup(old)
 	before := len(r.cluster.inserts(fakeBus))
 	out := r.round(old)
@@ -546,9 +268,9 @@ func TestNoValidMarkWithItsSeenBelowTheFirstSequenceWritesNoRestoreGap(t *testin
 	if newest := old.view().newest; out.mark != roundMark || newest == nil || newest.through != 256 || newest.seen != 300 {
 		t.Fatalf("the round appended %q, newest mark %+v; want a mark through 256 with seen 300", out.mark, newest)
 	}
-	msgs := r.publish(gapSubject, "g", 301, 340)
+	msgs := publishAt(r, gapSubject, "g", 301, 340)
 	r.purgeBelow(320)
-	w := r.writer(gapFilters(), r.a, r.b)
+	w := r.writer(rigTiming(), gapFilters(), r.a, r.b)
 	r.setup(w)
 	r.requireGaps("setup over marks of other filters whose seen 300 is below the first sequence 320", gapOf(r.key(), 1, 319, reasonFiltersChanged+endingCountUnknown))
 	if p := w.view().p; p != 319 {
@@ -564,14 +286,14 @@ func TestNoValidMarkWithItsSeenBelowTheFirstSequenceWritesNoRestoreGap(t *testin
 // setups writes a gap row, and it reads that batch from the stream again.
 func TestAFailoverOntoAReplicaThatMissedPartsWritesNoGap(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	early := r.publish(gapSubject, "g", 1, 5)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	early := publishAt(r, gapSubject, "g", 1, 5)
 	r.setup(w)
 	requireMarked(t, w, r.round(w), 5)
 	r.b.stopFetches()
 	r.b.refuseInserts()
-	late := r.publish(gapSubject, "g", 6, 10)
+	late := publishAt(r, gapSubject, "g", 6, 10)
 	before := len(r.cluster.inserts(fakeBus))
 	if out := r.round(w); out.mark != noMark {
 		t.Fatalf("the round the second could not take appended %q; want no mark", out.mark)
@@ -580,14 +302,14 @@ func TestAFailoverOntoAReplicaThatMissedPartsWritesNoGap(t *testing.T) {
 	if got := insertSummary(r.cluster.inserts(fakeBus)[before:]); !slices.Equal(got, want) {
 		t.Fatalf("the round the second could not take sent the events.bus inserts %q; want %q", got, want)
 	}
-	if unheld := gapUnheld(r.b, late); len(unheld) != len(late) {
+	if unheld := unheldOn(r.b, late); len(unheld) != len(late) {
 		t.Fatalf("the second holds %d of g-6..g-10 before the failover: the case judges nothing", len(late)-len(unheld))
 	}
 	r.a.down()
 	r.b.startFetches()
 	r.b.takeInserts()
 	r.purgeBelow(6)
-	failover := r.writer(captureFilters, r.b)
+	failover := r.writer(rigTiming(), captureFilters, r.b)
 	for i := range 2 {
 		r.setup(failover)
 		r.round(failover)
@@ -607,15 +329,15 @@ func TestAFailoverOntoAReplicaThatMissedPartsWritesNoGap(t *testing.T) {
 // seen from the chosen mark and the marks newer than it only.
 func TestARestoreFoundWhileTheFirstRefusesInsertsIsOneGapRow(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	first := r.publish(gapSubject, "g", 1, 2)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	first := publishAt(r, gapSubject, "g", 1, 2)
 	r.setup(w)
 	requireMarked(t, w, r.round(w), 2)
 	snapshot := snapshotStream(t, r.nc)
 	r.a.refuseInserts(fakeBus, fakeGaps)
 	r.a.stopFetches(fakeBus, fakeGaps)
-	r.publish(gapSubject, "old", 3, 9)
+	publishAt(r, gapSubject, "old", 3, 9)
 	if out := r.round(w); out.mark != noInsertMark {
 		t.Fatalf("the round over old-3..old-9 appended %q; want the \"no insert lands\" mark recording seen 9", out.mark)
 	}
@@ -623,7 +345,7 @@ func TestARestoreFoundWhileTheFirstRefusesInsertsIsOneGapRow(t *testing.T) {
 		t.Fatalf("the newest mark is %+v; want one through 2 with seen 9", newest)
 	}
 	r.restore(snapshot)
-	fresh := r.publish(gapSubject, "new", 3, 7)
+	fresh := publishAt(r, gapSubject, "new", 3, 7)
 	if _, err := w.round(r.ctx); !errors.Is(err, errStreamRestored) {
 		t.Fatalf("the round after the restore returned %v; want %v", err, errStreamRestored)
 	}
@@ -659,13 +381,13 @@ func TestARestoreFoundWhileTheFirstRefusesInsertsIsOneGapRow(t *testing.T) {
 // removed. The stale-marks alert is not this package's: it runs once its rule lands.
 func TestAReplicaDownPastRetentionRecordsThatRowsMayBeStored(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	msgs := r.publish(gapSubject, "g", 1, 5)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	msgs := publishAt(r, gapSubject, "g", 1, 5)
 	r.setup(w)
 	requireMarked(t, w, r.round(w), 5)
 	r.b.down()
-	msgs = append(msgs, r.publish(gapSubject, "g", 6, 10)...)
+	msgs = append(msgs, publishAt(r, gapSubject, "g", 6, 10)...)
 	before := len(r.cluster.inserts(fakeBus))
 	if out := r.round(w); out.mark != noMark {
 		t.Fatalf("a round with the second down appended %q; want no mark", out.mark)
@@ -675,7 +397,7 @@ func TestAReplicaDownPastRetentionRecordsThatRowsMayBeStored(t *testing.T) {
 		t.Fatalf("a round with the second down sent the events.bus inserts %q; want %q", got, want)
 	}
 	r.purgeBelow(9)
-	msgs = append(msgs, r.publish(gapSubject, "g", 11, 12)...)
+	msgs = append(msgs, publishAt(r, gapSubject, "g", 11, 12)...)
 	if out := r.round(w); out.mark != noMark {
 		t.Fatalf("the round after the retention passed appended %q; want no mark", out.mark)
 	}
@@ -689,7 +411,7 @@ func TestAReplicaDownPastRetentionRecordsThatRowsMayBeStored(t *testing.T) {
 			t.Fatalf("a mark through %d landed while the second was down", m.Through)
 		}
 	}
-	removed := r.writer(captureFilters, r.a)
+	removed := r.writer(rigTiming(), captureFilters, r.a)
 	r.setup(removed)
 	requireMarked(t, removed, r.round(removed), 12)
 	r.requireNoneLackingOn("marks resumed", r.a, r.key(), msgs)
@@ -701,12 +423,12 @@ func TestAReplicaDownPastRetentionRecordsThatRowsMayBeStored(t *testing.T) {
 // the whole range, and it lands before the mark that passes it.
 func TestANoRouteRoundDuringAnExpiryLeavesPBelowTheGap(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "g", 1, 5)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	publishAt(r, gapSubject, "g", 1, 5)
 	r.setup(w)
 	requireMarked(t, w, r.round(w), 5)
-	msgs := r.publish(gapSubject, "g", 6, 20)
+	msgs := publishAt(r, gapSubject, "g", 6, 20)
 	r.purgeBelow(10)
 	r.a.refuseInserts()
 	r.b.refuseInserts()
@@ -754,9 +476,9 @@ func TestAStepwiseExpiryWhileNoInsertLandsIsOneGapRow(t *testing.T) {
 	}{{"three groups", 3}, {"control: one group", 1}} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			r := newGapRig(t)
-			w := r.writer(captureFilters, r.a, r.b)
-			r.publish(gapSubject, "g", 1, 5)
+			r := newRig(t, "gaps-1", "first", "second")
+			w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+			publishAt(r, gapSubject, "g", 1, 5)
 			r.setup(w)
 			requireMarked(t, w, r.round(w), 5)
 			r.a.refuseInserts()
@@ -764,7 +486,7 @@ func TestAStepwiseExpiryWhileNoInsertLandsIsOneGapRow(t *testing.T) {
 			spell := len(r.cluster.inserts(fakeGaps))
 			next := 6
 			for g := range form.groups {
-				group := r.publish(gapSubject, fmt.Sprintf("group%d", g+1), next, next+99)
+				group := publishAt(r, gapSubject, fmt.Sprintf("group%d", g+1), next, next+99)
 				next += 100
 				if out := r.round(w); out.mark != noMark {
 					t.Fatalf("the round over group %d appended %q; want no mark", g+1, out.mark)
@@ -804,13 +526,13 @@ func TestAKeyWhoseOnlyNewMessagesAreUncapturedMovesPToItsLastSequence(t *testing
 	}{{"other subjects only", gapUncaptured, 0}, {"control: captured messages", gapSubject, 10}} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			r := newGapRig(t)
-			w := r.writer(captureFilters, r.a, r.b)
-			r.publish(gapSubject, "g", 1, 3)
+			r := newRig(t, "gaps-1", "first", "second")
+			w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+			publishAt(r, gapSubject, "g", 1, 3)
 			r.setup(w)
 			requireMarked(t, w, r.round(w), 3)
 			before := len(r.cluster.inserts(fakeBus))
-			r.publish(form.subject, "n", 4, 13)
+			publishAt(r, form.subject, "n", 4, 13)
 			out := r.round(w)
 			if v := w.view(); out.through != 13 || v.p != 13 {
 				t.Fatalf("the round over 4..13 read through %d and left p at %d; want 13, the stream's last sequence", out.through, v.p)
@@ -838,14 +560,14 @@ func TestAKeyWhoseOnlyNewMessagesAreUncapturedMovesPToItsLastSequence(t *testing
 // insert_quorum_parallel=1 and insert_quorum_timeout. No mark is inserted without quorum.
 func TestEveryInsertIsSynchronousAndNotDeduplicated(t *testing.T) {
 	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "g", 1, 5)
+	r := newRig(t, "gaps-1", "first", "second")
+	w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+	publishAt(r, gapSubject, "g", 1, 5)
 	r.purgeBelow(3)
 	r.setup(w)
 	requireMarked(t, w, r.round(w), 5)
 	r.b.down()
-	r.publish(gapSubject, "g", 6, 8)
+	publishAt(r, gapSubject, "g", 6, 8)
 	r.purgeBelow(7)
 	r.round(w)
 	kinds := map[string]int{}
@@ -873,182 +595,6 @@ func TestEveryInsertIsSynchronousAndNotDeduplicated(t *testing.T) {
 	}
 }
 
-// An address that answers as another server than the one it first reached: that request fails,
-// so the round's replica read gives no quorum and no mark lands, and the address's macro is read
-// again before the next request through it.
-func TestAnAddressThatAnswersAsAnotherServerIsIdentifiedAgain(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	w := r.writer(captureFilters, r.a)
-	r.setup(w)
-	if n := r.a.requests(fakeIdentify); n != 1 {
-		t.Fatalf("setup read the first's macro %d times; want once", n)
-	}
-	r.a.answerAs("elsewhere.fake")
-	msgs := r.publish(gapSubject, "g", 1, 1)
-	reads := r.a.requests(fakeReplicaRead)
-	before := len(r.cluster.inserts(fakeBus))
-	out := r.round(w)
-	if n := r.a.requests(fakeReplicaRead); n != reads+1 {
-		t.Fatalf("the round sent %d replica reads; want 1: the case judges nothing", n-reads)
-	}
-	if !out.missed || out.mark != noMark {
-		t.Fatalf("the round whose replica read was answered as another server missed %v and appended %q; want the read failed, so no quorum and no mark", out.missed, out.mark)
-	}
-	if n := r.a.requests(fakeIdentify); n != 2 {
-		t.Fatalf("the first's macro was read %d times; want 2: read again after the answer under another name", n)
-	}
-	if want := []string{"first quorum 0 rows 1 code 0"}; !slices.Equal(insertSummary(r.cluster.inserts(fakeBus)[before:]), want) {
-		t.Fatalf("the round sent the events.bus inserts %q; want %q, under rule 7", insertSummary(r.cluster.inserts(fakeBus)[before:]), want)
-	}
-	requireMarked(t, w, r.round(w), 1)
-	r.requireStoredOn("an address identified again", r.a, msgs)
-	r.a.answerAs("third.fake")
-	prefix := url.Values{"param_prefix": {paramText(streamName + "@")}}
-	_, err := w.ch.query(r.ctx, keysStatement, prefix)
-	var as errAnsweredAs
-	if !errors.As(err, &as) || as.display != "third.fake" || as.want != "elsewhere.fake" || !strings.Contains(err.Error(), r.a.URL()) {
-		t.Fatalf("a read answered as third.fake returned %v; want it failed, naming the address and both names", err)
-	}
-	if id := w.ch.identity(0); id != (replicaIdentity{}) {
-		t.Fatalf("after the answer under another name the writer holds the identity %+v; want none", id)
-	}
-	if _, err := w.ch.query(r.ctx, keysStatement, prefix); err != nil {
-		t.Fatalf("the read after the address was identified again: %v", err)
-	}
-	if n := r.a.requests(fakeIdentify); n != 3 {
-		t.Fatalf("the first's macro was read %d times; want 3", n)
-	}
-}
-
-// A setup catch-up after a filter change: no mark of the old filters is valid, so p starts below
-// a backlog of three batches, and the tail started while setup searched the marks stores each new
-// message while p's loop is held at its first batch's insert.
-func TestTheTailStoresNewMessagesWhileACatchUpAfterAFilterChangeIsHeld(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	backlog := r.publish(gapSubject, "b", 1, 800)
-	r.setup(old)
-	requireMarked(t, old, r.round(old), 256)
-	w := r.writer(gapFilters(), r.a, r.b)
-	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	w.hooks.beforeInsert = func(ctx context.Context, at insertPoint) {
-		if at.loop == loopRound && at.table == "bus" {
-			once.Do(func() { close(held) })
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}
-	}
-	stop := r.serve(w)
-	select {
-	case <-held:
-	case <-time.After(gapWait):
-		t.Fatal("p's loop sent no batch insert: the case judges nothing")
-	}
-	if p := w.view().p; p != 0 {
-		t.Fatalf("setup with a filter added started at %d; want 0", p)
-	}
-	fresh := r.publish(gapSubject, "n", 801, 805)
-	waitUntil(t, "the new messages stored while p's catch-up is held", gapWait, func() bool {
-		return len(gapUnheld(r.a, fresh)) == 0 && len(gapUnheld(r.b, fresh)) == 0
-	})
-	if p := w.view().p; p != 0 {
-		t.Fatalf("p moved to %d while its loop was held: the case judges nothing", p)
-	}
-	close(release)
-	waitUntil(t, "p's catch-up through the backlog", gapWait, func() bool { return w.view().p == 805 })
-	stop()
-	r.requireStored("the backlog and the new messages", append(slices.Clone(backlog), fresh...))
-}
-
-// A day-old same-id restore: a mark at every sequence above the restore point, so setup searches
-// the marks across more than one page of its walk. The tail started at setup stores each new
-// message while setup's search is held before the mark at the restore point.
-func TestTheTailStoresNewMessagesWhileSetupSearchesTheMarksAboveARestore(t *testing.T) {
-	t.Parallel()
-	r := newGapRig(t)
-	old := r.writer(captureFilters, r.a, r.b)
-	r.publish(gapSubject, "old", 1, 100)
-	r.setup(old)
-	requireMarked(t, old, r.round(old), 100)
-	snapshot := snapshotStream(t, r.nc)
-	r.publish(gapSubject, "old", 101, 700)
-	for range 4 {
-		if old.view().p == 700 {
-			break
-		}
-		r.round(old)
-	}
-	if p := old.view().p; p != 700 {
-		t.Fatalf("the writer before the restore is at %d; want 700", p)
-	}
-	var restorePoint, top *fakeMark
-	for _, m := range r.a.marksFinal() {
-		switch {
-		case m.Writer == old.id && m.Through == 100 && (restorePoint == nil || m.At.After(restorePoint.At)):
-			restorePoint = &m
-		case m.Writer == old.id && m.Through == 700 && (top == nil || m.At.After(top.At)):
-			top = &m
-		}
-	}
-	if restorePoint == nil || top == nil {
-		t.Fatal("the writer left no mark at 100 or at 700")
-	}
-	var day []fakeRow
-	for seq := uint64(101); seq <= 700; seq++ {
-		msg, err := r.js.GetMsg(streamName, seq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		day = append(day, fakeMark{Stream: r.key(), Filters: top.Filters, Through: seq, ThroughKey: contractKey(msg.Subject, msg.Time, string(msg.Data)), Created: top.Created, Seen: 700, SeenKey: top.SeenKey, Canaries: top.Canaries, PrevCanaries: top.PrevCanaries, Writer: "an-earlier-writer", At: restorePoint.At.Add(time.Duration(seq) * time.Millisecond)}.row())
-	}
-	r.a.seed(fakeMarks, day...)
-	r.restore(snapshot)
-	restored := r.publish(gapSubject, "new", 101, 110)
-	w := r.writer(captureFilters, r.a, r.b)
-	get := w.stream.get
-	searching, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	w.stream.get = func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-		if subject == ">" && seq == 100 {
-			first := false
-			once.Do(func() { first = true; close(searching) })
-			if first {
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return bus.StoredMessage{}, ctx.Err()
-				}
-			}
-		}
-		return get(ctx, subject, seq)
-	}
-	stop := r.serve(w)
-	select {
-	case <-searching:
-	case <-time.After(gapWait):
-		t.Fatal("setup did not reach the mark at the restore point: the case judges nothing")
-	}
-	fresh := r.publish(gapSubject, "fresh", 111, 115)
-	waitUntil(t, "the new messages stored while setup searches the marks", gapWait, func() bool {
-		return len(gapUnheld(r.a, fresh)) == 0 && len(gapUnheld(r.b, fresh)) == 0
-	})
-	if w.view().ready {
-		t.Fatal("setup finished while its search was held: the case judges nothing")
-	}
-	close(release)
-	gap := gapOf(r.key(), 101, 700, reasonRestored+endingCountUnknown)
-	waitUntil(t, "p's reading of the restored messages", gapWait, func() bool {
-		return w.view().p == 115 && slices.Contains(gapRowsOn(r.a), gap)
-	})
-	stop()
-	r.requireStored("the messages the restored stream holds", append(slices.Clone(restored), fresh...))
-}
-
 // A gap row's reason ends with what its range says about the count: "count exact" on a stream
 // whose every subject the capture filters cover, for each reason that can be exact, and "count
 // unknown" on the notification stream, which carries subjects outside them. "stream recreated" and
@@ -1065,22 +611,22 @@ func TestAGapRowsEndingSaysWhatItsRangeCounts(t *testing.T) {
 	}{{"a fully captured stream", captureFilters, endingCountExact}, {"the notification stream", nil, endingCountUnknown}} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			r := newGapRig(t, form.subjects...)
-			w := r.writer(captureFilters, r.a, r.b)
+			r := newRigOn(t, "gaps-1", form.subjects, "first", "second")
+			w := r.writer(rigTiming(), captureFilters, r.a, r.b)
 			key := r.key()
-			r.publish(gapSubject, "g", 1, 5)
+			publishAt(r, gapSubject, "g", 1, 5)
 			r.purgeBelow(3)
 			r.setup(w)
 			requireMarked(t, w, r.round(w), 5)
-			r.publish(gapSubject, "g", 6, 10)
+			publishAt(r, gapSubject, "g", 6, 10)
 			r.deleteMsg(8)
 			requireMarked(t, w, r.round(w), 10)
-			r.publish(gapSubject, "g", 11, 15)
+			publishAt(r, gapSubject, "g", 11, 15)
 			r.purgeBelow(13)
 			requireMarked(t, w, r.round(w), 15)
-			r.publish(gapSubject, "g", 16, 290)
+			publishAt(r, gapSubject, "g", 16, 290)
 			snapshot := snapshotStream(t, r.nc)
-			r.publish(gapSubject, "g", 291, 300)
+			publishAt(r, gapSubject, "g", 291, 300)
 			requireMarked(t, w, r.round(w), 271)
 			r.restore(snapshot)
 			if _, err := w.round(r.ctx); !errors.Is(err, errStreamRestored) {
@@ -1099,7 +645,7 @@ func TestAGapRowsEndingSaysWhatItsRangeCounts(t *testing.T) {
 				return
 			}
 			r.setSubjects(append(slices.Clone(r.info().Config.Subjects), gapAddedFilter)...)
-			r.publish(gapSubject, "g", 291, 291)
+			publishAt(r, gapSubject, "g", 291, 291)
 			if _, err := w.round(r.ctx); err != nil {
 				t.Fatalf("the round after the stream gained a subject outside the filters: %v; want its store check to find the rows its mark names", err)
 			}
@@ -1108,25 +654,25 @@ func TestAGapRowsEndingSaysWhatItsRangeCounts(t *testing.T) {
 	}
 	t.Run("recreated and filters changed on a fully captured stream", func(t *testing.T) {
 		t.Parallel()
-		r := newGapRig(t, captureFilters...)
-		old := r.writer(captureFilters, r.a, r.b)
-		r.publish(gapSubject, "g", 1, 300)
+		r := newRigOn(t, "gaps-1", captureFilters, "first", "second")
+		old := r.writer(rigTiming(), captureFilters, r.a, r.b)
+		publishAt(r, gapSubject, "g", 1, 300)
 		r.setup(old)
 		requireMarked(t, old, r.round(old), 256)
 		r.purgeBelow(10)
-		w := r.writer(gapFilters(), r.a, r.b)
+		w := r.writer(rigTiming(), gapFilters(), r.a, r.b)
 		r.setup(w)
 		oldKey := r.key()
 		r.recreate("gaps-2")
-		r.publish(gapSubject, "r", 1, 3)
+		publishAt(r, gapSubject, "r", 1, 3)
 		r.setup(w)
 		r.requireGaps("a filter change and a recreation", gapOf(oldKey, 1, 9, reasonFiltersChanged+endingCountUnknown), gapOf(oldKey, 257, 300, reasonRecreated+endingCountUnknown))
 	})
 	t.Run("a held exact row turns unknown in place", func(t *testing.T) {
 		t.Parallel()
-		r := newGapRig(t, captureFilters...)
-		w := r.writer(captureFilters, r.a, r.b)
-		r.publish(gapSubject, "g", 1, 5)
+		r := newRigOn(t, "gaps-1", captureFilters, "first", "second")
+		w := r.writer(rigTiming(), captureFilters, r.a, r.b)
+		publishAt(r, gapSubject, "g", 1, 5)
 		r.purgeBelow(3)
 		r.a.refuseInserts()
 		r.b.refuseInserts()

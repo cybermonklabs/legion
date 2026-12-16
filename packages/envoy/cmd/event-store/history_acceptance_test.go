@@ -38,7 +38,7 @@ import (
 // transcript-store-infra/events_0002_timeline.sql at commit
 // f3e3805b46c17424ad973612dc9026bf1d3bda2e). It is the only such rule: this command copies
 // Dispatch's rows and states none of its own, and the acceptance runs the view the store ships,
-// which testdata/schema.sql copies from that file.
+// which testdata/history_schema.sql copies from that file.
 const creditView = "events.pull_request_issue"
 
 // attributionChanged is the type of Dispatch's event of a pull request's move
@@ -811,7 +811,7 @@ func (f *historyFixture) creditsEachPullRequest() {
 			"repo": "acme/widgets", "number": 4, "url": "https://github.com/acme/widgets/pull/4",
 			"from": "HIST-3", "to": "HIST-7", "source": "link", "reason": "the issue names it"}))
 	if f.storedOne("SELECT count() FROM system.tables WHERE database = 'events' AND name = 'pull_request_issue'") != "1" {
-		f.t.Errorf("the store's schema holds no %s: testdata/schema.sql copies it from the "+
+		f.t.Errorf("the store's schema holds no %s: testdata/history_schema.sql copies it from the "+
 			"deployment repository's transcript-store-infra/events_0002_timeline.sql", creditView)
 		return
 	}

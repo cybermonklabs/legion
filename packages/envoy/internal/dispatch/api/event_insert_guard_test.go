@@ -29,7 +29,11 @@ const legionTestEventInsert = "internal/dispatch/legion/legiontest/legiontest.go
 // same reason as brokerEventInserts.
 const legionTestEventInserts = 1
 
-var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
+// eventInsertStatement matches an insert into Dispatch's Postgres table events, followed by its
+// column list, a SELECT or the statement's end. An insert into a table of the event store's
+// ClickHouse database events (`INSERT INTO events.bus`) names the table after a dot, writes no row
+// of Dispatch's event log, and is not matched.
+var eventInsertStatement = regexp.MustCompile(`\binsert into events(?:[^.\w]|$)`)
 
 // TestOnlyTheBrokerInsertsEvents enforces what every reader of the event log by id rests on: every
 // row of it is written by events.Broker.Append, which keeps two invariants no other insert would.
@@ -101,5 +105,25 @@ func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 		t.Fatalf("%s holds %d event inserts the scan can see, want %d: if the fixture seeder's "+
 			"insert moved, grew or was removed, update this guard's exemption to match",
 			legionTestEventInsert, legionTest, legionTestEventInserts)
+	}
+}
+
+// TestTheEventInsertGuardMatchesDispatchsTableAlone shows the guard's pattern still matches every
+// form of an insert into Dispatch's events table, and no insert into a table of the event store's
+// ClickHouse database.
+func TestTheEventInsertGuardMatchesDispatchsTableAlone(t *testing.T) {
+	t.Parallel()
+	for statement, want := range map[string]bool{
+		"insert into events (id, owner_kind, owner_id, seq) values ($1, $2, $3, $4)": true,
+		"insert into events(id, seq) values ($1, $2)":                                true,
+		"insert into events select * from staged":                                    true,
+		"insert into events":                          true,
+		"insert into events_archive (id) values ($1)": false,
+		"insert into events.bus format jsoneachrow":   false,
+		"insert into events.":                         false,
+	} {
+		if got := eventInsertStatement.MatchString(statement); got != want {
+			t.Errorf("the guard's pattern matches %q: %t, want %t", statement, got, want)
+		}
 	}
 }

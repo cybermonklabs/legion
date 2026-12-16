@@ -15,11 +15,35 @@ func (w *writer) startTail(t tailState) {
 		if w.tail.running && w.tail.key == t.key {
 			return
 		}
-		t.running = true
+		t.running, t.covers = true, t.q
 		w.tail, started = t, true
 	})
 	if started {
+		slog.Info("a tail starts", "key", t.key, "q", t.q)
 		w.wakeTail()
+	}
+}
+
+// rereadBelowTail is rule 7 for the range a running tail never reads: a batch of p that ended at
+// b missed its quorum while a tail of key, started at the L of an earlier info, runs above b. p
+// cannot move past b without quorum, so (b, covers] would wait for quorum; p's loop reads it
+// instead, newest first, inserted with quorum when it holds and under rule 7 when it does not.
+func (w *writer) rereadBelowTail(key string, b uint64) {
+	var hi uint64
+	w.locked(func() {
+		if !w.tail.running || w.tail.key != key || w.tail.covers <= b {
+			return
+		}
+		hi = w.tail.covers
+		if w.reread != nil && w.reread.key == key {
+			w.reread.lo = min(w.reread.lo, b)
+		} else {
+			w.reread = &rereadRange{key: key, lo: b, hi: hi}
+		}
+		w.tail.covers = b
+	})
+	if hi > 0 {
+		slog.Info("a batch of p missed its quorum below the tail; p's loop reads the range up to the tail's start again, newest first", "key", key, "from", b, "through", hi)
 	}
 }
 
@@ -41,8 +65,9 @@ func (w *writer) setupTail(ctx context.Context, info streamInfo, d *deletes) err
 			return err
 		}
 		w.locked(func() {
-			w.tail = tailState{running: true, key: info.key, q: info.last, qKey: lastKey, created: info.created, fromSetup: true}
+			w.tail = tailState{running: true, key: info.key, q: info.last, qKey: lastKey, created: info.created, fromSetup: true, covers: info.last}
 		})
+		slog.Info("a tail starts at the stream's last sequence", "key", info.key, "q", info.last)
 		w.wakeTail()
 		return nil
 	}
@@ -66,7 +91,8 @@ func (w *writer) setupTail(ctx context.Context, info streamInfo, d *deletes) err
 // restartTail starts tail t again at the stream's last sequence, read now: an L read before a
 // restore can point into the replaced history. The restart jumps over the range between the old
 // q and that L, which holds the new messages at reused sequences, so (p, L] is read once more,
-// newest batch first.
+// newest batch first. The restore may still be loading, so the tail follows L until it stops
+// growing (followRestore).
 func (w *writer) restartTail(ctx context.Context, t tailState) error {
 	info, err := w.stream.info(ctx)
 	if err != nil {
@@ -85,7 +111,7 @@ func (w *writer) restartTail(ctx context.Context, t tailState) error {
 		return err
 	}
 	w.locked(func() {
-		w.tail = tailState{running: true, key: t.key, q: info.last, qKey: lastKey, created: info.created, fromSetup: w.tail.fromSetup}
+		w.tail = tailState{running: true, key: t.key, q: info.last, qKey: lastKey, created: info.created, fromSetup: w.tail.fromSetup, restarting: true, lastL: info.last, covers: info.last}
 		var lo uint64
 		if w.ready && w.current == t.key {
 			lo = w.p
@@ -96,10 +122,47 @@ func (w *writer) restartTail(ctx context.Context, t tailState) error {
 		w.reread = nil
 		if lo < info.last {
 			w.reread = &rereadRange{key: t.key, lo: lo, hi: info.last}
+			w.tail.covers = lo
 		}
 	})
 	slog.Warn("the tail's anchor changed; the tail starts again at the stream's last sequence", "key", t.key, "old_q", t.q, "q", info.last)
 	return nil
+}
+
+// followRestore is a restarted tail's round while the stream's last sequence grows by more than
+// a batch between two of its info reads, as it does while a restore still loads: q moves to the
+// new L and the re-read's top with it, so what the restore appends is read newest batch first,
+// with the new messages above it, rather than forward by the tail ahead of them. It reports
+// whether it moved; once L grows by a batch or less, the restart is over and the tail reads on
+// from q as before.
+func (w *writer) followRestore(ctx context.Context, t tailState, info streamInfo) (bool, error) {
+	if info.last-min(info.last, t.lastL) <= fetchBatch {
+		w.locked(func() {
+			if w.tail.running && w.tail.key == t.key && w.tail.q == t.q {
+				w.tail.restarting = false
+			}
+		})
+		return false, nil
+	}
+	lastKey, err := w.stream.keyAt(ctx, info.last)
+	if err != nil {
+		return false, err
+	}
+	w.locked(func() {
+		if !w.tail.running || w.tail.key != t.key || w.tail.q != t.q {
+			return
+		}
+		w.tail.q, w.tail.qKey, w.tail.created, w.tail.lastL = info.last, lastKey, info.created, info.last
+		lo := t.q
+		if w.reread != nil && w.reread.key == t.key {
+			lo = min(lo, w.reread.lo)
+		}
+		// A new range, not the old one changed in place, so a window p's loop is reading drops
+		// its progress and starts again at the new top.
+		w.reread = &rereadRange{key: t.key, lo: lo, hi: info.last}
+	})
+	slog.Warn("the stream grows by more than a batch after the tail's restart; the tail follows its last sequence", "key", t.key, "old_q", t.q, "q", info.last)
+	return true, nil
 }
 
 // tailOutcome is what one tail round did.
@@ -107,9 +170,12 @@ type tailOutcome struct {
 	// ran: a tail was running and this round read the stream.
 	ran       bool
 	restarted bool
-	stopped   bool
-	read      int
-	q         uint64
+	// followed: a restarted tail moved q to the stream's last sequence, which grew by more than a
+	// batch since its previous read.
+	followed bool
+	stopped  bool
+	read     int
+	q        uint64
 	// behind: q is still more than one batch below the stream's last sequence.
 	behind bool
 	// stalled: q did not move, because no address stored the round's rows or a get failed before
@@ -132,6 +198,9 @@ func (w *writer) tailRound(ctx context.Context) (tailOutcome, error) {
 		}
 	})
 	if !t.running || stop {
+		if stop {
+			slog.Info("the tail stops: p reached it, or the writer moved to another key", "key", t.key, "q", t.q)
+		}
 		out.stopped = stop
 		return out, nil
 	}
@@ -164,6 +233,16 @@ func (w *writer) tailRound(ctx context.Context) (tailOutcome, error) {
 	if deleted {
 		t.qKey = ""
 	}
+	if t.restarting {
+		followed, err := w.followRestore(ctx, t, info)
+		if err != nil {
+			return out, err
+		}
+		if followed {
+			out.followed, out.q = true, info.last
+			return out, nil
+		}
+	}
 	read := w.readBatch(ctx, loopTail, w.tailRows, t.q, info.last)
 	w.tailRows = read.rows
 	if read.failed != nil {
@@ -182,12 +261,14 @@ func (w *writer) tailRound(ctx context.Context) (tailOutcome, error) {
 		return out, nil
 	}
 	if len(read.rows) > 0 {
-		_, stored := w.insertBatch(ctx, loopTail, read.rows, quorum, &w.tailBody)
+		landed, stored := w.insertBatch(ctx, loopTail, read.rows, quorum, &w.tailBody)
 		if !stored {
 			out.stalled = true
 			return out, nil
 		}
-		w.noteStored(t.key, read.through)
+		if !landed {
+			w.noteFallback(t.key, read.rows[0].seq, read.through)
+		}
 	}
 	out.q = read.through
 	out.behind = info.last-min(info.last, read.through) > fetchBatch
@@ -217,7 +298,7 @@ func (w *writer) tailLoop(ctx context.Context) {
 				slog.Warn("tail round", "error", err)
 			}
 			w.tailPause(ctx, w.timing.tailPace)
-		case out.restarted || out.behind && !out.stalled:
+		case out.restarted || out.followed || out.behind && !out.stalled:
 		default:
 			w.tailPause(ctx, w.timing.tailPace)
 		}
@@ -250,8 +331,9 @@ func (w *writer) rereading() bool {
 	return w.reread != nil && w.reread.key == w.current
 }
 
-// rereadWindow reads one window of the newest-first re-read a tail restart left to p's loop: the
-// highest fetchBatch sequences of (lo, hi] not read yet, inserted with quorum when it holds and
+// rereadWindow reads one window of the newest-first re-read that a tail restart, or a batch of p
+// that missed its quorum below a running tail, left to p's loop: the highest fetchBatch sequences
+// of (lo, hi] not read yet, inserted with quorum when it holds and
 // under rule 7 when it does not. The new messages at reused sequences lie at the top of the range,
 // so they are stored before the backlog below them; re-sending the rest costs nothing, because
 // events.bus collapses them by message_key. p's own reading goes back to its order only after the
@@ -280,10 +362,13 @@ func (w *writer) rereadWindow(ctx context.Context) (rereadOutcome, error) {
 	w.roundRows = read.rows
 	if len(read.rows) > 0 {
 		w.flushGaps(ctx, loopReread, quorum)
-		if _, stored := w.insertBatch(ctx, loopReread, read.rows, quorum, &w.roundBody); !stored {
+		landed, stored := w.insertBatch(ctx, loopReread, read.rows, quorum, &w.roundBody)
+		if !stored {
 			return rereadOutcome{remaining: true, stalled: true}, nil
 		}
-		w.noteStored(window.key, read.through)
+		if !landed {
+			w.noteFallback(window.key, read.rows[0].seq, read.through)
+		}
 	}
 	if read.failed != nil {
 		slog.Warn("a get of the re-read failed; its window is read on from there", "error", read.failed)

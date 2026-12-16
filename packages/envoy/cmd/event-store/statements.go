@@ -18,12 +18,6 @@ const (
 	// replicaReadStatement is rule 1's replica read. It reads Keeper's view, so one address's
 	// answer names every replica of each table.
 	replicaReadStatement = "SELECT table, total_replicas, active_replicas, is_session_expired, queue_size, replica_is_active FROM system.replicas WHERE database = 'events' AND table IN ('bus', 'gaps', 'writer_marks', 'bus_items') FORMAT JSONEachRow"
-	// throughsStatement is the first page of rule 5's walk: the distinct through values of a key,
-	// from the highest down. It names no format, so the answer is TabSeparated.
-	throughsStatement = "SELECT DISTINCT through, through_key, created FROM events.writer_marks WHERE stream = {key:String} ORDER BY through DESC LIMIT 512"
-	// throughsBelowStatement is each later page of the walk, below the lowest through of the page
-	// before.
-	throughsBelowStatement = "SELECT DISTINCT through, through_key, created FROM events.writer_marks WHERE stream = {key:String} AND through < {below:UInt64} ORDER BY through DESC LIMIT 512"
 	// marksAtStatement reads every mark of a key at the through values of one page of the walk.
 	marksAtStatement = "SELECT " + markColumns + " FROM events.writer_marks WHERE stream = {key:String} AND through IN ({throughs:Array(UInt64)}) ORDER BY through DESC, at DESC FORMAT JSONEachRow"
 	// newestMarkStatement reads a key's newest mark, which the refresh of a key the stream no
@@ -46,10 +40,19 @@ const (
 const markColumns = "stream, filters, through, through_key, created, seen, seen_key, canaries, prev_canaries, writer, at"
 
 const (
-	// walkPage is the LIMIT of the walk's pages.
+	// walkPage is the most through values one page of the walk reads: its statements' LIMIT.
 	walkPage = 512
 	// lookupLimit is the most keys one canary lookup, or one read of a page's marks, names.
 	lookupLimit = 512
+)
+
+var (
+	// throughsStatement is the first page of rule 5's walk: the distinct through values of a key,
+	// from the highest down. It names no format, so the answer is TabSeparated, one value a line.
+	throughsStatement = "SELECT DISTINCT through FROM events.writer_marks WHERE stream = {key:String} ORDER BY through DESC LIMIT " + strconv.Itoa(walkPage)
+	// throughsBelowStatement is each later page of the walk, below the lowest through of the page
+	// before.
+	throughsBelowStatement = "SELECT DISTINCT through FROM events.writer_marks WHERE stream = {key:String} AND through < {below:UInt64} ORDER BY through DESC LIMIT " + strconv.Itoa(walkPage)
 )
 
 // insertParams are the settings every insert carries (rule 1): one synchronous part, no

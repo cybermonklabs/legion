@@ -112,10 +112,11 @@ func (f *historyFixture) exec(sql string, args ...any) {
 	}
 }
 
-// loadStore loads the schema as ts_schema with its grants, and the history login with its profile
-// and grants, on both replicas.
+// loadStore loads the store's own schema file and then the history table and the store's credit
+// view (testdata/history_schema.sql) as ts_schema with its grants, and the history login with its
+// profile and grants, on both replicas.
 func (f *historyFixture) loadStore() {
-	schemaFiles := []string{"testdata/schema.sql"}
+	schemaFiles := []string{"testdata/events_0001_bus.sql", "testdata/history_schema.sql"}
 	if files := os.Getenv("EVENTSTORE_SCHEMA_FILES"); files != "" {
 		schemaFiles = strings.Split(files, ",")
 	}
@@ -125,6 +126,8 @@ func (f *historyFixture) loadStore() {
 			"CREATE USER IF NOT EXISTS ts_schema IDENTIFIED BY 'schema'",
 			"GRANT SELECT, CREATE TABLE, CREATE VIEW, DROP VIEW ON events.* TO ts_schema",
 			"GRANT INSERT ON events.bus_items TO ts_schema",
+			// The store's schema file drops a table an older form of it made.
+			"GRANT DROP TABLE ON events.writer_checkpoint TO ts_schema",
 			// The refresh of events.pull_request_links, which events.pull_request_issue reads.
 			"GRANT INSERT ON events.pull_request_links TO ts_schema",
 		} {

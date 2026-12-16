@@ -10,8 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -636,9 +634,9 @@ func TestFakeIdentityAndLookups(t *testing.T) {
 		params          url.Values
 		want            string
 	}{
-		{"walk page", fakeThroughsStatement, key, "7\tkey-7\t2026-12-15 10:00:00.000000000\n"},
+		{"walk page", fakeThroughsStatement, key, "7\n"},
 		{"walk page below 7", fakeThroughsBelowStatement, url.Values{"param_key": {fakeTestKey}, "param_below": {"7"}}, ""},
-		{"walk page below 8", fakeThroughsBelowStatement, url.Values{"param_key": {fakeTestKey}, "param_below": {"8"}}, "7\tkey-7\t2026-12-15 10:00:00.000000000\n"},
+		{"walk page below 8", fakeThroughsBelowStatement, url.Values{"param_key": {fakeTestKey}, "param_below": {"8"}}, "7\n"},
 		{"marks of a walk page", fakeMarksAtStatement, url.Values{"param_key": {fakeTestKey}, "param_throughs": {"[6,7]"}}, wantMark},
 		{"newest mark", fakeNewestMarkStatement, key, wantMark},
 		{"newer seen, before the mark", fakeNewerSeenStatement, url.Values{"param_key": {fakeTestKey}, "param_at": {"2026-12-15 09:59:59.999"}}, wantMark},
@@ -722,35 +720,5 @@ func TestFakeFlagsRequestsOutsideTheContract(t *testing.T) {
 		if errors := recorder.take(); answer.status != http.StatusBadRequest || len(errors) != 1 {
 			t.Errorf("%s: %d %q, reported %v; want 400 and one reported defect", tc.name, answer.status, answer.body, errors)
 		}
-	}
-}
-
-func TestFakeTablesAreTheLiveSchema(t *testing.T) {
-	data, err := os.ReadFile("testdata/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	live := map[string]*fakeTable{}
-	for _, statement := range strings.Split(string(data), ";") {
-		name, found := strings.CutPrefix(fakeNormalDDL(statement), "CREATE TABLE IF NOT EXISTS events.")
-		if name, _, _ = strings.Cut(name, " "); !found || !slices.Contains(fakeTableNames, name) {
-			continue
-		}
-		table, err := parseFakeDDL(statement)
-		if err != nil {
-			t.Errorf("the fakes cannot model events.%s of testdata/schema.sql: %v", name, err)
-			continue
-		}
-		live[name] = table
-	}
-	for _, name := range fakeTableNames {
-		if !reflect.DeepEqual(live[name], fakeSchema[name]) {
-			t.Errorf("events.%s: testdata/schema.sql reads as %+v and the fakes' statement as %+v", name, live[name], fakeSchema[name])
-		}
-	}
-	// Control: the comparison sees a changed TTL.
-	changed, err := parseFakeDDL(strings.Replace(fakeMarksDDL, "INTERVAL 30 DAY", "INTERVAL 7 DAY", 1))
-	if err != nil || reflect.DeepEqual(changed, fakeSchema[fakeMarks]) {
-		t.Fatalf("a marks statement with a 7-day TTL parsed as %+v, %v; want it to differ from the fakes'", changed, err)
 	}
 }

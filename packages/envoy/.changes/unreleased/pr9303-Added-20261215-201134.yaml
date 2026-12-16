@@ -7,3 +7,6 @@ body: |-
   and keeps storing new messages. Its marks, written only with quorum, record what the store holds,
   and at start it trusts a mark only while the mark's rows are still stored and the stream still
   holds the mark's message. It records potentially lost ranges as gaps.
+time: 2026-12-15T20:11:34Z
+custom:
+    Issue: pr9303

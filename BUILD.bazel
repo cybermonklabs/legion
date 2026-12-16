@@ -1080,6 +1080,7 @@ filegroup(
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
+        "//packages/envoy/internal/testclickhouse:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",

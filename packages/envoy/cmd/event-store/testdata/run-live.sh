@@ -4,16 +4,18 @@
 # compose.yaml: two ClickHouse replicas and one Keeper, and a third replica that one case starts.
 # Arguments go to go test after its own: -run '^TestLiveStackCases$/^within-table-order$' runs one
 # case, -overlay <file> runs a mutant writer. EVENTSTORE_RATE_R names R for the cases sized from it
-# when the rates case does not run in the same go test. The go test -timeout below and the CI job's
-# minutes are kept in step; the run prints its total time.
+# when the rates case does not run in the same go test. Bazel runs it from the checkout, one target
+# a test function (BUILD.bazel's live targets); there go test's -timeout ends five minutes before
+# the target's deadline, so a hung case prints the dump that names it. The run prints its total time.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 started=$SECONDS
 # Each run keeps its logs in a directory of its own: Keeper's log and snapshots (compose.yaml says
 # why), one directory per case with each writer process's output and the case's notes,
-# results.tsv with every case's outcome and duration, and the whole go test output.
-logs="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/event-store-acceptance-XXXXXX")"
+# results.tsv with every case's outcome and duration, and the whole go test output. Under Bazel the
+# directory is in the test's undeclared outputs, which Bazel keeps after the run (CI's leg with them).
+logs="$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}/event-store-acceptance-XXXXXX")"
 echo "event-store acceptance logs: $logs" >&2
 mkdir "$logs/keeper"
 project="eventstore-${RANDOM}-$$"
@@ -41,6 +43,13 @@ done
 # names, or else in CI's Postgres image, which it starts.
 tests='^(TestLiveStatements|TestLiveNoLoss|TestLiveStackCases|TestLiveRates|TestHistoryAcceptance)$'
 timeout=150m
+# Under a Bazel target's deadline (bazel/sh/deadline.sh exports its end as LEGION_DEADLINE_END), the
+# go test alarm comes five minutes before it, which leaves the build of the test binary and the
+# cleanup above their time before the deadline's TERM. At least 1 s, as 0 turns the alarm off.
+if [[ -n ${LEGION_DEADLINE_END:-} ]]; then
+  left=$((LEGION_DEADLINE_END - $(date +%s) - 300))
+  timeout="$((left > 0 ? left : 1))s"
+fi
 if [[ -n ${RUNNER_TEMP:-} ]]; then
   mkdir -p "$RUNNER_TEMP/go-test-events"
   events="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/event-store-XXXXXX")"

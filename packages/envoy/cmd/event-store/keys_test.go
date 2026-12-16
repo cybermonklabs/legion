@@ -7,15 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // These tests drive the writer over the fake replicas through recreations of the stream, the keys
@@ -35,175 +32,25 @@ const (
 // keysKey is the stream key of the notification stream under id.
 func keysKey(id string) string { return bus.Stream + "@" + id }
 
-// keysTiming is the writer's timing with every wait the fakes would make long cut short.
-func keysTiming() timing {
-	tm := defaultTiming()
-	tm.quorumTimeout = 100 * time.Millisecond
-	tm.roundPace = 20 * time.Millisecond
-	tm.setupRetry = 20 * time.Millisecond
-	tm.catchUpRetry = 20 * time.Millisecond
-	tm.tailPace = 20 * time.Millisecond
-	return tm
-}
-
-// keysBus is a test's notification stream, in a NATS account no other test uses.
-type keysBus struct {
-	t   *testing.T
-	url string
-	js  nats.JetStreamContext
-}
-
-func newKeysBus(t *testing.T, id string) *keysBus {
-	t.Helper()
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, id)
-	return &keysBus{t: t, url: url, js: js}
-}
-
-// recreate deletes the stream and creates it again under id: a new key, sequences from 1.
-func (b *keysBus) recreate(id string) {
-	b.t.Helper()
-	if err := b.js.DeleteStream(streamName); err != nil {
-		b.t.Fatal(err)
-	}
-	notificationStream(b.t, b.js, id)
-}
-
-// keysMessage is a message a test published: its payload and its sequence in the stream.
-type keysMessage struct {
-	raw string
-	seq uint64
-}
-
-// publish publishes prefix-first to prefix-last on a captured subject.
-func (b *keysBus) publish(prefix string, first, last int) []keysMessage {
-	b.t.Helper()
-	var msgs []keysMessage
-	for i := first; i <= last; i++ {
-		raw := prefix + "-" + strconv.Itoa(i)
-		ack, err := b.js.Publish(keysSubject, []byte(raw))
-		if err != nil {
-			b.t.Fatal(err)
-		}
-		msgs = append(msgs, keysMessage{raw: raw, seq: ack.Sequence})
-	}
-	return msgs
-}
-
-// writer is a new writer process over the replicas, in that order.
-func (b *keysBus) writer(tm timing, replicas ...*fakeReplica) *writer {
-	b.t.Helper()
-	return stepWriter(b.t, b.js, b.url, tm, replicas...)
-}
-
-// keysLoop drives a writer's loop of p one step at a time, as roundLoop does: setup when none ran
-// yet or the last step failed, then one step. The tail's loop does not run, so what the test
-// reads after a step is what p's loop did.
-type keysLoop struct {
-	t     *testing.T
-	w     *writer
-	ready bool
-}
-
-func (l *keysLoop) step() error {
-	ctx := context.Background()
-	if !l.ready {
-		if err := l.w.setup(ctx); err != nil {
-			return fmt.Errorf("setup: %w", err)
-		}
-		l.ready = true
-	}
-	if _, err := l.w.step(ctx); err != nil {
-		l.ready = false
-		return err
-	}
-	return nil
-}
-
-// until steps until done holds, and fails the test when keysStepLimit steps do not get there.
-func (l *keysLoop) until(what string, done func() bool) {
-	l.t.Helper()
-	for range keysStepLimit {
-		if err := l.step(); err != nil {
-			l.t.Logf("while waiting for %s: %v", what, err)
-		}
-		if done() {
-			return
-		}
-	}
-	l.t.Fatalf("%s: not reached in %d steps", what, keysStepLimit)
-}
-
-// idle steps an idle key until the writer appended n more marks at p than it had, each the
+// keysIdle steps an idle key until the writer appended n more marks at p than it had, each the
 // idle mark of step 2.7.
-func (l *keysLoop) idle(r *fakeReplica, n int) {
-	l.t.Helper()
+func keysIdle(d *driver, r *fakeReplica, n int) {
+	d.r.t.Helper()
 	count := func() int {
-		v := l.w.view()
-		return len(slices.DeleteFunc(keysMarksOf(r, v.key), func(m fakeMark) bool { return m.Writer != l.w.id || m.Through != v.p }))
+		v := d.view()
+		return len(slices.DeleteFunc(keysMarksOf(r, v.key), func(m fakeMark) bool { return m.Writer != d.id || m.Through != v.p }))
 	}
 	want := count() + n
 	for range keysStepLimit {
-		time.Sleep(2 * l.w.timing.idleMark)
-		if err := l.step(); err != nil {
-			l.t.Fatalf("an idle step: %v", err)
+		time.Sleep(2 * d.timing.idleMark)
+		if err := d.step(); err != nil {
+			d.r.t.Fatalf("an idle step: %v", err)
 		}
 		if count() >= want {
 			return
 		}
 	}
-	l.t.Fatalf("%d idle marks not appended in %d steps", n, keysStepLimit)
-}
-
-// keysServe runs the writer's loops, as the command does, until the returned stop.
-func keysServe(t *testing.T, w *writer) (stop func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = w.serve(ctx)
-	}()
-	var once sync.Once
-	stop = func() {
-		once.Do(func() {
-			cancel()
-			<-done
-		})
-	}
-	t.Cleanup(stop)
-	return stop
-}
-
-// keysUnheld is the payload of each of msgs that r's events.bus FINAL does not hold.
-func keysUnheld(r *fakeReplica, msgs []keysMessage) []string {
-	held := r.raws()
-	var unheld []string
-	for _, m := range msgs {
-		if held[m.raw] == 0 {
-			unheld = append(unheld, m.raw)
-		}
-	}
-	return unheld
-}
-
-// keysLacking is the payload of each of msgs, published under key, that r holds neither in
-// events.bus FINAL nor inside a gap row of key.
-func keysLacking(r *fakeReplica, key string, msgs []keysMessage) []string {
-	held, gaps := r.raws(), keysGapsOf(r, key)
-	var lacking []string
-	for _, m := range msgs {
-		inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.First <= m.seq && m.seq <= g.Last })
-		if held[m.raw] == 0 && !inGap {
-			lacking = append(lacking, m.raw)
-		}
-	}
-	return lacking
+	d.r.t.Fatalf("%d idle marks not appended in %d steps", n, keysStepLimit)
 }
 
 // keysGapsOf is r's events.gaps FINAL rows of key.
@@ -270,23 +117,23 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
-			b := newKeysBus(t, "one")
-			cluster := newFakeCluster(t)
+			b := newRig(t, "one")
+			cluster := b.cluster
 			first, second := cluster.replica("first"), cluster.replica("second")
-			loop := &keysLoop{t: t, w: b.writer(keysTiming(), first, second)}
+			loop := &driver{writer: b.writer(rigTiming(), captureFilters, first, second), r: b}
 			oldKey := keysKey("one")
 
-			old := b.publish("old", 1, 5)
-			loop.until("old-1..5 marked", func() bool { return loop.w.view().p == 5 })
+			old := b.publish(names("old", 1, 5)...)
+			loop.stepUntil("old-1..5 marked", keysStepLimit, func() bool { return loop.writer.view().p == 5 })
 			if mode.lags {
 				second.stopFetches(mode.stopped...)
 			}
 			// More than one batch: the round reads one batch and sees the rest.
-			old = append(old, b.publish("old", 6, 300)...)
+			old = append(old, b.publish(names("old", 6, 300)...)...)
 			if err := loop.step(); err != nil {
 				t.Fatalf("the round over old-6..300: %v", err)
 			}
-			if seen := loop.w.view().seen[oldKey].seq; seen != 300 {
+			if seen := loop.writer.view().seen[oldKey].seq; seen != 300 {
 				t.Fatalf("the round over old-6..300 holds seen %d, want 300", seen)
 			}
 			quorum, plain := keysBatchInserts(cluster, fetchBatch)
@@ -303,13 +150,13 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 
 			b.recreate("two")
 			newKey := keysKey("two")
-			fresh := b.publish("new", 1, 3)
-			loop.until("new-1..3 read", func() bool { v := loop.w.view(); return v.key == newKey && v.seen[newKey].seq == 3 })
+			fresh := b.publish(names("new", 1, 3)...)
+			loop.stepUntil("new-1..3 read", keysStepLimit, func() bool { v := loop.writer.view(); return v.key == newKey && v.seen[newKey].seq == 3 })
 			first.down()
-			fresh = append(fresh, b.publish("new", 4, 6)...)
-			loop.until("new-4..6 read after the move", func() bool { return loop.w.view().seen[newKey].seq == 6 })
+			fresh = append(fresh, b.publish(names("new", 4, 6)...)...)
+			loop.stepUntil("new-4..6 read after the move", keysStepLimit, func() bool { return loop.writer.view().seen[newKey].seq == 6 })
 
-			if lacking := keysLacking(second, oldKey, old); len(lacking) > 0 {
+			if lacking := b.lackingUnder(oldKey, second, old); len(lacking) > 0 {
 				t.Errorf("the second holds neither these old messages nor a gap of %s over them: %v; its gaps: %+v", oldKey, lacking, second.gapsFinal())
 			}
 			switch {
@@ -318,10 +165,10 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 			case !mode.lags && len(plain) != 0:
 				t.Errorf("the batch that landed went in plain inserts %+v too, want none", plain)
 			}
-			if unheld := keysUnheld(second, old[5:5+fetchBatch]); len(unheld) > 0 {
+			if unheld := unheldOn(second, old[5:5+fetchBatch]); len(unheld) > 0 {
 				t.Errorf("the second does not hold these rows the writer read while it answered: %v", unheld)
 			}
-			if unheld := keysUnheld(second, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(second, fresh); len(unheld) > 0 {
 				t.Errorf("the second does not hold the new key's messages: %v", unheld)
 			}
 		})
@@ -333,29 +180,29 @@ func TestARecreationWhileTheSecondLagsLeavesTheOldKeysMessagesOnIt(t *testing.T)
 // there, and the third key's messages are read and stored on the second after the move.
 func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testing.T) {
 	t.Parallel()
-	b := newKeysBus(t, "one")
-	cluster := newFakeCluster(t)
+	b := newRig(t, "one")
+	cluster := b.cluster
 	first, second := cluster.replica("first"), cluster.replica("second")
-	loop := &keysLoop{t: t, w: b.writer(keysTiming(), first, second)}
+	loop := &driver{writer: b.writer(rigTiming(), captureFilters, first, second), r: b}
 	keyOne, keyTwo := keysKey("one"), keysKey("two")
 
-	one := b.publish("one", 1, 2)
-	loop.until("one-1..2 marked", func() bool { return loop.w.view().p == 2 })
+	one := b.publish(names("one", 1, 2)...)
+	loop.stepUntil("one-1..2 marked", keysStepLimit, func() bool { return loop.writer.view().p == 2 })
 	second.stopFetches()
-	one = append(one, b.publish("one", 3, 5)...)
+	one = append(one, b.publish(names("one", 3, 5)...)...)
 	if err := loop.step(); err != nil {
 		t.Fatalf("the round over one-3..5: %v", err)
 	}
 
 	b.recreate("two")
-	two := b.publish("two", 1, 300)
+	two := b.publish(names("two", 1, 300)...)
 	if err := loop.step(); !errors.Is(err, errNewStream) {
 		t.Fatalf("the round after the first recreation = %v, want %v", err, errNewStream)
 	}
 	if err := loop.step(); err != nil {
 		t.Fatalf("setup and the first round of the second key: %v", err)
 	}
-	if v := loop.w.view(); v.key != keyTwo || v.seen[keyTwo].seq != 300 {
+	if v := loop.writer.view(); v.key != keyTwo || v.seen[keyTwo].seq != 300 {
 		t.Fatalf("after the second key's first round the writer holds key %s, seen %d; want %s, seen 300", v.key, v.seen[keyTwo].seq, keyTwo)
 	}
 	quorum, plain := keysBatchInserts(cluster, fetchBatch)
@@ -365,17 +212,17 @@ func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testin
 
 	b.recreate("three")
 	keyThree := keysKey("three")
-	three := b.publish("three", 1, 5)
-	loop.until("three-1..5 read", func() bool { v := loop.w.view(); return v.key == keyThree && v.seen[keyThree].seq == 5 })
+	three := b.publish(names("three", 1, 5)...)
+	loop.stepUntil("three-1..5 read", keysStepLimit, func() bool { v := loop.writer.view(); return v.key == keyThree && v.seen[keyThree].seq == 5 })
 	first.down()
-	three = append(three, b.publish("three", 6, 8)...)
-	loop.until("three-6..8 read after the move", func() bool { return loop.w.view().seen[keyThree].seq == 8 })
+	three = append(three, b.publish(names("three", 6, 8)...)...)
+	loop.stepUntil("three-6..8 read after the move", keysStepLimit, func() bool { return loop.writer.view().seen[keyThree].seq == 8 })
 
 	for _, key := range []struct {
 		key  string
-		msgs []keysMessage
+		msgs []rigMsg
 	}{{keyOne, one}, {keyTwo, two}} {
-		if lacking := keysLacking(second, key.key, key.msgs); len(lacking) > 0 {
+		if lacking := b.lackingUnder(key.key, second, key.msgs); len(lacking) > 0 {
 			t.Errorf("the second holds neither these messages of %s nor a gap of that key over them: %v; its gaps: %+v", key.key, lacking, second.gapsFinal())
 		}
 	}
@@ -384,10 +231,10 @@ func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testin
 	if quorum[0].Code != 0 && !keysPlainOnEach(plain, "first", "second") {
 		t.Errorf("the batch's quorum insert answered %d and its plain inserts were %+v; want one stored on each replica", quorum[0].Code, plain)
 	}
-	if unheld := keysUnheld(second, two[:fetchBatch]); len(unheld) > 0 {
+	if unheld := unheldOn(second, two[:fetchBatch]); len(unheld) > 0 {
 		t.Errorf("the second does not hold these rows the writer read while it answered: %v", unheld)
 	}
-	if unheld := keysUnheld(second, three); len(unheld) > 0 {
+	if unheld := unheldOn(second, three); len(unheld) > 0 {
 		t.Errorf("the second does not hold the third key's messages: %v", unheld)
 	}
 }
@@ -396,24 +243,24 @@ func TestTwoRecreationsWhileTheSecondIsFrozenLeaveEachKeysMessagesOnIt(t *testin
 // carry over from the old key.
 func TestARecreatedStreamIsStoredFromItsFirstSequence(t *testing.T) {
 	t.Parallel()
-	b := newKeysBus(t, "one")
-	cluster := newFakeCluster(t)
+	b := newRig(t, "one")
+	cluster := b.cluster
 	replica := cluster.replica("only")
-	loop := &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+	loop := &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 
-	old := b.publish("old", 1, 10)
-	loop.until("old-1..10 marked", func() bool { return loop.w.view().p == 10 })
+	old := b.publish(names("old", 1, 10)...)
+	loop.stepUntil("old-1..10 marked", keysStepLimit, func() bool { return loop.writer.view().p == 10 })
 	b.recreate("two")
-	fresh := b.publish("new", 1, 15)
-	loop.until("the new key read to its last sequence", func() bool {
-		v := loop.w.view()
+	fresh := b.publish(names("new", 1, 15)...)
+	loop.stepUntil("the new key read to its last sequence", keysStepLimit, func() bool {
+		v := loop.writer.view()
 		return v.key == keysKey("two") && v.p == 15
 	})
 
-	if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+	if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 		t.Errorf("the recreated stream's messages are not stored: %v", unheld)
 	}
-	if unheld := keysUnheld(replica, old); len(unheld) > 0 {
+	if unheld := unheldOn(replica, old); len(unheld) > 0 {
 		t.Errorf("the old stream's messages are not stored: %v", unheld)
 	}
 	if quorum, plain := keysBatchInserts(cluster, len(fresh)); len(quorum) != 1 || quorum[0].Code != 0 || len(plain) != 0 {
@@ -435,22 +282,22 @@ func TestTheSeenHeldWhileKeeperIsDownIsInTheOldKeysGapAfterARecreation(t *testin
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			b := newKeysBus(t, "one")
-			cluster := newFakeCluster(t)
+			b := newRig(t, "one")
+			cluster := b.cluster
 			replica := cluster.replica("only")
-			loop := &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+			loop := &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 			oldKey := keysKey("one")
 
-			old := b.publish("old", 1, 50)
-			loop.until("old-1..50 marked", func() bool { return loop.w.view().p == 50 })
+			old := b.publish(names("old", 1, 50)...)
+			loop.stepUntil("old-1..50 marked", keysStepLimit, func() bool { return loop.writer.view().p == 50 })
 			if c.keeperDown {
 				cluster.keeperDown()
 			}
-			old = append(old, b.publish("old", 51, 90)...)
+			old = append(old, b.publish(names("old", 51, 90)...)...)
 			if err := loop.step(); err != nil {
 				t.Fatalf("the round over old-51..90: %v", err)
 			}
-			v := loop.w.view()
+			v := loop.writer.view()
 			if v.seen[oldKey].seq != 90 {
 				t.Fatalf("the round over old-51..90 holds seen %d, want 90", v.seen[oldKey].seq)
 			}
@@ -466,12 +313,12 @@ func TestTheSeenHeldWhileKeeperIsDownIsInTheOldKeysGapAfterARecreation(t *testin
 			}
 
 			b.recreate("two")
-			fresh := b.publish("new", 1, 3)
+			fresh := b.publish(names("new", 1, 3)...)
 			if c.keeperDown {
 				cluster.keeperUp()
 			}
-			loop.until("new-1..3 marked under the new key", func() bool {
-				v := loop.w.view()
+			loop.stepUntil("new-1..3 marked under the new key", keysStepLimit, func() bool {
+				v := loop.writer.view()
 				return v.key == keysKey("two") && v.p == 3
 			})
 
@@ -483,10 +330,10 @@ func TestTheSeenHeldWhileKeeperIsDownIsInTheOldKeysGapAfterARecreation(t *testin
 			if !slices.EqualFunc(gaps, want, func(a, b fakeGap) bool { return a.key() == b.key() }) {
 				t.Errorf("the old key's gaps are %+v, want %+v", gaps, want)
 			}
-			if lacking := keysLacking(replica, oldKey, old); len(lacking) > 0 {
+			if lacking := b.lackingUnder(oldKey, replica, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the old key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the new key's messages are not stored: %v", unheld)
 			}
 		})
@@ -507,20 +354,21 @@ func TestAKeyThatNeverReachedAMarkGetsItsGapAfterARecreation(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			b := newKeysBus(t, "first")
-			cluster := newFakeCluster(t)
+			b := newRig(t, "first")
+			cluster := b.cluster
 			replica := cluster.replica("only")
-			loop := &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+			loop := &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 			firstKey := keysKey("first")
 
 			if c.keeperDown {
 				cluster.keeperDown()
 			}
-			old := b.publish("old", 1, 20)
-			loop.until("old-1..20 seen", func() bool {
-				v := loop.w.view()
+			old := b.publish(names("old", 1, 20)...)
+			loop.stepUntil("old-1..20 seen", keysStepLimit, func() bool {
+				v := loop.writer.view()
 				return v.seen[firstKey].seq == 20 && (c.keeperDown || v.p == 20)
 			})
+
 			marks := keysMarksOf(replica, firstKey)
 			switch {
 			case c.keeperDown && len(marks) != 0:
@@ -532,12 +380,12 @@ func TestAKeyThatNeverReachedAMarkGetsItsGapAfterARecreation(t *testing.T) {
 			}
 
 			b.recreate("second")
-			fresh := b.publish("new", 1, 3)
+			fresh := b.publish(names("new", 1, 3)...)
 			if c.keeperDown {
 				cluster.keeperUp()
 			}
-			loop.until("new-1..3 marked under the second key", func() bool {
-				v := loop.w.view()
+			loop.stepUntil("new-1..3 marked under the second key", keysStepLimit, func() bool {
+				v := loop.writer.view()
 				return v.key == keysKey("second") && v.p == 3
 			})
 
@@ -549,10 +397,10 @@ func TestAKeyThatNeverReachedAMarkGetsItsGapAfterARecreation(t *testing.T) {
 			if !slices.EqualFunc(gaps, want, func(a, b fakeGap) bool { return a.key() == b.key() }) {
 				t.Errorf("the first key's gaps are %+v, want %+v", gaps, want)
 			}
-			if lacking := keysLacking(replica, firstKey, old); len(lacking) > 0 {
+			if lacking := b.lackingUnder(firstKey, replica, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the first key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the second key's messages are not stored: %v", unheld)
 			}
 		})
@@ -575,12 +423,12 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			b := newKeysBus(t, "one")
-			replica := newFakeCluster(t).replica("only")
-			running := &keysLoop{t: t, w: b.writer(keysTiming(), replica)}
+			b := newRig(t, "one")
+			replica := b.cluster.replica("only")
+			running := &driver{writer: b.writer(rigTiming(), captureFilters, replica), r: b}
 			oldKey, newKey := keysKey("one"), keysKey("two")
 
-			old := b.publish("old", 1, c.published)
+			old := b.publish(names("old", 1, c.published)...)
 			if err := running.step(); err != nil {
 				t.Fatalf("setup and the first round: %v", err)
 			}
@@ -589,15 +437,15 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 				t.Fatalf("the old key's newest mark is at %d with seen %d, want %d with seen %d", newest.Through, newest.Seen, through, c.published)
 			}
 			b.recreate("two")
-			fresh := b.publish("new", 1, 3)
+			fresh := b.publish(names("new", 1, 3)...)
 			if err := running.step(); !errors.Is(err, errNewStream) {
 				t.Fatalf("the round after the recreation = %v, want %v", err, errNewStream)
 			}
-			if err := running.w.setup(ctx); err != nil {
+			if err := running.writer.setup(ctx); err != nil {
 				t.Fatalf("setup of the new key: %v", err)
 			}
 
-			cold := b.writer(keysTiming(), replica)
+			cold := b.writer(rigTiming(), captureFilters, replica)
 			if err := cold.setup(ctx); err != nil {
 				t.Fatalf("the cold start's setup: %v", err)
 			}
@@ -612,7 +460,7 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 			gap := fakeGap{Stream: oldKey, First: through + 1, Last: uint64(c.published), Reason: keysRecreated}
 			var start []fakeMark
 			for _, m := range keysMarksOf(replica, newKey) {
-				if m.Writer == running.w.id {
+				if m.Writer == running.writer.id {
 					start = append(start, m)
 				}
 			}
@@ -629,10 +477,10 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 			} else if gaps := replica.gapsFinal(); len(gaps) != 0 {
 				t.Errorf("with seen at through setup wrote gaps %+v, want none", gaps)
 			}
-			if lacking := keysLacking(replica, oldKey, old); len(lacking) > 0 {
+			if lacking := b.lackingUnder(oldKey, replica, old); len(lacking) > 0 {
 				t.Errorf("neither stored nor in a gap of the old key: %v", lacking)
 			}
-			if unheld := keysUnheld(replica, fresh); len(unheld) > 0 {
+			if unheld := unheldOn(replica, fresh); len(unheld) > 0 {
 				t.Errorf("the new key's messages are not stored: %v", unheld)
 			}
 		})
@@ -644,25 +492,25 @@ func TestAColdStartAfterARecreationLeavesSetupWithTheOldKeysGap(t *testing.T) {
 // the batch is read again.
 func TestABusRestoreUnderIdleMarksIsFoundAndItsBatchReadAgain(t *testing.T) {
 	t.Parallel()
-	b := newKeysBus(t, "one")
-	cluster := newFakeCluster(t)
+	b := newRig(t, "one")
+	cluster := b.cluster
 	replica := cluster.replica("only")
-	tm := keysTiming()
+	tm := rigTiming()
 	tm.idleMark = 10 * time.Millisecond
-	loop := &keysLoop{t: t, w: b.writer(tm, replica)}
+	loop := &driver{writer: b.writer(tm, captureFilters, replica), r: b}
 
-	b.publish("a", 1, 3)
-	loop.until("a-1..3 marked", func() bool { return loop.w.view().p == 3 })
+	b.publish(names("a", 1, 3)...)
+	loop.stepUntil("a-1..3 marked", keysStepLimit, func() bool { return loop.writer.view().p == 3 })
 	saved := replica.backup()
-	batch := b.publish("b", 1, 4)
-	loop.until("b-1..4 marked", func() bool { return loop.w.view().p == 7 })
-	loop.idle(replica, 2)
+	batch := b.publish(names("b", 1, 4)...)
+	loop.stepUntil("b-1..4 marked", keysStepLimit, func() bool { return loop.writer.view().p == 7 })
+	keysIdle(loop, replica, 2)
 	cluster.restore(saved, fakeBus)
-	if unheld := keysUnheld(replica, batch); len(unheld) != len(batch) {
+	if unheld := unheldOn(replica, batch); len(unheld) != len(batch) {
 		t.Fatalf("the restore left b rows %v unremoved", batch)
 	}
 
-	loop.until("the batch read again", func() bool { return len(keysUnheld(replica, batch)) == 0 })
+	loop.stepUntil("the batch read again", keysStepLimit, func() bool { return len(unheldOn(replica, batch)) == 0 })
 	if quorum, _ := keysBatchInserts(cluster, len(batch)); len(quorum) != 2 || quorum[0].Code != 0 || quorum[1].Code != 0 {
 		t.Errorf("the batch went in quorum inserts %+v, want two that landed: its first and its read again", quorum)
 	}
@@ -672,28 +520,28 @@ func TestABusRestoreUnderIdleMarksIsFoundAndItsBatchReadAgain(t *testing.T) {
 // canaries, so its idle marks still name the batch and the restore is found.
 func TestAQuietKeysMarksAfterARestartStillFindABusRestore(t *testing.T) {
 	t.Parallel()
-	b := newKeysBus(t, "one")
-	cluster := newFakeCluster(t)
+	b := newRig(t, "one")
+	cluster := b.cluster
 	replica := cluster.replica("only")
-	tm := keysTiming()
+	tm := rigTiming()
 	tm.idleMark = 10 * time.Millisecond
-	earlier := &keysLoop{t: t, w: b.writer(tm, replica)}
+	earlier := &driver{writer: b.writer(tm, captureFilters, replica), r: b}
 
-	b.publish("a", 1, 3)
-	earlier.until("a-1..3 marked", func() bool { return earlier.w.view().p == 3 })
+	b.publish(names("a", 1, 3)...)
+	earlier.stepUntil("a-1..3 marked", keysStepLimit, func() bool { return earlier.writer.view().p == 3 })
 	saved := replica.backup()
-	batch := b.publish("b", 1, 4)
-	earlier.until("b-1..4 marked", func() bool { return earlier.w.view().p == 7 })
+	batch := b.publish(names("b", 1, 4)...)
+	earlier.stepUntil("b-1..4 marked", keysStepLimit, func() bool { return earlier.writer.view().p == 7 })
 
-	restarted := &keysLoop{t: t, w: b.writer(tm, replica)}
-	restarted.until("the restarted writer at 7", func() bool { v := restarted.w.view(); return v.ready && v.p == 7 })
-	restarted.idle(replica, 1)
+	restarted := &driver{writer: b.writer(tm, captureFilters, replica), r: b}
+	restarted.stepUntil("the restarted writer at 7", keysStepLimit, func() bool { v := restarted.writer.view(); return v.ready && v.p == 7 })
+	keysIdle(restarted, replica, 1)
 	cluster.restore(saved, fakeBus)
-	if unheld := keysUnheld(replica, batch); len(unheld) != len(batch) {
+	if unheld := unheldOn(replica, batch); len(unheld) != len(batch) {
 		t.Fatalf("the restore left b rows %v unremoved", batch)
 	}
 
-	restarted.until("the batch read again", func() bool { return len(keysUnheld(replica, batch)) == 0 })
+	restarted.stepUntil("the batch read again", keysStepLimit, func() bool { return len(unheldOn(replica, batch)) == 0 })
 	if quorum, _ := keysBatchInserts(cluster, len(batch)); len(quorum) != 2 || quorum[0].Code != 0 || quorum[1].Code != 0 {
 		t.Errorf("the batch went in quorum inserts %+v, want two that landed: its first and its read again", quorum)
 	}
@@ -705,16 +553,16 @@ func TestAQuietKeysMarksAfterARestartStillFindABusRestore(t *testing.T) {
 func TestTwoWritersMarksAtOneInstantBothSurviveAMerge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	b := newKeysBus(t, "one")
-	replica := newFakeCluster(t).replica("only")
-	ahead, behind := b.writer(keysTiming(), replica), b.writer(keysTiming(), replica)
+	b := newRig(t, "one")
+	replica := b.cluster.replica("only")
+	ahead, behind := b.writer(rigTiming(), captureFilters, replica), b.writer(rigTiming(), captureFilters, replica)
 	for _, w := range []*writer{ahead, behind} {
 		if err := w.setup(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	b.publish("m", 1, 280)
+	b.publish(names("m", 1, 280)...)
 	// Two processes' marks share an at when they land in one millisecond; each writer's next at
 	// is one millisecond past the last it used, so this makes that happen every run.
 	at := time.Now().UTC().Truncate(time.Millisecond).Add(time.Minute)
@@ -741,7 +589,7 @@ func TestTwoWritersMarksAtOneInstantBothSurviveAMerge(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the writer behind never came to its mark")
 	}
-	b.publish("m", 281, 300)
+	b.publish(names("m", 281, 300)...)
 	if _, err := ahead.round(ctx); err != nil {
 		t.Fatalf("the round of the writer ahead: %v", err)
 	}
@@ -777,17 +625,17 @@ func TestTwoWritersMarksAtOneInstantBothSurviveAMerge(t *testing.T) {
 // began" gap, though the stream's retention has removed every message the key stored.
 func TestAnIdleKeyKeepsAValidMarkPastTheMarksTTL(t *testing.T) {
 	t.Parallel()
-	b := newKeysBus(t, "one")
-	cluster := newFakeCluster(t)
+	b := newRig(t, "one")
+	cluster := b.cluster
 	replica := cluster.replica("only")
 	key := keysKey("one")
 	cluster.setMarksTTL(keysTTL)
-	tm := keysTiming()
+	tm := rigTiming()
 	tm.idleMark = time.Second
-	w := b.writer(tm, replica)
-	stop := keysServe(t, w)
+	w := b.writer(tm, captureFilters, replica)
+	stop := b.serve(w)
 
-	b.publish("m", 1, 5)
+	b.publish(names("m", 1, 5)...)
 	waitUntil(t, "m-1..5 marked", 10*time.Second, func() bool { return w.view().p == 5 })
 	firstMark := keysNewest(t, keysMarksOf(replica, key))
 	if err := b.js.PurgeStream(streamName); err != nil {
@@ -805,7 +653,7 @@ func TestAnIdleKeyKeepsAValidMarkPastTheMarksTTL(t *testing.T) {
 		t.Error("the idle key kept no mark past the TTL")
 	}
 
-	cold := b.writer(keysTiming(), replica)
+	cold := b.writer(rigTiming(), captureFilters, replica)
 	if err := cold.setup(context.Background()); err != nil {
 		t.Fatalf("the cold start's setup: %v", err)
 	}
@@ -833,22 +681,22 @@ func TestAKeyTheStreamNoLongerCarriesKeepsAValidMarkPastTheMarksTTL(t *testing.T
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			b := newKeysBus(t, "one")
-			cluster := newFakeCluster(t)
+			b := newRig(t, "one")
+			cluster := b.cluster
 			replica := cluster.replica("only")
 			oldKey := keysKey("one")
-			tm := keysTiming()
+			tm := rigTiming()
 			if c.short {
 				cluster.setMarksTTL(keysTTL)
 				tm.idleMark, tm.refreshEvery, tm.refreshWindow = time.Second, time.Second, 2*time.Second
 			}
-			w := b.writer(tm, replica)
-			stop := keysServe(t, w)
+			w := b.writer(tm, captureFilters, replica)
+			stop := b.serve(w)
 
-			b.publish("old", 1, 5)
+			b.publish(names("old", 1, 5)...)
 			waitUntil(t, "old-1..5 marked", 10*time.Second, func() bool { v := w.view(); return v.key == oldKey && v.p == 5 })
 			b.recreate("two")
-			b.publish("new", 1, 2)
+			b.publish(names("new", 1, 2)...)
 			waitUntil(t, "new-1..2 marked under the new key", 10*time.Second, func() bool { v := w.view(); return v.key == keysKey("two") && v.p == 2 })
 			last := keysNewest(t, keysMarksOf(replica, oldKey))
 			time.Sleep(keysTTL + 1500*time.Millisecond)

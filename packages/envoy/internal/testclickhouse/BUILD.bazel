@@ -1,0 +1,7 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The event store's live acceptance rig. Its one file is //go:build eventstorelive, so Gazelle
+# writes no rule for it; the live targets of cmd/event-store hold its files (all_files).
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()

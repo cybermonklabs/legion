@@ -6539,11 +6539,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
-  captures the pull's reply subject, and OSSVFind and EventStore can the same with a notification
-  each one's durable admits; Edge, which writes buckets but holds no direct get of them, can
+  captures the pull's reply subject, and OSSVFind can the same with a notification its durable
+  admits; Edge, which writes buckets but holds no direct get of them, can
   publish a notification and have it stored elsewhere through its pull of any consumer, as Daemon
-  can; OSSVFindConsumers and EventStore, while each one's durable is absent, can create it as a
-  push consumer whose deliver subject they choose,
+  can; OSSVFindConsumers, while its durable is absent, can create it as a
+  push consumer whose deliver subject it chooses,
   and Edge can create such consumers on a bucket's stream or the notification stream, so that while
   some client subscribes that subject any stream capturing it stores each message the consumer's
   filters admit (`EdgePermissions`, above, says what such a delivery reaches); every

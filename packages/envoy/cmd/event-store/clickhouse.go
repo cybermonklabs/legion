@@ -274,7 +274,10 @@ func decodeReplicas(answer []byte) (replicaRead, bool, error) {
 
 // quorum is rule 1's insert_quorum for read: every address, whether it answers or not, plus each
 // active replica that is not the known macro of an address, so an unlisted replica cannot complete
-// a quorum in place of a listed one.
+// a quorum in place of a listed one. An address that has not answered in this process tells the
+// writer nothing of the replica it reaches, so when that replica is active it is counted twice and
+// no mark lands until the address answers; rule 7 stores every row meanwhile. Counting it once
+// would let an unlisted replica stand in for a listed one that Keeper does not register.
 func (c *clickhouse) quorum(read replicaRead) int {
 	known := c.macros()
 	unlisted := map[string]bool{}

@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,9 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 // creationsWithJIT names, as file:line function, every function under root whose body holds a
 // string literal opening a database's creation and no call of a function named WithoutJIT,
 // leaving out builders (a body of one return statement) and the exempt functions, keyed by their
-// file relative to root and their name. Comments are not literals, so prose is not read.
+// file relative to root and their name. Comments are not literals, so prose is not read. A literal
+// whose creation names an ENGINE creates a ClickHouse database, which has no JIT; Postgres's
+// CREATE DATABASE has no ENGINE clause and refuses one, so no Postgres creation is left out.
 func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []string {
 	t.Helper()
 	opening := "create" + " database" // written apart so this file holds no opening of its own
@@ -78,7 +81,7 @@ func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []str
 						if err != nil {
 							text = node.Value
 						}
-						if strings.Contains(strings.ToLower(text), opening) {
+						if lower := strings.ToLower(text); strings.Contains(lower, opening) && !clickhouseEngine.MatchString(lower) {
 							creates = node.Pos()
 						}
 					}
@@ -118,3 +121,6 @@ func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []str
 	slices.Sort(offences)
 	return offences
 }
+
+// clickhouseEngine matches a database creation's ENGINE clause, which only ClickHouse has.
+var clickhouseEngine = regexp.MustCompile(`\sengine\s*=`)
