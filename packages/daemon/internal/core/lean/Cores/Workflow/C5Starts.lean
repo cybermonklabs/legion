@@ -859,6 +859,9 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
+  by_cases hd : allDone x.s.tasks (failedFor x ti) = true
+  · rw [returnAttested_of_allDone c hd]
+    exact h
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
@@ -866,7 +869,7 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c ha himp hins hf' (Bool.of_not_eq_true hd), returnInputTrace_loop]
   refine forIn_inv (KeepsStarts a) ?_ fun _ _ p hp => KeepsStarts.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
