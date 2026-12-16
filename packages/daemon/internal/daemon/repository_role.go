@@ -134,10 +134,11 @@ type roleBranchHead struct {
 }
 
 // roleBranchPushMemory is how many pushes' starting commits a branch keeps (roleBranchHead.past).
-// Dispatch's redelivery sweep runs every two minutes and gives up after five attempts, so a push it
-// redelivers comes about ten minutes late at most, and a default branch takes far fewer pushes than
-// this in ten minutes. A push redelivered behind more than this many costs each launch two reads of
-// the head and a wait until the next push or an hour, never an older file.
+// Dispatch's redelivery sweep asks GitHub again for a failed delivery after 2, 4, 8, 16 and 32
+// minutes, then every hour, until 72 hours after its first failed attempt (redeliver.backoff,
+// redeliver.retention), so a redelivered push most often comes minutes late, but after an outage it
+// can come hours late, behind more pushes than this. Such a push costs each launch with no held
+// commit two reads of the head and a wait until the next push or an hour, never an older file.
 const roleBranchPushMemory = 16
 
 // trusts is whether GitHub's answer commit for the branch's head, at now, names the commit the

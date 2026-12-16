@@ -532,10 +532,10 @@ func TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile(t *testing.T) {
 	}
 }
 
-// A push that Dispatch's redelivery sweep brings after later pushes, however many, is no newer than
-// they are: one that moved the branch to a commit a heard push moved it from leaves the newest push
-// as it was, so the next read of the head, which names the newest push's commit, is learned with no
-// second read, and the launch after it reads nothing.
+// A push that Dispatch's redelivery sweep brings after later pushes, here two, is no newer than
+// they are: one that moved the branch to a commit one of the roleBranchPushMemory latest pushes
+// moved it from leaves the newest push as it was, so the next read of the head, which names the
+// newest push's commit, is learned with no second read, and the launch after it reads nothing.
 func TestAPushRedeliveredAfterTwoLaterOnesLeavesTheNewestPush(t *testing.T) {
 	t.Parallel()
 	github := newRoleFileGitHub(t, map[string]string{pushedRolePath: textBeforePush})
