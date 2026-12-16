@@ -521,7 +521,7 @@ So the arms walk a project's graph only where the serving process holds it warm:
 
 The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.
 On the production-shaped copy (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
-After a restart with the copy's files evicted from the page cache, a pass read both in 2 min 26 s to 2 min 36 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
+After a restart with the copy's files evicted from the page cache, a pass read both in 1 min 59 s to 2 min 5 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
 The partitions are read in sequence and the rows by index probes, one random page a probe, so a pass's time grows with the rows' pages as much as with the partitions' bytes.
 Production's estimated 4.25 million windows extrapolate to about 12 times as much, about 68 GB and about 30 minutes, so there the startup pass reads about a third within its bound and the next two passes the rest, cold partitions first.
 Read an upper bound of both before the fill is resumed, and compare it with shared buffers: `select pg_size_pretty((select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass) + (select sum(pg_relation_size(t) + pg_relation_size(i.indexrelid)) from unnest(array['embeddings', 'search_items', 'comments', 'artifacts', 'issues', 'document_search', 'graph_nodes']::regclass[]) t join pg_index i on i.indrelid = t and i.indisprimary)), current_setting('shared_buffers');`
@@ -541,9 +541,9 @@ Where the login may not, the pass logs `dispatch: meaning vector partitions cann
 
 Before the prewarm read the rows, the first search after a restart read them from disk: 20 INFRA queries took 9.4 s on average and up to 17.7 s, past the 15-second bound.
 With them read, the walks of the first search after a restart read 2 blocks from disk.
-On 16 guaranteed vCPU (CPU request equal to its limit, on an AMD EPYC 9B45 node at load average 1.1 to 2.1, a `select 1` round trip of 0.009 to 0.011 ms at the median), with the copy's files evicted from the page cache before each restart, 20 INFRA queries' first runs with the arms had a p95 of 1.31 to 1.33 s and a maximum of 4.9 to 5.2 s over 5 restarts.
-The maximum is each pass's first query, which pays the statement's own cold reads: the statement without the arms took 4.5 to 4.7 s on its first query and had a p95 of 0.94 to 0.95 s over 2 restarts.
-Warm, the arms took 656 ms against 382 ms for INFRA and 1,053 ms against 607 ms for every project.
+On 16 guaranteed vCPU (CPU request equal to its limit, on an AMD EPYC 9B45 node at load average 1.0 to 1.7, a `select 1` round trip of 0.008 to 0.010 ms at the median), with the copy's files evicted from the page cache before each restart, 20 INFRA queries' first runs with the arms had a p95 of 1.22 to 1.25 s and a maximum of 4.1 to 4.3 s over 5 restarts.
+The maximum is each pass's first query, which pays the statement's own cold reads: the statement without the arms took 3.8 s on its first query and had a p95 of 0.78 to 0.79 s over 2 restarts.
+Warm, the arms took 729 ms against 381 ms for INFRA and 1,131 ms against 604 ms for every project.
 On the loaded dev box the same first runs had reached 15.1 s; that excess was the host's CPU contention, not cold pages: it does not appear on guaranteed CPU.
 The embeddings cleanup and the 104 GiB tier remain preconditions of the release that turns the arms on in production.
 
