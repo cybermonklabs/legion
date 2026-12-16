@@ -171,13 +171,16 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 				return
 			}
 			var hidden map[string]bool
-			if document != "" {
-				if hidden, err = s.documentsHiddenFrom(r.Context(), actor, documentProjectsByID, []string{r.PathValue("id")}); err != nil {
+			// The hidden set is read and keyed by the document's canonical id, whichever spelling
+			// the path wrote it in (postgresUUID).
+			canonical, spelled := postgresUUID(r.PathValue("id"))
+			if document != "" && spelled {
+				if hidden, err = s.documentsHiddenFrom(r.Context(), actor, documentProjectsByID, []string{canonical}); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
 			}
-			if document != "" && !hidden[r.PathValue("id")] {
+			if document != "" && spelled && !hidden[canonical] {
 				scope := refs.Scope{Document: document}
 				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return

@@ -1,7 +1,5 @@
 package api
 
-import "github.com/google/uuid"
-
 // project_scope.go answers what a write is about to touch — which project does the object it
 // addresses belong to, and which session does its path name? — and refuses a caller whose
 // credential does not cover that project, or proves another session. owner.go is not this: it
@@ -265,11 +263,13 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 // artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
 // its issue's for an issue document and its own for a project document, and that project's
 // visibility. An agent conversation's artifact carries none, so it resolves to no project and a
-// project-scoped caller is refused it. An id that is no uuid is no artifact's, so it resolves to
-// no project and reads nothing: a route that takes such an id refuses it itself, before it uses
-// the database (TestArtifactIDRoutesValidateBeforeDatabaseUse).
+// project-scoped caller is refused it. An id Postgres reads as no uuid (postgresUUID) is no
+// artifact's, so it resolves to no project and reads nothing: a route that takes such an id
+// refuses it itself, before it uses the database (TestArtifactIDRoutesValidateBeforeDatabaseUse).
+// Every spelling Postgres reads as a uuid is read, so this resolves the artifact each handler's
+// query resolves (INFRA-264, TestAProjectScopedTokenWritesAnotherProjectsObjects).
 func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
-	if _, err := uuid.Parse(id); err != nil {
+	if _, ok := postgresUUID(id); !ok {
 		return "", false, nil
 	}
 	return scanProjectKey(q.QueryRow(ctx, `
@@ -278,6 +278,36 @@ func artifactProject(ctx context.Context, q queryer, id string) (string, bool, e
 		left join projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
+}
+
+// postgresUUID answers the canonical form (lower case, 8-4-4-4-12) of value when Postgres's uuid
+// input reads value as a uuid, and false when it reads none. It reads what that input reads: 32
+// hex digits of either case, a single optional hyphen after any group of four digits but the
+// last, and the whole optionally between a brace and its closing brace. Go's uuid.Parse reads
+// fewer spellings (no hyphen after every four digits) and some Postgres refuses (a urn:uuid:
+// prefix), so a check that reads an id a handler's query reads uses this, not uuid.Parse.
+func postgresUUID(value string) (string, bool) {
+	if strings.HasPrefix(value, "{") {
+		if !strings.HasSuffix(value, "}") {
+			return "", false
+		}
+		value = value[1 : len(value)-1]
+	}
+	digits := make([]byte, 0, 32)
+	for index := range len(value) {
+		c := value[index]
+		switch {
+		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
+		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
+			digits = append(digits, c|0x20)
+		default:
+			return "", false
+		}
+	}
+	if len(digits) != 32 || strings.HasSuffix(value, "-") {
+		return "", false
+	}
+	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
 }
 
 // projectOfMarkedDocument reads the project of the document a mark's path names
