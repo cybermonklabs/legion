@@ -152,6 +152,9 @@ sizes=() held=""
 if [[ -n "$pairs" ]]; then
   sizes=(--cpu-request 2 --mem-request 7.5Gi --work-disk 14Gi)
 else
+  # Named, not left to the runner's default, so a change of that default cannot change the shape
+  # of a series' Jobs.
+  sizes=(--cpu-request 6 --mem-request 12Gi --work-disk 16Gi)
   held="cpu, memory, ephemeral-storage: the thread comparison's decisive run keeps the shape (6 CPU, 12Gi, 16Gi work disk) its controls and earlier runs were measured in; frame timings moved with node load, so a smaller request that admits neighbours would change what it measures"
 fi
 names=() runs=()
