@@ -27,16 +27,6 @@ import { type TimelineChain, timelineStep } from "./claude-transcript-events"
  */
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
-/**
- * How long a row the mod appended waits for the transcript follower to place it before it is
- * published at the publisher's own place. The mod reports a row just before Claude Code writes it,
- * and the follower reads the file at each change notice and at least every half second
- * (`followTranscript`), and finds a new file within a tenth of one (`waitForTranscript`): two
- * seconds is four of its polls, past a missed notice and a slow write, and still short beside the
- * time a person takes to read a row, so a row the transcript never holds shows soon all the same.
- */
-const PLACEMENT_WAIT_MS = 2_000
-
 /** A streamed step's frame: where it goes out, and whether the transcript follower has placed its
  *  first row, after which it stands at that row's place. */
 export interface StepAnchor {
@@ -74,8 +64,14 @@ export interface ClaudePlacementOptions {
  * drew before the follower read it, takes a whole place on the follower's chain. A row that takes
  * none, read before the mod reports it, gets a slot, or past the last slot of a millisecond the
  * next whole place, as `timelineStep` says: if the mod then reports it, it goes out there at once
- * and its identity keeps it; if nobody does, it is never used. A row the transcript never holds
- * waits `PLACEMENT_WAIT_MS` for a place and goes out at the publisher's own.
+ * and its identity keeps it; if nobody does, it is never used. A reported row whose line the
+ * follower has not read yet waits for that place while the follower looks for the transcript or
+ * reads it, however long: Claude Code writes a row a plugin appends during a request only with that
+ * request's response, seconds after the mod reports it, and a row that went out sooner would move
+ * once its line was read. Where no follower will place it, it goes out at the publisher's own place
+ * (`releaseHeld`): once the follower stops, its search for the transcript fails or the session's
+ * events end, and for the oldest such row once more than `AGENT_STREAM_SEEN_ROWS_MAX` wait. A
+ * session that never writes a transcript holds its reported rows until then.
  */
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions
@@ -89,12 +85,9 @@ export class ClaudePlacement {
   /** The identities noted for anchored rows the follower has not placed yet, noted again with the
    *  place once it does. */
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
-  /** The rows the mod appended that wait for the follower to place them, by the row's uuid, each
-   *  with the timer that publishes them unplaced (`PLACEMENT_WAIT_MS`). */
-  readonly #held = new Map<
-    string,
-    { readonly rows: ProjectedRow[]; readonly timer: ReturnType<typeof setTimeout> }
-  >()
+  /** The rows the mod appended that wait for the follower to place them, by the row's uuid, the
+   *  oldest first. */
+  readonly #held = new Map<string, ProjectedRow[]>()
   /** The place kept for each row the follower read that took none of its own, by its uuid: its
    *  slot, or past the last slot of the millisecond the next whole place (`timelineStep`). */
   readonly #slots = new Map<string, number>()
@@ -226,11 +219,14 @@ export class ClaudePlacement {
     if (position !== undefined) return this.#send(row, position)
     const waiting = this.#held.get(anchor)
     if (waiting !== undefined) {
-      waiting.rows.push(row)
-    } else {
-      const timer = setTimeout(() => this.#releaseUnplaced(anchor), PLACEMENT_WAIT_MS)
-      timer.unref?.()
-      this.#held.set(anchor, { rows: [row], timer })
+      waiting.push(row)
+      return undefined
+    }
+    this.#held.set(anchor, [row])
+    const [oldest] = this.#held
+    if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX && oldest !== undefined) {
+      this.#held.delete(oldest[0])
+      for (const pushed of oldest[1]) this.#send(pushed)
     }
     return undefined
   }
@@ -265,9 +261,10 @@ export class ClaudePlacement {
     return read.liveFrom(this.#caughtUpThrough ?? Number.POSITIVE_INFINITY)
   }
 
-  /** Publishes every held row unplaced: no follower places a row once the session's events end. */
+  /** Publishes every held row at the publisher's own place: no follower will place it. */
   releaseHeld(): void {
-    for (const uuid of [...this.#held.keys()]) this.#releaseUnplaced(uuid)
+    for (const rows of this.#held.values()) for (const row of rows) this.#send(row)
+    this.#held.clear()
   }
 
   /** Forgets every place, anchor, held row and published event: the follower stopped. */
@@ -276,7 +273,6 @@ export class ClaudePlacement {
     this.#awaitingPosition.clear()
     this.#anchoredRows.clear()
     this.#unplacedNotes.clear()
-    for (const { timer } of this.#held.values()) clearTimeout(timer)
     this.#held.clear()
     this.#slots.clear()
     this.#unplacedSteps.clear()
@@ -318,20 +314,8 @@ export class ClaudePlacement {
 
   #takeHeld(uuid: string): readonly ProjectedRow[] | undefined {
     const waiting = this.#held.get(uuid)
-    if (waiting === undefined) return undefined
     this.#held.delete(uuid)
-    clearTimeout(waiting.timer)
-    return waiting.rows
-  }
-
-  /** Publishes the rows held for `uuid` unplaced: the transcript did not hold the row in time. A
-   *  place the follower gives it later still moves it there. */
-  #releaseUnplaced(uuid: string): void {
-    for (const row of this.#takeHeld(uuid) ?? []) {
-      if (!this.#send(row)) continue
-      const key = agentStreamKey(row[1])
-      if (key !== null) this.#matchPosition(uuid, key)
-    }
+    return waiting
   }
 
   #matchPosition(uuid: string, target: string | StepAnchor): void {

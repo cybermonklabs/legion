@@ -319,10 +319,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   /** Whether the mod has said anything at all, which is when its reads are first worth making. */
   let primed = false
 
+  /** Stops the follower. No follower places a row after it, so the rows that wait for one, for a
+   *  place or for a read through the journal head, go out first at the publisher's own place, under
+   *  the session they were reported in. */
   const stopTranscript = (): void => {
     const owner = transcript
+    const read = journalRead
     transcript = undefined
     journalRead = undefined
+    if (!control.stopped) {
+      for (const row of read?.rows ?? []) placement.publish(row)
+      placement.releaseHeld()
+    }
     placement.reset()
     owner?.stop()
   }
@@ -341,6 +349,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ...(options.transcript.discover === undefined
         ? {}
         : { discover: options.transcript.discover }),
+      failed: () => {
+        if (current()) stopTranscript()
+      },
       place: (uuid, time, takesPlace) =>
         current() ? placement.place(uuid, time, takesPlace) : undefined,
       ready: reader.readIdentities(),
@@ -699,13 +710,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
-        if (!control.stopped) {
-          if (journalRead !== undefined) for (const row of journalRead.rows) placement.publish(row)
-          // No follower places a row once the session's events end.
-          placement.releaseHeld()
-        }
-      } finally {
         stopTranscript()
+      } finally {
         if (!isPane) {
           turn = undefined
           publishTurn()

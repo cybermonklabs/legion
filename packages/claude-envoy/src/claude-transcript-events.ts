@@ -763,6 +763,8 @@ export interface ClaudeTranscriptFollowing {
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
   readonly warn: (message: string) => void
+  /** Called once if the search for the transcript fails, after which the follower places no row. */
+  readonly failed: () => void
   readonly discover?: typeof waitForTranscript
 }
 
@@ -775,6 +777,7 @@ export function followClaudeTranscriptEvents({
   backfill,
   configDir,
   discover = waitForTranscript,
+  failed,
   place,
   ready,
   record,
@@ -864,9 +867,9 @@ export function followClaudeTranscriptEvents({
       })
     })
     .catch((error: unknown) => {
-      if (!abort.signal.aborted) {
-        warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
-      }
+      if (abort.signal.aborted) return
+      warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
+      if (follower === undefined) failed()
     })
   return {
     stop() {
