@@ -607,9 +607,19 @@ func TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession(t *testing.T) {
 // TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession holds its composites. Each string
 // holding HIDDEN's session answers "" whole; each holding SEEN's is answered as written.
 //
-// Control: make answerSegments answer the cut on every separator alone (drop the loop over the
-// parts between slashes and hashes, as the hold read before): no segment is then the id whole,
-// and each line for HIDDEN's session fails, under both memories, with the string as written.
+// It also drives an id that holds a slash, "ses/slash-of-HIDDEN", which a broker's session name
+// may hold (exchange.ValidSession accepts one) and the store may then know: written as a
+// "session:<id>" route target whole, it answers "" through the live memory. Through no memory the
+// hold takes a candidate by text.IsSessionID, which refuses a slash, as every Dispatch route
+// refuses such an id, so that case is not read.
+//
+// Controls, each a scratch change that fails the test:
+//   - make answerSegments answer the cut on every separator alone (drop the loop over the parts
+//     between slashes and hashes, as the hold read before): no segment is then the colon id whole,
+//     and each line for HIDDEN's colon session fails, under both memories, with the string as
+//     written;
+//   - drop answerSegments' "session:" remainder: the slash session's line fails with the target
+//     as written.
 func TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon(t *testing.T) {
 	t.Parallel()
 	const hidden, seen = "ses:colon-of-HIDDEN", "ses:colon-of-SEEN"
@@ -618,6 +628,11 @@ func TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon(t *testing.T) {
 	database := f.rig.database
 	seedExec(t, database, "place a session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, hidden, sightHidden)
 	seedExec(t, database, "place a session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, sightSeen)
+	// Seeded before the memory first reads the known set, so no notification decides whether it
+	// is known.
+	const slashed = "ses/slash-of-HIDDEN"
+	seedExec(t, database, "place a session whose id holds a slash in HIDDEN",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, slashed, sightHidden)
 	names, stop := runningAnswerNames(t, database)
 	defer stop()
 	viewer := resolvedViewer(t, database, sightOutsider)
@@ -643,6 +658,14 @@ func TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon(t *testing.T) {
 				}
 			}
 		}
+	}
+	held := &server{deps: Deps{Store: database, AnswerNames: names}}
+	body := `{"route":"` + sessionTargetPrefix + slashed + `"}`
+	if answer, changed, err := held.holdAnswer(context.Background(), viewer, false, "", []byte(body)); err != nil {
+		t.Errorf("a route target holding HIDDEN's session %s: %v", slashed, err)
+	} else if !changed || strings.TrimSpace(string(answer)) != `{"route":""}` {
+		t.Errorf("through a live memory, a route target holding HIDDEN's session %s answers changed=%t %s, want {\"route\":\"\"}",
+			slashed, changed, answer)
 	}
 }
 
