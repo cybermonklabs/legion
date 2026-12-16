@@ -927,8 +927,9 @@ REPOSITORY_WALKS = [
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the host go builds in the checkout (spec_form_terms_counted_test.go): they run in
-# api_norace_counted_test, outside the sandbox.
+# test binary the declared go builds in the tree of the files its part declares
+# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
+# sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",

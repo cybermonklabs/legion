@@ -338,7 +338,7 @@ Keep build output and caches under `TMPDIR`.
 Run only one test command at a time.
 A run longer than three minutes belongs in an external build Job, not an issue pod.
 CI runs these tests in `//packages/daemon/internal/daemon:daemon_test`, under the race detector, in the `test-x86_64` legs of `.github/workflows/ci.yaml`.
-A pull request runs that target when its change reaches the target's inputs; no label selects it.
+The target is tagged `slow`, so a pull request leaves it out: a merge group runs it when its change reaches the target's inputs, and no label selects it.
 
 The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
 Every resumed launch must name the retained session file in its actual `--resume` argument.

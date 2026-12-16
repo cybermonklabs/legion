@@ -2,8 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The tests of the host-build path: each runs a copy of this test binary whose BuildCommand runs
-# go build of testdata/hello with the host go in the checkout (testcheckout), with the runner's
-# module cache, so cmdtest_host_go_test runs them outside the sandbox.
+# go build of testdata/hello with the declared go and module proxy, in the tree of the files
+# cmdtest_host_go_test declares (source_tree, testcheckout), which runs them in the sandbox.
 # keep
 HOST_GO = [
     "TestABuildWithoutMainFailsNamingMain",

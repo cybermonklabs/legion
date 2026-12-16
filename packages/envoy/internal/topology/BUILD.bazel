@@ -1,8 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The test that lists cipher/config's sources and export data with the host go in the checkout
-# (testcheckout), which topology_service_kinds_test runs alone.
+# The test that lists cipher/config's sources and export data with the declared go and module
+# proxy, in the tree of the files topology_service_kinds_test declares (source_tree, testcheckout),
+# which runs it alone, in the sandbox.
 # keep
 SERVICE_KINDS = ["TestNoServingGrantReadsTheRevisionsStream"]
 
@@ -33,7 +34,8 @@ go_test(
         "topology_test.go",
         "write_wait_test.go",
     ],
-    # The service-kinds test runs in topology_service_kinds_test, since it runs the host go.
+    # The service-kinds test runs in topology_service_kinds_test, whose tree of declared files
+    # (source_tree) it lists with the declared go.
     args = [
         "-test.skip",
         anchored(SERVICE_KINDS),

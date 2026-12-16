@@ -14,10 +14,11 @@ ALONE = [
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
 ]
 
-# The rows that build envoy-dispatch with the host go in the checkout, which no declared binary
-# stands for: one -overlay build of a block schema a version ahead (older_build_test.go), and one
-# stamped with the commit the checkout's HEAD names, whose answers it holds to the OpenAPI entries
-# in the checkout (legion_observations_process_test.go). dispatch_checkout_builds_test runs them.
+# The rows that build envoy-dispatch with the declared go in the tree of the files their part
+# declares (source_tree_git, testcheckout), which no declared binary stands for: one -overlay build
+# of a block schema a version ahead (older_build_test.go), and one stamped with the commit the
+# tree's HEAD names, whose answers it holds to the OpenAPI entries in the tree
+# (legion_observations_process_test.go). dispatch_checkout_builds_test runs them, in the sandbox.
 # keep
 CHECKOUT_BUILDS = [
     "TestAnOlderBuildServesOverANewerStoreSchema",
@@ -730,10 +731,11 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands the targets outside the sandbox build with the host go in the checkout
-# (cmdtest.BuildCommand), as sources (bazel/go:srcs.bzl), not Bazel-built binaries: the server, the
-# broker the two-build forward repair builds, and the merge window worker and checker the merge
-# bot's staging proof builds beside the server.
+# The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
+# binaries, as sources (bazel/go:srcs.bzl): the server the checkout builds and the merge bot's
+# staging proof build with the declared go in their tree (source_tree_git), and the two-build
+# scenarios with the host go in the checkout; the broker the two-build forward repair builds; and
+# the merge window worker and checker the staging proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
