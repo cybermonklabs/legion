@@ -40,7 +40,7 @@ import (
 // attempt ends; with nats.go's, the forward does.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())
@@ -74,6 +74,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		what  string
 		reply *nats.Msg
 		err   error
+		at    time.Time
 	}
 	answers := make(chan answer, 3)
 	// The requests' bounds are the shared wait's (testwait.Context, and testnats.Context for the
@@ -83,11 +84,11 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	ctx := testwait.Context(t)
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
-		answers <- answer{what: "RequestCore", reply: reply, err: err}
+		answers <- answer{what: "RequestCore", reply: reply, err: err, at: time.Now()}
 	}()
 	go func() {
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
-		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
+		answers <- answer{what: "requestConfirmed", reply: reply, err: err, at: time.Now()}
 	}()
 	forward, err := client.StartRequestStoredWithin(testnats.Context(t), stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", Keep{})
 	if err != nil {
@@ -131,24 +132,26 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	letGo()
 	go func() {
 		_, err := forward.Wait()
-		answers <- answer{what: "PendingForward.Wait", err: err}
+		answers <- answer{what: "PendingForward.Wait", err: err, at: time.Now()}
 	}()
-	guard := time.NewTimer(heldBound + heldMargin)
-	defer guard.Stop()
+	// Each answer is waited for under the shared wait alone (testwait.Receive), and the time it was
+	// given is then read against heldBound and heldMargin from this moment: a loaded machine delays
+	// the row's receive with nothing wrong, and an inbox's end that waited for nats.go's lock
+	// answers only when the attempt ends, past the bound.
+	wentOn := time.Now()
 	got := map[string]answer{}
 	for len(got) < 3 {
-		select {
-		case a := <-answers:
-			got[a.what] = a
-		case <-guard.C:
-			var late []string
-			for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
-				if _, ok := got[what]; !ok {
-					late = append(late, what)
-				}
-			}
-			t.Fatalf("%v gave no answer within %s of the hold: its inbox's end waited for nats.go's lock", late, heldBound+heldMargin)
+		a := testwait.Receive(t, "a request whose answer was in its inbox to answer during the held handshake", answers)
+		got[a.what] = a
+	}
+	var late []string
+	for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
+		if got[what].at.Sub(wentOn) > heldBound+heldMargin {
+			late = append(late, what)
 		}
+	}
+	if len(late) > 0 {
+		t.Fatalf("%v gave no answer within %s of the hold: its inbox's end waited for nats.go's lock", late, heldBound+heldMargin)
 	}
 	if after := hold.Attempts(); after != attempt {
 		t.Fatalf("the requests answered only after %d more handshake attempt(s) had reached the hold: they waited out the attempt held when they went on", after-attempt)

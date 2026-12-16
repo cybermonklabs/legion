@@ -44,19 +44,21 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 	return client.Conn, js
 }
 
-// setUpJetStream is the connection of a client of url (serverClient) that keeps the wall clock,
-// with no credential but what url carries, so a start on it arms its read limits and its hang
-// guard on the wall clock, and a JetStream context on it whose requests wait until the test's own
-// waits give up (untilGiveUp): the row creates its bucket through it and needs that create
-// answered, so no such wait may end first on a loaded machine. The start's hang guard is the time
-// left to the test's give-up (answered), which EnsureKeyValue takes from the client that owns its
-// connection: on a connection no client owns it would take the bus's own 36 s (startHangGuard), a
-// margin a loaded runner can pass while a fresh cluster elects. It returns once JetStream answers
-// an account info on the connection (testnats.AwaitJetStream), the readiness testnats.Connect
-// waits for. The client closes when the test ends.
+// setUpJetStream is the connection of a client of url that keeps the wall clock, with no
+// credential but what url carries, so a start on it arms its read limits and its hang guard on
+// the wall clock, and a JetStream context on it whose requests wait until the test's own waits
+// give up (untilGiveUp): the row creates its bucket through it and needs that create answered, so
+// no such wait may end first on a loaded machine. The start's hang guard is the time left to the
+// test's give-up (answered), which EnsureKeyValue takes from the client that owns its connection:
+// on a connection no client owns it would take the bus's own 36 s (startHangGuard), a margin a
+// loaded runner can pass while a fresh cluster elects. A start that fails is made again until one
+// connects, under the shared wait (startedClient), as testnats.Connect dials again until then,
+// and it returns once JetStream answers an account info on the connection
+// (testnats.AwaitJetStream), the readiness testnats.Connect waits for. The client closes when the
+// test ends.
 func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	conn := serverClient(t, url, WithEnvironment(testnats.SeedOnly(""))).Conn
+	conn := startedClient(t, url, WithEnvironment(testnats.SeedOnly(""))).Conn
 	testnats.AwaitJetStream(t, conn)
 	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
@@ -360,6 +362,7 @@ func (s *scriptedReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.Stream
 // servingStreamInfo is a read of a three-copy stream led by n1, which has taken writes since a
 // second ago: the read a leader that has applied its first entry as leader answers.
 func servingStreamInfo(stream string) *nats.StreamInfo {
+	// No shared wait: a moment a second past, when the stand-in's leader began to take writes.
 	since := time.Now().Add(-time.Second)
 	return &nats.StreamInfo{Config: nats.StreamConfig{Name: stream, Replicas: 3}, Cluster: &nats.ClusterInfo{Leader: "n1", LeaderSince: &since}}
 }

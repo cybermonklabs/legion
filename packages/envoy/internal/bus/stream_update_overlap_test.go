@@ -265,7 +265,8 @@ func (js *scriptedUpdateJetStream) counts() ([]nats.StreamConfig, int) {
 func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 	t.Parallel()
 	const rounds = 300
-	cluster, js := startClusterJetStream(t)
+	cluster := testnats.StartCluster(t, 3)
+	js := clusterJetStream(t, cluster.URL())
 	startOnCluster(t, cluster, WithReplicas(3))
 	deployed := testnats.AwaitStreamCopies(t, js, Stream, 3).Config
 

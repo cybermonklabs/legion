@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,8 +32,7 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	// The row's defect is a run held behind the first run's request for the client's own request
-	// wait, the bus's RequestTimeout, so it sets that over answered's.
+	// No shared wait: the row's defect is a run held behind the first run's request for the client's own wait, RequestTimeout.
 	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, answered(t, WithName(t.Name()), WithRequestWait(RequestTimeout))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -58,21 +58,21 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 		return conn.Status().String(), conn.IsConnected() && time.Since(dropped) > 3*time.Second
 	})
 	back := time.Now()
-	for time.Since(back) < 15*time.Second {
+	// The reading is each run's moment, so the give-up names when the hooks ran, or that none did.
+	testwait.Until(t, "the reconnect's hooks to run after the connection was back (the last read is each run's moment)", func() ([]time.Time, bool) {
 		mu.Lock()
+		defer mu.Unlock()
 		for _, at := range runs {
-			if at.After(back) || at.After(dropped.Add(3*time.Second)) {
-				late := at.Sub(back)
-				mu.Unlock()
-				if late > 3*time.Second {
-					t.Fatalf("the hooks first ran %s after the connection was back (%s after the second outage began), want within 3s: the reconnect's run waited for the first run's unanswered request", late, at.Sub(dropped))
-				}
-				t.Logf("the hooks ran %s after the connection was back", late)
-				return
+			if !at.After(back) && !at.After(dropped.Add(3*time.Second)) {
+				continue
 			}
+			late := at.Sub(back)
+			if late > 3*time.Second {
+				t.Fatalf("the hooks first ran %s after the connection was back (%s after the second outage began), want within 3s: the reconnect's run waited for the first run's unanswered request", late, at.Sub(dropped))
+			}
+			t.Logf("the hooks ran %s after the connection was back", late)
+			return slices.Clone(runs), true
 		}
-		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the hooks did not run within 15s of the connection being back")
+		return slices.Clone(runs), false
+	})
 }

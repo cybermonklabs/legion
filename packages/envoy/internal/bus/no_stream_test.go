@@ -104,7 +104,10 @@ func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 // context is between its deadline and its timer, which fires late under load.
 type pastDeadline struct{ context.Context }
 
-func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+func (pastDeadline) Deadline() (time.Time, bool) {
+	// No shared wait: a deadline already past, the instant before its timer this fixture stands for.
+	return time.Now().Add(-time.Millisecond), true
+}
 
 // The loop sends nothing again within noStreamMargin of its context's deadline, read from the
 // deadline rather than from the context's end: here a context past its deadline that has not
@@ -133,8 +136,10 @@ type nearDeadline struct {
 
 func (c *nearDeadline) Deadline() (time.Time, bool) {
 	if c.reads.Add(1) <= c.far {
+		// No shared wait: a deadline an hour ahead, what the first far reads answer.
 		return time.Now().Add(time.Hour), true
 	}
+	// No shared wait: a deadline 99 ms away, within noStreamMargin, the row's subject.
 	return time.Now().Add(99 * time.Millisecond), true
 }
 
@@ -733,9 +738,11 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 	replaced := c.client.Conn != c.first
 	c.client.mu.Unlock()
 	if !replaced {
+		// No shared wait: a deadline an hour ahead, while the client still has its first connection.
 		return time.Now().Add(time.Hour), true
 	}
 	c.near.Add(1)
+	// No shared wait: a deadline 99 ms away, within noStreamMargin, the row's subject.
 	return time.Now().Add(99 * time.Millisecond), true
 }
 

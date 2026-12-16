@@ -86,7 +86,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	// anything buffers nothing, so the wait also ends when the answer arrives.
 	var got answer
 	pinged, done := false, false
-	testwait.UntilPolling(t, time.Millisecond, "the flush's PING in the reconnect buffer, or the send's answer (the last read is how many bytes nats.go buffered)", func() (int, bool) {
+	testwait.Until(t, "the flush's PING in the reconnect buffer, or the send's answer (the last read is how many bytes nats.go buffered)", func() (int, bool) {
 		select {
 		case got = <-answered:
 			done = true

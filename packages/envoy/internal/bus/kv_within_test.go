@@ -427,8 +427,11 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), RequestTimeout+20*time.Second)
-	defer cancel()
+	// The caller's deadline is the row's give-up (rowWait), past the hold below: a span of the row's
+	// own would also have to cover the wait for the store, which a loaded machine delays with nothing
+	// wrong, and a caller that ended during the hold would fail the row on a timeout of no one's
+	// making. The put still answers past the resend limit, which the hold proves.
+	caller := rowWait(t)
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
 	done := make(chan error, 1)
@@ -440,6 +443,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 		entry, err := raw.Get("delayed")
 		return err, err == nil && string(entry.Value()) == "stored"
 	})
+	// No shared wait: the hold past the resend limit (RequestTimeout) is the row's subject.
 	hold := time.NewTimer(RequestTimeout + time.Second)
 	defer hold.Stop()
 	select {
@@ -470,6 +474,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 			defer cancel()
 			if withDeadline {
 				var end context.CancelFunc
+				// No shared wait: an hour, a caller's deadline far past the resend limit, is the subject.
 				caller, end = context.WithTimeout(caller, time.Hour)
 				defer end()
 			}

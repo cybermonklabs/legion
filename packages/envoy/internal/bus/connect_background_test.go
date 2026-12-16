@@ -147,8 +147,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 type shortAcknowledgementClock time.Duration
 
 func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	// The bound under test, not a wait: c is the publish's own deadline, which the row makes pass
-	// (300 ms) to show the publish ends within it rather than waiting for a connection.
+	// No shared wait: c is the publish's own deadline, the row's subject, which the row makes pass.
 	return context.WithTimeout(parent, time.Duration(c))
 }
 
@@ -338,6 +337,7 @@ func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T
 	t.Cleanup(thaw)
 	cut := time.Now()
 	for client.Connected() {
+		// No shared wait: the row's subject; the cut must be noticed within 5 s (2-3 s by design).
 		if time.Since(cut) > 5*time.Second {
 			t.Fatalf("the client still reads connected %s into a silent cut", time.Since(cut))
 		}

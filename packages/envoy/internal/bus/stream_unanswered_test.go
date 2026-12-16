@@ -187,11 +187,11 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	conn, js := memberJetStream(t, cluster, 0)
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
 	ctx := testwait.Context(t)
-	if _, err := EnsureKeyValue(ctx, conn, js, config); err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
-	if _, err := EnsureKeyValue(ctx, conn, lost, config); err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, lost, config); err != nil {
 		t.Fatalf("a start whose first read of its bucket's stream drew no answer = %v, want it to go on", err)
 	}
 	if reads, _ := lost.sent(); reads < 2 {
@@ -206,15 +206,22 @@ func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
+	// No shared wait: SetKeyValueMaxAge, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// The bucket's create and delete are setup the row needs answered, so they go through a
+	// context that waits to the test's give-up.
+	setup, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the setup: %v", err)
+	}
 	const bucket = "envoy_max_age_unanswered"
-	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
+	if _, err := setup.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	t.Cleanup(func() { _ = setup.DeleteKeyValue(bucket) })
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
 	age, err := SetKeyValueMaxAge(testwait.Context(t), conn, lost, bucket, time.Hour)
 	if err != nil || age != time.Hour {

@@ -23,13 +23,16 @@ const (
 
 // kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
 // its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
-// bucket's configuration.
+// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. That wait is
+// each send's own and no subject of a row: the bucket's open on it sends a request again only once
+// nats.go ends a send at it (start_wait.go sentAgain), so it keeps a per-send bound rather than the
+// test's give-up. Every request of that setup is answered before it returns, so an observer a row
+// subscribes after it (jetStreamPlaceArrivals) sees only the row's own request. config, when not
+// nil, changes the bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
+	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)
@@ -52,9 +55,9 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 // server while the proxy freezes its replies. The cut loses the answer, and the call must answer
 // ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
 // still disconnected. At the base each call waits out its own bound instead: the legacy handle's
-// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState. The call inside BoundedOn
-// answers the loss at the base too, through BoundedOn's own watch; under the nested watch it must
-// answer it still, unanswered.
+// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState, within the row's own
+// deadline (ownWait). The call inside BoundedOn answers the loss at the base too, through
+// BoundedOn's own watch; under the nested watch it must answer it still, unanswered.
 //
 // tooLarge's read of the bucket's largest value is the last row: the write the stream refuses
 // for its size must reach the client, so the proxy withholds only that read's request
@@ -115,8 +118,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			arrived := jetStreamPlaceArrivals(t, row.subject)
-			// No shared wait: the row's own bound, jetStreamPlaceWait, each call's own at the base.
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 			defer cancel()
 			proxy.FreezeServerReplies()
 			answered := make(chan jetStreamPlaceAnswer, 1)

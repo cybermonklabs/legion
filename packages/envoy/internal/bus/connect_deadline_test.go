@@ -14,7 +14,10 @@ import (
 // process can stretch.
 type deadlinePassedContext struct{ context.Context }
 
-func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+func (deadlinePassedContext) Deadline() (time.Time, bool) {
+	// No shared wait: a deadline already past, the instant before its timer this fixture stands for.
+	return time.Now().Add(-time.Second), true
+}
 
 // A dial whose deadline has passed returns an error, never a nil connection with a nil error:
 // ensureConnWithContext takes a nil error to mean a connection it can use, and calling JetStream

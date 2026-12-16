@@ -15,17 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
-// listener and Dispatch open theirs with.
-func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContext) {
+// serverJetStream is a connection to uri and two JetStream contexts on it. js is opened with the
+// MaxWait the listener and Dispatch open theirs with (RequestTimeout), for the rows to hand to a
+// start (CreateCopiedBucket, CreateMissingCopiedBucket), which sends a request again only once
+// nats.go ends a send at that wait (start_wait.go sentAgain). setup waits to the test's give-up
+// (testnats.MaxWait), for the rows' own creates and reads, which are sent once and need answers.
+func serverJetStream(t *testing.T, uri string) (conn *nats.Conn, js, setup nats.JetStreamContext) {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
+	conn = testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
+	// No shared wait: the starts this context is handed to send again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on %s: %v", uri, err)
 	}
-	return conn, js
+	setup, err = conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the setup on %s: %v", uri, err)
+	}
+	return conn, js, setup
 }
 
 // A create-only open creates a missing copied bucket with the configuration CreateCopiedBucket
@@ -36,12 +44,12 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 	stream := "KV_" + SessionBucket
 	streamOf := func(create func(context.Context, *nats.Conn, nats.JetStreamContext, string, int) (KeyValue, error)) (nats.StreamConfig, KeyValue) {
 		_, uri := testnats.Start(t)
-		conn, js := serverJetStream(t, uri)
+		conn, js, setup := serverJetStream(t, uri)
 		kv, err := create(testwait.Context(t), conn, js, SessionBucket, 1)
 		if err != nil {
 			t.Fatalf("create %s: %v", SessionBucket, err)
 		}
-		info, err := js.StreamInfo(stream)
+		info, err := setup.StreamInfo(stream)
 		if err != nil {
 			t.Fatalf("read %s: %v", stream, err)
 		}
@@ -70,12 +78,12 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	stream := "KV_" + SessionBucket
 	cluster := testnats.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
-	conn, js := serverJetStream(t, uri)
+	conn, js, setup := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
-	if _, err := js.CreateKeyValue(&config); err != nil {
+	if _, err := setup.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket at one copy: %v", err)
 	}
-	before, err := js.StreamInfo(stream)
+	before, err := setup.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket: %v", err)
 	}
@@ -88,7 +96,7 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	if got := writes.Take(t); len(got) != 0 {
 		t.Fatalf("the create-only open wrote %v", got)
 	}
-	after, err := js.StreamInfo(stream)
+	after, err := setup.StreamInfo(stream)
 	if err != nil || after.Config.Replicas != 1 || !after.Created.Equal(before.Created) || !reflect.DeepEqual(after.Config, before.Config) {
 		t.Fatalf("the bucket after the create-only open: %v, %+v; want it as it was, %+v", err, after, before)
 	}
@@ -99,7 +107,7 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.UPDATE."+stream {
 		t.Fatalf("control: CreateCopiedBucket wrote %v, want the update that raises the copies", got)
 	}
-	if raised, err := js.StreamInfo(stream); err != nil || raised.Config.Replicas != 3 {
+	if raised, err := setup.StreamInfo(stream); err != nil || raised.Config.Replicas != 3 {
 		t.Fatalf("control: the bucket after CreateCopiedBucket: %v, %+v; want three copies", err, raised)
 	}
 }
@@ -117,12 +125,12 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	t.Parallel()
 	stream := "KV_" + SessionBucket
 	_, uri := testnats.Start(t)
-	conn, js := serverJetStream(t, uri)
+	conn, js, setup := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
 	// Another configuration: two values a key, where the session bucket keeps one. The server
 	// answers a create equal to the stream it holds as made, and this one "already in use".
 	config.History = 2
-	if _, err := js.CreateKeyValue(&config); err != nil {
+	if _, err := setup.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket another client made: %v", err)
 	}
 

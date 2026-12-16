@@ -1,12 +1,17 @@
 kind: Fixed
 body: |-
-  Every test of `internal/bus` and `internal/session/known_present_test.go` now waits on the
-  shared wait or says why not. Each bare legacy JetStream context, bare flush, one-argument
-  `jetstream.New`, deadline-less `context.Background()` or `t.Context()`, and bus client built
-  without `answered` either takes the test's give-up, or keeps its bound with a `No shared wait:`
-  comment naming why: the bound is the row's subject, a fake clock the row moves, an absence
-  window, or a context that bounds no request. `heldHandshakeClient` starts its client under the
-  test's give-up. No product code changes.
+  The tests of `internal/bus` and `internal/session/known_present_test.go` wait on the shared
+  wait, or keep their bound with a `No shared wait:` comment naming why, at every site the sweep's
+  census reads: bare legacy JetStream contexts, bare flushes, one-argument `jetstream.New`,
+  deadline-less contexts, bus clients built without `answered`, the legacy fixed waits (`Holds`,
+  `UntilPolling`, `Eventually`), spans written into a context, a `time.After`, a `MaxWait`, a
+  `NextMsg` or a request timeout, hand-rolled deadline loops, and the cluster's ten-second
+  JetStream handle. A bound stays where it is the row's subject, a fake clock the row moves, an
+  absence window, or the per-send wait a start or a re-asked read needs to send a request again:
+  a bus client whose start runs on a cluster keeps the bus's own wait for each request
+  (`sendsAgain`), and only its start waits to the give-up. Bucket reads the bus bounds itself keep
+  `RequestTimeout` under `answered`. `heldHandshakeClient` starts its client under the test's
+  give-up. No product code changes.
 time: 2026-12-16T11:37:55Z
 custom:
     Issue: bus-sweep-shared-wait

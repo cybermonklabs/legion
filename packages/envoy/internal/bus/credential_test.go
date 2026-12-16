@@ -402,14 +402,13 @@ func TestHoldsSeedCostIsLinear(t *testing.T) {
 			done := make(chan bool, 1)
 			start := time.Now()
 			go func() { done <- bus.HoldsSeed(in.text) }()
-			// The bound under test, not a wait: costBound separates a linear cost from a quadratic
-			// one (above), so it stays a fixed span.
 			select {
 			case found := <-done:
 				if found {
 					t.Fatal("HoldsSeed found a seed in a value that holds none")
 				}
 				t.Logf("%d bytes in %v", len(in.text), time.Since(start))
+			// No shared wait: costBound is the row's subject; it separates a linear cost from a quadratic one.
 			case <-time.After(costBound):
 				t.Fatalf("HoldsSeed did not return within %v on %d bytes", costBound, len(in.text))
 			}

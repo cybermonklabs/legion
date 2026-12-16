@@ -39,8 +39,9 @@ type deniedKeeper struct {
 }
 
 // startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
-// given subject, its JetStream requests and its start waiting to the test's give-up (answered).
-// The relay counts sends to counted.
+// given subject, its start waiting to the test's give-up (answered) and each of its JetStream
+// requests keeping the bus's own wait, so a send a member leaves unanswered is sent again
+// (sendsAgain). The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -48,6 +49,7 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(
 		"authorization {\n  users = [ {nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}, {nkey: %q} ]\n}\nno_auth_user: %q\n",
 		user, denied, admin, admin))
+	// No shared wait: the rows hand k.js to awaitKept, a read asked again only when a send's own wait ends.
 	k := &deniedKeeper{js: cluster.JetStream(t), clock: keeperTestClock()}
 	adminConn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(adminConn.Close)
@@ -57,8 +59,9 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	k.logs = captureLogs()
 	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, WithReplicas(3), WithKeptBuckets(buckets...),
-		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))...)
+	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, sendsAgain(WithReplicas(3), WithKeptBuckets(buckets...),
+		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))...)...)
 	if err != nil {
 		t.Fatalf("start the keeper's client: %v", err)
 	}

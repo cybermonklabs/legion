@@ -21,16 +21,35 @@ const catchupBucket = "envoy_catchup_test"
 
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it.
+// member, so a member that has not applied a create answers for it. Each request ends at the bus's
+// ten seconds (RequestTimeout), as the listener's and Dispatch's do: the rows hand the context to
+// EnsureKeyValue, which sends a request again only once nats.go ends a send at that wait
+// (start_wait.go sentAgain), and a member leaves some sends unanswered for good. A request a row
+// needs answered on its own goes through a context that waits to the test's give-up
+// (clusterJetStream).
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
 	t.Cleanup(conn.Close)
+	// No shared wait: EnsureKeyValue, which the rows hand this context to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)
 	}
 	return conn, js
+}
+
+// answeredEnsureKeyValue is EnsureKeyValue on conn, a connection no client owns, for a row that
+// needs the start answered: its hang guard is the time left to the test's give-up (untilGiveUp) in
+// place of the bus's own, startHangGuard's 36 s, which a start on a cluster a loaded runner makes
+// slow can pass with nothing wrong. A start whose server never answers then ends at the give-up,
+// where the row's own wait fails too, and a ctx the row ends itself still ends the start first.
+// Its lines and its clock are EnsureKeyValue's (clientOwning, withWaitClock): for a connection no
+// client owns, slog.Default() and the real clock.
+func answeredEnsureKeyValue(t *testing.T, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+	t.Helper()
+	owner := clientOwning(conn)
+	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), untilGiveUp(t), conn, js, config)
 }
 
 // behindMember is a JetStream context on a real cluster that answers as a member which has not
@@ -136,12 +155,12 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			if _, err := EnsureKeyValue(ctx, first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+			if _, err := answeredEnsureKeyValue(t, ctx, first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 				t.Fatalf("the first start could not create the bucket: %v", err)
 			}
 			behind := &behindMember{JetStreamContext: secondJS}
 			behind.misses.Store(row.misses)
-			kv, err := EnsureKeyValue(ctx, second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
+			kv, err := answeredEnsureKeyValue(t, ctx, second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
 			if err != nil {
 				t.Fatalf("the second start could not open the bucket its member had not applied yet: %v", err)
 			}
@@ -175,7 +194,7 @@ func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) 
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	start := time.Now()
-	_, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{
+	_, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{
 		Bucket:   catchupBucket,
 		Storage:  nats.FileStorage,
 		Replicas: 5,
@@ -258,11 +277,11 @@ func TestARaiseAnswersOnlyOnceTheCopiesAreCurrent(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	ctx := testwait.Context(t)
-	if _, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	watcher := newRaiseWatcher(js, 3, 2, nil)
-	kv, err := EnsureKeyValue(ctx, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := answeredEnsureKeyValue(t, ctx, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
@@ -287,7 +306,7 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	config := &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(testwait.Context(t), conn, js, config); err != nil {
+	if _, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	const unlimited = 1 << 30
@@ -295,7 +314,7 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	// A hang guard: a start that waited for the copies would wait until this context ended. It has
 	// no span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := countedReads(testwait.Context(t))
-	if _, err := EnsureKeyValue(ctx, conn, watcher, config); err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, watcher, config); err != nil {
 		t.Fatalf("ensure the bucket a start raises nothing on: %v", err)
 	}
 	if reads := unlimited - watcher.behind.Load(); reads != 1 {
@@ -311,14 +330,19 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	ctx := testwait.Context(t)
-	created, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
-	if err != nil {
+	if _, err := answeredEnsureKeyValue(t, ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := created.Put("key", []byte("value")); err != nil {
+	// The put is setup the row needs answered, so it goes through a context of its own that waits
+	// to the test's give-up (clusterJetStream), on the same member.
+	seeded, err := clusterJetStream(t, cluster.Servers[0].URL()).KeyValue(catchupBucket)
+	if err != nil {
+		t.Fatalf("open the one-copy bucket to put its key: %v", err)
+	}
+	if _, err := seeded.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	kv, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := answeredEnsureKeyValue(t, ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
@@ -339,14 +363,14 @@ func TestARaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	if _, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	// No shared wait: the parent of the caller's context, which the row ends itself at a fact.
+	// No shared wait: the parent of the caller's context, which the row ends itself at a fact; the start's guard is the give-up (answeredEnsureKeyValue).
 	ctx, end := context.WithCancelCause(t.Context())
 	defer end(nil)
 	watcher := newRaiseWatcher(js, 3, 1<<30, func() { end(context.DeadlineExceeded) })
-	_, err := EnsureKeyValue(ctx, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	_, err := answeredEnsureKeyValue(t, ctx, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err == nil {
 		t.Fatal("the raise answered with a copy that never caught up, want it to fail the start")
 	}
@@ -370,7 +394,7 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	if _, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	watcher := newRaiseWatcher(js, 3, 1<<30, nil)

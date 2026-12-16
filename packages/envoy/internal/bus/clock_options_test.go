@@ -197,6 +197,7 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	}{
 		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
 		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
+		// No shared wait: the row asserts the wait this option sets on the client's requests.
 		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond, set: 50 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -345,7 +346,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			// No shared wait: the row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				// No shared wait: the row asserts the hang guard a start with no deadline arms on the fake.
@@ -354,7 +355,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			// No shared wait: the row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				// No shared wait: the row asserts the hang guard a start with no deadline arms on the fake.
@@ -501,6 +502,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 		}{
 			{name: "RequestTimeout", ends: RequestTimeout},
 			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0)}, ends: RequestTimeout},
+			// No shared wait: the row asserts the bucket read's end under this option's own minute.
 			{name: "WithBucketReadTimeout(1m)", options: []ConnectOption{WithBucketReadTimeout(time.Minute)}, ends: time.Minute},
 		} {
 			t.Run(row.name+" on "+bound.name, func(t *testing.T) {
@@ -784,6 +786,7 @@ func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
 // duration.
 func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testing.T) {
 	t.Parallel()
+	// No shared wait: the row's subject is a request the server never answers ending at this wait.
 	client, server := ownServerClient(t, WithRequestWait(50*time.Millisecond))
 	t.Cleanup(server.FreezeReplies(t))
 	answered := runCall(func() (struct{}, error) {
@@ -824,6 +827,66 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
+// startedClient is serverClient for a row whose server may not accept a connection yet: a start
+// that fails is made again until one connects, under the shared wait (testwait.Until), as
+// testnats.Connect dials again until then, and the client of the start that connected is closed
+// when the row ends. A start dials up to ten times, a second apart, each dial and its handshake
+// under the bus's own connect timeout (connectTries, connectRetryWait, connectTimeout), and then
+// ends with the last dial's error, which a loaded machine or a server still starting can cause:
+// those are the bus's bounds, not the row's, so no start's end fails the row. Each start runs on
+// a goroutine of its own, and the wait reads its end without waiting on it, so the wait gives up
+// at its moment while a start still dials, naming the error of the last start that ended, and a
+// client a start returns after the give-up is closed. It is bustest.Client's start for package
+// bus, which cannot import bustest (bustest imports the bus).
+func startedClient(t *testing.T, uri string, options ...ConnectOption) *Client {
+	t.Helper()
+	type start struct {
+		client *Client
+		err    error
+	}
+	var (
+		// dialling receives the end of the start under way, and is nil while none is.
+		dialling chan start
+		client   *Client
+		failed   error
+	)
+	defer func() {
+		if client == nil && dialling != nil {
+			late := dialling
+			go func() {
+				if ended := <-late; ended.client != nil {
+					ended.client.Close()
+				}
+			}()
+		}
+	}()
+	testwait.Until(t, fmt.Sprintf("a start of a client of the server at %s to connect", uri), func() (string, bool) {
+		if dialling == nil {
+			dialling = make(chan start, 1)
+			go func(ended chan<- start) {
+				connected, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
+				ended <- start{client: connected, err: err}
+			}(dialling)
+		}
+		select {
+		case ended := <-dialling:
+			dialling = nil
+			if ended.err == nil {
+				client = ended.client
+				return "connected", true
+			}
+			failed = ended.err
+		default:
+		}
+		if failed == nil {
+			return "the first start still dialling", false
+		}
+		return fmt.Sprintf("the last start that ended failed: %v", failed), false
+	})
+	t.Cleanup(func() { closeClient(t, client) })
+	return client
+}
+
 // answered is options with a request wait (WithRequestWait) and a start's hang guard
 // (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
 // first, for a client whose JetStream requests and start the row needs answered. The bus's own
@@ -846,7 +909,9 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
 // requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
 // that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
-// what the ones before it set.
+// what the ones before it set. A client whose start runs on a cluster takes sendsAgain inside it,
+// so each of its requests keeps the bus's own wait and a send left unanswered is sent again; the
+// bucket reads the bus bounds itself (WithBucketReadTimeout) keep RequestTimeout under answered.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -854,6 +919,19 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	}
 	left := time.Until(end)
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+}
+
+// sendsAgain is options with the bus's own wait for each JetStream request (WithRequestWait(0))
+// put first, for a client answered gives the test's give-up whose start runs on a cluster, or on
+// a server whose meta group may still be young. A start sends a request again only once nats.go
+// ends a send at that wait (start_wait.go's sentAgain, stream.go's updateStream), and a member of
+// a young meta group, or one that does not lead, leaves some sends unanswered for good
+// (start_wait.go's list of them): with the give-up as each send's wait, one such send would take
+// the row's whole budget, where the bus sends it again after RequestTimeout. The start's hang guard
+// stays answered's, and an option the caller names after these still wins. Use it as
+// answered(t, sendsAgain(options...)...).
+func sendsAgain(options ...ConnectOption) []ConnectOption {
+	return append([]ConnectOption{WithRequestWait(0)}, options...)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,

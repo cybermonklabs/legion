@@ -102,6 +102,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return n
 	}
 
+	// No shared wait: the first token's expiry; its renewal falls due 2 s in, then waits for a later one.
 	first := unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
@@ -113,6 +114,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	defer nc.Close()
 	require.True(t, nc.IsConnected())
 
+	// No shared wait: the later token's expiry, 50 minutes ahead, past any renewal in the run.
 	later := unsignedToken(time.Now().Add(50 * time.Minute))
 	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
 	testwait.Until(t, "the probe and the reconnect with the later token", func() (string, bool) {
@@ -242,6 +244,7 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")
+	// No shared wait: the token's expiry, 50 minutes ahead, past any renewal in the run.
 	require.NoError(t, os.WriteFile(tokenFile, []byte(unsignedToken(time.Now().Add(50*time.Minute))), 0o600))
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	lookup := func(name string) (string, bool) {
@@ -257,7 +260,7 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	// callback, which is the stuck state the row fails on once the connection has closed. So the dump
 	// must show the keeper, a dispatcher and stuck, or the rule cannot fire with this nats.go and this
 	// runtime (a dispatcher name or a wait state it does not know), and every row it judges would pass.
-	testwait.UntilPolling(t, 50*time.Millisecond, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
+	testwait.Until(t, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
 		dump := natscredGoroutines()
 		return fmt.Sprintf("%+v", dump), dump.keepers == 1 && dump.dispatchers >= 1 && dump.stuck
 	})

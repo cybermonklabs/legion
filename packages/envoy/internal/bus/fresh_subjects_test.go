@@ -30,11 +30,11 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 }
 
 // freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
-// instead: uri itself, or a relay to it. The client's start waits to the test's give-up
-// (answered), and its requests keep the bus's own waits (WithRequestWait(0) over answered's): the
-// rows read the bounds those waits give a read of the subjects (firstStreamSubjectsRead,
-// subjectsRereadWait).
-func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
+// instead: uri itself, or a relay to it. The client's start and its requests wait to the test's
+// give-up (answered); options go after answered's, so a row that reads the bounds the bus's own
+// waits give a read of the subjects (firstStreamSubjectsRead, subjectsRereadWait) passes
+// WithRequestWait(0) to keep them.
+func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
 	current := *streamCfg
@@ -43,7 +43,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 	if _, err := js.AddStream(&current); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	client, err := Connect([]string{dial}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithRequestWait(0))...)
+	client, err := Connect([]string{dial}, answered(t, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -269,7 +269,8 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	r1 := make(chan struct{})
 	go func() {
 		defer close(r1)
-		client.readDeployedSubjects(ctx, conn, streamSubjectsRead)
+		// R1 waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+		client.readDeployedSubjects(ctx, conn, client.jetStreamWait())
 	}()
 	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
 
@@ -307,7 +308,8 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 		t.Fatal("the client is not connected")
 	}
 	ctx := testwait.Context(t)
-	if !client.readDeployedSubjects(ctx, conn, streamSubjectsRead) {
+	// Each read waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+	if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 		t.Fatal("the first read of the stream's subjects was refused")
 	}
 	r1 := client.deployedSubjects.Load()
@@ -316,7 +318,7 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	}
 
 	addNewerSubject(t, js)
-	if !client.readDeployedSubjects(ctx, conn, streamSubjectsRead) {
+	if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 		t.Fatal("the second read of the stream's subjects was refused")
 	}
 	r2 := client.deployedSubjects.Load()
@@ -426,7 +428,8 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, _ := freshSubjectsClientVia(t, uri, relay.URL())
+	// No shared wait: the unanswered read must end at the bus's own firstStreamSubjectsRead, after the publish.
+	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithRequestWait(0))
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	// No shared wait: the read's own bound, firstStreamSubjectsRead, is what ends this judgement.
@@ -458,13 +461,8 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the stream's subjects were read %d times, want only the one in flight: the publish's transport read them again", sent)
 	}
-	select {
-	case answer := <-waiting:
-		if answer {
-			t.Fatalf("the judgement of %s whose read went unanswered answered uncaptured, on no read made after it asked", uncaptured)
-		}
-	case <-time.After(2 * firstStreamSubjectsRead):
-		t.Fatalf("the judgement of %s did not end within twice the read's own bound of %s", uncaptured, firstStreamSubjectsRead)
+	if testwait.Receive(t, "the judgement whose read went unanswered, at that read's own bound (firstStreamSubjectsRead)", waiting) {
+		t.Fatalf("the judgement of %s whose read went unanswered answered uncaptured, on no read made after it asked", uncaptured)
 	}
 }
 
@@ -485,7 +483,8 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 	uri := testnats.URL(t)
 	hold := testnats.StartHandshakeHold(t, uri)
-	client, js := freshSubjectsClientVia(t, uri, hold.URL())
+	// No shared wait: subjectsRereadWait, the read's bound and the publishes' join age, is the bus's own.
+	client, js := freshSubjectsClientVia(t, uri, hold.URL(), WithRequestWait(0))
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	atConnect := client.deployedSubjects.Load()
@@ -529,9 +528,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
-	defer cancel()
-	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
+	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(ctx, topic) })
 
 	end()
 	if testwait.Receive(t, "the transport of the publish whose context ended while the lock was held", ended) {
@@ -546,7 +543,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	if !testwait.Receive(t, "the transport of the publish that joined the read, once the lock was let go", joined) {
 		kept := client.deployedSubjects.Load()
 		t.Fatalf("the publish's transport that joined the read begun under nats.go's connection lock answered core NATS for %s once the lock was let go (its context: %v); the client keeps %v (read %d), the joined read is %d",
-			topic, bounded.Err(), kept.subjects, kept.seq, held.seq)
+			topic, ctx.Err(), kept.subjects, kept.seq, held.seq)
 	}
 	kept := client.deployedSubjects.Load()
 	if kept.seq != held.seq || !slices.Contains(kept.subjects, newerSubject) {
@@ -613,7 +610,8 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	var r *subjectsRead
 	ctx := testwait.Context(t)
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		if !client.readDeployedSubjects(ctx, conn, streamSubjectsRead) {
+		// R waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+		if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 			t.Fatal("the read inside the ensure was refused")
 		}
 		r = client.deployedSubjects.Load()

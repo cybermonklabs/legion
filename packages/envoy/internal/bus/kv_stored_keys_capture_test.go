@@ -56,11 +56,15 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	ctx := testwait.Context(t)
+	// Plain answered, not sendsAgain: Connect's start ensures nothing, and its one read, of the
+	// deployed subjects, ends at its own firstStreamSubjectsRead; the bucket's start below sends
+	// through js, not through the client's own JetStream context.
 	client, err := Connect(cluster.URLs(), answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -76,7 +80,9 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	}
 	stream := "KV_" + captureBucket
 	cluster.AwaitReplicated(t, stream)
-	info, err := js.StreamInfo(stream)
+	// The read of the stream's leader is one the row needs answered, so it waits to the test's
+	// give-up (clusterJetStream).
+	info, err := clusterJetStream(t, cluster.URL()).StreamInfo(stream)
 	if err != nil || info.Cluster == nil || cluster.Member(info.Cluster.Leader) < 0 {
 		t.Fatalf("read the bucket's stream for its leader: %+v, %v", info, err)
 	}

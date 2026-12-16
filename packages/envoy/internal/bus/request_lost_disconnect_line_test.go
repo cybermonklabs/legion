@@ -58,6 +58,7 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)

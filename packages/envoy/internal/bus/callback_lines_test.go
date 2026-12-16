@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -85,6 +84,7 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -108,11 +108,7 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 
 	// The client wrote a line through this handler, which holds it until the row's cleanup, so the
 	// read failed while the line was not yet written.
-	select {
-	case <-h.entered:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the client wrote no line through its logger within %s of the read's failure", lostRequestWait)
-	}
+	testwait.Receive(t, "the client's first line through its logger, which the handler holds", h.entered)
 }
 
 // firstLineHeld is a log handler that keeps every record it is handed, in order, and holds the

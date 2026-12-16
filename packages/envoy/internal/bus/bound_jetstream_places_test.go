@@ -134,6 +134,8 @@ const jetStreamPlaceWait = 10 * time.Second
 
 // Every row reaches the server while the proxy freezes its replies. The cut
 // loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
+// Each request carries the row's own deadline (ownWait), which ends 5 s before the row's wait for
+// its answer gives up: the request's deadline follows the test's give-up, not a span of its own.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	for _, row := range []struct {
@@ -156,15 +158,14 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 		for _, refusals := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/refusals=%t", row.name, refusals), func(t *testing.T) {
 				client, proxy, arrived := jetStreamPlaceClient(t, row.subject)
-				js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
+				js, err := JetStreamOn(client.Connection(), nats.MaxWait(ownWait(t)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				if refusals {
 					js = client.readsOwnRefusals(client.Connection(), js)
 				}
-				// No shared wait: jetStreamPlaceWait is the request's own bound, which the base waits out.
-				ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+				ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 				defer cancel()
 				proxy.FreezeServerReplies()
 				answered := make(chan jetStreamPlaceAnswer, 1)
@@ -181,7 +182,8 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 
 // The rows cover both a publish's pending flush and an already published forward's
 // reply wait. At the base, the former can answer the flush's own error at the cut; the latter
-// waits out its window. Neither base answer is ErrRequestLostWithConnection.
+// waits out its window. Neither base answer is ErrRequestLostWithConnection. Each forward's
+// window is the row's own deadline (ownWait), 5 s before the row's wait for its answer gives up.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
@@ -203,8 +205,9 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		held := hold.HoldFlush(subject)
 		proxy.FreezeServerReplies()
 		answered := make(chan jetStreamPlaceAnswer, 1)
+		window := ownWait(t)
 		go func() {
-			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
+			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", window, Keep{})
 			if forward != nil {
 				// Every returned forward must be waited for, but its wait cannot stand in for
 				// the publish's answer in this row.
@@ -221,7 +224,7 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
-		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait, Keep{})
+		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", ownWait(t), Keep{})
 		if err != nil {
 			t.Fatal(err)
 		}

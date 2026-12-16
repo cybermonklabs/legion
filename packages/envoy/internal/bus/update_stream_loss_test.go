@@ -58,6 +58,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
+	// No shared wait: updateStream, which this context is handed to, sends again only when a send's own wait ends (stream.go updateStream).
 	js, err := JetStreamOn(conn, nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	const teamT, teamU, teamOther = "notifications.team.t", "notifications.team.u", "notifications.team.other"
 
 	// Step 1: the stream, at three copies with a leader.
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	owner := startOnCluster(t, cluster, WithReplicas(3))
 	// The row's reads and updates of the stream need answers, so its JetStream context waits to the
 	// test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded runner
 	// can pass; the one publish that may go unanswered names a wait of its own (step 2).
@@ -91,6 +91,8 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	t.Logf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence stayed %d", teamT, err, settled.State.LastSeq)
 
 	// Step 3: the consumer's create and update, each naming the narrowed subject, each kept as sent.
+	// Plain answered, not sendsAgain: Connect's start ensures nothing, its one read, of the deployed
+	// subjects, ends at its own firstStreamSubjectsRead, and each consumer call below runs under ctx.
 	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)

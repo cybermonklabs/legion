@@ -238,7 +238,7 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 // needs its connection lock to remove the pending reply, but a reconnect can still hold it.
 func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
+	client, hold := heldHandshakeClient(t, WithPromptReconnect())
 	conn := client.Connection()
 	const prefix = "held-read"
 	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))

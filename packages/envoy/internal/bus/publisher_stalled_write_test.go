@@ -143,7 +143,10 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 		close(done)
 	}()
 	testnats.AnswersWithin(t, time.Second, "publish the connected state without reading the payload limit", func() error {
-		testwait.Eventually(t, "the connected flag", client.Connected)
+		testwait.Until(t, "the connected flag (the last read is what it reported)", func() (bool, bool) {
+			connected := client.Connected()
+			return connected, connected
+		})
 		return nil
 	})
 	testnats.RequireLockHeld(t, conn)

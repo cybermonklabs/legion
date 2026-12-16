@@ -155,7 +155,8 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	defaultStart := &interleavedJetStream{JetStreamContext: js, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
-		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))...)
+		// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))...)...)
 		if started.err == nil {
 			started.left = readOf(js, Stream)
 		}
@@ -563,7 +564,8 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	t.Parallel()
 	const marker = "envoy.keeper.test.marker"
-	cluster, js := startClusterJetStream(t)
+	cluster := testnats.StartCluster(t, 3)
+	js := clusterJetStream(t, cluster.URL())
 	startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit))
 	testnats.AwaitSettledStream(t, js, Stream)
 

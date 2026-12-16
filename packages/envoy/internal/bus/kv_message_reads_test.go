@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -182,7 +183,8 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 // (fail), or is held until the context it was given ends, or the row ends (released); or, with
 // after set, is read from the leader as the handle would read it and then runs after. A read given
 // no context fails at once too (except when passed through), and the row reads which context each
-// read was given (given). Every other call is the handle's own.
+// read was given (given) and whether that context had already ended when the read began (ended).
+// Every other call is the handle's own.
 type markerGets struct {
 	streamMessageReads
 	// leader is the handle as it was before the row took its reads over, whose own read from the
@@ -193,15 +195,17 @@ type markerGets struct {
 	released chan struct{}
 	mu       sync.Mutex
 	// gets counts the reads from the leader; given is the context the last one was given, nil for
-	// none.
+	// none, and ended says whether given had already ended when that read began.
 	gets  int
 	given context.Context
+	ended bool
 }
 
 func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	g.mu.Lock()
 	g.gets++
 	g.given = ctx
+	g.ended = ctx != nil && ctx.Err() != nil
 	g.mu.Unlock()
 	if g.after != nil {
 		entry, err := g.leader.NewestFromLeader(ctx, key)
@@ -224,6 +228,14 @@ func (g *markerGets) read() (int, context.Context) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.gets, g.given
+}
+
+// endedAtRead says whether the context the last read from the leader was given had already ended
+// when that read began, so the read held nothing.
+func (g *markerGets) endedAtRead() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ended
 }
 
 // markerGetsOn replaces the legacy handle of kv, a handle on a client with stream message reads,
@@ -257,19 +269,34 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // (createFromLeader) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
+//
+// The caller's 1 s deadline also bounds the first write, the one the live value refuses. An attempt
+// whose first write ran into that deadline begins its one marker read over a context already ended,
+// so the read holds nothing: such an attempt says nothing of the read this row is about, and the
+// row makes it again under the shared wait (testwait.Until), each attempt with a deadline of its
+// own. Every other attempt is judged below.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
-	// Not parallel: the marker read must start before the caller's 1 s deadline less
-	// noStreamMargin.
+	// Not parallel: an attempt counts only when its marker read starts before the caller's 1 s
+	// deadline less noStreamMargin.
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
-	// No shared wait: the caller's own 1 s deadline is the row's subject.
-	// The caller's 1 s deadline is the end of the held marker read this row is about: the read is
-	// held until its context ends, noStreamMargin before this deadline, and the Create answers then.
-	caller, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := kv.CreateWithin(caller, key, []byte("again"))
-	n, given := gets.read()
+	var (
+		caller, given context.Context
+		n             int
+		err           error
+	)
+	testwait.Until(t, "an attempt whose marker read began before its caller's 1 s deadline (the last read is that attempt's marker reads, whether its last began over an ended context, and its answer)", func() (string, bool) {
+		before, _ := gets.read()
+		// No shared wait: the caller's 1 s deadline ends the held marker read, the row's subject.
+		attempt, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err = kv.CreateWithin(attempt, key, []byte("again"))
+		after, last := gets.read()
+		caller, given, n = attempt, last, after-before
+		ended := gets.endedAtRead()
+		return fmt.Sprintf("%d marker reads, the last begun over an ended context %t, answer %v", n, ended, err), n != 1 || !ended
+	})
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
 	}

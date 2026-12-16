@@ -166,6 +166,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
+	// No shared wait: an absence window; the row proves the subscriber is handed nothing within it.
 	if msg, err := received.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("the subscriber was handed %s (reply %q); a refused publish sends nothing", msg.Subject, msg.Reply)
 	} else if !errors.Is(err, nats.ErrTimeout) {

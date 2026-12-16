@@ -15,10 +15,11 @@ import (
 // A store whose open found its bucket missing opens it as soon as the listener says a read found
 // the bucket there (BucketPresent), not at its retry's next attempt. The retry's waits here are an
 // hour, standing in for the five-minute cap the production retry backs off to: the store stays
-// unopened for the whole control window once the bucket is created, and opens within seconds of
-// BucketPresent. Before BucketPresent nothing woke such a store but its retry or a connection event,
-// so it wrote no record for up to five minutes after /healthz read the bucket there. A write while
-// the bucket is missing answers nil and writes nothing: the listener serves without the bucket.
+// unopened for the whole control window once the bucket is created, and opens once BucketPresent
+// wakes it, with nothing else to open it inside the hour. Before BucketPresent nothing woke such a
+// store but its retry or a connection event, so it wrote no record for up to five minutes after
+// /healthz read the bucket there. A write while the bucket is missing answers nil and writes
+// nothing: the listener serves without the bucket.
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -32,6 +33,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
+	// No shared wait: an absence control; only the store's hour's retry would open it in the span.
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
@@ -40,9 +42,10 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	}
 
 	known.BucketPresent(testwait.Context(t))
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store did not open its bucket within 10 s of BucketPresent, with the bucket there")
-	}
+	testwait.Until(t, "the store to open its bucket after BucketPresent, with the bucket there (the last read is whether it had)", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	if _, ok := known.Get("ses_before_present"); ok {
 		t.Fatal("the write made before the store opened its bucket is in the bucket, want nothing written")
 	}
@@ -68,9 +71,10 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store never opened its provisioned bucket")
-	}
+	testwait.Until(t, "the store to open its provisioned bucket (the last read is whether it had)", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	ended := func() bool { w := known.watch(); return w != nil && w.Err() != nil }
 	operator := testnats.Connect(t, uri)
 	js, err := operator.JetStream(testnats.MaxWait(t))
@@ -80,24 +84,27 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, ended) {
-		t.Fatal("the store's watcher never ended after its bucket was deleted")
-	}
+	testwait.Until(t, "the store's watcher to end after its bucket was deleted (the last read is whether it had)", func() (bool, bool) {
+		gone := ended()
+		return gone, gone
+	})
 	config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
 	if err != nil {
 		t.Fatalf("create the bucket, as `envoy-infra buckets` would: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !ended() }) {
-		t.Fatal("the open store's watcher did not follow its bucket created again, with no word from the listener")
-	}
+	testwait.Until(t, "the open store's watcher to follow its bucket created again, with no word from the listener (the last read is whether it still read ended)", func() (bool, bool) {
+		gone := ended()
+		return gone, !gone
+	})
 	record := `{"session_id":"ses_written_elsewhere","last_seen":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
 	if _, err := kv.Put("ses_written_elsewhere", []byte(record)); err != nil {
 		t.Fatalf("write a record through another connection: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
-		t.Fatal("the store's copy did not take a record written to the bucket created again")
-	}
+	testwait.Until(t, "the store's copy to take a record written to the bucket created again (the last read is whether it had)", func() (bool, bool) {
+		_, ok := known.cached("ses_written_elsewhere")
+		return ok, ok
+	})
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_own_write"}); err != nil {
 		t.Fatalf("the store's own write to the bucket created again: %v", err)
 	}

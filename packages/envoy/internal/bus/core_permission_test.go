@@ -160,6 +160,7 @@ func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 	client, _ := grantedClient(t)
 	started := time.Now()
+	// No shared wait: the 2 s timeout is the row's subject; a denial answers before it, read below.
 	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
 	if err := testwait.Receive(t, "the denied Request to be answered", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)

@@ -155,6 +155,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 			if _, err := owner.JS().AddConsumer(Stream, &made); err != nil {
 				t.Fatal(err)
 			}
+			// No shared wait: the moment the record says another process reserved the create.
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
 			if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
@@ -216,6 +217,8 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 	// Not parallel: the control holds a 3 s quiet window in which its reset candidate must deliver
 	// nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the
 	// control would pass on a candidate that delivers.
+
+	// No shared wait: the pause's end, a day ahead, so a paused candidate stays paused through the run.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string
@@ -271,6 +274,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 						t.Fatal(err)
 					}
 				} else {
+					// No shared wait: the moment the record says another process reserved the create.
 					op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
 					if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 						t.Fatal(err)
@@ -295,6 +299,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				pull := pullSessionNamed(t, consumers, session, candidate)
 				if control {
+					// No shared wait: an absence window; the control proves nothing whole comes within it.
 					quiet, cancel := context.WithTimeout(ctx, 3*time.Second)
 					defer cancel()
 					msg, err := pull.Next(quiet)

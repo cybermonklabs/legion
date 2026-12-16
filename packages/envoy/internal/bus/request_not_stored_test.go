@@ -24,11 +24,11 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit))...)
-	// The row's own reads and purges of the stream need answers, so its JetStream context waits to
-	// the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded
-	// runner can pass. nats.go's PurgeStream takes no wait of its own call, so the context's is the
-	// one it keeps.
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
+	// The row's own reads, fills and purges of the stream need answers, so its JetStream context
+	// waits to the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds or the
+	// client's own, each of which a loaded runner can pass. nats.go's PurgeStream takes no wait of
+	// its own call, so the context's is the one it keeps.
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -66,12 +66,12 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 		return testwait.Receive(t, "the request to be answered", outcome)
 	}
 	// refused fills the stream until it holds too much to store even a one-byte message
-	// (testnats.FillStream), forwards item to holder under opts, which the full stream refuses
-	// with an error acknowledgement that settles the forward as ErrStreamFull at once, and purges
-	// the stream, leaving it with room to store the forward.
+	// (testnats.FillStream, through the row's own context), forwards item to holder under opts,
+	// which the full stream refuses with an error acknowledgement that settles the forward as
+	// ErrStreamFull at once, and purges the stream, leaving it with room to store the forward.
 	refused := func(round int, holder string, item contracts.Envelope, opts RequestOptions) {
 		t.Helper()
-		testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")
+		testnats.FillStream(t, js, Stream, "notifications.github.fill")
 		err := answer(client.WindowUntil(nil).Request(holder, item, opts))
 		if !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrNotAcknowledged) {
 			t.Fatalf("round %d: a forward into the full stream = %v, want ErrStreamFull and no ErrNotAcknowledged", round, err)

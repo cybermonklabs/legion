@@ -94,6 +94,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the publisher's connection: %v", err)
 				}
+				// No shared wait: an absence window; the subscriber must receive nothing within it.
 				if message, err := received.NextMsg(500 * time.Millisecond); err == nil {
 					t.Fatalf("the subscriber received %s from a publish under %s, whose caller was told it failed: %v", string(message.Data), ended.name, publishErr)
 				}
@@ -177,23 +178,33 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	// stand-in makes its publish only once the deadline has passed (it waits on the context's end, no
 	// span), so the publish happens and the flush that follows finds the window spent. The error is
 	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
-	// forward never left this process.
-	// No shared wait: the window's 100 ms, which ends during the publish, is the subject.
-	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
-	// long it lasts.
-	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancelShort()
-	late := 0
-	lateErr := client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
-		<-short.Done()
-		late++
-		return conn.PublishMsg(msg)
-	})
-	if late != 1 {
-		t.Fatalf("publishConfirmed with a deadline that passes during the publish called publish %d times, want 1", late)
+	// forward never left this process. The window also runs through publishConfirmed's checks before
+	// the publish, which a loaded machine can make outlast it: such an attempt calls no publish and
+	// answers ErrWindowEndedBeforePublish, rightly, and says nothing of the case. So each attempt
+	// takes a window of its own, and an attempt so ended is made again under the shared wait
+	// (testwait.Until); every other attempt is judged below.
+	type lateAttempt struct {
+		Published int
+		Answer    error
 	}
-	if lateErr == nil || errors.Is(lateErr, ErrWindowEndedBeforePublish) {
-		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", lateErr)
+	late := testwait.Until(t, "an attempt whose publish was made before its 100 ms window ended (the last read is that attempt's publish count and answer)", func() (lateAttempt, bool) {
+		// No shared wait: the window's 100 ms, which ends during the publish, is the subject.
+		short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancelShort()
+		var attempt lateAttempt
+		attempt.Answer = client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
+			<-short.Done()
+			attempt.Published++
+			return conn.PublishMsg(msg)
+		})
+		endedBeforeThePublish := attempt.Published == 0 && errors.Is(attempt.Answer, ErrWindowEndedBeforePublish)
+		return attempt, !endedBeforeThePublish
+	})
+	if late.Published != 1 {
+		t.Fatalf("publishConfirmed with a deadline that passes during the publish called publish %d times, want 1", late.Published)
+	}
+	if late.Answer == nil || errors.Is(late.Answer, ErrWindowEndedBeforePublish) {
+		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", late.Answer)
 	}
 
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
@@ -225,7 +236,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // answer is not ErrWindowEndedBeforePublish.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
 	var published atomic.Int64

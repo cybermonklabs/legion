@@ -43,6 +43,7 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 		t.Fatalf("control: a flush with its window to spend answered %v", err)
 	}
 
+	// No shared wait: a window already spent, the row's subject.
 	spent := flushWithin(time.Now().Add(-time.Second))
 	if spent == nil {
 		t.Fatal("a flush whose window was spent answered nil")

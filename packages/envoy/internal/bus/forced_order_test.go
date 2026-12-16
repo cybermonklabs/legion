@@ -123,14 +123,17 @@ func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOp
 	return startForcedRigOn(t, forcedorder.Start(t, topo), ownerOptions...)
 }
 
-// startForcedRigOn is startForcedRig on servers a test started itself.
+// startForcedRigOn is startForcedRig on servers a test started itself. The owner's start waits to
+// the test's give-up (answered), and each of its JetStream requests keeps the bus's own wait
+// (sendsAgain), so a send a member of the topology leaves unanswered is sent again.
 func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions ...ConnectOption) *forcedRig {
 	t.Helper()
 	r := &forcedRig{Servers: servers}
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, answered(t, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)
+	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	owner, err := ConnectOwningStream(r.urls, answered(t, sendsAgain(append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -291,6 +294,7 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 	// holds before it reads its context (SessionPull.take) and a descheduled reader can take one
 	// after the deadline passed; a message read past it is dropped, and the row then fails on the
 	// sequences it is missing rather than on a redelivery it counted.
+	// No shared wait: the read's own window (forcedWindow), which the row's judgement is made over.
 	end := time.Now().Add(forcedWindow)
 	if !pending.IsZero() {
 		cutoff := pending.Add(SessionConsumerAckWait - forcedStoredSecond)
@@ -418,6 +422,7 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 		case <-ctx.Done():
 			return fmt.Errorf("%s (nats-server %s): consumer %s was not led with the exact subscription of %s on the pull's server: %w (last read: %+v)",
 				t.Name(), natsserver.VERSION, name, subject, ctx.Err(), reading)
+		// No shared wait: the pace between two reads of a consumer's readiness, inside a wait ctx bounds.
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -508,6 +513,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	consumer = r.controlConsumer(t, name)
 	var got []uint64
+	// No shared wait: the control's own window (forcedWindow), the same one the measured row reads over.
 	deadline := time.Now().Add(forcedWindow)
 	reads := testnats.NewReadLimit()
 	for time.Now().Before(deadline) {

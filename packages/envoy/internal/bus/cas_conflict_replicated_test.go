@@ -27,23 +27,35 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// A Create that lost reads the key back to tell a deleted key from one that is there, and
-	// under the hold that read can reach a copy only over a frozen route: a short wait ends it,
-	// and the Create answers its conflict all the same.
+	// The row's puts and its update, delete and purge need answers, so they go through a context
+	// that waits to the test's give-up. A Create that lost reads the key back to tell a deleted key
+	// from one that is there, and under the hold that read can reach a copy only over a frozen
+	// route: a short wait ends it, and the Create answers its conflict all the same. So the Create
+	// alone goes through a context with that short wait (createKV).
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
+	// No shared wait: the Create's read-back under the hold reaches a copy only over a frozen route, and this short wait ends it.
 	shortJS, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
 	if err != nil {
 		t.Fatalf("open JetStream with a short wait: %v", err)
 	}
-	legacy, err := shortJS.KeyValue(bucket)
+	shortLegacy, err := shortJS.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket with a short wait: %v", err)
 	}
-	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
+	createKV := NewKeyValue(shortLegacy, opened.WatchHandle(), opened.Streams())
 	for _, row := range []struct {
 		name  string
 		key   string
@@ -52,7 +64,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		keyExists bool
 	}{
 		{"a create of the key", "create", func(key string, _ uint64) error {
-			_, err := kv.Create(key, []byte("x"))
+			_, err := createKV.Create(key, []byte("x"))
 			return err
 		}, true},
 		{"an update at the key's revision", "update", func(key string, revision uint64) error {
@@ -109,23 +121,25 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
-	opened, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	info, err := js.StreamInfo("KV_" + bucket)
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong. The
+	// row's reads, its update of the stream and its writes go through it; only the start above
+	// takes js, whose sends each end at the bus's ten seconds (memberJetStream).
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	info, err := bucketJS.StreamInfo("KV_" + bucket)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	undirected := info.Config
 	undirected.AllowDirect = false
-	testnats.UpdateStream(t, js, undirected)
+	testnats.UpdateStream(t, bucketJS, undirected)
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket with no direct gets: %v", err)
@@ -158,7 +172,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
-	last, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
+	last, err := bucketJS.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
 	if err != nil {
 		t.Fatalf("read the key's last record: %v", err)
 	}
@@ -186,7 +200,8 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
+	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
@@ -217,7 +232,8 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
+	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}

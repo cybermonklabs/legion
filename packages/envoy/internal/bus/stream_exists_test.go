@@ -54,6 +54,7 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		provisionStreamForRead(t, client)
 		thaw := server.Freeze(t)
 		defer thaw()
+		// No shared wait: the row proves a read of a frozen server answers this ctx's own deadline.
 		ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
 		defer cancel()
 		if exists, err := client.StreamExists(ctx); exists || !errors.Is(err, context.DeadlineExceeded) {
@@ -67,7 +68,8 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
 		})
 		held := testnats.HoldStreamWithoutLeader(t, cluster, Stream, RequestTimeout)
-		client := connectForStreamRead(t, cluster.Servers[held.Kept].URL())
+		// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+		client := connectForStreamRead(t, cluster.Servers[held.Kept].URL(), sendsAgain()...)
 		if exists, err := client.StreamExists(testwait.Context(t)); !exists || err != nil {
 			t.Fatalf("read the copy that named no leader = (%t, %v), want (true, nil)", exists, err)
 		}
@@ -341,7 +343,8 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 }
 
 // connectForStreamRead is a client (Connect) of the server at url on options, closed when the test
-// ends, whose JetStream requests and start wait to the test's give-up (answered).
+// ends, whose JetStream requests and start wait to the test's give-up (answered) unless options set
+// a wait of their own, as a client started on a cluster member does (sendsAgain).
 func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{url}, answered(t, options...)...)

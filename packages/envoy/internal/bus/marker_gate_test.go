@@ -131,6 +131,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 					}
 					return reading, created || hookAnswered
 				})
+				// No shared wait: an absence window; no registration may create the probe within it.
 				for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 					if _, created := register(); created {
 						break
@@ -300,6 +301,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 				return
 			}
 			var held bool
+			// No shared wait: an absence window; the create sent while cut off must not land in it.
 			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && !held; time.Sleep(50 * time.Millisecond) {
 				_, infoErr := js.Consumer(ctx, Stream, name)
 				held = infoErr == nil

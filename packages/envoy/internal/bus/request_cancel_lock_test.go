@@ -18,7 +18,7 @@ import (
 // RequestOnConnection must not wait for that callback to return.
 func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	const subject = "request.cancelled.with-connection-lock-held"

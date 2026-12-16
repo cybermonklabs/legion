@@ -43,6 +43,7 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 // noRequestFor.
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {
 	t.Helper()
+	// No shared wait: wait is the caller's, testwait.Remaining's give-up or noRequestFor's quiet.
 	deadline := time.Now().Add(wait)
 	for {
 		left := time.Until(deadline)

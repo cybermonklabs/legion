@@ -303,7 +303,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, answered(t)...)
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	limit := conn.MaxPayload()
 	before := conn.Stats().Reconnects

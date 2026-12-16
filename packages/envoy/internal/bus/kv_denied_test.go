@@ -469,7 +469,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(time.Second))
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := testnats.StartUnansweredRelayOn(t, grant.URL, openSubject(bucket))
-	// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+	// No shared wait: the row asserts the bus's own guard (startHangGuard) on the client's fake clock, so it sets that over answered's.
 	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)), WithStartHangGuard(startHangGuard))
 	owner := clientOwning(conn)
 	if owner == nil {

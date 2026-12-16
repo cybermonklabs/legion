@@ -2178,8 +2178,10 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 // holds the pull's receive at its queue's mutex (mu) before it publishes the messages, so none
 // reaches the queue: receive is held inside the first, and nats.go holds the second behind it,
 // counting both pending (Subscription.Pending counts a message until its handler returns), and its
-// drain cannot end while the row holds receive. The first Detach's context has no deadline, so its
-// flush runs under Detach's own bound (sessionPullFlushBound). The pull's flush observer
+// drain cannot end while the row holds receive. The first Detach's context carries the shared
+// wait's deadline (rowWait), but its flush still ends by the drain's start plus
+// sessionPullFlushBound (10 s), Detach's own bound whatever its caller's deadline, which no caller
+// can lengthen; the row needs that flush answered within it. The pull's flush observer
 // (SetFlushObserver) records how each flush ended and ends that context at every end, so the first
 // Detach ends whatever its flush did. That flush must have been answered, and the Detach must then
 // return its caller's cause while receive is still held: one that answered nil there did not wait
@@ -2191,8 +2193,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	// No shared wait: the first Detach has no deadline on purpose, so its own flush bound applies.
-	first, cancelFirst := context.WithCancelCause(context.Background())
+	first, cancelFirst := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}
 	flushed := make(chan SessionPullFlushEnd, 1)
@@ -2230,7 +2231,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 	detached := make(chan error, 1)
 	go func() { detached <- pull.Detach(first) }()
 	if end := testwait.Receive(t, "the first Detach's flush to end", flushed); end != SessionPullFlushAnswered {
-		t.Fatalf("flush confirmation did not answer: the first Detach's flush, under a context with no deadline, ended %s", end)
+		t.Fatalf("flush confirmation did not answer: the first Detach's flush, bounded by sessionPullFlushBound from the drain's start, ended %s", end)
 	}
 	err := testwait.Receive(t, "the first Detach to return once the flush observer ended its context", detached)
 	if err == nil {
