@@ -2354,9 +2354,9 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
-# bound and every xid window row, by its prefix, so a row added later lands here. Their gap
-# judgment reads the runner's scheduler clocks, which no input holds, so they run on every run, on
-# the job's Postgres.
+# bound and every xid window row, by its prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server api_test's services start, in the
+# sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -2367,12 +2367,7 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    services = [],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
