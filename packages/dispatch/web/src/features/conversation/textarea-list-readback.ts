@@ -3,6 +3,7 @@ import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { afterOpeners } from "./textarea-list-inline";
 import {
   markerAt,
+  markerToken,
   numberedMarker,
   TASK_BOX_WIDTH,
   taskBoxAt,
@@ -535,36 +536,73 @@ function keepsDispatchReading(
   return true;
 }
 
-/** Whether each group of items of `before`, a reading of the text before a key, stands as one list
+/** Whether each group of items of `before`, a reading of `text` before a key, stands as one list
  *  once the key is made, at their images (`images`), and no two groups stand as one: a group is the
  *  items of one list that stay, with the items the plan moves beside one of them, or the items of
- *  one list that the plan moves into one item (`destinations`). The items the plan writes a marker
- *  for (`markers`) go in the list their marker puts them in instead. A plan that would join a list
- *  to the list next to it in the same holder, or split one, reads otherwise, though every item
- *  keeps its holder and its reading. */
+ *  one list that the plan moves into one item (`destinations`). An item the plan writes a marker
+ *  for (`markers`) goes in the list that marker puts it in: beside an item, that item's list; into
+ *  an item, the list that item ends with where the marker has its bullet or delimiter, as the item
+ *  joins it, and otherwise a list of its own with the items the plan moves there with that mark. A
+ *  plan that would join a list to the list next to it in the same holder, or split one, reads
+ *  otherwise, though every item keeps its holder and its reading. */
 function listsKept(
+  text: string,
   before: readonly ReadBlock[],
   images: ReadonlyMap<ReadBlock, ReadBlock>,
   destinations: ReadonlyMap<ReadBlock, Destination>,
   markers: ReadonlyMap<number, string | undefined>
 ): boolean {
+  // The block each holder holds last, so the list an item ends with where that block is an item.
+  const lastHeld = new Map<ReadBlock, ReadBlock>();
+  for (const block of before) if (block.holder !== undefined) lastHeld.set(block.holder, block);
+  const groupOf = (block: ReadBlock): string => {
+    const to = destinations.get(block);
+    if (to === undefined || to.kind === "gone") return `${block.list}`;
+    const item = before.find((each) => each.holds && each.at === to.item);
+    if (to.kind === "beside") return `${item?.list ?? block.list}`;
+    const mark = markers.get(block.at)?.at(-1);
+    if (mark === undefined) return `${block.list} into ${to.item}`;
+    const last = item === undefined ? undefined : lastHeld.get(item);
+    const joins = last?.kind === "listItem" && markerToken(text, last.at)?.at(-1) === mark;
+    return joins ? `${last.list}` : `${mark} into ${to.item}`;
+  };
   const lists = new Map<string, number>();
   const owners = new Map<number, string>();
   for (const block of before) {
     const image = images.get(block);
-    if (block.list === undefined || image === undefined || markers.get(block.at) !== undefined) {
-      continue;
-    }
+    if (block.list === undefined || image === undefined) continue;
     if (image.list === undefined) return false;
-    const to = destinations.get(block);
-    const besides =
-      to?.kind === "beside" ? before.find((each) => each.holds && each.at === to.item) : undefined;
-    const group =
-      to?.kind === "into" ? `${block.list} into ${to.item}` : `${besides?.list ?? block.list}`;
+    const group = groupOf(block);
     if ((lists.get(group) ?? image.list) !== image.list) return false;
     if ((owners.get(image.list) ?? group) !== group) return false;
     lists.set(group, image.list);
     owners.set(image.list, group);
+  }
+  return true;
+}
+
+/** Whether each item of `before`, a reading of `text`, holds the task state GFM reads at its first
+ *  block (`taskState`) at its image (`images`) in `after`, the reading of `written` too, so a move
+ *  makes no task's box of words and no words of a task's box. */
+function tasksKept(
+  text: string,
+  written: string,
+  before: readonly ReadBlock[],
+  after: readonly ReadBlock[],
+  images: ReadonlyMap<ReadBlock, ReadBlock>
+): boolean {
+  const firsts = (blocks: readonly ReadBlock[]) => {
+    const first = new Map<ReadBlock, ReadBlock>();
+    for (const block of blocks) {
+      if (block.holder !== undefined && !first.has(block.holder)) first.set(block.holder, block);
+    }
+    return first;
+  };
+  const was = firsts(before);
+  const is = firsts(after);
+  for (const [block, image] of images) {
+    if (block.kind !== "listItem") continue;
+    if (taskState(text, was.get(block)) !== taskState(written, is.get(image))) return false;
   }
   return true;
 }
@@ -581,13 +619,14 @@ function listsKept(
  *  item or quote that its holder became, or at the top level where it stood there: a list, or an
  *  item or a quote, that moved blocks enter or leave does not count as changed for that. An item of
  *  `moved` that the plan writes a marker for reads instead as an item of that marker's kind,
- *  numbered or not, as it takes the kind of the list it goes in, and stands in the list that
- *  marker puts it in; every other item stands in one list with the items it goes with, and with no
- *  other item (`listsKept`): the items of its list that stay, where it stays, those of the list of
- *  the item it goes beside, or those of its list that go into the same item. Each block of
- *  `moved`, which the plan names by where it starts before the key, as an item does and each of
- *  its blocks, stands where the plan puts it instead (`Destination`), one level from where it
- *  stood: out of the item that held it, or into an item that stood beside it; where it goes, it
+ *  numbered or not, as it takes the kind of the list it goes in; every item stands in one list
+ *  with the items it goes with, and with no other item (`listsKept`): the items of its list that
+ *  stay, where it stays, those of the list of the item it goes beside, those of its list that go
+ *  into the same item, or, for an item the plan writes a marker for that goes into one, those of
+ *  the list its marker joins there. Each item holds the task state GFM reads (`tasksKept`). Each
+ *  block of `moved`, which the plan names by where it starts before the key, as an item does and
+ *  each of its blocks, stands where the plan puts it instead (`Destination`), one level from where
+ *  it stood: out of the item that held it, or into an item that stood beside it; where it goes, it
  *  is no block, nor is any block it holds, as a task's box that goes with its marker. No two
  *  blocks may stand as one, and no block may stand where none stood: each block of the new text is
  *  one block of the text before. False where any block reads otherwise, where the key changes
@@ -628,7 +667,8 @@ export function readsBack(
     taken.add(found);
   }
   if (taken.size !== after.length) return false;
-  if (!listsKept(before, images, destinations, markers)) return false;
+  if (!listsKept(text, before, images, destinations, markers)) return false;
+  if (!tasksKept(text, written, before, after, images)) return false;
   const moves = (block: ReadBlock): boolean =>
     destinations.has(block) || (block.holder !== undefined && moves(block.holder));
   const into = new Set<ReadBlock>();

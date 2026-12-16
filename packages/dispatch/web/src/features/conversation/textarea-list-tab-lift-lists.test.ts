@@ -9,9 +9,13 @@ import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
 import { gfmFootnote } from "micromark-extension-gfm-footnote";
 
 import { type MarkdownNode, paragraphWords } from "../../__tests__/markdown-list-items";
+import { boxBlocks } from "./textarea-list-box-reading";
+import { editedText } from "./textarea-list-edits";
 import { applyEdit, editorTab } from "./textarea-list-fixture";
+import { itemLiftPlan } from "./textarea-list-move";
 import { readsBack } from "./textarea-list-readback";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
+import { locate } from "./textarea-list-tree";
 
 /** A node of the tree CommonMark with footnotes reads, with a list's kind and start. */
 interface ListNode extends MarkdownNode {
@@ -114,4 +118,24 @@ test("the read-back refuses a plan that joins two lists into one", () => {
   expect(readsBack(text, edits, moved)).toBe(false);
   const apart = [...edits, { end: d + 1, start: d, text: "-" }];
   expect(readsBack(text, apart, moved)).toBe(true);
+});
+
+// An item the plan writes a marker for stands in the list that marker puts it in: Shift+Tab's own
+// plan for `b`, which writes `+ c` to join `c` to `b`'s sublist `+ x` and `- d` to keep `d` apart,
+// passes, and the same plan without those two marks, which writes `c` and `d` each as a list of
+// its own, is refused.
+test("the read-back refuses a plan whose marked item stands outside the list its marker names", () => {
+  const text = "- a\n  - b\n    + x\n  - c\n  + d";
+  const found = locate(boxBlocks(text), 2);
+  if (found === undefined) throw new Error("No item stands on b's line");
+  const plan = itemLiftPlan(text, found);
+  if (plan === undefined || plan === "unchanged") throw new Error("Shift+Tab plans no lift");
+  const edits = [...plan.edits].sort((a, b) => a.start - b.start);
+  expect(editedText(text, edits)).toBe("- a\n- b\n  + x\n  + c\n  - d");
+  expect(readsBack(text, edits, plan.moved)).toBe(true);
+  const unmarked = edits.filter(
+    (edit) => !(edit.end - edit.start === 1 && /^[-+*]$/.test(edit.text))
+  );
+  expect(editedText(text, unmarked)).toBe("- a\n- b\n  + x\n  - c\n  + d");
+  expect(readsBack(text, unmarked, plan.moved)).toBe(false);
 });

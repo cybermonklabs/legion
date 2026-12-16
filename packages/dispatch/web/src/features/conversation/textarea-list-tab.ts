@@ -29,17 +29,19 @@ import {
 import {
   afterTaskBox,
   blockLines,
+  boxOpensBelow,
   caretLineItem,
   continuedLine,
   itemWordsPlace,
   laterParagraph,
   needsSpaceAt,
   ownLineItem,
+  placeMarker,
   wordsPlace,
 } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
-import { endingParagraph, fits, holdsBlocks, itemLines } from "./textarea-list-tree";
+import { endingParagraph, fits, holdsBlocks, itemAt, itemLines } from "./textarea-list-tree";
 
 /**
  * Tab and Shift+Tab planning: the edit either key makes for the caret's item (`listTabEdit`) or
@@ -95,14 +97,16 @@ export function listTabEdit(
     const own = ownLineItem(text, continued.item, blocks);
     if (own === undefined) return undefined;
     const edit = itemTabEdit(text, own.start, own.found, outdent);
-    return edit === undefined || changesNothing(edit) ? edit : spaceRewrittenLines(text, edit);
+    return edit === undefined || changesNothing(edit)
+      ? edit
+      : spaceRewrittenLines(text, edit, blocks);
   }
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, blocks);
   if (item === undefined) return undefined;
   const itemEdit = itemTabEdit(text, start, item.found, outdent);
   if (itemEdit === undefined || changesNothing(itemEdit)) return itemEdit;
-  const moved = spaceRewrittenLines(text, itemEdit);
+  const moved = spaceRewrittenLines(text, itemEdit, blocks);
   const words = wordsPlace(text, item.head, caret, item.found.item);
   const edit = needsSpaceAt(text, item.head, words) ? spaceAfterMarker(text, moved, words) : moved;
   if (words === caret) return edit;
@@ -144,14 +148,21 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
  *  the key moves takes the space a caret at its one place gives it, as a box reads as part of an
  *  empty task's marker. A line the key leaves as it was keeps its bytes, and so does a marker the
  *  key leaves bare, as the outer marker of `- - Bravo` that a lift of Bravo leaves alone on its
- *  line. */
-function spaceRewrittenLines(text: string, edit: ListTabEdit): ListTabEdit {
+ *  line, and a bare marker whose item, as `tree`, the box's reading of `text`, holds it, opens its
+ *  words on the next line with the task's box GFM reads there only while nothing follows the
+ *  marker (`boxOpensBelow`). */
+function spaceRewrittenLines(text: string, edit: ListTabEdit, tree: readonly Block[]): ListTabEdit {
   const written = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
   let spaced = edit;
   for (let at = lineStart(text, edit.start); at <= edit.end; ) {
     const end = lineEndAt(text, at);
     const head = markerLine(text, at);
-    if (head !== undefined && needsSpaceAt(text, head, end)) {
+    const empty =
+      head !== undefined && needsSpaceAt(text, head, end)
+        ? placeMarker(text, head, end)
+        : undefined;
+    const item = empty === undefined ? undefined : itemAt(tree, empty.at);
+    if (empty !== undefined && (item === undefined || !boxOpensBelow(text, item, empty))) {
       const moved = edit.map(end);
       if (written.slice(lineStart(written, moved), moved) !== text.slice(at, end)) {
         spaced = spaceAfterMarker(text, spaced, end);
@@ -508,5 +519,5 @@ function selectionTabEdit(
   edits.sort((a, b) => a.start - b.start);
   if (edits.length === 0 || !readsBack(text, edits, moved)) return still;
   const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
-  return placed(spaceRewrittenLines(text, joined));
+  return placed(spaceRewrittenLines(text, joined, tree));
 }

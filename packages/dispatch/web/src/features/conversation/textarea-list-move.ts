@@ -16,8 +16,14 @@ import {
   numberedMarker,
   selectionMarker,
   TASK_BOX_WIDTH,
+  taskBoxAt,
 } from "./textarea-list-marker";
-import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
+import {
+  boxOpensBelow,
+  holdsBoxOrNothing,
+  openingWords,
+  opensItemContent,
+} from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
@@ -286,7 +292,11 @@ function markerLineOpening(
   if (head.wordsStart < head.end) {
     return opening === undefined ? "words" : put(head.wordsStart + TASK_BOX_WIDTH, opening);
   }
-  if (opening !== undefined) return put(head.tokenEnd, opening);
+  if (opening !== undefined) {
+    // The line break's edit stays last: `moveItem` reads where the joined words start from it.
+    const [padding, lineBreak] = put(head.tokenEnd, opening);
+    return [padding, ...boxAsWords(text, head, opening), lineBreak];
+  }
   const first = item.children[0];
   const start = first?.position?.start.offset;
   if (start === undefined || start <= head.end || first.type !== "list") return "none";
@@ -298,6 +308,20 @@ function markerLineOpening(
   const past = Math.max(0, innerHead.indent - contentIndent(head));
   const own = put(head.tokenEnd, innerHead.at, " ".repeat(1 + past));
   return rest === "words" ? own : [...own, ...rest];
+}
+
+/** The edit that keeps the task's box at `at`, which opens the words of the item whose marker
+ *  `head` reads on the line after its marker line, the words it is, once a key joins that line
+ *  onto the marker line (`markerLineOpening`): GFM reads it as words where it is not the item's
+ *  first content (`opensItemContent`), as where a blank follows the marker, and on the marker line
+ *  as the item's task box, so its `[` takes a backslash, as the Proof editor writes it there. None
+ *  where GFM reads it as the item's box already, where no box opens the words, and where the line
+ *  holds columns of a tab its indent cuts, which the join writes before the words: the key then
+ *  writes the task, and the read-back refuses it (`readsBack`). */
+function boxAsWords(text: string, head: ListMarker, at: number): SourceEdit[] {
+  if (!taskBoxAt(text, at, "gfm") || opensItemContent(text, head.at, at)) return [];
+  if (sourceLine(text, at).remainder > 0) return [];
+  return [{ end: at + 1, start: at, text: "\\[" }];
 }
 
 /** How the item whose marker `head` reads is written where its line opens right after a paragraph
@@ -355,8 +379,15 @@ export function moveItem(
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
   // The opening rewrites the marker line from its first edit on, so the line's own writing stops
-  // before it and puts no space after a bare marker there.
-  const limit = opening === undefined ? head.end : opening[0].start - 1;
+  // before it and puts no space after a bare marker there. Nor does a bare marker take one where
+  // its item's words open on the next line with the task's box GFM reads only while nothing
+  // follows the marker (`boxOpensBelow`).
+  const limit =
+    opening !== undefined
+      ? opening[0].start - 1
+      : boxOpensBelow(text, item, head)
+        ? head.at
+        : head.end;
   if (head.split !== undefined) {
     edits.push({
       end: head.at,

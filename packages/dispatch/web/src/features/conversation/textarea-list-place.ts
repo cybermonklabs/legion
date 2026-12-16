@@ -140,7 +140,7 @@ export function afterTaskBox(text: string, words: number, end: number): number {
 /** The marker, on the marker line whose marker `head` reads, of the item whose place `offset`
  *  stands at (`itemPlace`): `head`'s, or, for an offset past the place after `head`'s marker and
  *  padding, inside the marker of an item on the same line, that inner item's, and so on inward. */
-function placeMarker(text: string, head: ListMarker, offset: number): ListMarker {
+export function placeMarker(text: string, head: ListMarker, offset: number): ListMarker {
   let item = head;
   while (!item.empty && offset > item.wordsStart) {
     const inner = markerAt(text, item.wordsStart);
@@ -172,6 +172,21 @@ export function itemPlace(text: string, head: ListMarker, offset: number): numbe
 export function needsSpaceAt(text: string, head: ListMarker, place: number): boolean {
   const item = placeMarker(text, head, place);
   return item.empty && place === item.end && !/[ \t]/.test(text[place - 1]);
+}
+
+/** Whether `item`, whose marker `head` reads, opens its words on the line after its marker line
+ *  with a task's box at its first content (`opensItemContent`): GFM reads that box as the item's
+ *  task box only while nothing follows the marker, so a space a key writes after a bare marker
+ *  (`needsSpaceAt`) would make it words. */
+export function boxOpensBelow(text: string, item: Item, head: ListMarker): boolean {
+  const first = item.children[0];
+  const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  return (
+    at !== undefined &&
+    at > head.end &&
+    taskBoxAt(text, at, "gfm") &&
+    opensItemContent(text, head.at, at)
+  );
 }
 
 /** Whether the marker line whose marker `head` reads holds nothing after its marker but maybe a
