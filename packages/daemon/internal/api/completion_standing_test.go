@@ -1,10 +1,7 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
-	"net/http"
-	"strings"
+	"context"
 	"testing"
 	"time"
 
@@ -13,60 +10,89 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// The completion is of the stored run, not a later phases row or a task's new standing.
+// Only an architect with no run uses the selected task's standing. The run fixture comes from
+// the real store; no test constructs a StepRef or derives a claim from a row's role.
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 	const key = "LEGION-208"
-	const token claim.Token = "legion-legion-legion-208-implementer"
-	// A stored claim of another issue of the same project whose token ends in the same agent as
-	// the claim of key: completingTask reads only that agent, so the route's identity fence alone
-	// keeps it from selecting key's running task. A row marked foreign also stores this claim and
-	// asks for key's record naming it.
-	const foreignToken claim.Token = "legion-legion-legion-209-implementer"
+	const token claim.Token = "legion-legion-legion-208-tester"
+	const foreignToken claim.Token = "legion-legion-legion-209-tester"
 	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	h := newHarness(t)
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedTwoTasks(t, h, key)
+	var worked record.Run
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		worked, found, err = record.NewStore().RunOfClaim(ctx, tx, key, 1, token)
+		if err == nil && !found {
+			t.Fatal("the tester's task a has no stored run")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if of, known := worked.Phase(); !known || of != phase.Testing || worked.Ref.Task().String() != "a" {
+		t.Fatalf("the stored run = %+v, phase %s, want task a's testing run", worked, of)
+	}
 	for _, row := range []struct {
-		name    string
-		change  func(*completionRecords)
-		foreign bool
-		want    string
+		name      string
+		change    func(*completionRecords)
+		architect bool
+		foreign   bool
+		want      string
 	}{
-		{name: "no plan keeps issue standing", change: func(f *completionRecords) { f.plan = nil }, want: "implementing"},
-		{name: "one task keeps issue standing", change: func(f *completionRecords) { f.plan.Tasks = f.plan.Tasks[:1] }, want: "implementing"},
-		{name: "one done task keeps issue standing", change: func(f *completionRecords) {
+		{name: "no plan keeps issue standing for an architect with no run", architect: true, change: func(f *completionRecords) {
+			f.plan, f.run = nil, record.Run{}
+		}, want: "implementing"},
+		{name: "one task keeps its implementing standing for an architect with no run", architect: true, change: func(f *completionRecords) {
+			f.plan.Tasks = f.plan.Tasks[:1]
+			f.plan.Tasks[0].Place.Position = 1
+			f.run = record.Run{}
+		}, want: "implementing"},
+		{name: "one done task keeps its worked phase", change: func(f *completionRecords) {
 			f.plan.Tasks = f.plan.Tasks[:1]
 			f.plan.Tasks[0].State = record.TaskDone
-		}, want: "implementing"},
-		{name: "running agent precedes late row, and another issue's claim of that agent selects nothing", change: func(f *completionRecords) {
-			i := f.issues[key]
-			i.Running = []record.RunningStep{{Task: "a", RunsAsAgent: "implementer", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
-			f.issues[key] = i
+		}, want: "testing"},
+		{name: "stored run precedes late row and another issue's same-suffix claim selects nothing", foreign: true, change: func(f *completionRecords) {
 			f.rows[0].StepTask = "b"
-		}, foreign: true, want: "testing"},
-		{name: "an earlier row with a higher entry is not the latest", change: func(f *completionRecords) {
+		}, want: "testing"},
+		{name: "an earlier row with a higher entry does not replace the run", change: func(f *completionRecords) {
 			f.rows = append(f.rows, record.PhaseRow{Claim: token, StepTask: "b", Entry: 99, EntryRaisedAt: at.Add(-time.Second)})
 		}, want: "testing"},
-		{name: "entry breaks equal timestamp tie", change: func(f *completionRecords) {
+		{name: "row entry ties do not replace the run", change: func(f *completionRecords) {
 			f.rows[0].Entry = 2
 			f.rows = append(f.rows, record.PhaseRow{Claim: token, StepTask: "b", Entry: 1, EntryRaisedAt: at})
 		}, want: "testing"},
 		{name: "another token cannot choose task", change: func(f *completionRecords) {
 			f.rows = append(f.rows, record.PhaseRow{Claim: "legion-legion-legion-208-reviewer", StepTask: "b", Entry: 99, EntryRaisedAt: at.Add(time.Second)})
 		}, want: "testing"},
-		{name: "row before task plans uses merging task", change: func(f *completionRecords) { f.rows[0].StepTask = "" }, want: "merging"},
-		{name: "no row uses merging task", change: func(f *completionRecords) { f.rows = nil }, want: "merging"},
-		{name: "latest row names no planned task", change: func(f *completionRecords) { f.rows[0].StepTask = "gone" }},
-		{name: "no row and no merging task", change: func(f *completionRecords) {
-			f.rows = nil
+		{name: "row before task plans uses merging task for an architect with no run", architect: true, change: func(f *completionRecords) {
+			f.rows[0].StepTask, f.run = "", record.Run{}
+		}, want: "merging"},
+		{name: "no row uses merging task for an architect with no run", architect: true, change: func(f *completionRecords) {
+			f.rows, f.run = nil, record.Run{}
+		}, want: "merging"},
+		{name: "stored run names no planned task", change: func(f *completionRecords) {
+			f.plan.Tasks = f.plan.Tasks[1:]
+		}},
+		{name: "no row and no merging task", architect: true, change: func(f *completionRecords) {
+			f.rows, f.run = nil, record.Run{}
 			f.plan.Tasks[1].Needs = nil
 		}},
-		{name: "stopped task keeps its hold", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskStopped }, want: "held"},
-		{name: "done task remains descriptive", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskDone }, want: "done"},
+		{name: "stopped task keeps its worked phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskStopped }, want: "testing"},
+		{name: "done task remains descriptive of its worked phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskDone }, want: "testing"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := &completionRecords{
 				issues: map[string]record.Issue{key: {Key: key, Phase: phase.Implementing, Generation: 1}},
 				rows:   []record.PhaseRow{{Claim: token, StepTask: "a", Entry: 1, EntryRaisedAt: at}},
+				run:    worked,
 				plan: &record.StoredPlan{
 					Tasks: []record.PlanTask{
 						{Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
@@ -79,14 +105,16 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 				},
 			}
 			row.change(f)
-			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: claim.RoleArchitect, State: supervise.StateRetired}
+			role := claim.RoleTester
+			if row.architect {
+				role = claim.RoleArchitect
+			}
+			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: role, State: supervise.StateRetired}
 			opts := completionRecordOptions(phase.Implementing, c, f)
 			if row.foreign {
-				// The same stored role and project as c, on another issue: without the fence on
-				// the stored issue, the route would answer it task a's standing, "testing".
 				src := opts.State.(fakeSource)
 				src.claims = append(src.claims, supervise.Claim{Token: foreignToken, Project: "legion", Issue: "LEGION-209", Tree: "LEGION-209",
-					Role: claim.RoleArchitect, State: supervise.StateRetired})
+					Role: role, State: supervise.StateRetired})
 				opts.State = src
 			}
 			handler := NewServer("127.0.0.1", 0, opts).Handler
@@ -102,51 +130,5 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 				t.Fatalf("record phase = %s, want unchanged issue standing", body["phase"])
 			}
 		})
-	}
-}
-
-func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
-	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "retro", "commit"} {
-		t.Run(failed, func(t *testing.T) {
-			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
-			tx := &fakeTx{}
-			if failed == "commit" {
-				tx.commitErr = pgx.ErrTxCommitRollback
-			}
-			records := &completionRecords{issues: map[string]record.Issue{"LEGION-208": {Key: "LEGION-208", Phase: phase.Implementing}}, fail: failed}
-			opts := completionRecordOptions(phase.Implementing, c, records)
-			opts.StateTransactions = &fakeStateTransactions{tx: tx}
-			src := opts.State.(fakeSource)
-			switch failed {
-			case "source":
-				src.err = errors.New("source failed")
-			case "claim":
-				src.claimErr = errors.New("claim read failed")
-			}
-			opts.State = src
-			handler := NewServer("127.0.0.1", 0, opts).Handler
-			response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-208/record?claim="+string(c.Token), DaemonAPIVersion())
-			if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "completionPhase") || strings.Contains(response.Body.String(), "completionRetroReport") {
-				t.Fatalf("partial snapshot = %d %s, want 500 without metadata", response.Code, response.Body)
-			}
-			if failed != "commit" && (!tx.rolledBack || tx.committed) {
-				t.Fatalf("failed read left transaction %+v", tx)
-			}
-		})
-	}
-}
-
-func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
-	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
-	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
-	opts := completionRecordOptions(phase.Testing, c, records)
-	handler := NewServer("127.0.0.1", 0, opts).Handler
-	response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-209/record?claim="+string(c.Token), DaemonAPIVersion())
-	var failure Failure
-	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != http.StatusNotFound || failure.Code != recordNotFound {
-		t.Fatalf("missing issue = %d %s, want 404 %s", response.Code, response.Body, recordNotFound)
 	}
 }

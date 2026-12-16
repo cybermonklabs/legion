@@ -154,6 +154,10 @@ var (
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the
 	// page cannot see the delete, so its text can predate it.
 	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
+	// the document's, from a caller that is no earlier page: the document was deleted after the
+	// caller read it, so the write can carry text the delete took away.
+	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -182,6 +186,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed.
+	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.
@@ -363,10 +370,13 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
-	// TransactionPastBound is a write whose transaction ran past the bound of one server
-	// transaction, waiting on a lock another writer held or on its own statements, and was stopped
-	// there. It may not have been applied: a bound that ends during the COMMIT can leave it standing.
+	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, waiting on a lock another writer held or on its own
+	// statements, so it rolled back and wrote nothing.
 	TransactionPastBound = Condition{"transaction past its bound"}
+	// CommitPastBound is a write whose bound of one server transaction ended while its COMMIT ran,
+	// so it may stand.
+	CommitPastBound = Condition{"commit past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.
@@ -669,6 +679,15 @@ var (
 	// BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a
 	// code, or at a status, that the call does not declare (brokerCall in the api package).
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
+)
+
+// The condition of the routes that read a person's linked GitHub account, which belongs to the
+// immutable account a verified browser sign-in named.
+var (
+	// BrowserPrincipalMissing is a request whose credential names no verified browser principal: a
+	// machine credential (a personal or broker-issued token, the shared token), a header identity,
+	// or a session cookie no verified sign-in bound a principal to.
+	BrowserPrincipalMissing = Condition{"no verified browser principal"}
 )
 
 // The conditions of the refusals the secrets broker answers on the routes Dispatch's credential

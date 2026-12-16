@@ -113,11 +113,10 @@ how_ended() {
 # 502 on each try in attempts 2, 3 and 4, with every browser row passed.
 # dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
-# Nor the default filter, `latest`, which gives the same rows today and is what
-# .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves
-# `latest` on, so the merge job of attempt N would report the legs of attempt N+1,
-# which it never joined, where the attempt endpoint is pinned to the attempt whose
-# blobs this job merged.
+# Nor the default filter, `latest`, which gives the same rows today: a run re-run while
+# this job is running moves `latest` on, so the merge job of attempt N would report the
+# legs of attempt N+1, which it never joined, where the attempt endpoint is pinned to the
+# attempt whose blobs this job merged.
 #
 # There is no grouping left. One attempt's snapshot holds one job per name, so the
 # `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and
@@ -139,10 +138,10 @@ how_ended() {
 # and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
-# The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
-# multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
-# could upload is in the list and still owes its blob.
+# The legs this run owed, read from those jobs rather than written out a second time
+# here. No job of this workflow but the merge job, which runs this script, carries an
+# `if:`, so every shard and alone leg runs and owes its blob; a skipped one owes nothing. A
+# leg that failed before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |

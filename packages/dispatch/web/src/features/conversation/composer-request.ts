@@ -51,6 +51,16 @@ export function composeRequest(
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
     draft,
     edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
+    // An edit goes trimmed, its blocks measured in the trimmed text (`editBlocks`), as the build
+    // before this one sends it: that build takes up a save this page kept after a reload in the
+    // same tab - a rollback, or a page of it served during the roll - and makes it again from
+    // the record, trimmed, with the ids the record keeps, so only a save made the same way is
+    // the one its press made. The record keeps no mark of a send that goes as written
+    // (`HeldSends`, `asWritten`). An ask goes as written: that build sends an ask that went out
+    // again as the request it went out as. A release may send edits as written again once its
+    // rollback target resumes a held edit marked as written without trimming it, as this build
+    // does (`restoredRequest`): so a release whose rollback target is this build may.
+    ...(edit === undefined ? {} : { trimsBody: true as const }),
     kind,
     owner,
     plainDelivery,

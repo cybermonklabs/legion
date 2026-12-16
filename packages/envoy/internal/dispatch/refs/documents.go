@@ -53,9 +53,13 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, `
+		-- kept for one release: store-forms-ref-repair
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: result-forms-ref-repair
 		result as (delete from refs_result_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
 		seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
 		decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
 		delete from reference_excerpt_backoff where artifact_id = $1::uuid
 	`, artifactID); err != nil {

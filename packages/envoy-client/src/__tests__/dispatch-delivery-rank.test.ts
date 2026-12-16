@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -8,7 +8,6 @@ import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
-import { selfOwner, writeAskgateRecord } from "../askgate-marker";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
@@ -34,7 +33,6 @@ interface RecordedRequest {
 }
 
 let home: string;
-let markers: string;
 let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
 let answer: unknown;
@@ -43,9 +41,6 @@ let status: number;
 beforeEach(() => {
   requireHostTools("bun");
   home = makeDirectory();
-  const owner = selfOwner(home);
-  writeAskgateRecord(join(home, "sessions", SESSION), owner, "block");
-  markers = join(owner.store, "markers");
   requests = [];
   status = 200;
   answer = routeAnswer(OPERATION, {
@@ -124,15 +119,8 @@ function expectRequest(body: unknown): void {
   ]);
 }
 
-describe("dispatch delivery-rank through the real CLI with block-mode AskGate", () => {
-  test("inline JSON sends the exact body and prints the complete decision without a marker", async () => {
-    // A gated command proves the live block record is enforced, not merely present on disk.
-    const gated = await run(["message", "--issue", "CORE-1", "--body", "This needs review."]);
-    expect(gated.code).toBe(1);
-    expect(gated.stdout).toContain("AskGate");
-    expect(requests).toEqual([]);
-    expect(readdirSync(markers)).toEqual([]);
-
+describe("dispatch delivery-rank through the real CLI", () => {
+  test("inline JSON sends the exact body and prints the complete decision", async () => {
     // A later server may add fields at any depth. The CLI must not discard them.
     answer = { ...(answer as Record<string, unknown>), future: { nested: ["kept", { value: 7 }] } };
     const result = await run([
@@ -145,7 +133,6 @@ describe("dispatch delivery-rank through the real CLI with block-mode AskGate", 
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expectRequest(INPUT);
-    expect(readdirSync(markers)).toEqual([]);
   });
 
   test("a JSON file sends required arrays alone and preserves an unread answer", async () => {

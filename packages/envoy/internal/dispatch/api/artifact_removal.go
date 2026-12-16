@@ -45,28 +45,24 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 // /api/v2/artifacts/{id}/restores, one row at both: Dispatch restores no document, so every
 // restore of a document is refused 409 RESTORE_NOT_AVAILABLE and writes nothing
 // (restoreNotAvailable), a live document's and one a database already holds marked deleted alike.
-// A restore would bring a deleted document back for a page of legion-envoy-v36.7.0, which holds
-// no count of a document's deletes, to send it the edits typed before or during the delete. The
-// caller and the path are answered first, as the restore of the marked delete answered them: the
-// body's actor and the credential (correctionActor: no credential, a read-only token, a session the body does
-// not name), a token that does not cover the document's project and an id Dispatch does not hold
-// 404 ARTIFACT_NOT_FOUND (beginRemovalWrite), and a file, an image and a file of an agent's
-// conversation 400 ARTIFACT_KIND_MISMATCH (deletedNotDocumentRefusal). The transaction those
-// reads take writes nothing and is rolled back. It takes the owner's locks under the bound of one
-// server transaction (boundedTransaction), so a restore that waits past it behind another writer
-// answers 503 TRANSACTION_TIMEOUT.
+// A restore would bring a deleted document back for a page of legion-envoy-v36.7.0 or v37.0.0,
+// which holds no count of a document's deletes, to send it the edits typed before or during the
+// delete. It is a lookup and holds no write path: it reads the document's row and takes no lock.
+// The caller and the path are answered first, as the restore of the marked delete answered them:
+// the body's actor and the credential (correctionActor: no credential, a read-only token, a
+// session the body does not name), a token that does not cover a private project 403
+// PROJECT_SCOPE (the route's project scope), an id Dispatch does not hold 404 ARTIFACT_NOT_FOUND
+// (loadArtifactRowByID), and a file, an image and a file of an agent's conversation 400
+// ARTIFACT_KIND_MISMATCH (deletedNotDocumentRefusal).
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor); !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
-	tx, artifact, _, ok := s.beginRemovalWrite(w, r)
-	if !ok {
+	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return

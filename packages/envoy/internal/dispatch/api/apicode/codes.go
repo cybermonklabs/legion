@@ -224,8 +224,12 @@ var (
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
+	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
+	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
+	DocumentLive             = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads            = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
 	DocumentRetired    = both("DOCUMENT_RETIRED", http.StatusConflict)
@@ -495,13 +499,17 @@ var (
 	TargetSpansBlocks  = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
 	TestHookFailed     = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
 	TestHooksOff       = both("TEST_HOOKS_OFF", http.StatusNotFound)
+	NothingToAge       = both("NOTHING_TO_AGE", http.StatusNotFound)
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
 	TokenRevoked       = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput   = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
-	// TransactionTimeout is a write whose transaction ran past the bound of one server
-	// transaction and was stopped there, so it may not have been applied; a read shows whether it was.
+	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
+	// COMMIT ran, so it may stand: a read shows whether it does.
+	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
+	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, so it rolled back and wrote nothing.
 	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
 	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
@@ -572,6 +580,12 @@ var (
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
+	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. The keyed
+	// layer stores it under the request's Idempotency-Key on every route, as it stores the other
+	// 5xx only of a run that keeps its failure (storedAnswer), so a repeat under that key is
+	// answered it again and never writes the handoff after a later settle.
+	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)

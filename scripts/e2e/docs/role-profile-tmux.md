@@ -27,6 +27,8 @@ The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `p
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
 The driver provisions that script-owned loopback server with `fixturebuckets` before starting its listener.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
+Before starting the listener, the shared driver provisions the run's loopback NATS server with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
+The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
 
 The daemon boots five times through the function that `legion start` calls:
 
