@@ -15,9 +15,10 @@ go_library(
 )
 
 # The helper the daemon's NATS fixture starts once per test binary for its containers
-# (packages/daemon/internal/testnats, container.go): data of each target whose tests start one,
-# named to the test by LEGION_TEST_NATS_IMAGE_HELPER. Built without the race detector, as a
-# fixture the tests run rather than code they test.
+# (packages/daemon/internal/testnats, container.go): data of each target whose tests start one
+# (testnats_container_test, daemon_nats_grant_servers_test), named to the test by
+# LEGION_TEST_NATS_IMAGE_HELPER. Built without the race detector, as a fixture the tests run rather
+# than code they test.
 # keep
 go_binary(
     name = "natsimage",
@@ -25,9 +26,7 @@ go_binary(
     race = "off",
     # //packages/envoy for go_tree_srcs, which lists every command of the module, as natsd's does.
     visibility = [
-        "//packages/daemon/internal/admit:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testnats:__pkg__",
         "//packages/envoy:__pkg__",
     ],

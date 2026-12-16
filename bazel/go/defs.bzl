@@ -76,14 +76,13 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "service_deadline_test", "step_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-# The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
-# tags that take a test out of the sandbox.
+# The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
+# read too).
 _SERVICES = SERVICES
-_SANDBOX_EXITS = SANDBOX_EXITS
 
 # The tag of a go_test whose selected tests need no running server, though its sources reach a
 # server's helper. Such a target names no services, and no variable a service of _SERVICES gives as
@@ -148,36 +147,12 @@ def part_services(services, tags, of_services):
         return []
     return of_services
 
-# The prefix of the tag that names each retained job service an owner's service_test reads
-# (job_services), from which go_test_part gives a part the same job_services.
-_JOB_SERVICE_TAG = "job-service="
-
-def service_test_tags(tags, job_services):
-    """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
-    which the owner runs without.
-
-    A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
-    host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
-    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
-    no job's server runs under block-network, so its tests reach nothing but the servers it
-    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
-    and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
-    kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
-    if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [_JOB_SERVICE_TAG + service for service in job_services]
-    return kept + ["block-network"]
-
 def job_services_error(name, services, job_services, tags):
     """An invalid mixed-ownership declaration's refusal, or an empty string."""
-    if not job_services:
-        return ""
-    if not services:
-        return "go_test %s: job_services requires non-empty services" % name
-    for service in job_services:
-        if service in services:
-            return "go_test %s: %s is in both services and job_services" % (name, service)
-    if NO_TEST_SERVICES in tags:
+    error = _job_services_error("go_test " + name, services, job_services)
+    if error:
+        return error
+    if job_services and NO_TEST_SERVICES in tags:
         return "go_test %s: job_services is incompatible with %s" % (name, NO_TEST_SERVICES)
     return ""
 
@@ -444,7 +419,7 @@ def _service_inheritance(public):
     if not service:
         return [], []
     tags = public.get("tags", [])
-    return _services_of(service), [tag[len(_JOB_SERVICE_TAG):] for tag in tags if tag.startswith(_JOB_SERVICE_TAG)]
+    return _services_of(service), [tag[len(JOB_SERVICE_TAG):] for tag in tags if tag.startswith(JOB_SERVICE_TAG)]
 
 def _inherit(attrs, public, build, cacheable):
     """Take only missing attributes. Pairing and opting out of external are each target's own."""
@@ -454,7 +429,7 @@ def _inherit(attrs, public, build, cacheable):
         if attr not in attrs and source.get(attr):
             value = source[attr]
             if attr == "tags":
-                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
+                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
 def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, shared = False, **kwargs):
@@ -473,7 +448,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     under a deadline wrapper of the part's own with the part's args (_shared_part)."""
     public, build = _of(name, of)
     if shared:
-        _shared_part(name, of, public, build, args, data, deadline, cacheable, kwargs)
+        _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, kwargs)
         return
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -519,14 +494,16 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
-def _shared_part(name, of, public, build, args, data, deadline, cacheable, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, attrs):
     """go_test_part's shared: a deadline wrapper, as _go_test_or_wrapper writes of's, that runs of's
     inner Go test with this part's args, so of and its shared parts take one compile and link of the
     package. of is a go_test with a deadline and shared_inner, whose inner keeps no args: an
     inner's args must be each of its wrappers' too (bazel/test-inventory.sh), and the part's args
     differ. The part takes of's data, env, env_inherit, size, timeout, tags and
-    target_compatible_with unless it gives its own, its data in addition to of's inner's."""
-    if build["name"] == public["name"] or public["kind"] != "sh_test":
+    target_compatible_with unless it gives its own, its data in addition to of's inner's, and of's
+    services and job_services unless it names its own, as go_test_part's other parts do; with
+    services, the wrapper is deadline_test's service owner."""
+    if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
         fail("%s: %s keeps %s's args, which the part's args contradict on the same binary: give %s shared_inner = True" % (name, build["name"], of, of))
@@ -545,7 +522,10 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, attrs
     if "env_inherit" in inherited:
         env_inherit = [key for key in env_inherit if key not in JOB_URLS]
     tags = attrs.pop("tags", [])
-    if "external" in test_tags(tags, cacheable = cacheable):
+    of_services, of_job_services = _service_inheritance(public)
+    given_services = part_services(services, tags, of_services)
+    given_job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or [])
+    if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
@@ -560,6 +540,8 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, attrs
         cacheable = cacheable,
         env = env,
         env_inherit = env_inherit,
+        services = given_services,
+        job_services = given_job_services,
         **attrs
     )
 

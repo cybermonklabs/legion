@@ -12,7 +12,7 @@
 //	Helper.Start(StartArgs{Release, Config, Log}) StartReply{Container, URL, Monitor}
 //	Helper.Stop(container id) bool
 //
-// Start runs a container of the release's image (images), with the NATS module's JetStream and
+// Start runs a container of the release's image (imageOf), with the NATS module's JetStream and
 // debug and protocol trace, its monitoring endpoint, its configuration at /etc/nats.conf when Config
 // is not empty, capped at one CPU and 512 MiB, and writes the server's log to the Log file as it
 // comes; it answers once the server has logged that it is ready. When its standard input ends,
@@ -50,6 +50,21 @@ var images = map[string]string{
 	"2.10.29": testnats.LegacyImage,
 	"2.15.1":  testnats.Image,
 	"2.15.3":  testnats.HubImage,
+}
+
+// imageOf is the image Start runs for release: the reference the variable
+// LEGION_TEST_NATS_IMAGE_<release, dots as underscores> holds when it is set, else images'. A
+// target whose images Bazel loads into Docker passes their loaded references there, so no start
+// pulls one, as Docker would for a digest reference it holds under a tag alone.
+func imageOf(release string) (string, bool) {
+	image, ok := images[release]
+	if !ok {
+		return "", false
+	}
+	if given := os.Getenv("LEGION_TEST_NATS_IMAGE_" + strings.ReplaceAll(release, ".", "_")); given != "" {
+		return given, true
+	}
+	return image, true
 }
 
 // monitorPort is the container port of the server's monitoring endpoint, which the NATS module
@@ -122,7 +137,7 @@ type running struct {
 // Start runs a container of args' release and answers its id and URLs once the server has logged
 // that it is ready.
 func (h *Helper) Start(args StartArgs, reply *StartReply) error {
-	image, ok := images[args.Release]
+	image, ok := imageOf(args.Release)
 	if !ok {
 		return fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29, 2.15.1 and 2.15.3", args.Release)
 	}

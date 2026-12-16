@@ -25,9 +25,10 @@
 //
 // The daemon's tests have a rig of their own, packages/daemon/internal/testnats, since Go's
 // internal rule keeps the daemon's module from importing this one. It is not a copy of this one:
-// it serves the server LEGION_TEST_NATS_URL names, a pool of release containers it runs through
-// cmd/natsimage, and an opt-in second pool of servers it embeds through testnatsinprocess, and
-// empties the server each test takes from any of them before handing it over.
+// it serves the server LEGION_TEST_NATS_URL names (its target's nats_jetstream service) and an
+// opt-in second pool of servers it embeds through testnatsinprocess, empties the server each test
+// takes from either before handing it over, and runs release containers through cmd/natsimage only
+// for a test of a published release itself.
 package testnats
 
 import (

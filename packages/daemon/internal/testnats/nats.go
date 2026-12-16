@@ -1,49 +1,52 @@
-// Package testnats serves daemon tests two pools of JetStream servers per test binary, each
-// started on first use and all shut down by Main. URL takes the server the target's nats_jetstream
-// service runs (bazel/go/services.bzl), or, for a target that names none, a container of the
-// nats-server Release (container.go); InProcessURL takes a server running inside the test process.
-// A test holds one server, of either pool, until it ends; it gets the server empty, and a test
-// that leaves a client connected to it fails at its own cleanup (leakcheck.go). Connect names a
-// client after the test and closes it when the test ends.
+// Package testnats serves daemon tests two pools of JetStream servers per test binary. URL takes
+// a server the target's nats_jetstream or nats_jetstream_pool service runs (bazel/go/services.bzl);
+// InProcessURL takes a server running inside the test process. A test holds one server, of either
+// pool, until it ends; it gets the server empty, and a test that leaves a client connected to it
+// fails at its own cleanup (leakcheck.go). Connect names a client after the test and closes it when
+// the test ends.
+// A test that needs a server of its own configuration starts one: an in-process server with nkey
+// users (StartNkeyAuthorizedUsersInProcess), one announcing another version (StartAnnouncing), or,
+// for a test whose subject is a published release itself, a container of it (StartContainer,
+// container.go). Such a server is removed or shut down at that test's end.
 //
-// Each pool holds as many servers as the binary runs tests at once (-test.parallel), each started
-// only when every server already started is held: a binary whose tests run one at a time starts
-// one and hands it from each test to the next, and one whose tests call t.Parallel starts one for
-// each test that holds one at the same moment, rather than queueing them all on one server. A
-// server freed by a test goes to the next test that asks, newest freed first, so a run one test at
-// a time takes the same server throughout.
+// The in-process pool holds as many servers as the binary runs tests at once (-test.parallel),
+// each started only when every server already started is held: a binary whose tests run one at a
+// time starts one and hands it from each test to the next, and one whose tests call t.Parallel
+// starts one for each test that holds one at the same moment, rather than queueing them all on
+// one server. A server freed by a test goes to the next test that asks, newest freed first, so a
+// run one test at a time takes the same server throughout. Each returned server is drained, reset
+// and leak-checked before another test takes it, so reuse shares no streams, consumers, messages
+// or connections. Main shuts the in-process servers down at the end of the binary, and ends the
+// image helper, which removes every container a test started and left.
 //
-// A server per slot, not per test: a sequential run starts one server rather than one per test,
-// while a parallel run starts no more servers than it has simultaneous holders. Each returned
-// server is drained, reset and leak-checked before another test takes it, so reuse shares no
-// streams, consumers, messages or connections. Main owns both pools: it removes the pool's
-// containers and shuts down the in-process servers at the end of the binary. A test-owned server
-// (StartContainer, or the in-process NKey starts) is removed or shut down at that test's end.
+// The servers URL takes run outside the test binary, named in LEGION_TEST_NATS_URLS (their client
+// URLs) and LEGION_TEST_NATS_MONITOR_URLS (their monitoring endpoints' base URLs), comma-separated
+// in the same order: the target's nats_jetstream service, one server, for a target whose tests
+// take it one at a time, or its nats_jetstream_pool service, eight, for one whose tests hold
+// servers at once; svcinit starts them before the tests and stops them after. A host that runs one
+// nats-server with JetStream for a go test outside Bazel names it in LEGION_TEST_NATS_URL and
+// LEGION_TEST_NATS_MONITOR_URL instead. Those servers are the pool, handed out as the in-process
+// pool's are (newest freed first, the next one named only when every one handed out is held) and
+// emptied for each test as an in-process server is. With no variable set URL fails the test,
+// naming the services, and with half of a pair set too, since a half-named server is a mistake
+// rather than a reason to start one. Each server must be nats-server 2.15.3 or later, as the
+// services' are, and the reset fails a test that takes an older server or one whose version it
+// cannot read (refuseOlderServer). On either kind of server each test also empties it again when
+// it ends (leaveEmpty), so an external server, which can outlive the test binary, holds no stream
+// of it for what runs there next. A test holds a server, from its take until it is freed after
+// leaveEmpty, under a lock named for its URL (lockExternal), so test binaries in one network
+// namespace (every role of an issue pod shares the pod's) that name a server by the same URL hold
+// it one test at a time, under any -p; on darwin, those that share /tmp. A binary outside them does
+// not take that lock and must not share the server. The reset waits for every client connection to
+// it to end, and deletes each stream's consumers and empties the stream before it deletes it. The
+// leak check at the end of each test depends on the lock: with one test holding the server, every
+// connection on it is that test's.
 //
-// The server the pool takes may run outside the test binary, named in LEGION_TEST_NATS_URL (its
-// client URL) and LEGION_TEST_NATS_MONITOR_URL (the monitoring endpoint's base URL): the
-// nats_jetstream service of the target, which svcinit starts before the tests and stops after, or
-// a nats-server with JetStream that a host runs for a go test outside Bazel. With both set, the
-// pool is that one server, emptied for each test exactly as a server of the package's own is, it
-// starts no server, and Main stops nothing; one set without the other fails the test, since a
-// half-named server is a mistake rather than a reason to start one. That server must be
-// nats-server 2.15.3 or later, as Release is, and the reset fails a test that takes an older
-// server or one whose version it cannot read (refuseOlderServer). On
-// either kind of server each test also empties it again when it ends (leaveEmpty), so an external
-// server, which outlives the test binary, holds no stream of it for what runs there next. A test
-// holds that server, from its take until it is freed after leaveEmpty, under a lock named for its
-// URL (lockExternal), so test binaries in one network namespace (every role of an issue pod shares
-// the pod's) that name the server by the same URL hold it one test at a time, under any -p; on
-// darwin, those that share /tmp. A binary outside them does not take that lock and must not share
-// the server. The reset waits for every client connection to it to end, and deletes each stream's
-// consumers and empties the stream before it deletes it. The leak check at the end of each test
-// depends on the lock: with one test holding the server, every connection on it is that test's.
-//
-// InProcessURL and InProcessJetStream opt into a separate pool that never reads those variables
-// or starts a container. Its servers run the linked nats-server through testnatsinprocess, listen
-// on random ports of their own loopback addresses and keep their stores under TEST_TMPDIR when
-// Bazel sets it. Both pools use the same reset and leak check, and one shared holder record
-// refuses a second take of either kind by a test or one of its subtests.
+// InProcessURL and InProcessJetStream never read those variables. Their servers run the linked
+// nats-server through testnatsinprocess, listen on random ports of their own loopback addresses
+// and keep their stores under TEST_TMPDIR when Bazel sets it. Both pools use the same reset and
+// leak check, and one shared holder record refuses a second take of either kind by a test or one
+// of its subtests.
 package testnats
 
 import (
@@ -55,7 +58,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,20 +77,23 @@ import (
 // is not bounded by it but by the image helper's wait for the server's ready line (container.go).
 const readinessTimeout = 30 * time.Second
 
-// externalURLEnv and externalMonitorEnv name a running NATS server for URL to serve in place of a
-// server of the package's own (the package comment): its client URL, and its monitoring
-// endpoint's base URL, where the reset reads the server's version (refuseOlderServer) and the
-// client connections it waits out.
+// externalURLsEnv and externalMonitorsEnv name the running NATS servers URL serves (the package
+// comment), as a target's nats_jetstream or nats_jetstream_pool service gives them: their client
+// URLs, and their monitoring endpoints' base URLs, where the reset reads each server's version
+// (refuseOlderServer) and the client connections it waits out, each list comma-separated in the
+// same order. A host that runs one server for a go test outside Bazel names it in externalURLEnv
+// and externalMonitorEnv instead.
 const (
-	externalURLEnv     = "LEGION_TEST_NATS_URL"
-	externalMonitorEnv = "LEGION_TEST_NATS_MONITOR_URL"
+	externalURLsEnv     = "LEGION_TEST_NATS_URLS"
+	externalMonitorsEnv = "LEGION_TEST_NATS_MONITOR_URLS"
+	externalURLEnv      = "LEGION_TEST_NATS_URL"
+	externalMonitorEnv  = "LEGION_TEST_NATS_MONITOR_URL"
 )
 
-// server is one server of either pool: its container or in-process server (neither for an external
-// server), the in-process shutdown Main runs, its client URL and its monitoring endpoint's base
-// URL, and the leak check's record of it (leakcheck.go), which leakMu guards.
+// server is one server of either pool: its in-process server (none for the external server), the
+// in-process shutdown Main runs, its client URL and its monitoring endpoint's base URL, and the
+// leak check's record of it (leakcheck.go), which leakMu guards.
 type server struct {
-	container *ContainerServer
 	inProcess *InProcessServer
 	stop      func() error
 	url       string
@@ -147,9 +152,9 @@ func init() {
 }
 
 // Main runs the package's tests, then ends the image helper (container.go), which removes every
-// container it still runs, the pool's among them, and shuts down the in-process pool. It leaves an
-// external server running and returns the exit code. A package whose tests use either pool calls
-// it from TestMain: os.Exit(testnats.Main(m)).
+// container a test started and left, and shuts down the in-process pool. It leaves the external
+// server running and returns the exit code. A package whose tests use either pool, or start a
+// server of their own, calls it from TestMain: os.Exit(testnats.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()
@@ -170,10 +175,10 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// URL returns a server of the package's pool (take) with no stream on it, so none of a previous
-// test's streams, consumers or messages, and holds it for t until t ends. The pool is the external
-// server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name when both are set (external),
-// and otherwise the package's containers of Release, each started on first use. The reset first
+// URL returns an external server the variables name (the package comment, externalServers) with no
+// stream on it, so none of a previous test's streams, consumers or messages, and holds it for t
+// until t ends (take). It fails t when the target names no nats_jetstream or nats_jetstream_pool
+// service and no variable is set. The reset first
 // refuses a server older than nats-server 2.15.3 or one whose version it cannot read
 // (refuseOlderServer), and then waits for the server to report no client connection: a previous
 // test that published without waiting for acks leaves messages the server still routes after the
@@ -197,7 +202,7 @@ func URL(t testing.TB) string {
 func reset(t testing.TB, pool *serverPool) *server {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which removes the package's nats-server containers and shuts down its in-process servers")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which shuts down the package's in-process servers and removes the containers its tests left")
 	}
 	s := take(t, pool)
 	if s.inProcess == nil {
@@ -339,25 +344,51 @@ func leaveEmpty(t testing.TB, s *server) {
 	}
 }
 
-// external is the running server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name: its
-// client URL and its monitoring endpoint's base URL, without a trailing slash, as the reset appends
-// /varz and /connz to it. Neither set is no external server, both empty; one set without the other
-// is an error naming both.
-func external() (string, string, error) {
-	server, monitoring := os.Getenv(externalURLEnv), os.Getenv(externalMonitorEnv)
-	if (server == "") != (monitoring == "") {
-		return "", "", fmt.Errorf("set both %s and %s to use a running NATS server, or neither to start the package's own (%s is %q, %s is %q)",
-			externalURLEnv, externalMonitorEnv, externalURLEnv, server, externalMonitorEnv, monitoring)
+// endpoint is one running server the external pool may hand out: its client URL, and its
+// monitoring endpoint's base URL without a trailing slash, as the reset appends /varz and /connz.
+type endpoint struct{ url, monitor string }
+
+// externalServers are the running servers the variables name (the package comment): the lists
+// LEGION_TEST_NATS_URLS and LEGION_TEST_NATS_MONITOR_URLS give, or, with neither set, the one server
+// LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name. With none set it is an error naming
+// the service a target gives its tests the servers by, since the pool starts no server of its own,
+// and so it is for one variable of a pair without the other, lists of different lengths, or an
+// empty entry.
+func externalServers() ([]endpoint, error) {
+	urls, monitors := os.Getenv(externalURLsEnv), os.Getenv(externalMonitorsEnv)
+	urlsEnv, monitorsEnv := externalURLsEnv, externalMonitorsEnv
+	if urls == "" && monitors == "" {
+		urls, monitors = os.Getenv(externalURLEnv), os.Getenv(externalMonitorEnv)
+		urlsEnv, monitorsEnv = externalURLEnv, externalMonitorEnv
+		if urls == "" && monitors == "" {
+			return nil, fmt.Errorf("no NATS server for the pool: %s and %s are unset; name the nats_jetstream service in the test's target, or nats_jetstream_pool for tests that hold servers at once (services, bazel/go/services.bzl), or, for a go test outside Bazel, set %s and %s to a nats-server %s or later with JetStream", externalURLsEnv, externalURLEnv, externalURLEnv, externalMonitorEnv, oldestServer)
+		}
 	}
-	return server, strings.TrimSuffix(monitoring, "/"), nil
+	urlList, monitorList := strings.Split(urls, ","), strings.Split(monitors, ",")
+	if len(urlList) != len(monitorList) || slices.Contains(urlList, "") || slices.Contains(monitorList, "") {
+		return nil, fmt.Errorf("%s and %s must name the same NATS servers in the same order, a client URL and a monitoring URL each (%s is %q, %s is %q)", urlsEnv, monitorsEnv, urlsEnv, urls, monitorsEnv, monitors)
+	}
+	servers := make([]endpoint, len(urlList))
+	for i, url := range urlList {
+		servers[i] = endpoint{url: url, monitor: strings.TrimSuffix(monitorList[i], "/")}
+	}
+	return servers, nil
 }
 
 // take holds a server of pool for t until t ends: the one freed last, or, when every server
-// started is held and fewer are started (or starting) than capacity allows, a new one; otherwise
-// it waits for a test to free one. The pools share holders, so a test already holding either kind,
+// handed out is held, another (for the external pool the next server the variables name, for the
+// in-process pool a new one while fewer are started than inProcessCapacity allows); otherwise it
+// waits for a test to free one. The pools share holders, so a test already holding either kind,
 // or one of its subtests, cannot wait for itself for the whole test binary's timeout.
 func take(t testing.TB, pool *serverPool) *server {
 	t.Helper()
+	var named []endpoint
+	if pool == &legacyPool {
+		var err error
+		if named, err = externalServers(); err != nil {
+			t.Fatalf("testnats: %v", err)
+		}
+	}
 	poolMu.Lock()
 	if holding, ok := holderOf(t.Name()); ok {
 		poolMu.Unlock()
@@ -372,7 +403,13 @@ func take(t testing.TB, pool *serverPool) *server {
 			s, pool.free = pool.free[n-1], pool.free[:n-1]
 			break
 		}
-		if len(pool.started)+pool.starting < capacity(pool) {
+		if pool == &legacyPool {
+			if n := len(pool.started); n < len(named) {
+				s = &server{url: named[n].url, monitor: named[n].monitor}
+				pool.started = append(pool.started, s)
+				break
+			}
+		} else if len(pool.started)+pool.starting < inProcessCapacity() {
 			pool.starting++
 			poolMu.Unlock()
 			made := false
@@ -387,15 +424,7 @@ func take(t testing.TB, pool *serverPool) *server {
 					poolMu.Unlock()
 				}
 			}()
-			if pool == &inProcessPool {
-				s = newInProcessServer(t)
-			} else {
-				var err error
-				s, err = newServer()
-				if err != nil {
-					t.Fatalf("start NATS JetStream: %v", err)
-				}
-			}
+			s = newInProcessServer(t)
 			made = true
 			poolMu.Lock()
 			pool.starting--
@@ -419,7 +448,7 @@ func take(t testing.TB, pool *serverPool) *server {
 		poolFreed.Broadcast()
 		poolMu.Unlock()
 	})
-	if s.container == nil && s.inProcess == nil {
+	if s.inProcess == nil {
 		unlock = lockExternal(t, s.url)
 	}
 	return s
@@ -446,43 +475,16 @@ func heldBy(t testing.TB) *server {
 	return nil
 }
 
-// capacity is how many servers pool may hold: the external server alone for the legacy pool when
-// one is named, and otherwise as many as the test binary runs tests at once, its -test.parallel
-// (GOMAXPROCS unless the run sets it).
-func capacity(pool *serverPool) int {
-	if pool == &legacyPool {
-		if url, _, _ := external(); url != "" {
-			return 1
-		}
-	}
+// inProcessCapacity is how many servers the in-process pool may hold: as many as the test binary
+// runs tests at once, its -test.parallel (GOMAXPROCS unless the run sets it). The external pool
+// holds as many as the variables name.
+func inProcessCapacity() int {
 	if parallel := flag.Lookup("test.parallel"); parallel != nil {
 		if n, err := strconv.Atoi(parallel.Value.String()); err == nil && n > 0 {
 			return n
 		}
 	}
 	return 1
-}
-
-// newServer is a server for the pool: the external one when LEGION_TEST_NATS_URL and
-// LEGION_TEST_NATS_MONITOR_URL name it, and otherwise a container of Release (container.go), its
-// log in a directory of its own under TEST_TMPDIR when Bazel sets it.
-func newServer() (*server, error) {
-	url, monitoring, err := external()
-	if err != nil {
-		return nil, err
-	}
-	if url != "" {
-		return &server{url: url, monitor: monitoring}, nil
-	}
-	dir, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "nats-server-")
-	if err != nil {
-		return nil, fmt.Errorf("make the directory of a nats-server of the pool: %w", err)
-	}
-	container, err := startContainer(Release, "", filepath.Join(dir, "nats-server.log"))
-	if err != nil {
-		return nil, err
-	}
-	return &server{container: container, url: container.url, monitor: container.monitorURL}, nil
 }
 
 // drained waits, within readinessTimeout, for s's monitoring endpoint to report no client
@@ -511,7 +513,7 @@ func drained(t testing.TB, s *server) {
 				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s, and %s left connections of its own it could not close",
 					len(connections), connections, readinessTimeout, leaker)
 			}
-			if s.container == nil && s.inProcess == nil {
+			if s.inProcess == nil {
 				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s; that test may be of another binary sharing the external server, whose own leak check names it", len(connections), connections, readinessTimeout)
 			}
 			t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s", len(connections), connections, readinessTimeout)

@@ -243,9 +243,10 @@ Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read i
 environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
 `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
-nats-server their target's `nats_jetstream` service runs, and a target without that service runs
-containers of the declared releases through the image helper. A `go test`
-outside Bazel has neither, and uses a running nats-server with JetStream instead when
+nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
+(eight, for tests that hold servers at once) runs, and the few that test a published release itself
+run containers of it through the image helper. A `go test`
+outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
 the pod's) that name it by the same URL take it one test at a time, under any `-p`; on darwin, those
