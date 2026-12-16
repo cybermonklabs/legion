@@ -80,8 +80,8 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, needs: []string{"b"},
 			state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"c"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
-	seedTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
+	assertTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
+	assertTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: "legion/LEGION-208.c", Base: claim.IssueBranch(root.Key), HeadSHA: "head-c", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)

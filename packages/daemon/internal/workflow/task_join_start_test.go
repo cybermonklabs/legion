@@ -155,8 +155,8 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
-		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
-		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+		assertTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+		assertTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -196,8 +196,8 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
-		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
-		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+		assertTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+		assertTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
@@ -232,7 +232,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "d", steps: []string{"implementer:d", "reviewer:d"}, agents: []claim.Agent{"impl-d", "rev-d"}, needs: []string{"x"},
 				state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
-		seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+		assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 
 		taskMovesRaw(t, pool, engine, root.Key, "d", TriggerReviewRejected, "The review requests changes.")
 
@@ -287,7 +287,7 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1),
 			joins: true})
 	branch := "legion/" + root.Key + ".d"
-	seedTaskBranch(t, pool, root.Key, "d", branch)
+	assertTaskBranch(t, pool, root.Key, "d", branch)
 	var attempt int
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()

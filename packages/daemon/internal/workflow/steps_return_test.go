@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // changesBody is the request for changes the review of these tests makes: the reason the review
@@ -76,26 +77,13 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 }
 
 // startsAt takes task of key's plan at generation, waiting at no act, to running at place, as the
-// daemon takes a task there: its start at its first step (record.Store.StartTask), the end of the
-// join that start waits for where it waits for one (record.Store.EndJoin), and its move to place.
+// daemon takes a task there (recordtest.PutTasks): its start at its first step, the end of the join
+// that start waits for where it waits for one, and its move to place.
 func startsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, place record.TaskPlace) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		id := storedTaskID(t, tx, records, key, generation, task)
-		joins, err := records.StartTask(ctx, tx, id, stepPlace(1), stepClock)
-		if err != nil {
-			return err
-		}
-		if joins > 0 {
-			if err := records.EndJoin(ctx, tx, key, generation, task, record.JoinEnd{}); err != nil {
-				return err
-			}
-		}
-		if place == stepPlace(1) {
-			return nil
-		}
-		return records.MoveTask(ctx, tx, id, place, record.TaskRunning)
+		return recordtest.PutTasks(t.Context(), tx, record.NewStore(), stepClock,
+			[]record.PlanTask{{Issue: key, Generation: generation, Task: task, State: record.TaskRunning, Place: place}})
 	})
 }
 

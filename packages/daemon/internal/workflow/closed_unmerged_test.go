@@ -275,8 +275,8 @@ func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
-			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-			seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key)+".b")
+			assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			assertTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key)+".b")
 			stillOpen(t, pool, root.Key, phase.Implementing, "seeding the two task phases")
 			peer := foundOpen
 			peer.Branch = claim.IssueBranch(root.Key) + ".b"

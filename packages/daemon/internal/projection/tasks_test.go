@@ -108,33 +108,40 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	t.Run("each task where it stands", func(t *testing.T) {
 		t.Parallel()
 		branches := map[string]string{}
+		// kept is what the engine's first start of a task waiting at no act keeps for after the wait
+		// of its step, for its join or its agent (workflow's startReady): the phase the task left,
+		// admitted, and the mark of a first start.
+		kept := record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 		view := served(t, func(ctx context.Context, tx pgx.Tx) {
-			putPlan(t, ctx, tx, []record.PlanTask{
+			tasks := []record.PlanTask{
 				{Task: "a", State: record.TaskDone, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 1}},
 				{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
 				{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
-				{Task: "d", State: record.TaskRunning, Place: stepAt(1)},
+				{Task: "d", State: record.TaskRunning, Place: stepAt(1), StepWait: record.StepWaitJoin, WaitedStart: kept},
 				{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
 				{Task: "m", State: record.TaskWaiting, Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
 				{Task: "x", State: record.TaskRunning, Place: stepAt(1)},
 				{Task: "y", State: record.TaskRunning, Place: stepAt(1)},
-			})
+			}
+			putPlan(t, ctx, tx, tasks)
 			mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
-			for _, id := range []string{"b", "d", "h", "x", "y"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
-				mustTaskWrite(t, err)
-				if want := "legion/" + key + "." + id; branch != want {
-					t.Fatalf("task %s assigned %q, want %q", id, branch, want)
+			for _, task := range tasks {
+				if task.State != record.TaskRunning {
+					continue
 				}
-				branches[id] = branch
+				if want := "legion/" + key + "." + task.Task; task.Branch != want {
+					t.Fatalf("task %s started on %q, want %q", task.Task, task.Branch, want)
+				}
+				branches[task.Task] = task.Branch
 			}
 			mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
-			_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
-			mustTaskWrite(t, err)
+			// x's step waits for its agent k, which works y's: the engine writes that wait and keeps
+			// the start it waited to deliver beside it (Engine.startWith).
 			mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
+			mustTaskWrite(t, records.KeepWaitedStart(ctx, tx, key, 1, "x", kept))
 			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
 			reviewed(t, ctx, tx, "b", "approved", "ship it", "hb", 1, false)
-			_, err = recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+			_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
 			mustTaskWrite(t, err)
 		})
 		none := []string{}
@@ -360,8 +367,13 @@ func openTaskPullRequest(key, branch, base string, number int, head string, stat
 func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, task, head string, runOwned, ranked record.MergeState, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+	stored, err := records.Plan(ctx, tx, key, 1)
 	mustTaskWrite(t, err)
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		t.Fatalf("the plan of %s holds no task %s", key, task)
+	}
+	branch := row.BranchOf(key)
 	reviewer := realToken(key, claim.RoleReviewer)
 	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)))
 	run := startStepRun(t, tx, records, key, 1, task, 2, reviewer, 1, at)

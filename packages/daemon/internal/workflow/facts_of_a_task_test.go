@@ -220,8 +220,8 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			root := stepRoot(t, pool, row.at)
 			seedTasks(t, pool, root.Key, root.Generation, row.a, row.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-			seedTaskBranch(t, pool, root.Key, "b", branch)
+			assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			assertTaskBranch(t, pool, root.Key, "b", branch)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45,
 				Branch: branch, HeadSHA: "head-b", Failing: []string{}})
 			if row.prepare != nil {

@@ -59,8 +59,8 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskDone,
 			place: stepPlace(2)})
-	seedTaskBranch(t, rig.pool, issue.Key, "a", claim.TaskBranch(issue.Key, "a"))
-	seedTaskBranch(t, rig.pool, issue.Key, "b", claim.IssueBranch(issue.Key))
+	assertTaskBranch(t, rig.pool, issue.Key, "a", claim.TaskBranch(issue.Key, "a"))
+	assertTaskBranch(t, rig.pool, issue.Key, "b", claim.IssueBranch(issue.Key))
 	if seeded := rig.issue(issue.Key); seeded.Phase != phase.Merging {
 		t.Fatalf("UNKNOWN: the seeded %s stands in %s, want merging: the case's premise", issue.Key, seeded.Phase)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -294,18 +295,10 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 	aWaitsOnB(t, pool, root, []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"},
 		[]string{"implementer", "tester"}, []claim.Agent{"implementer-2", "test-c"}, 2)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, "b"), stepPlace(2), record.TaskDone); err != nil {
-			return err
-		}
-		a := storedTaskID(t, tx, records, "LEGION-208", 1, "a")
-		if _, err := records.StartTask(ctx, tx, a, stepPlace(1), stepClock); err != nil {
-			return err
-		}
-		if err := records.EndJoin(ctx, tx, "LEGION-208", 1, "a", record.JoinEnd{}); err != nil {
-			return err
-		}
-		return records.MoveTask(ctx, tx, a, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		return recordtest.PutTasks(t.Context(), tx, record.NewStore(), stepClock, []record.PlanTask{
+			{Issue: "LEGION-208", Generation: 1, Task: "b", State: record.TaskDone, Place: stepPlace(2)},
+			{Issue: "LEGION-208", Generation: 1, Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		})
 	})
 	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
 		wakeTokenOf(t, "LEGION-208", claim.RoleMerger), record.RunEntry{Entry: 1}, stepClock, true)

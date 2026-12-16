@@ -91,8 +91,8 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 					return err
 				})
 				standAsRows(t, pool, key)
-				seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
-				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
+				assertTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+				assertTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
 				// Apply the held-start entry's effects to the migrated owned wait. The old
@@ -209,6 +209,9 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				for i := range stored.Tasks {
 					task := &stored.Tasks[i]
 					task.PlanVersion = 2
+					if task.Task == "a" || task.Task == "b" {
+						task.State, task.Place = record.TaskRunning, stepPlace(1)
+					}
 					if task.Task == "a" {
 						steps = append(steps, record.PlanStep{Issue: root.Key, Generation: 1, Task: "a", Position: 1,
 							Role: "reviewer", Type: "review", Agent: tc.worker})
@@ -216,21 +219,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 						steps = append(steps, stored.Steps[task.Task]...)
 					}
 				}
-				if err := records.PutPlan(t.Context(), tx, version, stored.Tasks, steps); err != nil {
-					return err
-				}
-				for _, task := range []string{"a", "b"} {
-					joins, err := records.StartTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), stepClock)
-					if err != nil {
-						return err
-					}
-					if joins > 0 {
-						if err := records.EndJoin(t.Context(), tx, root.Key, root.Generation, task, record.JoinEnd{}); err != nil {
-							return err
-						}
-					}
-				}
-				return nil
+				return recordtest.PutPlan(t.Context(), tx, records, version, stored.Tasks, steps)
 			})
 			standAsRows(t, pool, root.Key)
 			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},

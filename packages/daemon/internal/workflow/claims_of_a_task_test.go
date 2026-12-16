@@ -32,9 +32,9 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 		planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: b, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 	own := claim.TaskBranch(root.Key, "b")
-	seedTaskBranch(t, pool, root.Key, "b", own)
+	assertTaskBranch(t, pool, root.Key, "b", own)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: own, HeadSHA: "head-b", Failing: []string{}})
 	first, second := agentClaim(t, root.Key, "reviewer"), agentClaim(t, root.Key, "reviewer-2")

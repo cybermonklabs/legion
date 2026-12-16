@@ -84,7 +84,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 // of bSteps worked by bAgents, which runs on legion/<key>.b at its step at: version 1 holds a alone,
 // which starts on the issue's own branch (recordtest.PutPlan) and its owner stops; version 2 adds b
 // and a's need on b (record.Store.PutPlan), so a's start again waits at no act with its pass
-// raised, and b starts (record.Store.StartTask), its join ends and it moves to its step at. Each
+// raised, and b starts, its join ends and it moves to its step at (recordtest.PutTasks). Each
 // step takes the type its role has among Legion's own roles.
 func aWaitsOnB(t *testing.T, pool *pgxpool.Pool, root record.Issue, aSteps []string, aAgents []claim.Agent, bSteps []string, bAgents []claim.Agent, at int) {
 	t.Helper()
@@ -120,20 +120,11 @@ func aWaitsOnB(t *testing.T, pool *pgxpool.Pool, root record.Issue, aSteps []str
 		if err := records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "a", record.ReturnCounts{Pass: 1}); err != nil {
 			return err
 		}
-		b := storedTaskID(t, tx, records, root.Key, root.Generation, "b")
-		if _, err := records.StartTask(ctx, tx, b, stepPlace(1), stepClock); err != nil {
-			return err
-		}
-		if err := records.EndJoin(ctx, tx, root.Key, root.Generation, "b", record.JoinEnd{}); err != nil {
-			return err
-		}
-		if at == 1 {
-			return nil
-		}
-		return records.MoveTask(ctx, tx, b, stepPlace(at), record.TaskRunning)
+		return recordtest.PutTasks(ctx, tx, records, stepClock,
+			[]record.PlanTask{{Issue: root.Key, Generation: root.Generation, Task: "b", State: record.TaskRunning, Place: stepPlace(at)}})
 	})
-	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-	seedTaskBranch(t, pool, root.Key, "b", claim.TaskBranch(root.Key, "b"))
+	assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	assertTaskBranch(t, pool, root.Key, "b", claim.TaskBranch(root.Key, "b"))
 }
 
 // ownTaskAsk is the implementer's ask of the merge forward of a head, made in at for a check the
