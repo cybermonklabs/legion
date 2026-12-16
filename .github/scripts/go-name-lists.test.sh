@@ -367,7 +367,20 @@ printf '//go:build arm64\n\npackage other\n' > "$other/other.go"
 run_check counted_shared_arm64_package
 check "a name in a package only linux/arm64 builds: exits 1" "$(is "$status" 1)"
 check "  and names the package" "$(contains "$out" "^//packages/daemon/internal/other declares TestCountedA")"
+mkdir -p "$other"
+printf '//go:build race\n\npackage other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$other/other_test.go"
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$other/kept_test.go"
+run_check counted_shared_race_file
+check "a name in a test file only the race build compiles, which the race leg runs: exits 1" "$(is "$status" 1)"
+check "  and names the package" "$(contains "$out" "^//packages/daemon/internal/other declares TestCountedA")"
 rm -r "$other"
+printf '//go:build race\n\npackage daemon_test\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' \
+  > "$root/$dir/counted_race_test.go"
+run_check counted_own_race
+rm "$root/$dir/counted_race_test.go"
+check "a second declaration in the list's own package, race-only and external: exits 1" "$(is "$status" 1)"
+check "  and names both files" \
+  "$(contains "$out" "^$dir/counted_race_test.go, $dir/counted_test.go declare TestCountedA, which the counted part runs from the plain build of one file")"
 
 echo "case: rule 5 fails naming a package with a counted part and no counted.bzl"
 defaults

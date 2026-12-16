@@ -71,7 +71,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import bazel_patterns  # noqa: E402
 import go_legs  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
-from go_build_tags import compiled_files  # noqa: E402
+from go_build_tags import compiled, compiled_files  # noqa: E402
 from targets import AUDIT_TAG, NATIVE_TAG, SHARED_IMAGE_TAG  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
@@ -188,13 +188,12 @@ def module_of(directory: Path) -> Path:
     raise ValueError(f"{directory} is in no Go module")
 
 
-def declared_by_package(packages: set, goos: str = GOOS, goarch: str = GOARCH) -> dict:
-    """{package: frozenset of declared test names} for each package of `packages` (rules 1, 4 and 5).
+def declared_by_package(packages: set) -> dict:
+    """{package: frozenset of declared test names} for each package of `packages` (rules 1 and 4).
 
     `packages` are the packages that hold a name list (a target's -test.run or -test.skip, or a
-    test_groups.bzl), or rule 5's candidates. Their test files are listed with `go list` for
-    goos/goarch under the tag sets those files need (go_build_tags.compiled_files), with
-    CGO_ENABLED=1.
+    test_groups.bzl). Their test files are listed with `go list` under the tag sets those files
+    need (go_build_tags.compiled_files), with CGO_ENABLED=1.
     """
     by_module: dict = {}
     for package in sorted(packages):
@@ -203,7 +202,7 @@ def declared_by_package(packages: set, goos: str = GOOS, goarch: str = GOARCH) -
             by_module.setdefault(module_of(directory), []).append(directory)
     built: set = set()
     for module, dirs in by_module.items():
-        built |= compiled_files(module, goos, goarch, dirs, CGO_ENABLED="1")
+        built |= compiled_files(module, GOOS, GOARCH, dirs, CGO_ENABLED="1")
     declared = {}
     for package in sorted(packages):
         names = set()
@@ -552,24 +551,35 @@ def main():
         if package not in parts:
             problems.append(f"{path} lists counted tests, and no Go test target of //{package} holds a counted test "
                             "binary, so the native legs leave them out and no target runs them")
-    # A native leg's skip is one pattern over every package of its job, so a counted name another
-    # package of the module also declares would be left out there too.
+    # A native leg's skip is one pattern over every package of its job and over the internal and
+    # external test packages of each, in its plain build (envoy-go) or its race build
+    # (envoy-go-race-docs). So a counted name must be declared once, in its package, in a file the
+    # counted part's plain build compiles: any other declaration would be left out with it.
     native = {"GOOS": NATIVE_GOOS, "GOARCH": NATIVE_GOARCH, "CGO_ENABLED": "1"}
     for module in sorted({module for module, _ in owners}):
         counted = {name for owner_module, name in owners if owner_module == module}
-        candidates = set()
+        declaring: dict = {}
         for relative in go_legs.go_packages(module.as_posix(), native):
             package = module.as_posix() if relative == "." else (module / relative).as_posix()
-            if any(counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
-                   for path in Path(package).glob("*_test.go")):
-                candidates.add(package)
-        for package, declared in sorted(declared_by_package(candidates, NATIVE_GOOS, NATIVE_GOARCH).items()):
-            for name in sorted(declared & counted):
-                listing = owners[(module, name)]
+            for path in sorted(Path(package).glob("*_test.go")):
+                for name in counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}:
+                    declaring.setdefault(name, []).append((package, path))
+        dirs = sorted({path.parent for found in declaring.values() for _, path in found})
+        plain = compiled_files(module, NATIVE_GOOS, NATIVE_GOARCH, dirs, CGO_ENABLED="1") if dirs else set()
+        race = compiled(module, NATIVE_GOOS, NATIVE_GOARCH, ["race"], dirs, CGO_ENABLED="1") if dirs else set()
+        for name, found in sorted(declaring.items()):
+            listing = owners[(module, name)]
+            built = [(package, path) for package, path in found if str(path.resolve()) in plain | race]
+            for package, path in built:
                 if package not in listing:
                     problems.append(f"//{package} declares {name}, which the {go_legs.COUNTED_FILE} of "
                                     f"{', '.join(f'//{owner}' for owner in sorted(listing))} names, so a native leg "
                                     "that runs both packages leaves this test out too: rename one")
+            own = [path for package, path in built if package in listing]
+            if len(own) > 1 or (own and str(own[0].resolve()) not in plain):
+                problems.append(f"{', '.join(str(path) for path in own)} declare {name}, which the counted part runs "
+                                "from the plain build of one file: a native leg leaves out every declaration of it, "
+                                "so declare it once, in a file the plain build compiles")
 
 
 if __name__ == "__main__":

@@ -301,8 +301,7 @@ def go_packages(module: str, env: dict = None) -> list:
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
     its own, a parse error say, in the listing rather than failing it. The
     directories are the same as plain `go list ./...` prints: a directory whose every file a
-    constraint excludes is no package either way. env, when given, sets the platform to list for
-    (GOOS, GOARCH, CGO_ENABLED) over all of that."""
+    constraint excludes is no package either way."""
     directory = ROOT / module
     listing = subprocess.run([toolchain_go(directory), "list", "-e", "-find", "-f", "{{.Dir}}", "./..."],
                              cwd=directory, capture_output=True, text=True,
