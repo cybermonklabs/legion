@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -819,9 +821,9 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 
 // A proof names the URL its client called, so a listener reached at a second name takes a proof
 // naming that name only where ENVOY_PROOF_ORIGINS lists it, and a proof naming any origin neither
-// variable lists is refused as a wrong target. The verifier is built over the origins the
-// configuration resolves to (listenerBrokerConfig.origins), as brokerTokens.open builds it, and
-// the control is the same proof under a configuration without the variable.
+// variable lists is refused as a wrong target. Each verifier is the one a deployed listener builds:
+// the configuration resolveListenerBrokerConfig reads, opened by brokerTokens.open over a NATS
+// spent-proof bucket. The control is the same proof under a configuration without the variable.
 func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 	t.Parallel()
 	const (
@@ -831,9 +833,14 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says(token, sessionAnswer("ses_at_the_new_name", "person@example.com", caller.JKT()))
+	accountFile := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write the listener's own account token: %v", err)
+	}
+	client := setupPublishTestClient(t)
 	env := map[string]string{
 		EnvBrokerURL:              broker.Server.URL,
-		EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+		EnvBrokerAccountTokenFile: accountFile,
 		EnvPublicURL:              listenerBrokerOrigin,
 	}
 	served := func(proofOrigins, signedFor string) int {
@@ -844,9 +851,10 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s=%q: %v", EnvProofOrigins, proofOrigins, err)
 		}
-		tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
-			options.Origins = config.origins()
-		})
+		tokens := newBrokerTokens(config)
+		if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+			t.Fatalf("open the spent-proof bucket: %v", err)
+		}
 		signed := caller.Signed(t, http.MethodGet, signedFor+"/v1/sessions", token)
 		request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 		request.Host = "listener.internal.example"
