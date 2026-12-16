@@ -2243,11 +2243,13 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 
 // A line of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, that a hook dropped
 // from Claude Code's queue for good, goes to Claude Code again: a person's own line ({id, content,
-// blocks, message}, 9.0.x's here with a picture), which its client settled at its refusal, as the
-// bridge hands it over once more itself (offerAgain), and a card as its relay brings it again. Such
-// a client acknowledges no rehand line and links no row by a line's uuid, so whatever the line is,
-// it goes again under a row id no client is told of, runs once under it, taken, and then the 7.3.0
-// Send G behind it runs. That holds for a person's own line or card, an agent's Dispatch message,
+// blocks, message}, 9.0.x's here with a picture), which its client settled at its refusal, and a
+// card whose envelope names its Dispatch message, which the bridge refused plainly while it was
+// undecided and holds as that message's own line, as the bridge hands it over once more itself
+// (offerAgain), and any other card as its relay brings it again. Such a client acknowledges no
+// rehand line and links no row by a line's uuid, so whatever the line is, it goes again under a
+// row id no client is told of, runs once under it, taken, and then the 7.3.0 Send G behind it
+// runs. That holds for a person's own line or card, an agent's Dispatch message,
 // a card past its bound, whose Dispatch event is one line of JSON, a card whose envelope cannot be
 // read, a phase reminder, a relay's or a gap notice, and an agent's Envoy card. Each line ends in
 // the cancel script the fake plays. A head that holds a line of a person's Send until the next
@@ -2264,8 +2266,8 @@ func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *tes
 	}{
 		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: releasedSendLine("dispatch-f", body), own: true},
 		{name: "a 9.0.x line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}, own: true},
-		{name: "a card of a person's Send", id: releasedCardEvent, line: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, body))},
-		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent,
+		{name: "a card of a person's Send", id: releasedCardEvent, line: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, body)), own: true},
+		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent, own: true,
 			line: releasedCardLine(agentDispatchEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+agentDispatchEvent+"\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: "+releasedCardMessage+"\n      body: "+body)},
 		{name: "a card past its bound", id: oneLineEvent,
 			line: releasedCardLine(oneLineEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+oneLineEvent+"\n  dispatch: \"{\\\"type\\\":\\\"message.created\\\",\\\"payload\\\":{\\\"id\\\":\\\""+releasedCardMessage+"\\\"}}\"\n      body: "+body)},
