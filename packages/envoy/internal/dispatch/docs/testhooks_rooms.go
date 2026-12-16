@@ -248,10 +248,13 @@ func takePause[K comparable](h *testHooks, pauses map[K]*livePause, key K) *live
 	return pause
 }
 
-// hold parks the caller that took p (takePause) until the test releases it.
-func (p *livePause) hold() {
+// hold parks the caller that took p (takePause) until the test releases it or ctx ends.
+func (p *livePause) hold(ctx context.Context) {
 	close(p.parked)
-	<-p.released
+	select {
+	case <-p.released:
+	case <-ctx.Done():
+	}
 }
 
 func newTestHooks() *testHooks {
@@ -622,6 +625,6 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 		return
 	}
 	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
-	pause.hold()
+	pause.hold(context.Background())
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
 }
