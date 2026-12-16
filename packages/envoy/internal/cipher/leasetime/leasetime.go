@@ -50,12 +50,9 @@ const (
 	// the helper's renewals go through (internal/cipher/helper/broker.go, httpClient).
 	RenewClientTimeout = 30 * time.Second
 
-	// MaxLeaseSeconds is BROKER_LEASE_SECONDS' maximum, which internal/cipher/config holds it to.
-	MaxLeaseSeconds = 3600
-
 	// maxSearchedLease is how far Shortest looks: an hour of the model's own seconds, which is
 	// BROKER_LEASE_SECONDS' own maximum.
-	maxSearchedLease = MaxLeaseSeconds
+	maxSearchedLease = 3600
 )
 
 // RenewAfter is how long agent-secrets renew waits after a renewal that answered with leaseLeft

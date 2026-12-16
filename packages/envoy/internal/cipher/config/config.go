@@ -3281,7 +3281,7 @@ func Load(getenv func(string) string) (Config, error) {
 		def      int
 		min, max int
 	}{
-		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, leasetime.MaxLeaseSeconds},
+		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},

@@ -30,7 +30,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -514,6 +513,7 @@ func dormantRig(t *testing.T, state string, start time.Time) (*rig, *clocktest.F
 	return dormantRigLogging(t, state, start, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }
 
+// dormantRigLogging is dormantRig with its lines going to log.
 func dormantRigLogging(t *testing.T, state string, start time.Time, log *slog.Logger) (*rig, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(start)
@@ -613,19 +613,18 @@ func TestADormantSessionsGraceIsMeasuredOnTheServersClock(t *testing.T) {
 }
 
 // TestDormantSweepLoopRunsOnTheServersClock: SweepLoop ticks on the server's clock. The record it
-// sweeps was parked twice the default grace before the server's clock starts, so it is past its
-// grace on the server's clock and, with that clock ten days behind the wall clock, on the wall
-// clock too: the only thing that holds the sweep back is a tick that never comes. The first tick
-// is armed a whole interval on, well inside the longest lease, so the sweep revokes the record's
-// enrollment rather than finding it lapsed. The test moves the fake there, and the next tick's
-// arm, which the loop makes only once that sweep has returned (clock.Ticker), says the sweep
-// fired its revoke. The row then waits for that revoke, which forgets the record once the broker
-// has taken it, before it reads the registry and the records file.
+// sweeps was parked an hour before the server's clock starts, so it is past its grace on the
+// server's clock and, with that clock ten days behind the wall clock, on the wall clock too: the
+// only thing that holds the sweep back is a tick that never comes. The first tick is armed a
+// whole interval on, the test moves the fake there, and the next tick's arm, which the loop makes
+// only once that sweep has returned (clock.Ticker), says the sweep fired its revoke. The row then
+// waits for that revoke, which forgets the record once the broker has taken it, before it reads
+// the registry and the records file.
 func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	start := tenDaysBehind()
-	goneAt := start.Add(-2 * DefaultDormantGrace)
+	goneAt := start.Add(-time.Hour)
 	// The record's process is nobody's: Recover keeps a record that is dormant already as it is.
 	recordNamed(t, state, 1<<22+1, 1, testSessionID, "enr-before")
 	recs, err := LoadRecords(state)
@@ -640,7 +639,7 @@ func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 		t.Fatalf("the persisted dormant record: %+v (held %v); want it kept as it was, gone at %s", rec, ok, goneAt)
 	}
 
-	const every = 10 * time.Minute
+	const every = 24 * time.Hour
 	t0 := fake.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -675,9 +674,8 @@ func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 }
 
 // expiredDormantRig is a dormantRig, its lines going to log (nil for stderr), holding one dormant
-// record, for testSessionID and naming enr-before, parked twice the default grace before the
-// server's clock starts: past its grace already, and well inside the longest lease. It returns
-// the rig, its server's clock and the records file.
+// record, for testSessionID and naming enr-before, parked an hour before the server's clock starts
+// and so past its grace already. It returns the rig, its server's clock and the records file.
 func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, string) {
 	t.Helper()
 	if log == nil {
@@ -685,7 +683,7 @@ func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, s
 	}
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	start := tenDaysBehind()
-	goneAt := start.Add(-2 * DefaultDormantGrace)
+	goneAt := start.Add(-time.Hour)
 	// The record's process is nobody's: Recover keeps a record that is dormant already as it is.
 	recordNamed(t, state, 1<<22+1, 1, testSessionID, "enr-before")
 	recs, err := LoadRecords(state)
@@ -698,6 +696,7 @@ func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, s
 	return r, fake, state
 }
 
+// dormantNames reports whether the dormant record reg keeps for sessionID names enrollment id.
 func dormantNames(reg *Registry, sessionID, id string) bool {
 	rec, ok := reg.Dormant(sessionID)
 	return ok && slices.Contains(rec.enrollments(), id)
@@ -720,7 +719,7 @@ func dormantNames(reg *Registry, sessionID, id string) bool {
 func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 	t.Parallel()
 	const (
-		every  = time.Hour
+		every  = 10 * time.Minute
 		trials = 64
 	)
 	r, fake := dormantRig(t, filepath.Join(t.TempDir(), "sessions.json"), tenDaysBehind())
@@ -866,6 +865,7 @@ func TestASessionBackAfterItsRecordWasSweptRevokesTheOldEnrollment(t *testing.T)
 	}
 }
 
+// refuseEveryRevoke has r's broker answer every revoke 503 from now on.
 func refuseEveryRevoke(r *rig) {
 	r.fake.mu.Lock()
 	defer r.fake.mu.Unlock()
@@ -883,65 +883,78 @@ func sweepWhileRevokesFail(t *testing.T, ctx context.Context, r *rig, fake *cloc
 	r.srv.waitRevokes(t)
 }
 
-// TestASweptRecordIsForgottenOnceTheLongestLeaseHasPassed: a record whose revoke keeps failing is
-// kept only until the longest lease the broker gives has passed since its session went away.
-// Nothing renews an enrollment of a session that is gone, and the broker ends a lapsed enrollment
-// as it ends a revoked one, so the sweep then forgets the record with no revoke, though the
-// broker still refuses every one.
-func TestASweptRecordIsForgottenOnceTheLongestLeaseHasPassed(t *testing.T) {
-	t.Parallel()
-	r, fake, state := expiredDormantRig(t, nil)
-	refuseEveryRevoke(r)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	rec, _ := r.srv.Registry.Dormant(testSessionID)
-	goneAt := *rec.GoneAt
-	sweepWhileRevokesFail(t, ctx, r, fake)
-	if !dormantNames(r.srv.Registry, testSessionID, "enr-before") {
-		t.Fatal("a record whose revoke failed inside the longest lease must be kept")
-	}
-	r.fake.mu.Lock()
-	attempts := r.fake.revokeAttempts
-	r.fake.mu.Unlock()
-
-	fake.Set(goneAt.Add(leasetime.MaxLeaseSeconds*time.Second + time.Nanosecond))
-	r.srv.SweepDormant(ctx)
-	if rec, kept := r.srv.Registry.Dormant(testSessionID); kept {
-		t.Fatalf("a record its session left more than the longest lease ago is still kept: %+v", rec)
-	}
-	r.srv.waitRevokes(t)
-	r.fake.mu.Lock()
-	after := r.fake.revokeAttempts
-	r.fake.mu.Unlock()
-	if after != attempts {
-		t.Fatalf("the sweep sent %d more revokes for enrollments that had lapsed", after-attempts)
-	}
-	recs, err := LoadRecords(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recs) != 0 {
-		t.Fatalf("the forgotten record is still on disk: %+v", recs)
-	}
+// revokesInFlight is how many revokes s has fired off that have not returned.
+func revokesInFlight(s *Server) int {
+	s.revokesMu.Lock()
+	defer s.revokesMu.Unlock()
+	return s.revokesInFlight
 }
 
-// TestTheSweepSaysASessionDidNotComeBackOnce: the sweep logs that a session did not come back at
-// the sweep that takes its record, and not again at each sweep that retries a revoke the broker
-// refused.
-func TestTheSweepSaysASessionDidNotComeBackOnce(t *testing.T) {
+// TestAKeptRecordIsRetriedWithOneQuietTryASweep: a record whose revokes failed at the sweep that
+// took it stays until a revoke succeeds, however long that takes, since an outage that keeps the
+// broker from taking the revoke also keeps the enrollment's lease from running. Each later sweep
+// retries it with one try of each enrollment it names, and writes no line: the take already said
+// that the session did not come back, and that its revoke failed and each sweep tries again. The
+// retry that succeeds says so once, which ends that run of failures as the broker's sweeper ends
+// one, and forgets the record.
+func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	t.Parallel()
 	var logs syncBuffer
 	r, fake, _ := expiredDormantRig(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	refuseEveryRevoke(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	for range 2 {
-		sweepWhileRevokesFail(t, ctx, r, fake)
+	sweepWhileRevokesFail(t, ctx, r, fake)
+	taken := logs.String()
+	r.fake.mu.Lock()
+	attempts := r.fake.revokeAttempts
+	r.fake.mu.Unlock()
+
+	// A day on, past any lease the broker gives.
+	fake.Set(fake.Now().Add(24 * time.Hour))
+	r.srv.SweepDormant(ctx)
+	secondTry := fake.Now().Add(2 * time.Second)
+	outcome := testwait.Until(t, "the retry to return, or to arm a second try", func() (string, bool) {
+		switch {
+		case revokesInFlight(r.srv) == 0:
+			return "returned", true
+		case slices.ContainsFunc(fake.Armed(), secondTry.Equal):
+			return "armed a second try", true
+		}
+		return "", false
+	})
+	if outcome != "returned" {
+		t.Fatalf("the retry %s; a kept record gets one try a sweep", outcome)
 	}
 	if !dormantNames(r.srv.Registry, testSessionID, "enr-before") {
-		t.Fatal("the record whose revokes failed must still be kept")
+		t.Fatal("the record whose revokes keep failing must stay kept")
 	}
-	if n := strings.Count(logs.String(), "a session did not come back; ending its enrollment"); n != 1 {
-		t.Fatalf("two sweeps of one record said %d times that its session did not come back, want once:\n%s", n, logs.String())
+	r.fake.mu.Lock()
+	retried := r.fake.revokeAttempts - attempts
+	r.fake.mu.Unlock()
+	if retried != 1 {
+		t.Fatalf("the retry sent %d revokes, want 1: one try of the one enrollment the record names", retried)
+	}
+	if n := strings.Count(taken, "a session did not come back; ending its enrollment"); n != 1 {
+		t.Fatalf("the take said %d times that its session did not come back, want once:\n%s", n, taken)
+	}
+	if n := strings.Count(taken, "revoke failed; the next dormant sweep tries again"); n != 1 {
+		t.Fatalf("the take said %d times that its revoke failed, want once:\n%s", n, taken)
+	}
+	retry := strings.TrimPrefix(logs.String(), taken)
+	if strings.Contains(retry, "did not come back") || strings.Contains(retry, "revoke failed") {
+		t.Fatalf("the retry logged again:\n%s", retry)
+	}
+
+	r.fake.mu.Lock()
+	r.fake.revokeFailFirst = 0
+	r.fake.mu.Unlock()
+	r.srv.SweepDormant(ctx)
+	r.srv.waitRevokes(t)
+	if _, kept := r.srv.Registry.Dormant(testSessionID); kept {
+		t.Fatal("the record is still kept once a retry revoked its enrollment")
+	}
+	if n := strings.Count(logs.String(), "a dormant sweep's retry revoked an enrollment"); n != 1 {
+		t.Fatalf("the retry that revoked the enrollment said so %d times, want once:\n%s", n, logs.String())
 	}
 }

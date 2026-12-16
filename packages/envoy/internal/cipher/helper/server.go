@@ -1963,38 +1963,24 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	s.Log.Info("session retired", "runtime_id", cur.RuntimeID, "why", why)
 }
 
-// dormantLapse is how long after its session went away a dormant record's enrollments have all
-// lapsed: the longest lease the broker gives, since nothing renews an enrollment once its session
-// is gone. A broker that stopped serving meanwhile gives that time back to each lease, so then
-// each lapses within a lease of a broker serving again.
-const dormantLapse = leasetime.MaxLeaseSeconds * time.Second
-
 // SweepDormant ends the identity of every session that went dormant more than DormantGrace ago
 // and did not come back: it revokes each enrollment the record names, the one its key holds and
 // any it was still to revoke, and forgets the record once the broker has taken each of those
 // revokes. A record with a revoke that failed is kept, without its key (Registry.ExpiredDormant),
-// so the next sweep tries again, as a helper started again does, until dormantLapse has passed
-// since its session went away. Then the sweep forgets it with no revoke: the broker ends a lapsed
-// enrollment as it ends a revoked one, and no key on this box holds it any more. The helper runs
+// until a later sweep, or a helper started again, has it revoked, however long that takes: an
+// outage that keeps the broker from taking the revoke keeps the enrollment's lease from running
+// too, so the enrollment would still block a fresh one of the session's runtime id. The helper runs
 // it on a ticker (SweepLoop); a test calls it directly.
 func (s *Server) SweepDormant(ctx context.Context) {
-	now := s.clock().Now()
-	taken := s.Registry.ExpiredDormant(now.Add(-s.dormantGrace()))
+	taken := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
 	if len(taken) == 0 {
 		return
 	}
 	// A retry of a record taken before changes nothing the records file holds; the take that
-	// removes a key does, and so does a lapse, which removes a record.
+	// removes a key does.
 	changed := false
 	for _, t := range taken {
 		rec := t.Record
-		if rec.GoneAt != nil && now.Sub(*rec.GoneAt) > dormantLapse {
-			ids := rec.enrollments()
-			s.Log.Info("a session did not come back, and its enrollments have lapsed; forgetting its record", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", ids)
-			s.Registry.EndedDormant(rec.SessionID, ids)
-			changed = true
-			continue
-		}
 		if t.HadKey {
 			s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
 			changed = true
@@ -2003,20 +1989,32 @@ func (s *Server) SweepDormant(ctx context.Context) {
 		// revoke that fails costs about four seconds of bounded retries on top of its own HTTP
 		// timeouts. A reboot parks every recorded session, so one batch of twenty records would
 		// hold this loop, and its save below, for over a minute.
-		s.goCounted(func() { s.endDormant(ctx, rec) })
+		s.goCounted(func() { s.endDormant(ctx, rec, t.HadKey) })
 	}
 	if changed {
 		s.save()
 	}
 }
 
-// endDormant revokes each enrollment rec names, each with the bounded revoke's tries, and then
-// takes those the broker took off the record (Registry.EndedDormant), saving the records if that
-// changed them.
-func (s *Server) endDormant(ctx context.Context, rec Record) {
+// endDormant revokes each enrollment rec names and then takes those the broker took off the
+// record (Registry.EndedDormant), saving the records if that changed them. The take that removed
+// the record's key (first) gives each the bounded revoke's tries and logs a failure. A later
+// sweep's retry, which comes each minute, gives each one try and logs nothing until a try
+// succeeds, since the take's lines already said the session did not come back and its revoke
+// failed; it logs that success once, which ends the run of failures as the broker's sweeper does.
+func (s *Server) endDormant(ctx context.Context, rec Record, first bool) {
 	var revoked []string
 	for _, id := range rec.enrollments() {
-		if s.tryRevoke(ctx, id, "revoke failed; the next dormant sweep tries again") {
+		var ok bool
+		if first {
+			ok = s.tryRevoke(ctx, id, "revoke failed; the next dormant sweep tries again")
+		} else {
+			ok = s.revokeOnce(ctx, id) == nil
+			if ok {
+				s.Log.Info("a dormant sweep's retry revoked an enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_id", id)
+			}
+		}
+		if ok {
 			revoked = append(revoked, id)
 		}
 	}
