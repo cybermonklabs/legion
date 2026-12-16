@@ -59,7 +59,8 @@ import Cores.Workflow.Witnesses.DoneInputs
 import Cores.Workflow.Faults.DoneInputsWait
 import Cores.Workflow.Faults.ReviewReportRefused
 import Cores.Workflow.Witnesses.MergedForwardReview
-import Cores.Workflow.Witnesses.EmptyFailedStays
+import Cores.Workflow.Witnesses.NoFailedInputs
+import Cores.Workflow.Faults.EmptyFailedStays
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

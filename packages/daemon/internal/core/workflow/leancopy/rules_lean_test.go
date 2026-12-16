@@ -295,16 +295,38 @@ func TestLean_Witnesses_DoneInputs_passed_input_still_waits(t *testing.T) {
 	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.passed_input_still_waits")
 }
 
-var witnessesEmptyFailedStays = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.EmptyFailedStays",
-	"Workflow.Witnesses.EmptyFailedStays.stays_with_done_inputs",
-	"Workflow.Witnesses.EmptyFailedStays.moves_when_an_input_passes_at_a_new_head")
+var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",
+	"Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
+	"Workflow.Witnesses.NoFailedInputs.named_step_entered",
+	"Workflow.Witnesses.NoFailedInputs.no_implementation_before")
 
-func TestLean_Witnesses_EmptyFailedStays_stays_with_done_inputs(t *testing.T) {
-	witnessesEmptyFailedStays.Check(t, "Workflow.Witnesses.EmptyFailedStays.stays_with_done_inputs")
+func TestLean_Witnesses_NoFailedInputs_own_step_runs_again(t *testing.T) {
+	witnessesNoFailedInputs.Check(t, "Workflow.Witnesses.NoFailedInputs.own_step_runs_again")
 }
 
-func TestLean_Witnesses_EmptyFailedStays_moves_when_an_input_passes_at_a_new_head(t *testing.T) {
-	witnessesEmptyFailedStays.Check(t, "Workflow.Witnesses.EmptyFailedStays.moves_when_an_input_passes_at_a_new_head")
+func TestLean_Witnesses_NoFailedInputs_named_step_entered(t *testing.T) {
+	witnessesNoFailedInputs.Check(t, "Workflow.Witnesses.NoFailedInputs.named_step_entered")
+}
+
+func TestLean_Witnesses_NoFailedInputs_no_implementation_before(t *testing.T) {
+	witnessesNoFailedInputs.Check(t, "Workflow.Witnesses.NoFailedInputs.no_implementation_before")
+}
+
+var faultsEmptyFailedStays = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EmptyFailedStays",
+	"Workflow.Faults.EmptyFailedStays.stays_differs",
+	"Workflow.Faults.EmptyFailedStays.refutes",
+	"Workflow.Faults.EmptyFailedStays.refutes_rule")
+
+func TestLean_Faults_EmptyFailedStays_stays_differs(t *testing.T) {
+	faultsEmptyFailedStays.Check(t, "Workflow.Faults.EmptyFailedStays.stays_differs")
+}
+
+func TestLean_Faults_EmptyFailedStays_refutes(t *testing.T) {
+	faultsEmptyFailedStays.Check(t, "Workflow.Faults.EmptyFailedStays.refutes")
+}
+
+func TestLean_Faults_EmptyFailedStays_refutes_rule(t *testing.T) {
+	faultsEmptyFailedStays.Check(t, "Workflow.Faults.EmptyFailedStays.refutes_rule")
 }
 
 var faultsDoneInputsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneInputsWait",

@@ -564,14 +564,19 @@
       "test": "TestLean_Witnesses_DoneInputs_passed_input_still_waits"
     },
     {
-      "name": "Workflow.Witnesses.EmptyFailedStays.stays_with_done_inputs",
-      "module": "Cores.Workflow.Witnesses.EmptyFailedStays",
-      "test": "TestLean_Witnesses_EmptyFailedStays_stays_with_done_inputs"
+      "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
     },
     {
-      "name": "Workflow.Witnesses.EmptyFailedStays.moves_when_an_input_passes_at_a_new_head",
-      "module": "Cores.Workflow.Witnesses.EmptyFailedStays",
-      "test": "TestLean_Witnesses_EmptyFailedStays_moves_when_an_input_passes_at_a_new_head"
+      "name": "Workflow.Witnesses.NoFailedInputs.named_step_entered",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_named_step_entered"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.no_implementation_before",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_no_implementation_before"
     },
     {
       "name": "Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text",
@@ -5471,6 +5476,26 @@
       "test": "TestLean_Faults_DoneInputsWait_refutes",
       "valid": "Workflow.Faults.DoneInputsWait.waits_differs",
       "valid_test": "TestLean_Faults_DoneInputsWait_waits_differs"
+    },
+    {
+      "id": "empty-failed-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes_rule",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes_rule",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "empty-failed-stays-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
     },
     {
       "id": "mr-review-report-bad-input",
