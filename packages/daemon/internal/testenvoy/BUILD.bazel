@@ -33,7 +33,6 @@ go_test(
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its listener tests start NATS containers through the runner's Docker (testnats).
     tags = [
         "no-sandbox",

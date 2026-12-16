@@ -4,30 +4,43 @@
 # data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
 # that the executed script names, REPO.bazel, go.work and
 # bazel-diff's answer for its go line, beside copies of the checker, bazel/bazel_patterns.py and
-# bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers each
-# --query_file query from the case's directory: the step files' query (`let f = set(...)`) prints
-# its `unread` file, the shell pins' query (`let p = set(...)`) its `pins-unread` file, a
-# `kind("source file", deps(<target>))` query the labels its `sources` file
-# lists for that target, the Bun test targets' query its `bun` file, and the pin queries the targets
-# its `missing` file says miss a label; it keeps each query in the case's `queries`, and fails each
-# where the case holds `query-fails`.
+# bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers the
+# one query the checker asks, of every rule (//...), with a graph run writes from the case's
+# directory: a test that holds .bazelversion and every file a step or a pin case reads but those
+# its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
+# .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
+# for each; the lines its `rules` file holds, as they are; and no target holds a label its `missing`
+# file names for it. It keeps each query in the case's `queries`, and fails each where the case
+# holds `query-fails`, or prints the graph and then fails where it holds `query-fails-after-answer`.
 #
 # Cases:
-#   good                  every case passes; the step files' query names the workflow, the script
-#                         and the data file, and not the test file, which is its own target's;
-#   step file unread      a script ExecutedByCI names that no test reads fails, naming it;
+#   good                  every case passes, from one query of every rule;
+#   step file unread      each of the workflow, the script and the data file ExecutedByCI names
+#                         that no test reads fails, naming it; the test file, which is its own
+#                         target's, does not;
 #   no executed file      an ExecutedByCI file that names nothing fails, saying so;
 #   directory file unheld a file under a directory spec-check guard reads whole that the guard
-#                         does not hold fails, naming the target and the file;
+#                         does not hold fails, naming the target and the file; a reader missing
+#                         from the graph fails, naming it;
+#   reached through a     a directory file its reader holds through a filegroup, the output file
+#     generated file      in it and the rule that writes that file from it passes, and fails,
+#                         naming the target and the file, once that rule reads it no more; a
+#                         generated file or a rule whose label is the file's does not hold it;
 #   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
 #                         entry and the file;
-#   pin missing           a test target without .bazelversion fails, naming both;
+#   pin missing           a test target without .bazelversion fails, naming both, and a Bun test
+#                         target without .bun-version too;
 #   shell pin unread      a pin the executed script names that no test target holds fails, naming
-#                         the pin; the good case's shell pins' query names only that pin, not one
-#                         git does not track or no executed file names;
+#                         the pin; a tracked pin no executed file names is not asked of the tests;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
-#   query fails           a failed query fails the check, naming the query and Bazel's error;
+#   query fails           a failed query, asked once, fails each case that reads the graph, naming
+#                         the query and Bazel's error; the two cases that read no graph still pass,
+#                         and bazel-diff's go.work answer that lost its test still fails;
+#   query fails after     a query that prints a whole graph that passes and then fails fails each
+#     its answer          case that reads the graph, naming Bazel's error;
+#   shared answer         with --rules naming a file of the graph, every case passes and the
+#                         checker asks Bazel nothing;
 #   unreadable execution  a missing ExecutedByCI file fails before any case.
 #
 # Run from anywhere: bash .github/scripts/graph-inputs.test.sh
@@ -77,7 +90,7 @@ make_tree() {
 tree=$work/tree
 make_tree "$tree"
 
-# The stand-in Bazel: every query comes in a --query_file, as bazel/bazel_patterns.py asks.
+# The stand-in Bazel: the one query comes in a --query_file, as bazel/bazel_patterns.py asks.
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 expression=""
@@ -89,31 +102,41 @@ if [ -e "$STUB_DIR/query-fails" ]; then
   echo "ERROR: no such package 'graph'" >&2
   exit 7
 fi
-touch "$STUB_DIR/missing" "$STUB_DIR/unread" "$STUB_DIR/sources" "$STUB_DIR/pins-unread"
 case $expression in
-  'let p = set('*) cat "$STUB_DIR/pins-unread" ;;
-  'let f = set('*) cat "$STUB_DIR/unread" ;;
-  'kind("source file", deps('*)
-    target=${expression#kind(\"source file\", deps(}
-    target=${target%))}
-    while read -r owner label; do
-      [ "$owner" != "$target" ] || echo "$label"
-    done < "$STUB_DIR/sources" ;;
-  'attr(srcs, '*) cat "$STUB_DIR/bun" ;;
-  'let u = '*)
-    while read -r label target; do
-      [[ $expression != *"\"$label\""* ]] || echo "$target"
-    done < "$STUB_DIR/missing" ;;
-  *' except rdeps('*)
-    label=${expression%\")}
-    label=${label##*\"}
-    while read -r named target; do
-      [ "$named" != "$label" ] || echo "$target"
-    done < "$STUB_DIR/missing" ;;
+  //...) cat "$STUB_DIR/answer.jsonl" ;;
   *) echo "stand-in bazel: unexpected query $expression" >&2; exit 2 ;;
 esac
+if [ -e "$STUB_DIR/query-fails-after-answer" ]; then
+  echo "ERROR: no such package 'late'" >&2
+  exit 7
+fi
 SH
 chmod +x "$work/bazel"
+
+# The labels of the files the step and pin cases read: those ExecutedByCI names, and the two pins.
+READ=(//:.github/workflows/ci.yaml //.github/scripts:s.sh //.github/scripts:s.test.sh //:.github/ci-images.yaml
+  //:.omp-pin //:.claude-code-pin)
+# json_list: each line of stdin as one JSON list of strings.
+json_list() { jq -R . | jq -sc .; }
+# held <target> <label>...: the labels as a JSON list, but those the case's `unread` lists when
+# <target> is the plain test, and those its `missing` names for <target>.
+held() {
+  local target=$1 label
+  shift
+  for label in "$@"; do
+    { [ "$target" = //pkg:x_test ] && grep -qxF "$label" "$dir/unread"; } || grep -qxF "$label $target" "$dir/missing" || echo "$label"
+  done | json_list
+}
+# graph_rule <label> <rule class> <JSON list of its direct inputs> [<attribute JSON>]: a line of
+# streamed_jsonproto.
+graph_rule() {
+  printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"%s","attribute":[%s],"ruleInput":%s}}\n' "$1" "$2" "${4:-}" "$3"
+}
+# genrule <label> <JSON list of its direct inputs> <JSON list of its outputs>: a line of
+# streamed_jsonproto for a rule that writes files.
+genrule() {
+  printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"genrule","attribute":[],"ruleInput":%s,"ruleOutput":%s}}\n' "$1" "$2" "$3"
+}
 
 # case_dir <name>: a case's stand-in answers, with every directory file held by its reader and one
 # Bun test target.
@@ -131,10 +154,27 @@ execution() {
   printf '{"Files": [".github/workflows/ci.yaml", ".github/scripts/s.sh", ".github/scripts/s.test.sh"], "Data": [".github/ci-images.yaml"], "Tools": []}\n' \
     > "$work/$1/execution.json"
 }
+# answer <case>: the case's graph, from its files (the header says how).
+answer() {
+  local dir=$work/$1 target reader
+  touch "$dir/unread" "$dir/missing" "$dir/sources" "$dir/bun" "$dir/rules"
+  {
+    graph_rule //pkg:x_test sh_test "$(held //pkg:x_test //:.bazelversion "${READ[@]}")"
+    while read -r target; do
+      graph_rule "$target" sh_test "$(held "$target" //:.bun-version //:.bazelversion)" \
+        '{"name":"srcs","stringListValue":["//bazel/bun:runner.sh"]}'
+    done < "$dir/bun"
+    cut -d' ' -f1 "$dir/sources" | LC_ALL=C sort -u | while read -r reader; do
+      graph_rule "$reader" filegroup "$(awk -v r="$reader" '$1 == r {print $2}' "$dir/sources" | json_list)"
+    done
+    cat "$dir/rules"
+  } > "$dir/answer.jsonl"
+}
 # run <name> [<tree>]: runs the checker in the scratch checkout with the case's answers.
 run() {
   local name=$1 checkout=${2:-$tree} status=0
   [ -e "$work/$name/execution.json" ] || execution "$name"
+  answer "$name"
   (cd "$checkout" && STUB_DIR=$work/$name BAZEL=$work/bazel python3 .github/scripts/graph_inputs.py \
     --execution "$work/$name/execution.json") > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
@@ -146,20 +186,25 @@ case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
 check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
-step_query=$(grep '^let f = set(' "$work/good/queries")
-check "the step files' query names the workflow, the script and the data file" \
-  "$(is "$(grep -o '"//[^"]*"' <<< "$step_query" | LC_ALL=C sort | paste -sd ' ' -)" '"//.github/scripts:s.sh" "//:.github/ci-images.yaml" "//:.github/workflows/ci.yaml"')"
-check "and leaves out the test file, its own target's input" "$(is "$(contains "$step_query" 's.test.sh')" false)"
-check "the shell pins' query names the pin the executed script names, and no other" \
-  "$(is "$(grep '^let p = set(' "$work/good/queries" | grep -o '"//[^"]*"' | paste -sd ' ' -)" '"//:.omp-pin"')"
+check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
-echo "step file unread"
-echo '//.github/scripts:s.sh' > "$(case_dir unread)/unread"
-run unread
-check "it fails" "$(is "$(cat "$work/unread.status")" 1)"
-check "it names the file no test reads" \
-  "$(contains "$(cat "$work/unread.out")" '^::error::.github/scripts/s.sh: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target reads it')"
-check "only that case fails" "$(is "$(grep -c '^FAIL: ' "$work/unread.out")" 1)"
+for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
+  echo "step file unread: $read"
+  name=unread_${read//[^a-z]/_}
+  path=${read#//}
+  path=${path#:}
+  path=${path/://}
+  echo "$read" > "$(case_dir "$name")/unread"
+  run "$name"
+  check "it fails" "$(is "$(cat "$work/$name.status")" 1)"
+  check "it names the file no test reads" \
+    "$(contains "$(cat "$work/$name.out")" "^::error::$path: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target reads it")"
+  check "only that case fails" "$(is "$(grep -c '^FAIL: ' "$work/$name.out")" 1)"
+done
+echo "step file unread: the test file, its own target's input"
+echo '//.github/scripts:s.test.sh' > "$(case_dir unread_test)/unread"
+run unread_test
+check "it passes" "$(is "$(cat "$work/unread_test.status")" 0)"
 
 echo "no executed file"
 case_dir empty > /dev/null
@@ -176,6 +221,45 @@ check "it fails" "$(is "$(cat "$work/unheld.status")" 1)"
 check "it names the target and the file" \
   "$(contains "$(cat "$work/unheld.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
 check "it names nothing else" "$(is "$(errors unheld)" 1)"
+grep -v "^$NOTES " "$dir/sources" > "$(case_dir no_reader)/sources"
+run no_reader
+check "a reader missing from the graph fails, naming it" \
+  "$(contains "$(cat "$work/no_reader.out")" "^::error::$NOTES: no such rule in the graph")"
+
+echo "reached through a generated file"
+# The guard holds scripts/t.sh only through //scripts:t_files, a filegroup of //scripts:t_copy.sh,
+# which //scripts:copy_t writes from scripts/t.sh.
+# through <inputs of //scripts:copy_t>: the case's sources and rules, for the case directory $dir.
+through() {
+  grep -v '//scripts:t.sh' "$dir/sources" > "$dir/sources.kept" && mv "$dir/sources.kept" "$dir/sources"
+  echo "$GUARD //scripts:t_files" >> "$dir/sources"
+  {
+    graph_rule //scripts:t_files filegroup '["//scripts:t_copy.sh"]'
+    genrule //scripts:copy_t "$1" '["//scripts:t_copy.sh"]'
+  } > "$dir/rules"
+}
+dir=$(case_dir generated)
+through '["//scripts:t.sh"]'
+run generated
+check "it passes" "$(is "$(cat "$work/generated.status")" 0)"
+dir=$(case_dir generated_cut)
+through '[]'
+run generated_cut
+check "once the rule reads scripts/t.sh no more, it fails, naming the target and the file" \
+  "$(contains "$(cat "$work/generated_cut.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "it names nothing else" "$(is "$(errors generated_cut)" 1)"
+dir=$(case_dir generated_label)
+genrule //scripts:make_t '[]' '["//scripts:t.sh"]' > "$dir/rules"
+run generated_label
+check "a generated file whose label is scripts/t.sh's does not hold it" \
+  "$(contains "$(cat "$work/generated_label.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "it names nothing else" "$(is "$(errors generated_label)" 1)"
+dir=$(case_dir rule_label)
+graph_rule //scripts:t.sh filegroup '[]' > "$dir/rules"
+run rule_label
+check "a rule whose label is scripts/t.sh's does not hold it" \
+  "$(contains "$(cat "$work/rule_label.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "it names nothing else" "$(is "$(errors rule_label)" 1)"
 
 echo "ignored and tracked"
 make_tree "$work/tree-ignored"
@@ -195,14 +279,22 @@ check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
 check "it names the target and the pin" \
   "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelversion is no input of it, and every test target must hold it")"
 check "it names nothing else" "$(is "$(errors pin)" 1)"
+echo '//:.bun-version //pkg:a_bun_test' > "$(case_dir bun_pin)/missing"
+run bun_pin
+check "a Bun test target without .bun-version fails, naming both" \
+  "$(contains "$(cat "$work/bun_pin.out")" "::error:://pkg:a_bun_test: //:.bun-version is no input of it, and every Bun test target must hold it")"
+check "it names nothing else" "$(is "$(errors bun_pin)" 1)"
 
 echo "shell pin unread"
-echo '//:.omp-pin' > "$(case_dir shellpin)/pins-unread"
+echo '//:.omp-pin' > "$(case_dir shellpin)/unread"
 run shellpin
 check "it fails" "$(is "$(cat "$work/shellpin.status")" 1)"
 check "it names the pin" \
   "$(contains "$(cat "$work/shellpin.out")" "^::error::.omp-pin: a file a run of ci.yaml executes reads this pin, and no test target holds it")"
 check "only pin-inputs fails" "$(is "$(grep '^FAIL: ' "$work/shellpin.out")" "FAIL: pin-inputs")"
+echo '//:.claude-code-pin' > "$(case_dir otherpin)/unread"
+run otherpin
+check "a tracked pin no executed file names is not asked of the tests" "$(is "$(cat "$work/otherpin.status")" 0)"
 
 echo "answer lost a test"
 make_tree "$work/tree-f1"
@@ -226,7 +318,37 @@ touch "$(case_dir query)/query-fails"
 run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it names the query and Bazel's error" \
-  "$(contains "$(cat "$work/query.out")" "::error::bazel query let f = set(.* fails: ERROR: no such package 'graph'")"
+  "$(contains "$(cat "$work/query.out")" "::error::bazel query //... fails: ERROR: no such package 'graph'")"
+check "it asks Bazel once, though three cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
+check "each case that reads the graph fails" \
+  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+check "the cases that read no graph still run and pass" \
+  "$(is "$(grep '^PASS: ' "$work/query.out")" "$(printf 'PASS: %s\n' ignored-directories-untracked tree-aggregates-complete)")"
+touch "$(case_dir query_f1)/query-fails"
+run query_f1 "$work/tree-f1"
+check "bazel-diff's go.work answer is still read, and the test it lost still fails" \
+  "$(contains "$(cat "$work/query_f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: bazel-diff's answer for the change to go.work does not name //pkg:x_test")"
+
+echo "query fails after its answer"
+# Bazel prints the whole graph of the good case, and then fails: what it printed is no answer.
+touch "$(case_dir query_late)/query-fails-after-answer"
+run query_late
+check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
+check "each case that reads the graph names Bazel's error" \
+  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 3)"
+check "each case that reads the graph fails, and only those" \
+  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+
+echo "shared answer"
+case_dir shared > /dev/null
+execution shared
+answer shared
+mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
+status=0
+(cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
+  python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/5)"
+check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"
 case_dir missing_execution > /dev/null
