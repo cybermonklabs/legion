@@ -326,7 +326,7 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	r.waitFor("Claude Code to read the whole answer", func() bool { return strings.Contains(r.recorded(), "model read 50331648") })
 }
 
-// O1 with compaction (the tester's revision 3): Claude Code takes nothing of a hand-over, no
+// A replay after a compaction: Claude Code takes nothing of a hand-over, no
 // model answer follows it, and the bridge is killed after the journal rewrote itself once another
 // delivery settled from the transcript. The rewrite keeps the capture's start and the hand-over,
 // so the restart hands the Send over once more, exactly once and byte for byte, from the local

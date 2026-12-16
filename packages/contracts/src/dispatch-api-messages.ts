@@ -90,11 +90,11 @@ export const messageDeliveryFields = {
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
-  /** A reason this release does not know reads as `UNKNOWN_REASON` (`readReason`). */
+  /** A reason the reader does not know reads as `UNKNOWN_REASON` (`readReason`). */
   held_reason: readReason(DeliveryHeldReasonSchema).nullable().optional(),
   held_at: z.string().nullable().optional(),
   /** The reason of the session's error reply (`DeliveryReplyReasonSchema`), or `UNKNOWN_REASON`
-   *  for one this release does not know. Absent on every other attempt, and from a Dispatch older
+   *  for one the reader does not know. Absent on every other attempt, and from a Dispatch older
    *  than the field, which settles that reply failed. */
   reply_reason: readReason(DeliveryReplyReasonSchema).optional(),
 };
@@ -210,7 +210,7 @@ export const messageDeliveryEventPayloadFields = {
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
-  // What Dispatch writes holds only the reasons this release knows; its readers take any other.
+  // What Dispatch writes holds only the known reasons; its readers take any other.
   held_reason: DeliveryHeldReasonSchema.nullable().optional(),
   held_at: messageDeliveryFields.held_at,
   reply_reason: DeliveryReplyReasonSchema.optional(),

@@ -45,8 +45,8 @@ For each case the guest runs the test twice.
 The write phase drives the journal to the case's cut, writes what it saw to the guest's memory, which the loss does not touch, and prints a ready line.
 The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, and runs the check phase, a new process, against what is left.
 
-- Case `b1-boundary` runs the real bridge (`Run`) over the fake Claude Code its tests use, and sends one marked frame through its inbox.
-  It frees the journal's syncs up to the handover's and holds the take's: the take's record is written and not durable, the point where B1 holds the bridge's answer back.
+- Case `take-boundary` runs the real bridge (`Run`) over the fake Claude Code its tests use, and sends one marked frame through its inbox.
+  It frees the journal's syncs up to the handover's and holds the take's: the take's record is written and not durable, the point where the bridge holds its answer back until that record is durable.
   After the loss the journal must hold the capture's start and the frame's handover with the exact line the bridge wrote to Claude Code, and, where the inbox client read an answer before the cut, the take too.
 
 - Case `answer-observed` runs the same bridge and is cut once the inbox client has read the take answer and the bridge has forwarded the turn's tool start.
@@ -79,14 +79,14 @@ Exit 0 means every case passed, 1 means a case failed, and 2 means a prerequisit
 Each control is the same command at a head with one change.
 
 - Answer before the take is durable: `answerTaken`, in `packages/daemon/internal/claudebridge/evidence.go`, answers the delivery before it records the take.
-  `b1-boundary` fails: the inbox client reads the answer while the take's sync is held, and the take is gone after the loss.
+  `take-boundary` fails: the inbox client reads the answer while the take's sync is held, and the take is gone after the loss.
 
 - Answer a take before a sync covers its row: `answerSynced`, in `packages/daemon/internal/claudebridge/receipts.go`, answers every take at once.
   `answer-observed` fails: the inbox client reads the answer taken while the transcript's syncs are held, and the Send's row is gone from the transcript after the loss.
 
 - No fsync of an append: `Append`, in `packages/daemon/internal/claudebridge/journal.go`, writes its batch without `j.file.Sync()`.
   `answer-observed` fails, since every record after the open is gone, and `create-or-replace` loses the ten frames of its second open.
-  `b1-boundary` fails after its 300 s bound, since its write phase waits for a sync to hold that no append makes.
+  `take-boundary` fails after its 300 s bound, since its write phase waits for a sync to hold that no append makes.
   `launcher-restore` passes, since its store holds each batch.
 
 - No directory fsync: `syncJournalDir`, in the same file, returns nil without syncing.

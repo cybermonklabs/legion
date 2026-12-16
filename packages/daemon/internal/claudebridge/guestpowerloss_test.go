@@ -67,10 +67,11 @@ type guestEvidence struct {
 // point the case is cut at, records what it saw, and blocks until the script kills the test binary;
 // the script then cuts the power, and the check phase, a new process, reads what is left.
 //
-//   - b1-boundary: the real bridge over the rig's fake Claude Code, cut at B1's sync-before-answer
-//     boundary, with the take's record written and its sync held. The handover's exact frame and
-//     the capture's start, both synced before Claude Code read the frame, survive, and where the
-//     inbox client read a take answer before the cut, so does the take.
+//   - take-boundary: the real bridge over the rig's fake Claude Code, cut where a take's record must
+//     be synced before its answer, with the take's record written and its sync held. The
+//     handover's exact frame and the capture's start, both synced before Claude Code read the
+//     frame, survive, and where the inbox client read a take answer before the cut, so does the
+//     take.
 //   - answer-observed: the same bridge, with every fsync of Claude Code's transcript held, cut once
 //     the inbox client read the take answer and the bridge forwarded the turn's tool start. The
 //     handover's exact frame, the take and the output record survive, in that order, and the
@@ -92,15 +93,15 @@ func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *tes
 	name, _, _ := strings.Cut(value, " ")
 	evidence := filepath.Join(os.Getenv(guestEvidenceVariable), name+".json")
 	switch value {
-	case "b1-boundary write":
-		guestB1Boundary(t, evidence)
+	case "take-boundary write":
+		guestTakeBoundary(t, evidence)
 	case "answer-observed write":
 		guestAnswerObserved(t, evidence)
 	case "create-or-replace write":
 		guestCreateOrReplace(t, evidence)
 	case "launcher-restore write":
 		guestLauncherRestore(t, evidence)
-	case "b1-boundary check", "answer-observed check":
+	case "take-boundary check", "answer-observed check":
 		guestCheckFrame(t, name, readGuestEvidence(t, evidence))
 	case "create-or-replace check":
 		guestCheckDurable(t, readGuestEvidence(t, evidence), JournalOptions{})
@@ -111,9 +112,10 @@ func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *tes
 	}
 }
 
-// guestB1Boundary sends one frame through the real bridge, frees the syncs up to the take's, and
-// holds that one: the take's record is written and not durable, and B1 holds its answer back.
-func guestB1Boundary(t *testing.T, evidence string) {
+// guestTakeBoundary sends one frame through the real bridge, frees the syncs up to the take's, and
+// holds that one: the take's record is written and not durable, and the bridge holds its answer
+// back until that sync.
+func guestTakeBoundary(t *testing.T, evidence string) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
 	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
@@ -128,7 +130,7 @@ func guestB1Boundary(t *testing.T, evidence string) {
 	}
 	_, answered := inbox.answerWithin(2 * time.Second)
 	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: answered})
-	guestReady(t, "b1-boundary")
+	guestReady(t, "take-boundary")
 }
 
 // guestAnswerObserved sends one frame through the real bridge and waits for what an observer
@@ -374,7 +376,7 @@ func guestRecords(t *testing.T, path string, opts JournalOptions) []JournalRecor
 // guestJournalPath is a journal's path in a new directory on the device the loss cuts. The
 // directory is made durable first, as a session's configuration directory is long before its
 // bridge starts, so the case holds the journal's own syncs alone: this is the test's own fsync of
-// each directory, never the journal's (syncJournalDir), which a control head removes.
+// each directory, never the journal's (syncJournalDir), so a journal that skips that sync fails.
 func guestJournalPath(t *testing.T) string {
 	t.Helper()
 	disk := os.Getenv(guestDiskVariable)

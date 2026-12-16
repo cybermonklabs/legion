@@ -96,7 +96,7 @@ A change that adds no release runs nothing and passes.
 
 The target is tagged `x86_64`: it installs linux-x64, the platform the worker image installs.
 The scan does not depend on the platform: the linux-arm64 binaries of 2.1.310 and 2.1.311 have one factory each and 11 direct calls, as the linux-x64 ones do.
-Its deadline, 3,600 s, which sets its leg's limit with the leg's setup, is the 60 minutes the job had, an estimate, not yet a measurement.
+Its deadline, 3,600 s, which sets its leg's limit with the leg's setup, is an estimate, not yet a measurement.
 Per added release it allows about 1 minute of install, 3 of build and 9 of run, the 300-second non-streaming fallback case among them, twice that for two releases, plus setup.
 
 `.github/scripts/check-claude-code-pin.sh` (`//.github/scripts:check_claude_code_pin`, a test-arm64 tree check) refuses a change to `.claude-code-pin` or to the worker image's `packages/daemon/docker/claude-code/package-lock.json` that pins a release the list lacks.

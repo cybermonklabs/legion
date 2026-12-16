@@ -3667,7 +3667,7 @@ test("session output holds decode through drain and clear, and an attempt answer
   expect(drained.held_count).toBe(1);
   expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
   // A session-only reason is no attempt's, so an attempt answer naming it reads it as a reason
-  // this release does not know: the answer stays readable, and the caller gets it as it came.
+  // the client does not know: the answer stays readable, and the caller gets it as it came.
   const attempt = await client.setMessageDeliveryHeld("message", 1, {
     actor,
     held: true,
@@ -3731,9 +3731,9 @@ test("held writes carry the undecided input on an attempt and output with messag
 });
 
 // A held or reply reason a later Dispatch adds leaves the accept, recover, written and held-report
-// answers readable to this release, as the delivery event's reader is (`readReason`). Control:
-// today's closed enums answer each with the lost-answer error.
-test("delivery answers carrying a reason this release does not know stay readable", async () => {
+// answers readable, as `readReason` leaves the delivery event. Control: the closed enums answer
+// each with the lost-answer error.
+test("delivery answers carrying a reason the client does not know stay readable", async () => {
   const later = {
     message_id: "message",
     body: "stored",

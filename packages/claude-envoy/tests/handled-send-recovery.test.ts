@@ -1,15 +1,16 @@
 /**
- * A person's Send that a release before write receipts accepted while its Legion pane stopped,
- * and never handed over, comes back to the session restarted under this release. That release
- * records each attempt handled before it asks Dispatch and saves no reservation, its bridge kept no
- * journal, and its closing relay posts the moved-Send reply for a frame it never handed over. The
- * frame is taken from Dispatch's existing acceptance as the person's own turn where nothing
- * reached Claude Code, as a turn or as a card, and the moved-Send reply answered it or nothing did,
- * whenever Envoy still brings the frame. Where a row of Claude Code's transcript holds its words,
- * which nothing but the words ties to the Send, whether Claude Code has it cannot be told: it goes
- * neither as the turn nor as a card, and gets the cannot-tell reply. Any other keeps its card, and
- * no path makes an ordinary accept of it. A frame of an attempt this release handled keeps its
- * card and asks Dispatch nothing.
+ * A person's Send that a release before write receipts (the earlier release) accepted while its
+ * Legion pane stopped, and never handed over, comes back to the session restarted under a release
+ * with write receipts. The earlier release records each attempt handled before it asks Dispatch
+ * and saves no reservation, its bridge kept no journal, and its closing relay posts the moved-Send
+ * reply for a frame it never handed over. The frame is taken from Dispatch's existing acceptance
+ * as the person's own turn where nothing reached Claude Code, as a turn or as a card, and the
+ * moved-Send reply answered it or nothing did, whenever Envoy still brings the frame. Where a row
+ * of Claude Code's transcript holds its words, which nothing but the words ties to the Send,
+ * whether Claude Code has it cannot be told: it goes neither as the turn nor as a card, and gets
+ * the cannot-tell reply. Any other keeps its card, and no path makes an ordinary accept of it. A
+ * frame of an attempt a release with write receipts handled keeps its card and asks Dispatch
+ * nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -241,11 +242,11 @@ interface RestartedPane {
 }
 
 /**
- * The pane restarted under this release over a turn file that holds S2's attempt handled and no
- * reservation, beside a guarded bridge that kept no journal of it: the earlier release's file, or
- * one this release wrote when it kept the attempt as its card and retired its reservation. Its
- * router reads `sends` as the person's words Claude Code's transcript holds, and its bridge
- * stand-in answers each line as `bridge` says.
+ * The pane restarted under a release with write receipts over a turn file that holds S2's attempt
+ * handled and no reservation, beside a guarded bridge that kept no journal of it: the earlier
+ * release's file, or one a release with write receipts wrote (`wrote`) when it kept the attempt as
+ * its card and retired its reservation. Its router reads `sends` as the person's words Claude
+ * Code's transcript holds, and its bridge stand-in answers each line as `bridge` says.
  */
 async function restartedPane(
   fake: DispatchFake,
@@ -489,10 +490,11 @@ test("a Send Dispatch holds no answer of cannot be told where Claude Code's tran
   }
 })
 
-// This release kept S2's attempt as its card and retired its reservation, so no release before
-// write receipts handled it: its frame keeps the card as before, and Dispatch is asked nothing,
-// though Dispatch shows the earlier release's case.
-test("a Send this release kept as its card keeps it when its frame comes back, and Dispatch is asked nothing", async () => {
+// A release with write receipts kept S2's attempt as its card and retired its reservation, so no
+// release before write receipts handled it: its frame keeps the card, as a frame of any attempt
+// the session handled does, and Dispatch is asked nothing, though Dispatch shows the earlier
+// release's case.
+test("a Send a release with write receipts kept as its card keeps it when its frame comes back, and Dispatch is asked nothing", async () => {
   const fake = dispatchFake({
     acceptance: "legacy",
     reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },

@@ -43,7 +43,8 @@
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
 #   - TestAPaneBearerProvesNoBridgeSessionToHeldReports, with LEGION_E2E_HELD=1 alone and in
-#     place of the default run, K3 and C2; LEGION_E2E_CONTROLLER=1 still wins over it: in a
+#     place of the default run and of the LEGION_E2E_TOKEN_RENEWAL=1 and LEGION_E2E_PROXY=1
+#     runs; LEGION_E2E_CONTROLLER=1 still wins over it: in a
 #     project that records proven sessions, `legion claude-bridge` reports its session's held
 #     count with a tmux pane's DISPATCH_TOKEN_FILE, the shared agent token, and Dispatch refuses
 #     it 403 HELD_NOT_PROVEN and stores nothing, on the session route and on an attempt's, and

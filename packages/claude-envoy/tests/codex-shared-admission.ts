@@ -724,8 +724,8 @@ process.stdout.write(output);
     bundle = bundle.replace(readiness, (line) => `${line}\n  return true;`)
   }
   // Each plugin process, with its start and its parent: the shared app server, or the plugin
-  // server a standby (`--codex-standby`) was started by. Each line it writes on stderr goes to
-  // Codex as before and to `plugin-stderr/<pid>.log` too: Codex commits its log rows in batches,
+  // server a standby (`--codex-standby`) was started by. Each line it writes on stderr goes both to
+  // Codex and to `plugin-stderr/<pid>.log`: Codex commits its log rows in batches,
   // late for a run that reads a line while it holds an accept open.
   writeFileSync(
     channel,

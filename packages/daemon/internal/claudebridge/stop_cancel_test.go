@@ -40,8 +40,8 @@ const (
 // msg's UUID, and answers it as Claude Code 2.1.310 and 2.1.311 do, true with that frame's
 // cancelled state written first, false alone, or holds it unanswered; answercancel answers the
 // cancel held so, true; aborted[:self] writes the result of a turn an interrupt aborted, which
-// lists no input, or msg's alone (stop run 20261214T190555Z-18a14f8f0078-2321); burst:<n> writes
-// one assistant line of n tool calls, for which the bridge queues n frames for the shim at once;
+// lists no input, or msg's alone; burst:<n> writes one assistant line of n tool calls, for which
+// the bridge queues n frames for the shim at once;
 // splitresult:<gate> writes the result result:self:1 writes in two writes, as Claude Code's line
 // reaches a pipe the bridge has stopped reading: its first half, recording "half a result", and the
 // rest with its newline once the test releases gate; once[:<steps>] plays the rest of the script
@@ -174,8 +174,8 @@ func queueBehindOwnTurn(t *testing.T, r *rig, f map[string]any) (*inboxClient, s
 }
 
 // handedAfterTurnRecorded fails t unless the bridge handed f over after it read and recorded the
-// running turn's last line (review round 7, 3): where the journal holds f's handover, an output
-// record of E precedes it, so no output of that turn the bridge reads later is left to name f.
+// running turn's last line: where the journal holds f's handover, an output record of E precedes
+// it, so no output of that turn the bridge reads later is left to name f.
 func handedAfterTurnRecorded(t *testing.T, r *rig, eUUID, fUUID string) {
 	t.Helper()
 	journal := r.journal()
@@ -224,13 +224,13 @@ func runsNext(t *testing.T, r *rig) {
 	}
 }
 
-// A Send F the bridge handed over, which Claude Code holds queued behind a turn of its own, as run
-// 20261214T190555Z-18a14f8f0078-2321 recorded it: the stop records its intent to withdraw F,
-// naming F's Send, writes cancel_async_message for F before its interrupt, Claude Code removes F
+// A Send F the bridge handed over, which Claude Code holds queued behind a turn of its own, as
+// real Claude Code does: the stop records its intent to withdraw F, naming F's Send, writes
+// cancel_async_message for F before its interrupt, Claude Code removes F
 // unrun, and the stop withdraws F and names it beside G, which it captured. F's line is answered
 // withdrawn once, the journal holds F withdrawn, F is never written again, and N, which comes
 // after the stop, starts a turn at once: nothing holds it behind F. F may be claude-envoy 7.3.0's
-// card, which names its Send only in its envelope; a head that knows a Send only by its line's
+// card, which names its Send only in its envelope; a bridge that knows a Send only by its line's
 // message neither cancels nor withdraws that card, and records no intent a restart could read.
 func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
@@ -364,7 +364,7 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 // sync completes late or fails once and the journal records it again, F is withdrawn, unnamed: its
 // line is answered withdrawn, and a claude-envoy 7.3.0 Send's withdrawal, which no stop's answer
 // told Dispatch, is posted to it, while a marked line's plugin posts its own. F is never written
-// again, and N then runs (DR3 1).
+// again, and N then runs.
 func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing.T) {
 	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
 	for _, legacy := range []bool{false, true} {
@@ -422,7 +422,7 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 	}
 }
 
-// DR3 (1): the stop names F, a person's Send Claude Code removed at its cancel, and answers F's
+// The stop names F, a person's Send Claude Code removed at its cancel, and answers F's
 // line, only once the journal holds F's withdrawal durable, for a marked line and for claude-envoy
 // 7.3.0's alike; its target of F is durable before that. Killed while the withdrawal's sync waits,
 // the bridge has answered neither, and the restart, finding the stop's target of F, does not hand F
@@ -467,7 +467,7 @@ func TestAStopNamesACancelledSendOnlyOnceItsWithdrawalIsDurable(t *testing.T) {
 	}
 }
 
-// (B) A stop pressed while Claude Code runs F's own turn, before the model answers: Claude Code
+// A stop pressed while Claude Code runs F's own turn, before the model answers: Claude Code
 // answers the interrupt, echoes F, which takes it, and ends the turn aborted, as
 // testdata/interrupt-at-init.jsonl records, so nothing of the turn reaches the capture or the
 // journal's output. The stop holds its target of F durable before its answer, so a restart whose
@@ -493,7 +493,7 @@ func TestARestartDoesNotReplayASendWhoseTurnAStopInterrupted(t *testing.T) {
 	}
 }
 
-// (C) A stopped step's frame that Claude Code wrote without its echo, which the transcript's read
+// A stopped step's frame that Claude Code wrote without its echo, which the transcript's read
 // after the stop's result finds: the stop answers it taken only once its take record is durable,
 // as every taken answer is, so no restart can find it owed with no take. The stop itself is
 // answered meanwhile. Claude Code reports no lifecycle states, as a release before them does
@@ -523,7 +523,7 @@ func TestAStopsTakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
 	}
 }
 
-// (C) The same outside a stop: a Claude Code that reports no lifecycle states, as a release before
+// The same outside a stop: a Claude Code that reports no lifecycle states, as a release before
 // them does (preLifecycleJournalRig), ends F's step without its echo at a result that names no
 // input, and the transcript's read after that end finds F's row. F is answered taken only once its
 // take record is durable.
@@ -575,7 +575,7 @@ func holding(files *journalFiles, hold bool) {
 
 // heldSyncWithin frees each sync files holds until one whose batch leaves the journal holding a
 // record of kind for uuid, and answers that one, held; it fails t where none comes within five
-// seconds, so a head that never writes the record fails at once rather than at the deadline.
+// seconds, so a bridge that never writes the record fails at once rather than at the deadline.
 func heldSyncWithin(t *testing.T, r *rig, files *journalFiles, kind JournalKind, uuid string) journalHeld {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -643,9 +643,9 @@ func TestACancelledStateAfterTheStopsCancelWithdrawsTheSend(t *testing.T) {
 	runsNext(t, r)
 }
 
-// The stop's cancel reaches Claude Code before Claude Code has queued F's line, as run
-// 20261214T190555Z-18a14f8f0078-2321 recorded for a cancel written before the line: Claude Code
-// answers false, marks F's uuid, then queues F and drops it unrun at its dispatch, reporting F
+// The stop's cancel reaches Claude Code before Claude Code has queued F's line, and Claude Code
+// acts as it does on a cancel written before the line: it answers false, marks F's uuid, then
+// queues F and drops it unrun at its dispatch, reporting F
 // cancelled with no started state. The bridge writes no second cancel: that cancelled state, after
 // the stop's own cancel was answered false, is F's drop, so the stop withdraws F and ends the step,
 // which no turn of Claude Code's ran on, naming F and G. F never runs, the journal holds the stop's
@@ -682,7 +682,7 @@ func TestAStopWhoseCancelPrecedesTheQueuedLineStillWithdrawsTheSend(t *testing.T
 // bridge ended before Claude Code did anything more with F: the journal holds only the stop's
 // target of F, durable before the stop's answer would be, and the restart does not hand F over
 // again, though nothing of F's turn survives; it withdraws F late, under F's Send. F may be
-// claude-envoy 7.3.0's card, whose handover names no Send: the stop's intent names it, and a head
+// claude-envoy 7.3.0's card, whose handover names no Send: the stop's intent names it, and a bridge
 // that records no intent for a card hands it over again after the restart.
 func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
 	for _, row := range []struct {
@@ -691,7 +691,7 @@ func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
 		fUUID, fMsg string
 	}{
 		{name: "marked line", f: marked("f", cancelF, "cancelscript line:F-queued,cancel:false,waitinterrupt"), fUUID: cancelF, fMsg: "dispatch-f"},
-		// waitinterrupt answers a cancel false, so a head that sends the card none still reaches
+		// waitinterrupt answers a cancel false, so a bridge that sends the card none still reaches
 		// the restart.
 		{name: "claude-envoy 7.3.0 card", f: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "cancelscript line:F-queued,waitinterrupt")),
 			fUUID: heldTag(releasedCardEvent), fMsg: releasedCardMessage},
@@ -715,7 +715,7 @@ func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
 }
 
 // within fails t unless holds comes true within five seconds, a bound far past the milliseconds
-// the bridge takes, so a head that never does it fails at once rather than at the binary's deadline.
+// the bridge takes, so a bridge that never does it fails at once rather than at the binary's deadline.
 func within(t *testing.T, r *rig, what string, holds func() bool) {
 	t.Helper()
 	if !testwait.Holds(5*time.Second, 5*time.Millisecond, holds) {
@@ -765,10 +765,10 @@ func pressedWithin(r *rig) bool {
 	})
 }
 
-// Round 6 (5): while the journal records, the stop sends its cancel and its interrupt only once
-// the records of its turn are durable, and logs that wait. A store that does not answer within
-// pressBound has the stop press at that bound anyway, with the records pending; the stop names F
-// once those records and F's withdrawal are durable.
+// While the journal records, the stop sends its cancel and its interrupt only once the records of
+// its turn are durable, and logs that wait. A store that does not answer within pressBound has the
+// stop press at that bound anyway, with the records pending; the stop names F once those records
+// and F's withdrawal are durable.
 func TestAStopPressesOnlyOnceItsRecordsAreDurableWithinItsBound(t *testing.T) {
 	for _, slow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the records become durable", true: "the store does not answer"}[slow], func(t *testing.T) {
@@ -801,11 +801,11 @@ func TestAStopPressesOnlyOnceItsRecordsAreDurableWithinItsBound(t *testing.T) {
 	}
 }
 
-// S6: a stop whose interrupt Claude Code never answers, as a Claude Code that reads no stdin, has
+// A stop whose interrupt Claude Code never answers, as a Claude Code that reads no stdin, has
 // no result by its bound, so it did not take: it is answered not_taken, naming nothing, and G, a
 // person's Send that waited in the bridge's queue, stays queued, with no withdrawal, and runs once
 // Claude Code goes on and ends E's turn. G may be a marked line or claude-envoy 7.3.0's line of a
-// person's Send. A head that withdraws the queue at such a stop's bound answers it stopped, naming
+// person's Send. A bridge that withdraws the queue at such a stop's bound answers it stopped, naming
 // G, which never runs.
 func TestAStopWhoseInterruptHasNoAnswerIsNotTakenAndLeavesTheQueue(t *testing.T) {
 	for _, row := range []struct {
@@ -861,14 +861,14 @@ func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testi
 	r.release("thaw")
 }
 
-// S6-agent (decision 13(a)): Claude Code stops reading right after it reads a frame, so the stop's
-// cancel and interrupt get no answer and the frame's step no result. The stop's bound answers it
-// not_taken, and the intent it recorded for the frame goes with that answer. The restart that
-// replaces the frozen process decides the frame by the ordinary rules, never by that intent: a
-// person's Send F, or an agent's message, with the capture's witness that its turn reached no
-// model (C1) is handed over once more, once, and taken; F with a model response of its capture
+// Claude Code stops reading right after it reads a frame, so the stop's cancel and interrupt get no
+// answer and the frame's step no result. The stop's bound answers it not_taken, and the intent it
+// recorded for the frame goes with that answer. The restart that replaces the frozen process
+// decides the frame by the ordinary rules, never by that intent: a person's Send F, or an agent's
+// message, with the capture's witness that its turn reached no model (complete context loss,
+// replayBar) is handed over once more, once, and taken; F with a model response of its capture
 // after its handover stays undecided and owned, never handed over again. Nothing withdraws either.
-// A head whose intent outlives a not_taken answer withdraws F late at the restart.
+// A bridge whose intent outlives a not_taken answer withdraws F late at the restart.
 func TestARestartAfterAStopOfAFrozenClaudeCodeDecidesTheFrameByItsOwnEvidence(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -955,13 +955,13 @@ func TestARestartAfterAStopOfAFrozenClaudeCodeDecidesTheFrameByItsOwnEvidence(t 
 	}
 }
 
-// S5e (review round 7, 1): G and H, Sends saved behind the frame Claude Code reports nothing of,
-// wait in the bridge's own queue when a stop comes. Their withdrawn records join the batch the stop
+// G and H, Sends saved behind the frame Claude Code reports nothing of, wait in the bridge's own
+// queue when a stop comes. Their withdrawn records join the batch the stop
 // makes durable before its cancel and interrupt, beside its record of the frame, so Claude Code
 // reads neither before that batch is durable. Killed once it is, the bridge leaves G and H
 // withdrawn in the journal, and the restart never hands them over. Under a journal fault the batch
 // is not durable: the stop presses at pressBound with it pending, and a bridge killed then leaves G
-// saved and not withdrawn, the fault case the decision accepts.
+// saved and not withdrawn: a journal fault can cost the stop that withdrawal.
 func TestAStopRecordsTheSavedSendsItWithdrawsBeforeItsInterrupt(t *testing.T) {
 	for _, fault := range []bool{false, true} {
 		t.Run(map[bool]string{false: "killed once the batch is durable", true: "killed under a journal fault"}[fault], func(t *testing.T) {
@@ -1027,14 +1027,14 @@ func (s *stopStallStore) Append(ctx context.Context, data []byte) error {
 	return s.journalStore.Append(ctx, data)
 }
 
-// S5a-stall (spec decision 15; review round 10, 1): F is handed over and Claude Code reports it
-// queued behind a turn of its own. A stop comes, and the store stalls on its records, so the stop
+// F is handed over and Claude Code reports it queued behind a turn of its own. A stop comes, and
+// the store stalls on its records, so the stop
 // waits up to pressBound before it sends its cancel and interrupt. Meanwhile Claude Code's own turn
 // ends and Claude Code starts F. The bridge holds that output behind the stalled records, so at
 // its press F still reads as queued: its cancel goes out, and Claude Code, which has started F,
 // answers it false. Another turn's result does not end F's step, so the stop is still pending at
 // its press, and its interrupt reaches F's own turn, which ends aborted with no model response; F
-// is taken by its echo, and the stop is answered stopped, naming nothing. A head where Claude
+// is taken by its echo, and the stop is answered stopped, naming nothing. A bridge where Claude
 // Code's own result ended F's step answers the stop otherwise.
 func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *testing.T) {
 	clock := &stopClock{}
@@ -1051,7 +1051,7 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 	stop := r.requestStop("stop", turn)
 	testwait.Receive(t, "the store to hold the stop's records", sink.entered)
 	r.release("own-end")
-	// Claude Code has written F's started state, init and echo once it takes this release.
+	// Claude Code has written F's started state, init and echo once the test releases this gate.
 	r.release("f-started")
 	clock.raise(pressBound)
 	r.waitInterrupts(1)
@@ -1069,10 +1069,10 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 // it, never runs after that stop. The journal stalls on the stop's records past its 1 s wait, so
 // the stop presses with them pending, and a read of the restored transcript succeeds while the stop
 // still waits for its result: the intent decides nothing yet, so the read leaves the Send held,
-// neither withdrawn nor handed over again, though C1 holds. Once the turn's interrupted result
-// shows the stop took, the next read withdraws the Send late. A head that knows the intent only
-// once it is durable hands the Send over; one whose intent decides from the press withdraws it
-// before the stop's outcome is known.
+// neither withdrawn nor handed over again, though complete context loss (replayBar) holds. Once
+// the turn's interrupted result shows the stop took, the next read withdraws the Send late. A
+// bridge that knows the intent only once it is durable hands the Send over; one whose intent
+// decides from the press withdraws it before the stop's outcome is known.
 func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t *testing.T) {
 	r, files, clock := owedRestart(t)
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "e-result"), nil, 0o600) })
@@ -1107,12 +1107,12 @@ func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t 
 // restart left owed as a pressed stop does where it stops the turn, so that Send never runs after
 // it: a stop that comes while its step's frame X is being recorded withdraws X and ends the turn,
 // and records the intent and holds it from then, so the owed Send's read, which succeeds after the
-// stop, decides it withdrawn, late. A head that records the intent only at a press hands the Send
+// stop, decides it withdrawn, late. A bridge that records the intent only at a press hands the Send
 // over again. A stop deferred behind output the shim has not read, whose turn ends by its own
 // result before the interrupt, did not take: it is answered nothing and records no intent, so the
-// owed Send's read decides it as if no stop had come, handing it over once; a head that records the
+// owed Send's read decides it as if no stop had come, handing it over once; a bridge that records the
 // intent at that result withdraws it late. Such a stop may also reach its bound first: it did not
-// take, so it targets nothing, and the owed Send's read hands it over once; a head that records the
+// take, so it targets nothing, and the owed Send's read hands it over once; a bridge that records the
 // intent at that bound withdraws it late.
 func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 	t.Run("its step's frame is being recorded", func(t *testing.T) {
@@ -1185,7 +1185,7 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 // A stop whose turn ends by its own result, not interrupted, as the stop presses is answered
 // nothing: it did not take, so its intent for a Send a restart left owed goes with that answer, and
 // the owed Send's read that succeeds after it decides the Send as if no stop had come, handing it
-// over once. A head whose intent applies at any result withdraws the Send late, with the stop's
+// over once. A bridge whose intent applies at any result withdraws the Send late, with the stop's
 // words, though the stop changed nothing.
 func TestAStopAnsweredNothingDropsItsIntentForAnOwedSend(t *testing.T) {
 	r, _, clock := owedRestart(t)
@@ -1216,7 +1216,7 @@ func TestAStopAnsweredNothingDropsItsIntentForAnOwedSend(t *testing.T) {
 // is answered stopped naming its Send, and the Send never runs. A card held while Dispatch's record
 // of its Send cannot be read is no next step: the turn ended by itself, so the stop is answered
 // nothing and the card keeps its wait, and once the record reads with no withdrawal the card runs
-// once, with no withdrawal recorded or posted. A head that withdraws cards only at a press answers
+// once, with no withdrawal recorded or posted. A bridge that withdraws cards only at a press answers
 // the stop of the queued card nothing and leaves that card to run; one that lets a card the stop
 // takes decide that it took answers the stop of the held card stopped, naming a card it withdraws.
 func TestAStopSettledByItsTurnsOwnResultWithdrawsACardOnlyWhereItStoppedTheTurn(t *testing.T) {
@@ -1275,7 +1275,7 @@ func TestAStopSettledByItsTurnsOwnResultWithdrawsACardOnlyWhereItStoppedTheTurn(
 // A stop deferred behind output the shim has not read, whose bound passes before it could send its
 // interrupt, did not take: it is answered not_taken, naming nothing, and leaves the queue as it
 // was. A claude-envoy 7.3.0 card queued behind the turn once Dispatch's record showed no withdrawal
-// is neither withdrawn nor posted: it runs once the turn ends. A head that withdraws the cards a
+// is neither withdrawn nor posted: it runs once the turn ends. A bridge that withdraws the cards a
 // press would have at such a stop's bound withdraws the card late and posts it.
 func TestADeferredStopWhoseBoundPassesIsNotTakenAndLeavesTheQueue(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
@@ -1431,7 +1431,7 @@ func endsOnCleanup(t *testing.T, r *rig) {
 // stalled batch, settles the stop (settleHeld), which then waits on its records, past its bound.
 // At that bound it is answered stopped, naming nothing, since no withdrawal of it is durable. Once
 // the store takes the batch the card is answered withdrawn, its Send's withdrawal is posted to
-// Dispatch, which no answer told, and the Send never runs. A head that waits on the bound that
+// Dispatch, which no answer told, and the Send never runs. A bridge that waits on the bound that
 // already fired answers only once the store confirms the batch.
 func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
@@ -1474,18 +1474,19 @@ func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(
 	}
 }
 
-// A stop that settles at its bound by rule (b) answers at that bound, naming the Sends it withdrew
-// at once and none whose withdrawal record is still pending. F waits queued behind Claude Code's
+// A stop that settles at its bound as at the result of the turn it stopped (stoppedAnotherTurn)
+// answers at that bound, naming the Sends it withdrew at once and none whose withdrawal record is
+// still pending. F waits queued behind Claude Code's
 // own turn on the stop's cancel, which Claude Code holds. G, a marked line of a person's Send never
 // handed over, and H, claude-envoy 7.3.0's line of another Send, wait in the bridge's queue. The
 // interrupt aborts that turn, and at its bound the stop settles as at that turn's result
 // (stoppedAnotherTurn): it withdraws G at once, since G's plugin keeps the withdrawal itself, and H
 // only once the journal, which has no store, holds H's withdrawal durable (recordsFirst), while its
 // syncs are held. The stop is answered at once, stopped, naming G alone; once the sync completes H
-// is withdrawn, unnamed, its withdrawal is posted to Dispatch, and neither runs. A head that waits
+// is withdrawn, unnamed, its withdrawal is posted to Dispatch, and neither runs. A bridge that waits
 // on the bound that already fired answers only once the sync completes; one that leaves G out of
 // that answer, or names H in it, tells the person of a withdrawal that is not what happened.
-func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T) {
+func TestAStopSettledAtItsBoundAsAtTheTurnItStoppedAnswersWithAWithdrawalPending(t *testing.T) {
 	const hMessage = "7a1f3c5e-2b4d-4e6f-8a9b-0c1d2e3f4a5b"
 	held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
 	files.holdSyncs(t)
@@ -1533,7 +1534,7 @@ func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T
 // take, so its intent for a Send a restart left owed goes with its not_taken answer: the owed
 // Send's next read that succeeds decides it as if no stop had come, and hands it over once, after
 // the turn, and nothing withdraws it; so does a restart after that answer, which reads the
-// released record. A head that keeps the intent withdraws the Send late.
+// released record. A bridge that keeps the intent withdraws the Send late.
 func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the next read", true: "a restart"}[restart], func(t *testing.T) {
@@ -1578,7 +1579,7 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 // Send a restart left owed waits for a read that succeeds, so p1's intent to withdraw that Send
 // applies; a later turn's stop p2 has no result by its bound and drops what it recorded. p2 neither
 // targets the owed Send nor releases it, so the read that then succeeds withdraws the Send late,
-// under p1's intent, and it never runs. A head that releases every Send p2 found owed voids p1's
+// under p1's intent, and it never runs. A bridge that releases every Send p2 found owed voids p1's
 // intent, and the read hands the Send over after p1's stopped answer.
 func TestAStopThatDidNotTakeLeavesAnotherStopsIntentStanding(t *testing.T) {
 	r, _, clock, unreadable := owedRestartUnread(t)
@@ -1625,10 +1626,8 @@ func TestAStopThatDidNotTakeLeavesAnotherStopsIntentStanding(t *testing.T) {
 // each row's records carry the same words. An open that reads a stop's intent and provisional
 // withdrawal for an attempt, and then a released record of that attempt by another stop of the
 // turn, keeps both and confirms the withdrawal (standingWithdrawals); a released record of the same
-// stop voids both. An older bridge's records name no stop, and its released record voids nothing:
-// which stop of the turn made what it names is unknown, so the intent and the withdrawal stand, as
-// a withdrawal that is not provisional does. A head that matches a release to what it undoes by
-// the stop's words voids both in the first row and in the older bridge's.
+// stop voids both. A bridge that matches a release to what it undoes by the stop's words voids both
+// in the first row.
 func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
 	const words = "withdrawn by a stop of turn turn-1"
 	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
@@ -1639,7 +1638,6 @@ func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
 	}{
 		{name: "another stop's release", placed: "took", released: "untaken", stands: true},
 		{name: "the same stop's release", placed: "took", released: "took"},
-		{name: "an older bridge's records, which name no stop", stands: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := &bridge{}
@@ -1669,7 +1667,7 @@ func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
 // a claude-envoy 7.3.0 card queued once Dispatch's record showed no withdrawal (cardIntents). Where
 // its step has no result by its bound, the stop did not take, and the intent goes with its
 // not_taken answer: the first good read decides the card as any card, answering it taken where the
-// transcript holds its Send's row, and handing it over once where it holds none. A head that keeps
+// transcript holds its Send's row, and handing it over once where it holds none. A bridge that keeps
 // the intent withdraws the card late, telling the person to send again a Send that may have run.
 func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) {
 	for _, ran := range []bool{false, true} {
@@ -1727,7 +1725,7 @@ func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) 
 // succeeded (cardIntents), decides nothing while the stop waits: the first good read lands before
 // the stop's bound, while its turn still runs, and the card is neither answered, withdrawn nor
 // handed over. The stop then has no result by its bound and drops its intent, so the card runs
-// once, as any card, with no withdrawal recorded or posted. A head that decides a targeted card at
+// once, as any card, with no withdrawal recorded or posted. A bridge that decides a targeted card at
 // that read withdraws it while the stop may still give it back.
 func TestAStopsCardIntentDecidesNothingDuringItsWait(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
@@ -1800,7 +1798,7 @@ type wireLine struct {
 }
 
 // lineFor is c's next line, which must come within five seconds, a bound far past the milliseconds
-// the bridge takes, so a head that never writes it fails at once; what names it in that failure.
+// the bridge takes, so a bridge that never writes it fails at once; what names it in that failure.
 func (c *inboxClient) lineFor(what string) wireLine {
 	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -1962,7 +1960,7 @@ func stopGivesBack(t *testing.T, r *rig, clock *stopClock, turn string, after []
 // and its echo naming the id, which the bridge reads as F's, so the echo after F's started state
 // takes F, and F is answered taken naming the id; then G, and N, which comes after the stop, run in
 // that order. Nothing withdraws F, and a restart after F's take takes F by that row and hands
-// nothing over again. A head that hands F over again under its own uuid leaves F unrun, answered
+// nothing over again. A bridge that hands F over again under its own uuid leaves F unrun, answered
 // by its echo alone, and G and N waiting behind it; one that withdraws F late leaves it unrun; one
 // that holds nothing while F's released record is pending hands G over first where F is dropped
 // after the turn's result; one that reads the echo's id as no frame's takes F by another evidence.
@@ -2009,7 +2007,7 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 // without echoing it: its init names the row, its turn's result names the row with no turn, which
 // decides nothing, and its user row in the transcript is under the row id. The read after F's step
 // finds that row, which the bridge reads as F's (asLines), so it takes F by its row, and F is
-// answered taken naming the row. A head that reads the row id as no attempt's finds no row of F.
+// answered taken naming the row. A bridge that reads the row id as no attempt's finds no row of F.
 func TestARowUnderItsRowIdTakesAFrameHandedOverAgain(t *testing.T) {
 	clock := &stopClock{}
 	r := cancelRig(t, clock, nil)
@@ -2031,7 +2029,7 @@ func TestARowUnderItsRowIdTakesAFrameHandedOverAgain(t *testing.T) {
 // comes before a turn's init, so the stop writes its interrupt again at the step's init: the init
 // names F's row, which the bridge reads as F's (lineUUIDs), so it is the step's init and the
 // interrupt goes again. F's echo then takes F, the stop is answered stopped, and F is answered taken
-// naming the row. A head that reads the init's id as no frame's takes it for another turn's and
+// naming the row. A bridge that reads the init's id as no frame's takes it for another turn's and
 // never writes the interrupt again.
 func TestAStopsInterruptIsWrittenAgainAtTheInitOfAFrameHandedOverAgain(t *testing.T) {
 	clock := &stopClock{}
@@ -2059,7 +2057,7 @@ func TestAStopsInterruptIsWrittenAgainAtTheInitOfAFrameHandedOverAgain(t *testin
 // of Claude Code's own, and a second stop, which has no result by its bound either, cancels it:
 // Claude Code knows F only by that row, so the cancel names it, and drops F unrun. The second stop
 // did not take, so F goes back again, and since Claude Code has read a line under that row, the
-// bridge announces another row id of its own, under which F then runs once. A head whose cancel
+// bridge announces another row id of its own, under which F then runs once. A bridge whose cancel
 // names F's own uuid cancels nothing Claude Code holds.
 func TestAStopCancelsAFrameHandedOverAgainUnderItsRow(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
@@ -2179,7 +2177,7 @@ func unannouncedRow(t *testing.T, r *rig, id string) string {
 // cancels no agent's message and withdraws none (turnRecords), so F is answered not taken, and its
 // redelivery goes to Claude Code under a row id of the bridge's own that no client is told of: F
 // runs once, under that id, and is answered taken naming no row; the person's Send G, queued
-// behind it, runs after it. A head that holds F until the next start leaves G waiting behind it.
+// behind it, runs after it. A bridge that holds F until the next start leaves G waiting behind it.
 func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
 	w := r.idleWatch()
@@ -2208,7 +2206,7 @@ func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t 
 // An agent's message that a UserPromptSubmit hook drops from Claude Code's queue is answered not
 // taken, and Claude Code never runs it again in the process, so its redelivery goes to Claude Code
 // under a row id no client is told of: it runs once, under that id, answered taken naming no row,
-// and the person's Send N queued behind it runs after it. A head that holds it until the next start
+// and the person's Send N queued behind it runs after it. A bridge that holds it until the next start
 // leaves N waiting.
 func TestAnAgentsMessageAHookDroppedRunsUnderARowNoClientIsToldOf(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
@@ -2269,7 +2267,7 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 // runs. That holds for a person's own line or card, an agent's Dispatch message,
 // a card past its bound, whose Dispatch event is one line of JSON, a card whose envelope cannot be
 // read, a phase reminder, a relay's or a gap notice, and an agent's Envoy card. Each line ends in
-// the cancel script the fake plays. A head that holds a line of a person's Send until the next
+// the cancel script the fake plays. A bridge that holds a line of a person's Send until the next
 // start leaves G waiting behind it; one that announces the row waits for an ack that never comes.
 func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *testing.T) {
 	const body = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
@@ -2383,7 +2381,7 @@ func TestARestartTakesAnOlderPluginsLineByTheRowItWentUnder(t *testing.T) {
 // which Claude Code dropped unrun at the cancel of a stop that did not take: Claude Code skips F's
 // own uuid, and that client acknowledges no rehand line, so F goes to Claude Code again under a row
 // id of the bridge's own with no announcement and runs once under it, answered taken; then G, which
-// the stop gave back, and N, which comes after it, run in that order. A head that holds F undecided
+// the stop gave back, and N, which comes after it, run in that order. A bridge that holds F undecided
 // until the next start leaves G and N waiting behind it; one that announces F's row waits for an
 // ack that never comes.
 func TestAFrameGivenBackOfAPluginThatTakesNoRowGoesAgainUnderARowNoClientIsToldOf(t *testing.T) {
@@ -2410,7 +2408,7 @@ func TestAFrameGivenBackOfAPluginThatTakesNoRowGoesAgainUnderARowNoClientIsToldO
 // bridge gives that ack passes, F's line is answered undecided, as any undecided input's, and
 // nothing goes to Claude Code, neither F under any row nor G behind it. Once the plugin acknowledges
 // the row, F goes to Claude Code under it and runs once, its settled line naming the row, and then G
-// runs. A head with no bound leaves F's line unanswered; one that writes F at the bound gives its
+// runs. A bridge with no bound leaves F's line unanswered; one that writes F at the bound gives its
 // client a row it cannot map.
 func TestAFrameGivenBackWhoseRowIsNotAcknowledgedIsHeldUndecided(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
@@ -2486,10 +2484,10 @@ func TestAFrameGivenBackGoesOnOnceTheRestartedPluginAcknowledgesItsRow(t *testin
 // record is durable leaves the card's withdrawal standing: the restart answers the card withdrawn
 // and posts its withdrawal reply once, so the card never runs and never keeps Delivered. That
 // restart's transcript holds F's row, which Claude Code wrote when it echoed F: one without it
-// would hand F over once more under C1's witness, whose script then waits for an interrupt and
-// holds the card behind that turn. A head that keeps the withdrawal at the bound leaves the card
-// withdrawn while G runs; one that gives the card back with no released record posts, after a
-// restart, the withdrawal of a card that ran.
+// would hand F over once more under the capture's witness of complete context loss (replayBar),
+// whose script then waits for an interrupt and holds the card behind that turn. A bridge that
+// keeps the withdrawal at the bound leaves the card withdrawn while G runs; one that gives the card
+// back with no released record posts, after a restart, the withdrawal of a card that ran.
 func TestAStopWithNoResultByItsBoundGivesBackWhatItTookOut(t *testing.T) {
 	for _, crash := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the release is durable", true: "a crash before the release is durable"}[crash], func(t *testing.T) {
@@ -2579,7 +2577,7 @@ func (p *pendingReads) Withdrawal(message, envelope string) <-chan WithdrawalRea
 // bound, so the stop is answered not_taken, and once the card's released record is durable
 // Dispatch's record is read again, while F's turn still runs. The card waits on that read, not in
 // the queue: when F's turn ends, G, a person's Send queued behind the card, runs, and the card
-// runs once that read shows no withdrawal, once, with no withdrawal posted. A head that puts the
+// runs once that read shows no withdrawal, once, with no withdrawal posted. A bridge that puts the
 // card back into the queue reads Dispatch's record again only once F's turn ends.
 func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 	held, files, clock := &pendingReads{reads: make(chan chan<- WithdrawalRead, 4)}, &journalFiles{}, &stopClock{}
@@ -2623,7 +2621,7 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 	}
 }
 
-// Stop-reads: a stop never waits on a read of the transcript. Its turn ends interrupted at once,
+// A stop never waits on a read of the transcript. Its turn ends interrupted at once,
 // while G, a person's Send it captured from the queue, waits for a read that decides it: before the
 // first snapshot, the session's first read having failed, or after a step that ended a delivery
 // with no echo; and every read fails, or one never ends. At its bound the stop is answered
@@ -2634,9 +2632,9 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 // any read ends. The stop names G where it withdrew G before its answer, as it does at once for a
 // line whose client keeps the withdrawal itself; claude-envoy 7.3.0's line, here with no journal
 // store, is withdrawn once its record is durable, after the answer, unnamed, and the bridge posts
-// its withdrawal reply to Dispatch, which no answer told, so the Send never keeps Delivered. The
-// head answered such a stop not_taken, and G ran after the stopped turn; the head before the rule
-// for a read that never ends left G unanswered, held with no bound, until a read ended.
+// its withdrawal reply to Dispatch, which no answer told, so the Send never keeps Delivered. A
+// bridge that answers such a stop not_taken runs G after the stopped turn; one with no bound on a
+// read that never ends leaves G unanswered, held, until a read ends.
 func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 	for _, row := range []struct {
 		name                         string
@@ -2727,7 +2725,7 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 // own result, not interrupted and with no echo, as the stop's interrupt lands, so the stop waits
 // for a read that starts after that result, and that read never ends. The stop took nothing out,
 // so it did not take: it is answered not_taken and drops its intent for X, so a restart decides X
-// by X's own evidence. A head that answers such a stop not_taken keeping its intent has the restart
+// by X's own evidence. A bridge that answers such a stop not_taken keeping its intent has the restart
 // decide X as a frame a stop targeted.
 func TestAStopWhoseReadHangsIsAnsweredAsItsResultDecides(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
@@ -2767,7 +2765,7 @@ func TestAStopWhoseReadHangsIsAnsweredAsItsResultDecides(t *testing.T) {
 // released records are durable, and once Claude Code goes on, G, C and P each run once, in their
 // order, with no refused line and no withdrawal reply. Its crash repeat comes after they ran: the
 // restart, whose transcript holds their rows, withdraws nothing late and hands nothing over again.
-// A head without the release rule leaves G and C withdrawn; one that gives them back with no
+// A bridge without the release rule leaves G and C withdrawn; one that gives them back with no
 // released record has the restart withdraw them late.
 func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 	for _, crash := range []bool{false, true} {
@@ -2915,7 +2913,7 @@ func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config
 // offered again, as its client does after a restart, and C offered again once Dispatch's record
 // again shows no withdrawal, each wait on the line the stop holds. The stop has no result by its
 // bound and gives G and C back, so each runs once, in its order, and every line of it is answered
-// taken, with no refused line and no withdrawal reply. A head that indexes the withdrawal live
+// taken, with no refused line and no withdrawal reply. A bridge that indexes the withdrawal live
 // once its record is durable answers both lines withdrawn during the wait, and then runs G and C.
 func TestALineOfASendAStopHoldsWaitsForTheStopsOutcome(t *testing.T) {
 	q := queueBehindFrozen(t, &journalFiles{}, nil)
@@ -2953,7 +2951,7 @@ func TestALineOfASendAStopHoldsWaitsForTheStopsOutcome(t *testing.T) {
 // provisional: the journal rewrites itself after each append, so after the batch the stop makes
 // durable before its cancel. The stop has no result by its bound and gives G back, and the bridge
 // crashes before G runs: the journal still holds G's saved frame, so the restart hands G over
-// once. A head that settles G's records on its provisional withdrawal drops G's held record at
+// once. A bridge that settles G's records on its provisional withdrawal drops G's held record at
 // that rewrite, and no restart ever hands G over.
 func TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack(t *testing.T) {
 	files := &journalFiles{}
@@ -3026,7 +3024,7 @@ func TestARestartAfterACrashDuringAStopsWaitConfirmsItsWithdrawals(t *testing.T)
 // A line of a claude-envoy 7.3.0 card offered again while a stop holds the card gets the held
 // card's answer where the stop takes: the turn ends interrupted, so the stop is answered stopped
 // naming the card's Send, and the card and the line offered again are both answered withdrawn, and
-// neither runs. A head whose withdrawal answers only the line it held leaves the line offered
+// neither runs. A bridge whose withdrawal answers only the line it held leaves the line offered
 // again with no answer.
 func TestALineOfASendAStopHoldsIsWithdrawnWithItWhereTheStopTakes(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
@@ -3064,7 +3062,7 @@ func TestALineOfASendAStopHoldsIsWithdrawnWithItWhereTheStopTakes(t *testing.T) 
 // A line of a claude-envoy 7.3.0 card offered again while a stop holds the card, which the stop
 // took off Dispatch's read, waits on that card. The stop has no result by its bound and gives the
 // card back to Dispatch's read, which now shows the Send withdrawn, by Dispatch itself: the card
-// and the line offered again are both answered withdrawn, and neither runs. A head that refuses
+// and the line offered again are both answered withdrawn, and neither runs. A bridge that refuses
 // only the cards that waited on that read leaves the line offered again with no answer.
 func TestALineOfACardAStopGaveBackGetsTheWithdrawalDispatchRecords(t *testing.T) {
 	held, files, clock := &pendingReads{reads: make(chan chan<- WithdrawalRead, 4)}, &journalFiles{}, &stopClock{}

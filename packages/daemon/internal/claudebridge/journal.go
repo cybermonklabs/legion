@@ -40,14 +40,14 @@ package claudebridge
 // whose capture may still be running and hand over later. A
 // delivery is settled for good when a read of the transcript that succeeded found its row and a
 // sync of the transcript has made that row durable (the predicate answers true), a decided record
-// says not_taken, a decided record says taken with row_found (the take's own row, which the
-// restart's read found, was durable by then), or a withdrawn record that is not provisional names
-// its message. A take settles nothing, even in a sealed turn, since Claude Code can drop a
-// transcript append that fails: the journal keeps it taken but not yet saved until its row is
-// found. Nor does a decided take without row_found, which a restart recorded with the turn
-// incomplete, with only a descendant of the take found, or before a sync covered its row: its
-// handover and output records stay until a read finds and a sync covers that row, or for the next
-// restart to judge. An owed record settles nothing. An observed_row record stays until a read
+// says taken with row_found (the take's own row, which the restart's read found, was durable by
+// then), or a withdrawn record that is not provisional names its message. A take settles nothing,
+// even in a sealed turn, since Claude Code can drop a transcript append that fails: the journal
+// keeps it taken but not yet saved until its row is found. Nor does a decided take without
+// row_found, which a restart recorded with the turn incomplete, with only a descendant of the take
+// found, or before a sync covered its row: its handover and output records stay until a read finds
+// and a sync covers that row, or for the next restart to judge. An owed record settles nothing. An
+// observed_row record stays until a read
 // finds, and a sync covers, the row it names, or a row the repair wrote for it, and while a
 // repair_owed record names it with no repair_done record after it; a repair_owed record goes with
 // the repair_done record that follows it. The recovery_row and recovery_repaired records
@@ -132,10 +132,10 @@ const (
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
-	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where a sync had made
-	// the take's own row, or a fold naming it, which the restart's read found, durable. Where no
-	// sync had covered that row yet, a later decided record says RowFound once one does
-	// (recordRowsFound).
+	// JournalDecided is a restart's recorded decision: ID, UUID, Outcome, which is taken
+	// (JournalOutcomeTaken), and RowFound where a sync had made the take's own row, or a fold naming
+	// it, which the restart's read found, durable. Where no sync had covered that row yet, a later
+	// decided record says RowFound once one does (recordRowsFound).
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
@@ -149,10 +149,13 @@ const (
 	// the mark of either answer of a Send's take, whose take may have no handover here.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
-	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
-	// and Count; or a stop's withdrawal of a marked line the bridge answered undecided while it
-	// held it behind undecided input (saveBehind), whose client holds it until such a line, with
-	// Reason, the withdrawal's words, which that refused line carries.
+	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID,
+	// Count, and Drop, the lasting drop Claude Code showed of the frame's line (InboxAnswer.Drop),
+	// where it showed one (answerNotTaken). A lasting drop of a frame of a person's Send of
+	// claude-envoy 7.3.0 or 9.0.x carries the Send's DispatchMessageID too, counted toward that
+	// Send's give-up (countDrop). It is also a stop's withdrawal of a marked line the bridge
+	// answered undecided while it held it behind undecided input (saveBehind), whose client holds it
+	// until such a line, with Reason, the withdrawal's words, which that refused line carries.
 	JournalRefused JournalKind = "refused"
 	// JournalAck is the plugin's acknowledgement of a settled, refused or transcript_unread line:
 	// ID, UUID and Of, and Count for Of=refused. The ack retires only that refusal number.
@@ -165,7 +168,7 @@ const (
 	// answer to a model message alone, Bytes (len of Data), Data (the exact bytes, in seq order),
 	// ToolUse and MessageID. It is appended before the part is forwarded, but where the capture
 	// forwards a part the journal refused, whose record no replay's bar needs (capture.go). A
-	// record without Auxiliary, as an older bridge wrote each, is a model answer's.
+	// record without Auxiliary is a model answer's.
 	JournalResponse JournalKind = "response"
 	// JournalCaptureStart is the start of a capture: CaptureID, appended before any handover that
 	// names that capture, with ClaudeVersion, the version of the Claude Code it serves ("" where
@@ -182,18 +185,16 @@ const (
 	// back, so it settles no record of its Send, and the bridge that made it withdraws the Send
 	// only once a later withdrawn record of the same message, not provisional, confirms it. A
 	// bridge that opens the journal finds such a withdrawal standing, as a crash before the stop's
-	// outcome leaves it. No released record undoes one that names no stop, as an older bridge
-	// wrote each, or one Dispatch's record showed (cardReadEnded).
+	// outcome leaves it. No released record undoes one that names no stop, as one Dispatch's record
+	// showed does (cardReadEnded): every released record names its stop.
 	JournalWithdrawn JournalKind = "withdrawn"
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
 	// before it: with DispatchMessageID, the withdrawal of that Send, whose line goes back to the
 	// queue, and in every case the stop's intent for the attempt (JournalStopTarget). Stop is that
 	// stop's id: it undoes only a withdrawal or an intent whose record names the same stop, so the
-	// intent of a stop that took stands. One that names no stop, as an older bridge wrote each,
-	// undoes nothing: which of the stops of its turn made what it names is unknown, so the
-	// withdrawal and the intent stand, as a withdrawal that is not provisional does. A bridge that
-	// knows no such record keeps the withdrawal and the intent, as after a crash before the record
-	// is durable. No record settles it, so every rewrite keeps it.
+	// intent of a stop that took stands. A bridge that knows no such record keeps the withdrawal and
+	// the intent, as after a crash before the record is durable. No record settles it, so every
+	// rewrite keeps it.
 	JournalReleased JournalKind = "released"
 	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
 	// held no final state of at the stop's interrupt, started or not. ID, UUID, DispatchMessageID
@@ -232,8 +233,7 @@ const (
 	// LegacyUUID, Row, that row, Reason, the words of its transcript_unread answer, and, for an
 	// older plugin's Send, whose cannot-tell reply the bridge posts, DispatchMessageID. Every later
 	// line or card of its UUID, or of its legacy UUID, is answered transcript_unread with Reason and
-	// never handed over. No record settles it, so every rewrite keeps it. Its kind is the one an
-	// earlier build of this branch wrote for the same refusal, so its journal reads the same.
+	// never handed over. No record settles it, so every rewrite keeps it.
 	JournalWordsMatched JournalKind = "outnumbered"
 	// JournalTranscriptRead is how far a read of the transcript went: Rows, the UUID of the last
 	// row it read in each transcript file. The bridge appends one once its first read of the
@@ -287,12 +287,8 @@ const (
 	JournalEvidenceEcho   = "echo"
 	JournalEvidenceResult = "result"
 
-	// JournalOutcomeTaken settles its delivery only with RowFound. JournalOutcomeNotTaken does:
-	// this build records none, but an older build of this branch recorded it once a refusal
-	// reached its requester, and compaction still reads such a record so that its journal
-	// compacts.
-	JournalOutcomeTaken    = "taken"
-	JournalOutcomeNotTaken = "not_taken"
+	// JournalOutcomeTaken settles its delivery only with RowFound.
+	JournalOutcomeTaken = "taken"
 
 	JournalAckSettled  = "settled"
 	JournalAckRefused  = "refused"
@@ -446,6 +442,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("an ack of a settled line carries no refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:
 			return errors.New("an ack of a transcript_unread line carries no refusal number")
+		case r.Kind == JournalDecided && r.Outcome != JournalOutcomeTaken:
+			return fmt.Errorf("a decided record of unknown outcome %q", r.Outcome)
 		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused && r.Of != JournalAckUnsynced:
 			return fmt.Errorf("an ack of unknown line %q", r.Of)
 		}
@@ -485,8 +483,8 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 // JournalReceipt is a settled, refused or transcript_unread line the plugin has not acknowledged
 // yet. Count is the refusal number for a refused line, and zero for any other. Reason is the error
 // a refused or transcript_unread line carries where its record names one, and Drop the lasting
-// drop a refused line names where its record names one (InboxAnswer.Drop), which no record an
-// older bridge wrote does. Journal.Receipts sets both; no ack names either.
+// drop a refused line names where its record names one (InboxAnswer.Drop). Journal.Receipts sets
+// both; no ack names either.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
@@ -809,7 +807,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
-// where a read of the transcript found its row, a decided record says taken or not_taken, or a
+// where a read of the transcript found its row, a decided record says taken with row_found, or a
 // withdrawn record that is not provisional names its message, and no receipt answer it owes waits
 // (receiptsOwed); the withdrawn and released records themselves stay. A provisional withdrawal
 // settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
@@ -845,7 +843,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
 		switch r.Kind {
 		case JournalDecided:
-			if r.Outcome == JournalOutcomeTaken && r.RowFound || r.Outcome == JournalOutcomeNotTaken {
+			if r.Outcome == JournalOutcomeTaken && r.RowFound {
 				decided[a] = true
 			}
 		case JournalHandover, JournalHeld:

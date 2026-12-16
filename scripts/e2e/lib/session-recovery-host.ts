@@ -775,8 +775,8 @@ export async function requireDelivered(page: Page, token: string, what: string):
   });
 }
 
-/** A scenario's step (9) (`openAcceptRecovery`): its Send, the held answer of its accept, and
- *  where the host says what its recovery passes do. */
+/** A scenario's open-accept-recovery step (`openAcceptRecovery`): its Send, the held answer of its
+ *  accept, and where the host says what its recovery passes do. */
 export interface OpenAcceptStep {
   surface: Pick<RecoverySurface, "emit">;
   wire: readonly HttpObservation[];
@@ -802,12 +802,12 @@ export interface OpenAcceptStep {
 }
 
 /**
- * Step (9): a frame's open accept and a recovery pass of the same process meet on every run. The
- * proxy holds the answer of the Send's accept, which Dispatch has committed (`hold`). Within
- * `QUEUED_POINT_MS` of the hold's start, the step waits for a recovery pass's step for the
- * attempt that waits behind the accept, and never for that step to run: the host's line saying
- * so, or, at a build with no owner of the attempt, the proxy's record of a `/recover` of the
- * attempt answered 200. Then it lets the answer go and waits, within `STEP_END_MS`, for that
+ * The open-accept-recovery step: a frame's open accept and a recovery pass of the same process
+ * meet on every run. The proxy holds the answer of the Send's accept, which Dispatch has committed
+ * (`hold`). Within `QUEUED_POINT_MS` of the hold's start, the step waits for a recovery pass's step
+ * for the attempt that waits behind the accept, and never for that step to run: the host's line
+ * saying so, or, at a build with no owner of the attempt, the proxy's record of a `/recover` of
+ * the attempt answered 200. Then it lets the answer go and waits, within `STEP_END_MS`, for that
  * step's end: the host's line saying so, or, at a build with no owner, the refusal post that ends
  * the handling of that `/recover`'s answer, when it posts one. Where no pass can meet the accept
  * (`meets`), it holds the answer for three heartbeats and requires that no line and no `/recover`
@@ -949,8 +949,8 @@ export async function recoveryWindows(
   const earlier = proof.session;
   for (const scenario of scenarios) {
     if (scenario === "accept-dropped") await proof.resume(earlier);
-    // Step (9) reads the host's log; a Claude Code channel's stderr reaches the run only from a
-    // process this driver started (`channelStderr`).
+    // The open-accept-recovery step reads the host's log; a Claude Code channel's stderr reaches
+    // the run only from a process this driver started (`channelStderr`).
     else if (!proof.alive(proof.current) || (scenario === "slash-never" && !proof.launched))
       await proof.fresh();
     await proof.open();
@@ -980,7 +980,7 @@ export async function recoveryWindows(
         sound: () =>
           requireCondition(
             proof.alive(proof.current),
-            `the ${host} process ${proof.current.pid} exited during step (9)`
+            `the ${host} process ${proof.current.pid} exited during the open-accept-recovery step`
           ),
         meets: host === "cc",
       });

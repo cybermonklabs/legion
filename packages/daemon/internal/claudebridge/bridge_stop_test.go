@@ -699,14 +699,13 @@ func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 
 // A stop line states how long its plugin waits for the answer, and the stop's bound is that wait
 // less the 500 ms the answer needs to reach the plugin. The current claude-envoy waits 4.5 s, so a
-// turn whose interrupted result comes 3.5 s after its stop's line, past the 3 s bound the bridge
-// held before, is a stop that took: it is answered stopped; and its stop whose turn has no result
-// is answered not_taken at 4 s, while the plugin still waits. claude-envoy 7.3.0's line states no
-// wait, and that plugin gives the stop up at 3.5 s and drops a later answer, so its stop keeps the
-// 3 s bound and is answered not_taken then, while the plugin still waits. A head with one 3 s
-// bound answers the first not_taken; one that leaves the answer no room answers the second only at
-// 4.5 s, as the plugin gives it up; one that bounds every stop at 4 s leaves the third unanswered
-// until 7.3.0 has given it up.
+// turn whose interrupted result comes 3.5 s after its stop's line is a stop that took: it is
+// answered stopped; and its stop whose turn has no result is answered not_taken at 4 s, while the
+// plugin still waits. claude-envoy 7.3.0's line states no wait, and that plugin gives the stop up
+// at 3.5 s and drops a later answer, so its stop keeps a 3 s bound and is answered not_taken then,
+// while the plugin still waits. A bridge with one 3 s bound answers the first not_taken; one that
+// leaves the answer no room answers the second only at 4.5 s, as the plugin gives it up; one that
+// bounds every stop at 4 s leaves the third unanswered until 7.3.0 has given it up.
 func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 	t.Run("the current claude-envoy's line", func(t *testing.T) {
 		clock := &stopClock{}
@@ -1070,12 +1069,12 @@ func (s *heldHandoverStore) Append(ctx context.Context, data []byte) error {
 // A stop that comes while a Send's handover record is being made durable, before the Send is
 // written, withdraws the Send. The record may reach the journal's local file all the same, and a
 // restart would then hand the Send over from it, so the stop names the Send only once its
-// withdrawal is durable (review round 7, 1): within its bound, while the journal records nothing,
+// withdrawal is durable: within its bound, while the journal records nothing,
 // the stop is answered stopped naming none, and the Send is answered withdrawn once the journal
 // holds the withdrawal. No interrupt reaches Claude Code, which has nothing of the turn, and the
 // Send is never written: not once its record is durable or fails, and not after a restart, from
 // the withdrawal the journal then holds. The record waits for its local sync, for a store that
-// does not answer, or for a store that refuses it. A head that names the Send at once fails here.
+// does not answer, or for a store that refuses it. A bridge that names the Send at once fails here.
 func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 	for _, hold := range []string{"local sync", "store", "store refusal"} {
 		t.Run(hold, func(t *testing.T) {
@@ -1140,12 +1139,12 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 	}
 }
 
-// Review round 7, 1: a stop meets a Send whose handover record is in the journal's file while the
+// A stop meets a Send whose handover record is in the journal's file while the
 // store refuses it. The journal then writes nothing more until the store confirms that batch, so
 // the withdrawal is in neither the file nor the store, and a restart while the store is down finds
 // the Send's handover with no withdrawal. The stop therefore names the Send nowhere before the
 // withdrawal is durable; once the store returns, a Send the stop did name would have run after the
-// restart. A head that names the Send at once fails here.
+// restart. A bridge that names the Send at once fails here.
 func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
 	sink := &heldHandoverStore{entered: make(chan struct{}), release: make(chan struct{})}
@@ -1374,7 +1373,7 @@ func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
 
 // F's withdrawn record not durable within the stop's bound: the stop is answered at its bound,
 // stopped and naming nothing, and F's line has no answer. F stays owned, and is never put back in
-// the queue (DR3 1): whether the record's sync completes late, or fails once and the journal
+// the queue: whether the record's sync completes late, or fails once and the journal
 // records it again, the journal then holds F withdrawn, so F is withdrawn, though the stop's
 // answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a withdrawal
 // its stop's answer did not name to Dispatch itself.

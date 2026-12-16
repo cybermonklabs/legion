@@ -1964,7 +1964,7 @@ async function retriedRead(): Promise<CarriedAnswers> {
 }
 
 /** The Stop's private entry naming the retried message's `attempts`, or naming the message with no
- *  attempt, as a plugin before this one wrote it. */
+ *  attempt, as a release before write receipts wrote it. */
 function retryStop(attempts?: readonly number[]) {
   return {
     type: "custom",

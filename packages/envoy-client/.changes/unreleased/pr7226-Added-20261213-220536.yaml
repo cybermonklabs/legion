@@ -6,7 +6,7 @@ body: |-
   reports take record_unsaved, behind_undecided, undecided_input, output_unsaved or
   output_and_messages, through their own reason type and answer check.
   The accept, recover, write-receipt and held-report answers about an attempt, and a session's
-  own held-report answer, stay readable when they carry a held reason this release does not know,
+  own held-report answer, stay readable when they carry a held reason the client does not know,
   one a later Dispatch adds: the answer's check takes it as unknown, and the caller gets the
   reason as Dispatch sent it. A message.delivery receipt with such a held or reply reason reads
   it as "unknown".

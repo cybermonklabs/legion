@@ -152,7 +152,6 @@ To run a control, supply a plugin built from a source archive outside the checko
 The caller builds that plugin and owns its served stack, browser, message and HTTP assertions, and any Waiting screenshot while that native host lives.
 The tooling builds no other revision; a fake client or native counts alone do not prove the UI.
 
-
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins

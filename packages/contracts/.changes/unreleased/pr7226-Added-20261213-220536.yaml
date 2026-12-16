@@ -24,7 +24,7 @@ body: |-
   awaiting_take, which the session was handed, reads the undecided input's held line in place of
   the waiting line, and one held record_unsaved or behind_undecided keeps its held explanation
   beside the late-resume warning. None reads Delivered or offers Retry.
-  A reader takes a held reason this release does not know, one a later Dispatch adds, as
+  A reader takes a held reason it does not know, one a later Dispatch adds, as
   UNKNOWN_REASON ("unknown") through readReason, on an attempt (MessageDeliverySchema) and on a
   message.delivery receipt (MessageDeliveryEventPayloadSchema), so a session-only reason on an
   attempt reads as unknown. A reason that is not text is refused, and what Dispatch writes

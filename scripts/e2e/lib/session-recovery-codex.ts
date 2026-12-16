@@ -327,11 +327,11 @@ export async function codexRecovery(
 }
 
 /**
- * `recovery-slash`: step (9) (`openAcceptRecovery`) on the `take` process, whose heartbeat's
- * recovery pass meets the held answer of the Send's accept; then the unknown `/` command's
- * refusal reply is held, the process is killed and the reply dropped. Dispatch must expire the
- * attempt, and the resumed process must store the refusal once and post nothing on three later
- * heartbeats.
+ * `recovery-slash`: the open-accept-recovery step (`openAcceptRecovery`) on the `take` process,
+ * whose heartbeat's recovery pass meets the held answer of the Send's accept; then the unknown `/`
+ * command's refusal reply is held, the process is killed and the reply dropped. Dispatch must
+ * expire the attempt, and the resumed process must store the refusal once and post nothing on
+ * three later heartbeats.
  */
 async function codexRecoverySlash(
   setup: CodexRecoverySetup,

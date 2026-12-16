@@ -620,34 +620,6 @@ func TestJournalADecidedTakeSettlesOnlyWhereItsRowWasFound(t *testing.T) {
 	}
 }
 
-// A journal an older build of this branch wrote may hold fields and values this build neither
-// writes nor reads: a hand-over's journal_boot_id, journal_dev, journal_ino and store_seq, a take's
-// fold evidence, a decided record's written outcome. Such a journal opens, and none of them settles
-// a delivery.
-func TestJournalOpensAnOlderBuildsFieldsAndReadsNoneOfThem(t *testing.T) {
-	t.Parallel()
-	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
-	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	older := `{"seq":1,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","journal_boot_id":"boot","journal_dev":64769,"journal_ino":1048577,"store_seq":17}` + "\n" +
-		`{"seq":2,"kind":"take","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","evidence":"fold"}` + "\n" +
-		`{"seq":3,"kind":"decided","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","outcome":"written"}` + "\n"
-	if err := os.WriteFile(opts.Path, []byte(older), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	j := journalOpen(t, opts)
-	if got := journalKinds(j.Records()); !slices.Equal(got, []JournalKind{JournalHandover, JournalTake, JournalDecided}) {
-		t.Fatalf("the older build's journal opened as %v", got)
-	}
-	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if got := journalKinds(j.Records()); !slices.Equal(got, []JournalKind{JournalHandover, JournalTake, JournalDecided}) {
-		t.Fatalf("a field this build does not read settled the delivery: %v", got)
-	}
-}
-
 func TestJournalRestoresMissingAndOlderLocalFromSink(t *testing.T) {
 	t.Parallel()
 	for _, missing := range []bool{false, true} {
@@ -736,21 +708,20 @@ func TestJournalRefusedLinesOwedOncePerCount(t *testing.T) {
 	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(2), line(3)}) {
 		t.Fatalf("receipts for three distinct refusals = %+v, want refusals 2 and 3 once each", got)
 	}
-	notTaken := journalRow(JournalDecided, "held")
-	notTaken.Outcome = JournalOutcomeNotTaken
-	journalAppend(t, j, journalRefusedAck("held", 3), notTaken)
-	if err := j.Rewrite(opts.Holds); err != nil {
+	found := func(JournalAttempt) (bool, error) { return true, nil }
+	journalAppend(t, j, journalRefusedAck("held", 3))
+	if err := j.Rewrite(found); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(2)}) || len(j.Records()) == 0 {
-		t.Fatalf("the given-up delivery retired while refusal 2 had no ack: receipts %+v", got)
+		t.Fatalf("the delivery whose row a read found retired while refusal 2 had no ack: receipts %+v", got)
 	}
 	journalAppend(t, j, journalRefusedAck("held", 2))
-	if err := j.Rewrite(opts.Holds); err != nil {
+	if err := j.Rewrite(found); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.Records(); len(j.Receipts()) != 0 || len(got) != 0 {
-		t.Fatalf("every refusal acked and given up still left %+v", got)
+		t.Fatalf("every refusal acked and the row found still left %+v", got)
 	}
 	if got := journalRead(t, opts.Path); !journalOnlyCheckpoint(got) {
 		t.Fatalf("the file still holds %+v", got)
@@ -1158,47 +1129,6 @@ func TestJournalCrashBeforeLocalRenameNeverReusesASeq(t *testing.T) {
 	}
 }
 
-func TestJournalDecidedNotTakenSettlesErrNotTakenAloneDoesNot(t *testing.T) {
-	t.Parallel()
-	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
-	j := journalOpen(t, opts)
-	notTaken := func(id string) JournalRecord {
-		decided := journalRow(JournalDecided, id)
-		decided.Outcome = JournalOutcomeNotTaken
-		return decided
-	}
-	refusal := func(id string, count int) JournalRecord {
-		refused := journalRow(JournalRefused, id)
-		refused.Count = count
-		return refused
-	}
-	journalAppend(t, j,
-		journalFrame("answered"), notTaken("answered"),
-		journalFrame("given-up"), refusal("given-up", 3), notTaken("given-up"),
-		journalFrame("refused-only"), refusal("refused-only", 1),
-		journalCapable("unacked"), journalRow(JournalOwed, "unacked"), refusal("unacked", 3), notTaken("unacked"),
-	)
-	if err := j.Rewrite(opts.Holds); err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, record := range j.Records() {
-		if record.Kind == JournalHandover {
-			ids = append(ids, record.ID)
-		}
-	}
-	if !reflect.DeepEqual(ids, []string{"refused-only", "unacked"}) {
-		t.Fatalf("frames kept = %v, want the refusal with no durable answer and the one whose refused line has no ack", ids)
-	}
-	journalAppend(t, j, journalRefusedAck("unacked", 3))
-	if err := j.Rewrite(opts.Holds); err != nil {
-		t.Fatal(err)
-	}
-	if got := j.Records(); len(got) != 2 || got[0].ID != "refused-only" || got[1].Kind != JournalRefused {
-		t.Fatalf("records after the ack = %+v, want only the refusal with no durable answer", got)
-	}
-}
-
 func journalResponse(request uint64, toolUse bool) JournalRecord {
 	data := []byte("shown words\n")
 	return JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: request, Bytes: len(data), Data: data, ToolUse: toolUse, MessageID: "msg_probe_1"}
@@ -1290,30 +1220,30 @@ func TestJournalResponseSinceCountsNoAuxiliaryAnswerAlsoAfterAReopen(t *testing.
 	}
 }
 
-// A response record an older bridge wrote has no auxiliary field: it is a model answer's, so it
-// keeps the handover before it from a replay, and a rewrite keeps it.
-func TestJournalResponseSinceCountsAResponseAnOlderBridgeWroteWithoutTheMark(t *testing.T) {
+// A response record without the auxiliary field is a model answer's, so it keeps the handover
+// before it from a replay, and a rewrite keeps it.
+func TestJournalResponseSinceCountsAResponseWithoutTheAuxiliaryMark(t *testing.T) {
 	t.Parallel()
 	holds := func(JournalAttempt) (bool, error) { return false, nil }
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: holds}
 	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	older := `{"seq":1,"kind":"capture_start","at":"2026-01-01T00:00:00Z","capture_id":"capture"}` + "\n" +
+	records := `{"seq":1,"kind":"capture_start","at":"2026-01-01T00:00:00Z","capture_id":"capture"}` + "\n" +
 		`{"seq":2,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","capture_id":"capture"}` + "\n" +
 		`{"seq":3,"kind":"response","at":"2026-01-01T00:00:01Z","request":1,"capture_id":"capture"}` + "\n"
-	if err := os.WriteFile(opts.Path, []byte(older), 0o600); err != nil {
+	if err := os.WriteFile(opts.Path, []byte(records), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	j := journalOpen(t, opts)
 	if forwarded, _ := j.ResponseSince("capture", 2); !forwarded {
-		t.Fatal("a response an older bridge wrote after the handover does not count as a model response")
+		t.Fatal("a response without the auxiliary mark after the handover does not count as a model response")
 	}
 	if err := j.Rewrite(holds); err != nil {
 		t.Fatal(err)
 	}
 	if forwarded, _ := j.ResponseSince("capture", 2); !forwarded {
-		t.Fatal("a rewrite dropped the response an older bridge wrote after an unsettled handover")
+		t.Fatal("a rewrite dropped the response without the auxiliary mark after an unsettled handover")
 	}
 }
 

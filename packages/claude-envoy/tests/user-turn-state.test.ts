@@ -65,7 +65,7 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
 
 // A release before write receipts records each attempt handled and saves no reservation, so a
 // frame of one may be of a Send it accepted and never handed over (`handledBeforeReceipts`). An
-// attempt this release handles is never such a one: not while it holds the reservation, not once
+// attempt the plugin handles is never such a one: not while it holds the reservation, not once
 // it retired it or refused the attempt before any accept, and not after a restart, also where no
 // release before write receipts handled anything.
 for (const [start, earlier] of [
@@ -416,7 +416,8 @@ test("a native observer records evidence before its owned receipt without confir
 // A reservation handled on a Legion bridge that takes receipts records its native write as any
 // other, and its receipt waits for the bridge's durable take: across a restart the file tells a
 // write whose take is pending, a refusal of its line among them, from one whose take came. A file
-// an earlier release wrote names no such reservation, and its written reservation posts as before.
+// that names no such reservation, as one written beside a bridge that takes no receipts, posts its
+// written reservation's receipt at once.
 test("a native write handled awaiting the bridge's take is recorded and posts its receipt only once the take is, across a restart too", async () => {
   const file = userTurnStateFile(commandState(), "native-take")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -1108,9 +1109,8 @@ test("a withdrawal read back from the file and made again with a write that fail
 
 // A withdrawal is saved with when it was recorded, beside its pair, so a session that restarts
 // inside the window of the Stop's answer that may name it still waits that window out: the answer
-// may yet reach Dispatch. A file an earlier release wrote gives no time: the restore that reads it
-// gives its withdrawal the restore's time, which owes nothing until it is saved.
-test("a withdrawal's time outlives a restart beside its pair, so a restarted session waits out its Stop answer's window, and a file an earlier release wrote is timed from its restore", async () => {
+// may yet reach Dispatch.
+test("a withdrawal's time outlives a restart beside its pair, so a restarted session waits out its Stop answer's window", async () => {
   let clock = 1_000_000
   const key = "timed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-timed")
@@ -1125,11 +1125,6 @@ test("a withdrawal's time outlives a restart beside its pair, so a restarted ses
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
   clock = 1_000_000 + STOP_ANSWER_WINDOW_MS
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
-  // The same withdrawal as an earlier release saved it, its pair alone.
-  const earlier = userTurnState(file, { ...saved, withdrawn_recorded_at: undefined }, () => clock)
-  expect(earlier.stopAnswerDue(key)).toBeUndefined()
-  await earlier.saveRestoredTimes()
-  expect(earlier.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: clock })
 })
 
 for (const receipt of ["written", "confirmed"] as const) {
@@ -1488,33 +1483,25 @@ test("an after-write duty outlives its dropped receipt, and once answered stays 
 // A withdrawal made again, such as the bridge's withdrawal of an attempt a Stop already withdrew,
 // keeps the time it was first given, also after a restart read it back: re-recording the attempt
 // never extends the window of the Stop answer that may name it. One recorded before the restart
-// keeps that time, one saved with no time stays owed at once, and one an earlier release saved
-// keeps the time of the restore that read it.
+// keeps that time, and one saved with no time stays owed at once.
 const FIRST_RECORDED = 1_000_000
 const RESTORED = FIRST_RECORDED + 30_000
 for (const [saved, recordedAt] of [
   ["recorded before the restart", FIRST_RECORDED],
   ["saved with no time, as no answer of its Stop names it", undefined],
-  ["saved by an earlier release, so timed from the restore", RESTORED],
 ] as const) {
   test(`a withdrawal made again after a restart keeps the time it was first given, so its Stop answer's window is not extended: ${saved}`, async () => {
     let clock = RESTORED
     const key = "again-timed#1"
     const file = userTurnStateFile(commandState(), `withdrawn-again-${recordedAt ?? "untimed"}`)
-    // The times the file holds: the first record's, none, or no list at all, as an earlier
-    // release wrote it.
-    const times: [string, number][] | undefined =
-      recordedAt === FIRST_RECORDED
-        ? [[key, FIRST_RECORDED]]
-        : recordedAt === undefined
-          ? []
-          : undefined
+    // The times the file holds: the first record's, or none.
+    const times: [string, number][] = recordedAt === undefined ? [] : [[key, recordedAt]]
     const restored = userTurnState(
       file,
       {
         ...reservedAttempt(key),
         withdrawn: [[key, ""]],
-        ...(times === undefined ? {} : { withdrawn_recorded_at: times }),
+        withdrawn_recorded_at: times,
       },
       () => clock,
     )
@@ -1538,23 +1525,8 @@ for (const [saved, recordedAt] of [
   })
 }
 
-// The times go beside the pairs, not into them: a release before this one parses each pair as
-// exactly two strings, so a third element would make it refuse the whole file and build no router.
-// It reads the file with the times as it read one without them.
-test("a file with withdrawal times stays readable to a release that parses only the reason pairs", async () => {
-  const key = "older-reader#1"
-  const file = userTurnStateFile(commandState(), "withdrawn-older-reader")
-  const state = userTurnState(file, reservedAttempt(key), () => 1_000_000)
-  await state.withdraw(key, "withdrawn by a stop of turn t1")
-  const earlierSchema = UserTurnStateSchema.omit({ withdrawn_recorded_at: true })
-  const onDisk: unknown = JSON.parse(await readFile(file, "utf8"))
-  expect(earlierSchema.parse(onDisk).withdrawn).toEqual([[key, "withdrawn by a stop of turn t1"]])
-  const tripled = { ...reservedAttempt(key), withdrawn: [[key, "", 1]] }
-  expect(earlierSchema.safeParse(tripled).success).toBe(false)
-})
-
 // A release before write receipts parses only the handled, command and delivered-row lists, and
-// reads a file holding this release's mark of the attempts it handled as it reads its own.
+// reads a file holding the plugin's mark of the attempts it handled as it reads its own.
 test("a file marking the attempts handled before receipts stays readable to a release before write receipts", async () => {
   const file = userTurnStateFile(commandState(), "handled-before-receipts-older-reader")
   const state = userTurnState(file, { handled: ["earlier#1"], commands: [], rows: [] })
@@ -1607,56 +1579,4 @@ test("where the write that drops an unnamed withdrawal's time fails, a restart r
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
   clock = 1_000_000 + STOP_ANSWER_WINDOW_MS
   expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
-})
-
-/** Writes a session file as a release before this one writes it: the withdrawal's pair, no times. */
-const earlierReleaseFile = async (file: string, key: string): Promise<void> => {
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, `${JSON.stringify({ ...reservedAttempt(key), withdrawn: [[key, ""]] })}\n`)
-}
-
-// A file an earlier release wrote holds its withdrawals with no time, and that release's named
-// Stop answer may still have been on its way when it stopped. The restore gives each withdrawal
-// the time of the restore, owes nothing of it until that time is saved, and saves it once; a
-// later restart reads the saved time and starts no new window, and a withdrawal from a file of
-// this release keeps its own time.
-test("a restore of a file an earlier release wrote gives its withdrawals the restore's time, owes nothing until that time is saved, and a later restart keeps it", async () => {
-  let clock = 2_000_000
-  const key = "earlier-release#1"
-  const file = userTurnStateFile(commandState(), "withdrawn-earlier-release")
-  await earlierReleaseFile(file, key)
-  const restored = userTurnState(file, await readUserTurnState(file), () => clock)
-  expect(restored.stopAnswerDue(key)).toBeUndefined()
-  clock += STOP_ANSWER_WINDOW_MS
-  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(false)
-  const saving = restored.saveRestoredTimes()
-  expect(restored.saveRestoredTimes()).toBe(saving)
-  await saving
-  expect(restored.saveRestoredTimes()).toBeUndefined()
-  expect((await readUserTurnState(file)).withdrawn_recorded_at).toEqual([[key, 2_000_000]])
-  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(true)
-  clock = 2_000_000 + 30_000
-  const again = userTurnState(file, await readUserTurnState(file), () => clock)
-  expect(again.saveRestoredTimes()).toBeUndefined()
-  expect(again.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 2_000_000 })
-})
-
-// The save of the times a restore gave fails: those withdrawals stay owed nothing, however long
-// after the restore. The next save, once the file can be written, saves the restore's own time,
-// and the window runs from that restore.
-test("a restore whose save of the times it gave fails owes those withdrawals nothing until a later save, which keeps the restore's time", async () => {
-  let clock = 3_000_000
-  const key = "earlier-unsaved#1"
-  const file = userTurnStateFile(commandState(), "withdrawn-earlier-unsaved")
-  await earlierReleaseFile(file, key)
-  const restored = userTurnState(file, await readUserTurnState(file), () => clock)
-  await withBlockedStateFile(file, async () => {
-    await expect(restored.saveRestoredTimes()).rejects.toThrow()
-    clock += 2 * STOP_ANSWER_WINDOW_MS
-    expect(restored.stopAnswerDue(key)).toBeUndefined()
-  })
-  await restored.saveRestoredTimes()
-  expect((await readUserTurnState(file)).withdrawn_recorded_at).toEqual([[key, 3_000_000]])
-  expect(restored.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 3_000_000 })
-  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(true)
 })

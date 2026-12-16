@@ -24,10 +24,10 @@ interface StopAnswer {
 }
 
 /**
- * Step (11): a Stop from the live view while a person's Send's accept is open withdraws that Send
- * for good. It runs twice on a new session each time: the held accept's answer is released once as
- * Dispatch's own answer (`stop-open-accept-success`) and once as a 503 after Dispatch committed
- * the accept (`stop-open-accept-failure`).
+ * The stop-open-accept step: a Stop from the live view while a person's Send's accept is open
+ * withdraws that Send for good. It runs twice on a new session each time: the held accept's answer
+ * is released once as Dispatch's own answer (`stop-open-accept-success`) and once as a 503 after
+ * Dispatch committed the accept (`stop-open-accept-failure`).
  */
 export async function stopOpenAccept(
   proof: HostProof,
@@ -41,13 +41,13 @@ export async function stopOpenAccept(
 }
 
 /**
- * One run of step (11). A first Send's turn runs, its model step held, so the live view offers
- * Stop. The proxy holds the answer of a second Send's accept, which Dispatch has committed. While
- * it is held, a recovery pass comes (on Claude Code, the channel's line that the pass's step for
- * the attempt waits behind the accept; on Oh My Pi, whose pass leaves a Send whose accept is open
- * alone, a heartbeat, read from the listener's `last_seen`), and the person presses Stop. Within
- * `ANSWER_HOLD_MS` of the hold's start, with the answer still held, the Stop must answer
- * `stopped` naming the Send, Dispatch must hold the Send's withdrawal (`withdrawn_at`), the
+ * One run of the stop-open-accept step. A first Send's turn runs, its model step held, so the live
+ * view offers Stop. The proxy holds the answer of a second Send's accept, which Dispatch has
+ * committed. While it is held, a recovery pass comes (on Claude Code, the channel's line that the
+ * pass's step for the attempt waits behind the accept; on Oh My Pi, whose pass leaves a Send whose
+ * accept is open alone, a heartbeat, read from the listener's `last_seen`), and the person presses
+ * Stop. Within `ANSWER_HOLD_MS` of the hold's start, with the answer still held, the Stop must
+ * answer `stopped` naming the Send, Dispatch must hold the Send's withdrawal (`withdrawn_at`), the
  * session's own record must hold it (`withdrawalRecord`), and the live view must show the Send
  * `Not run`. Then the answer is released as `release`, and for `boundMs` and through a later
  * heartbeat, until the session's consumer has acknowledged every frame, the Send must never reach

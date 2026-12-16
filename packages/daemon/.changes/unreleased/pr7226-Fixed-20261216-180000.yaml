@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Where the Claude Code bridge's journal opens only after an open tried again, a frame that came while it was shut is handed over only after a read of the transcript that loads the restored rows, whose record the journal appends before the frame's handover record. A frame handed over on the snapshot a read made while the journal was shut left no record of a read at that start, so a crash after the handover made the next start take that run's own rows for those of a bridge that kept no journal, and that start's first-start rule matched no restored row by its words.
+  Where the Claude Code bridge's journal opens only after an open tried again, a frame that came while it was shut is handed over only after a read of the transcript that loads the restored rows, whose record the journal appends before the frame's handover record. The read made while the journal was shut loaded no restored rows and left no record, so the journal of a start that hands a frame over holds the read that came before it, and a crash after the handover never makes the next start take that run's own rows for those of a bridge that kept no journal.
 time: 2026-12-16T18:00:00Z
 custom:
   Issue: pr7226

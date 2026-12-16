@@ -533,7 +533,8 @@ export class NativeWriteReceipts {
     const receipt = this.entry(address);
     // A Stop's withdrawal outlasts whatever the Send's accept answered after it.
     if (receipt.state === "withdrawn") return;
-    // Stop now uses the live handoff or host queue, not the restored-receipt path.
+    // A Send accepted for this process's session is a live one: a Stop withdraws it through the
+    // live handoff or host queue, not the restored-receipt path.
     receipt.restored = this.session !== undefined && this.session !== address.session_id;
     if (accepted.receipt !== "unwritten") receipt.recoverNative = false;
     switch (accepted.receipt) {

@@ -3,7 +3,7 @@ package claudebridge
 import "time"
 
 // A normal short group commit produces no hold report. A longer pending sync announces the hold
-// after 15 seconds, leaving another report-timeout interval inside the agreed 30-second bound.
+// after 15 seconds, leaving another report-timeout interval (heldReportTimeout) inside 30 seconds.
 const outputHeldDelay = 15 * time.Second
 
 type sessionHeldIdentity struct {

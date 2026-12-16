@@ -162,11 +162,11 @@
 // unknown, and the answer proves no write. Otherwise the
 // exact line claims its legacy UUID for the bridge's life. A line of a claimed UUID that names no
 // legacy_uuid, an older client's, is then answered ok:false with code:"superseded" and never
-// written, unless the transcript records its own row, which answers it taken as before, or a line
-// of its own uuid already waits, which it joins or is refused beside as before. So is such a line
-// that comes while an exact line naming its UUID waits for the transcript's first read, and one
-// that waits unsent in the queue when an exact line claims its UUID. An exact line refused at its
-// 30 s bound before a read succeeds claims nothing, though. Where it names no Dispatch
+// written, unless the transcript records its own row, which answers it taken, or a line of its own
+// uuid already waits, which it joins or is refused beside. So is such a line that comes while an
+// exact line naming its UUID waits for the transcript's first read, and one that waits unsent in
+// the queue when an exact line claims its UUID. An exact line refused at its 30 s bound before a
+// read succeeds claims nothing, though. Where it names no Dispatch
 // message, the first read that succeeds then decides an older client's line of its legacy
 // UUID queued meanwhile as though the exact line had never come. Where it is a person's Send,
 // its legacy UUID stays refused with it for the bridge's life: an older client's line of it,

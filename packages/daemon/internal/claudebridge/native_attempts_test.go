@@ -613,7 +613,7 @@ func TestAnotherAttemptsExactLineAfterARestartIsWrittenBesideTheFirstAttemptsRow
 	}
 }
 
-// legacyRowWords is the person's Send S1 of the upgrade rows below: an earlier bridge handed
+// legacyRowWords is the words of a person's Send, S1 as they name it: an earlier bridge handed
 // claude-envoy 7.3.0's line of it to Claude Code, which took it and wrote its row, and the pane was
 // relaunched onto this bridge and the current plugin before the model answered it.
 const legacyRowWords = "Upgrade row case A, Send S1: reply with URAS1."
@@ -748,7 +748,7 @@ func mintedRow(t *testing.T, uuid, source string, at time.Time, content []map[st
 }
 
 // The upgrade again, from a bridge that kept no journal and passed Claude Code no UUID, with the
-// times of the counted run that showed it: Claude Code wrote S1's row at 11:24:46.023 under a UUID
+// times a real upgrade showed: Claude Code wrote S1's row at 11:24:46.023 under a UUID
 // of its own, which nothing links to S1, and the current plugin offers S1 as its card, issued at
 // 11:24:45.997, so its envelope says 11:24:45. At this bridge's first start, which found no journal
 // of the session, the restored row whose words are S1's body, as the line rule reads both, written
@@ -876,7 +876,7 @@ func upgradeSend(t *testing.T, message, words string, issued time.Time) map[stri
 // earlier than 2 s before that time, may be the Send's own or another input of those words: the
 // line is answered transcript_unread, its refusal recorded naming that row, and it is neither
 // written nor taken, so no settled line and no written receipt follow, and the model reads the
-// Send once. A line that gives no time, as an older plugin's, is handed over as before. A row 1.5 s
+// Send once. A line that gives no time, as an older plugin's, is handed over. A row 1.5 s
 // before the message matches the line; one 3 s before matches none, nor does a row a journal record
 // names. Of two Sends of the same words, only one of which Claude Code took, both are refused so
 // and neither is written. A journal a start left that never read the restored transcript leaves the
@@ -1143,9 +1143,9 @@ func rolledForward(r *rig, clean bool, rows string, held HeldReporter) *rig {
 	return next
 }
 
-// A rollback and a roll forward, as an upgrade round runs them. The head bridge took a person's
-// Send and recorded how far its first read of the transcript went; then it was stopped, cleanly or
-// as a crash stops it. Main's bridge, keeping no journal, then ran the person's Send S under a row
+// A rollback and a roll forward. A journal-keeping bridge took a person's Send and recorded how
+// far its first read of the transcript went; then it was stopped, cleanly or as a crash stops it.
+// A bridge of an earlier release, keeping no journal, then ran the person's Send S under a row
 // id of its own. The bridge that starts next finds a journal that holds a transcript_read record,
 // so the first-start rule matches no row by its words: S's line, of an attempt the journal does not
 // know, is handed over once, and S runs a second time, the re-run a roll forward after a rollback

@@ -147,7 +147,7 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 			// Claude Code drops a frame it never started with this state at a stop's cancel, or,
 			// where that cancel came before it queued the line and was answered false, at the
 			// line's dispatch, which the cancel's pending mark stops: positive evidence that the
-			// frame never ran (stop run 20261214T190555Z-18a14f8f0078-2321, cancel-before-line).
+			// frame never ran.
 			b.withdrawCancelled(p, uuid)
 			return
 		case "queued":
@@ -183,8 +183,7 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 // echoTakes is whether Claude Code's echo of uuid takes the frame the bridge wrote under it.
 // Claude Code 2.1.310 and 2.1.311 skip a user line whose UUID they already read in the process and
 // answer it with its echo alone, writing no lifecycle row and running no turn of it, while each line
-// they run is started before its echo (runs 20261215T102821Z-c953b4228f0f-02df and
-// 20261215T104505Z-43881897b912-03b8). So where Claude Code writes lifecycle rows, an echo of a
+// they run is started before its echo. So where Claude Code writes lifecycle rows, an echo of a
 // frame with no started state since its hand-over takes nothing: the frame is left to the rest of
 // its evidence, and its bound leaves it undecided where none comes (expireFrame). Claude Code writes
 // them where its version says so (writesLifecycle), and where it has reported a lifecycle state of

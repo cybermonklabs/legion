@@ -14,8 +14,8 @@
 //   - the attempts a release before write receipts handled (`handledBeforeReceipts`). Such a
 //     release saves no reservation, so a frame of one may be of a Send it accepted and never
 //     handed over, which only Dispatch's acceptance can show (`handledTurn` in
-//     `@legion/pi-shared/accept-user-turn`). An attempt this release handled is never one, and a
-//     frame of it asks Dispatch nothing.
+//     `@legion/pi-shared/accept-user-turn`). An attempt a release with write receipts handled is
+//     never one, and a frame of it asks Dispatch nothing.
 //   - receipts for Dispatch-confirmed slash commands, without their text. A returned command
 //     must not become a card or run again, even if the process stopped before handing it off.
 //   - the Dispatch message each delivered row of the conversation is, which is what tags the row
@@ -52,14 +52,11 @@
 //     writing the Send after its Stop (`./user-turn-router`, `prepare`), and a Stop's own
 //     withdrawal is owed its answer until Dispatch holds the attempt's outcome: at once where no
 //     answer of the Stop names it, and otherwise once Dispatch can no longer record the Stop's
-//     answer, timed from when it was recorded, also across a restart (`stopAnswerDue`). A file an
-//     earlier release wrote holds no times: the restore that reads it gives each of its
-//     withdrawals the restore's time and saves it before any answer of them is owed
-//     (`saveRestoredTimes`), so the next restart keeps that time. A withdrawal of an attempt
-//     whose native write is recorded, before the withdrawal or after it, a terminal row the mod's
-//     note withdrew among them, owes its answer apart from that receipt
-//     (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a reply, or this
-//     session posts the Stop's error reply (`confirmRefusal`).
+//     answer, timed from when it was recorded, also across a restart (`stopAnswerDue`). A
+//     withdrawal of an attempt whose native write is recorded, before the withdrawal or after
+//     it, a terminal row the mod's note withdrew among them, owes its answer apart from that
+//     receipt (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a
+//     reply, or this session posts the Stop's error reply (`confirmRefusal`).
 //   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
 //     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
 //     opens that connection again by itself.
@@ -140,9 +137,8 @@ const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
 type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
 
 /** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), when it was
- *  first recorded, on the state's clock, by this process or one before it, or when the restore that
- *  read it from a file an earlier release wrote did, whether no answer of the Stop names it
- *  (`withdrawalUnnamed`), whether the restore read it back from the file
+ *  first recorded, on the state's clock, by this process or one before it, whether no answer of
+ *  the Stop names it (`withdrawalUnnamed`), whether the restore read it back from the file
  *  (`withdrawalRestored`), and whether the attempt's native write is recorded, before the
  *  withdrawal or after it, which owes its Stop's answer apart from that receipt until Dispatch is
  *  seen holding the answer (`afterWrite`, `confirmRefusal`). One no answer of its Stop names is
@@ -157,32 +153,29 @@ interface Withdrawal {
 
 /**
  * A session's file. The lists are oldest first, and a reader of a file written by another
- * release takes what it knows: an unknown key is left alone, and a missing one is empty.
+ * release takes what it knows: an unknown key is left alone, and a missing one is empty. A
+ * release before write receipts knows only `handled`, `commands` and `rows`, so its next save
+ * drops every other list.
  * `withdrawn_recorded_at` gives the time of each withdrawal in `withdrawn` whose Stop's answer
- * names it, beside that list rather than in its pairs, which a reader of an earlier release
- * parses as two strings each. This release writes it wherever it writes `withdrawn`, empty or
- * not: a withdrawal it gives no time is one no answer of its Stop names, and a file with
- * `withdrawn` and no `withdrawn_recorded_at` is an earlier release's. `withdrawn_after_write` names
- * the withdrawals whose Stop answer is owed apart from the attempt's receipt. A reader of an
- * earlier release ignores it and writes none, so its next save drops it, and it owes such a
- * withdrawal nothing once the receipt is written or confirmed. After a rollback to it and an
- * upgrade back, a dropped entry cannot be rebuilt: the file then holds the withdrawal beside a
- * written or confirmed receipt, which owes nothing (`stopAnswerDue`). `take_pending` names the
+ * names it. The plugin writes it wherever it writes `withdrawn`, empty or not: a withdrawal it
+ * gives no time is one no answer of its Stop names. `withdrawn_after_write` names the
+ * withdrawals whose Stop answer is owed apart from the attempt's receipt. `take_pending` names the
  * reservations whose receipt waits for the Legion bridge's take; a file with none, an earlier
- * release's among them, holds no such wait, and a reader of an earlier release writes none.
+ * release's among them, holds no such wait.
  * `late_writes` names the watched Sends answered `transcript_unread`; a reader of an earlier
  * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
  * `given_up` names the reservations whose give-up error reply is owed (`oweGivenUpReply`); a
  * reader of an earlier release ignores it and writes none, so after a rollback those Sends wait
- * as they did before. `card_replies` names the cards, attempts this session handled and holds no
- * reservation of, whose error reply is owed, its give-up's or its cannot-tell reply
- * (`oweCardReply`); a reader of an earlier release ignores it and writes none, so after a rollback
- * those Sends read sent on Dispatch as they did before.
+ * as a release before write receipts has them wait. `card_replies` names the cards, attempts this
+ * session handled and holds no reservation of, whose error reply is owed, its give-up's or its
+ * cannot-tell reply (`oweCardReply`); a reader of an earlier release ignores it and writes none,
+ * so after a rollback those Sends read sent on Dispatch, as a release before write receipts shows
+ * them.
  * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
- * earlier release ignores it and writes none, so after a rollback a restart no longer finds such a
- * row, and only a row recorded in `rows` keeps its tag.
+ * earlier release ignores it and writes none, so after a rollback a restart finds no such row, and
+ * only a row recorded in `rows` keeps its tag.
  * `handled_before_receipts` names the attempts a release before write receipts recorded handled.
- * This release writes it wherever it writes a handled attempt, empty or not: a file with handled
+ * The plugin writes it wherever it writes a handled attempt, empty or not: a file with handled
  * attempts and no `handled_before_receipts` is such a release's, which saves no reservation, and
  * each attempt it holds handled is that release's. A reader of an earlier release ignores it and
  * writes none, so after a rollback and an upgrade back each attempt the file holds handled reads
@@ -284,8 +277,8 @@ export interface UserTurnState {
   handled(key: string): boolean
   /** Whether a release before write receipts recorded the attempt `key` names handled
    *  (`HandledSendRecovery.handledBeforeReceipts`, `@legion/pi-shared/accept-user-turn`): one the
-   *  file held handled when this release first read it (`handled_before_receipts`). No attempt
-   *  this release records handled is one, and one the bounded history drops is one no more. */
+   *  file held handled with no `handled_before_receipts` list beside it. No attempt a release with
+   *  write receipts records handled is one, and one the bounded history drops is one no more. */
   handledBeforeReceipts(key: string): boolean
   /**
    * Records the attempt `key` as handled, and resolves once the file holding it is in place. The
@@ -525,10 +518,8 @@ export interface UserTurnState {
    *  write receipt shows the Send delivered, and says nothing of the Stop. One no answer of its
    *  Stop names (`withdrawalUnnamed`), which the file holds with no time, is owed at once; any
    *  other is timed from when it was recorded, on `now`'s clock, by this process or by one
-   *  before a restart, so a restart inside the window of a Stop's answer still waits it out. One
-   *  read from a file an earlier release wrote is timed from the restore that read it, and is
-   *  owed nothing until that time is saved (`saveRestoredTimes`). A bridge withdrawal named by
-   *  this server's Stop follows the same answer window. */
+   *  before a restart, so a restart inside the window of a Stop's answer still waits it out. A
+   *  bridge withdrawal named by this server's Stop follows the same answer window. */
   stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
@@ -550,13 +541,6 @@ export interface UserTurnState {
    *  share it, and one that fails leaves the time, after which a restart reads it owed once its
    *  window has passed. An attempt no Stop withdrew is left as it is. */
   withdrawalUnnamed(key: string): void
-  /** Saves the times this restore gave the withdrawals of a file an earlier release wrote, which
-   *  saved none: each was given the time of the restore, and is owed nothing (`stopAnswerDue`)
-   *  until that time is in the file, so a later restart reads it and starts no new window. The
-   *  calls made while one save runs share it. A save that fails rejects and leaves them owed
-   *  nothing, and the next call saves them again, with the same time. Undefined where no such
-   *  time waits to be saved. */
-  saveRestoredTimes(): Promise<void> | undefined
   /** The held deliveries a receipts connection waits on, as last saved (`inbox_holds`). */
   inboxHolds(): readonly InboxHold[]
   /** Saves `holds` as those, behind the state's other writes. */
@@ -644,7 +628,7 @@ const LASTING_DROPS: readonly InboxDrop[] = ["hook", "prompt_check"]
 const CARD_REPLIES: readonly CardReply[] = [...LASTING_DROPS, "transcript_unread"]
 
 /** The `[attempt key, reply]` pairs of a saved list of owed replies (`given_up`, `card_replies`)
- *  whose reply this release knows: one of `known`. */
+ *  whose reply this plugin knows: one of `known`. */
 function savedReplies<T extends string>(
   saved: readonly (readonly [string, string])[] | undefined,
   known: readonly T[],
@@ -798,25 +782,14 @@ export function userTurnState(
   const hostQueued = new Set(restored.host_queued ?? [])
   /** Each withdrawal by its attempt key: the reason the Stop gave, and when it was recorded, for
    *  one whose Stop's answer may name it (`stopAnswerDue`). The file holds `[key, reason]` in
-   *  `withdrawn` and `[key, time]` in `withdrawn_recorded_at`, which a file of this release holds
-   *  wherever it holds a withdrawal: a withdrawal it gives no time is one no answer of its Stop
-   *  names. A file with no `withdrawn_recorded_at` at all is an earlier release's, which saved no
-   *  time: each of its withdrawals is given the time of this restore, held owed nothing until
-   *  that time is saved (`unsavedTimes`, `saveRestoredTimes`), so a later restart keeps it rather
-   *  than starting a new window. Each is one the restore read (`withdrawalRestored`), and one
+   *  `withdrawn` and `[key, time]` in `withdrawn_recorded_at`: a withdrawal it gives no time is
+   *  one no answer of its Stop names. Each is one the restore read (`withdrawalRestored`), and one
    *  `withdrawn_after_write` names still owes its answer apart from its receipt. */
-  const restoredAt = now()
-  const earlierRelease = restored.withdrawn_recorded_at === undefined
   const recordedTimes = new Map(restored.withdrawn_recorded_at ?? [])
   const owedApart = new Set(restored.withdrawn_after_write ?? [])
-  const unsavedTimes = new Set<string>()
   const withdrawals = new Map<string, Withdrawal>(
     (restored.withdrawn ?? []).map(([key, reason]): [string, Withdrawal] => {
       const afterWrite = owedApart.has(key) ? { afterWrite: true as const } : {}
-      if (earlierRelease) {
-        unsavedTimes.add(key)
-        return [key, { reason, recordedAt: restoredAt, restored: true, ...afterWrite }]
-      }
       const recordedAt = recordedTimes.get(key)
       return [
         key,
@@ -826,8 +799,6 @@ export function userTurnState(
       ]
     }),
   )
-  /** The write that saves the times this restore gave (`saveRestoredTimes`), while it runs. */
-  let savingTimes: Promise<void> | undefined
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
@@ -913,7 +884,7 @@ export function userTurnState(
   const snapshot = (): string => {
     // Wherever the file holds a withdrawal it holds the times too, an empty list included, so a
     // withdrawal given no time is one no answer of its Stop names, owed at once after a restart as
-    // in this process, and a file with no times at all is an earlier release's.
+    // in this process.
     const recordedAt = [...withdrawals].flatMap(([key, withdrawal]): [string, number][] =>
       withdrawal.recordedAt === undefined || withdrawal.unnamed === true
         ? []
@@ -1191,7 +1162,7 @@ export function userTurnState(
     withdrawnAttempts: () => [...withdrawals.keys()],
     stopAnswerDue(key) {
       const withdrawal = withdrawals.get(key)
-      if (withdrawal === undefined || unsavedTimes.has(key)) return undefined
+      if (withdrawal === undefined) return undefined
       if (withdrawal.afterWrite !== true) {
         const receipt = receipts.get(key)
         if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
@@ -1199,20 +1170,6 @@ export function userTurnState(
       return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
         ? { owed: "at-once" }
         : { owed: "after-window", recordedAt: withdrawal.recordedAt }
-    },
-    saveRestoredTimes() {
-      if (unsavedTimes.size === 0) return undefined
-      savingTimes ??= write().then(
-        () => {
-          savingTimes = undefined
-          unsavedTimes.clear()
-        },
-        (error: unknown) => {
-          savingTimes = undefined
-          throw error
-        },
-      )
-      return savingTimes
     },
     now,
     withdraw(key, reason) {

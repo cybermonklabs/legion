@@ -1221,8 +1221,8 @@ func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(
 // TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText: whether a failed attempt is settled
 // is the expiry fact and never its text. A host failure worded as the expiry's notice is the
 // session's own settled outcome, which recovery, the deadline worker and a late receipt all
-// leave alone; an expiry whose notice reads otherwise, as one stored under an earlier wording
-// does, is still Dispatch's, which recovery leaves open and a late receipt corrects.
+// leave alone; an expiry whose notice reads otherwise, as one stored under another wording would,
+// is still Dispatch's, which recovery leaves open and a late receipt corrects.
 func TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText(t *testing.T) {
 	t.Parallel()
 	t.Run("a host failure in the expiry's words", func(t *testing.T) {
@@ -1289,8 +1289,8 @@ func TestWriteReceiptObsoleteAcceptModesCannotSpendANewReservation(t *testing.T)
 }
 
 // TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone: the recovery and the write receipt are
-// /api/v2 routes, and no /api/v1 path serves either, nor the receipt's former name written, so a
-// request to one of those paths changes nothing; the /api/v2 paths answer.
+// /api/v2 routes, and no /api/v1 path serves either, nor any path named written, so a request to
+// one of those paths changes nothing; the /api/v2 paths answer.
 func TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

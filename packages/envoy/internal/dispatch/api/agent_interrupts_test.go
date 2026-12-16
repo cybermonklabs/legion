@@ -984,8 +984,8 @@ func TestAStopWithdrawsTheAttemptItsAnswerNames(t *testing.T) {
 	requireWithdrawnAttempts(t, handler, database, message, "restored", 1)
 }
 
-// An answer that names no attempt, as a plugin built before withdrawn_attempts answers, keeps the
-// rule it had: the newest attempt to the session at the press is withdrawn, here attempt 2.
+// An answer that names no attempt, as a plugin built before withdrawn_attempts answers, has the
+// newest attempt to the session at the press withdrawn, here attempt 2.
 func TestAStopAnswerNamingNoAttemptWithdrawsTheNewestAttempt(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
