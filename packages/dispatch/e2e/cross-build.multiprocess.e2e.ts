@@ -431,13 +431,48 @@ async function proxiedRequests(): Promise<ProxiedRequest[]> {
   return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
 }
 
+/** Every websocket the round-robin proxy relayed since the row began, in the order they opened,
+ *  each with the process it opened on. */
+async function socketsProxied(): Promise<ProxiedSocket[]> {
+  return (await (await fetch(new URL("/_proxy/sockets", baseUrl))).json()) as ProxiedSocket[];
+}
+
 /** The page's live sockets as the round-robin proxy relayed them since the row began, in the order
  *  they opened, each with the process it opened on. */
 async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
-  const sockets = (await (
-    await fetch(new URL("/_proxy/sockets", baseUrl))
-  ).json()) as ProxiedSocket[];
-  return sockets.filter((socket) => new URL(socket.path, baseUrl).pathname === "/ws/live");
+  return (await socketsProxied()).filter(
+    (socket) => new URL(socket.path, baseUrl).pathname === "/ws/live"
+  );
+}
+
+/** Holds `page`, which `what` names, to the page of `pageProcess`, by the entry chunk its document
+ *  names (`entryChunkOf`), and its document sockets to the server of `server`: of the websockets
+ *  the proxy relayed after the first `opened`, the `/ws/doc/` ones number one at least, and each
+ *  opened there. */
+async function expectServedBy(
+  page: Page,
+  pageProcess: DispatchProcess,
+  server: DispatchProcess,
+  opened: number,
+  what: string
+): Promise<void> {
+  await expect(
+    page.locator('head > script[type="module"][src^="/assets/"]'),
+    `${what}: the page is ${builds[pageProcess]}'s`
+  ).toHaveAttribute("src", entryChunkOf(webDistOf(pageProcess)));
+  await expect
+    .poll(
+      async () => [
+        ...new Set(
+          (await socketsProxied())
+            .slice(opened)
+            .filter((socket) => socket.path.startsWith("/ws/doc/"))
+            .map((socket) => socket.upstream)
+        ),
+      ],
+      { message: `${what}: the servers its document sockets opened on` }
+    )
+    .toEqual([server]);
 }
 
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
@@ -2478,7 +2513,9 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     // The control of the restore: the parked rows in the older build's own key, which its page's
     // writable admission drops as rows that park. The control of the prune: the stored tab's rows
     // in that key, which the document now holds, so its page admitted read-only - the issue is
-    // closed - deletes them.
+    // closed - deletes them, its socket granted read-write while the issue is open and read-only
+    // once it is closed (`documentAdmissions`). Each pass holds the page to B's build and its
+    // document sockets to that pass's server (`expectServedBy`).
     const restoredCopies = olderBuildCopies(document.id, parked, controlClients[0]);
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
     let seeding = restoring;
@@ -2491,7 +2528,14 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await seeding.close();
       await pinContext(context, "b", api);
       older = await context.newPage();
-      await older.goto(document.path);
+      const admissions = documentAdmissions(older);
+      let opened = (await socketsProxied()).length;
+      // The first pass is this context's first load of B's page, whose served bytes are measured.
+      // The second loads B's entry from the context's cache, its assets being immutable, so it has
+      // no fresh response to measure: the entry its document names holds it to B's page.
+      const navigate = () => older.goto(document.path);
+      await (api === "a" ? measuredLoad(older, "b", "a", navigate) : navigate());
+      await expectServedBy(older, "b", api, opened, against);
       await expect(documentEditor(older)).toContainText(stored.trim());
       // The older page says it dropped rows that could not be applied: the control's copies.
       await expect(connectedDot(older)).toContainText("connected");
@@ -2507,10 +2551,23 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
         `the rows ${builds.a}'s page parked, after ${against} restored the document`
       );
 
+      await expect
+        .poll(() => [...new Set(admissions)], {
+          message: `${against}, the issue open, admitted`,
+        })
+        .toEqual(["read-write"]);
+      const admittedOpen = admissions.length;
       await changeIssueStatus(issue, { status: "done" }, { process: "a" });
       await seedRows(older, prunedCopies);
+      opened = (await socketsProxied()).length;
       await older.reload();
+      await expectServedBy(older, "b", api, opened, `${against}, reloaded`);
       await expect(documentEditor(older)).toContainText(stored.trim());
+      await expect
+        .poll(() => [...new Set(admissions.slice(admittedOpen))], {
+          message: `${against}, the issue closed, admitted`,
+        })
+        .toEqual(["readonly"]);
       await expect
         .poll(() => missingRows(older, document.id, prunedCopies), {
           message: `${against}, admitted read-only, pruned the rows in its key that change nothing`,
@@ -2541,10 +2598,12 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
  *  whose text a page of A has sent, with copies of that text's rows seeded in B's own key. The
  *  issue is `closed` or not, and the server grants B's document socket `scope`, read from its
  *  authenticated answer (`documentAdmissions`) - not from the editor, since B draws a closed
- *  issue's document uneditable whatever the admission. The pass counts how many seeded rows B's
- *  page removed (`missingCount`), says so in the run, and fails on none of it: production's tabs
- *  are such pages until each is reloaded. A count of 0 means the pass read nothing of the
- *  residual, so it is no result rather than a pass. */
+ *  issue's document uneditable whatever the admission. The page is B's, measured as served by B
+ *  (`measuredLoad`), and its document sockets open on A (`expectServedBy`): a page of A in its
+ *  place, which the same context loaded moments before, drops such rows too when admitted
+ *  writable. The pass counts how many seeded rows B's page removed (`missingCount`), says so in
+ *  the run, and fails on none of it: production's tabs are such pages until each is reloaded. A
+ *  count of 0 means the pass read nothing of the residual, so it is no result rather than a pass. */
 async function residualPass(
   browser: Browser,
   residual: "R-1" | "R-2",
@@ -2580,7 +2639,15 @@ async function residualPass(
     await pinContext(context, "b", "a");
     const older = await context.newPage();
     const admissions = documentAdmissions(older);
-    await older.goto(document.path);
+    const opened = (await socketsProxied()).length;
+    await measuredLoad(older, "b", "a", () => older.goto(document.path));
+    await expectServedBy(
+      older,
+      "b",
+      "a",
+      opened,
+      `${builds.b}'s page against ${builds.a}'s server`
+    );
     await expect(documentEditor(older)).toContainText(stored.trim());
     await expect
       .poll(() => [...new Set(admissions)], {
