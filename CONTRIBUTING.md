@@ -33,9 +33,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
-  When it names one, wait for that pull request to merge.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
+- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
+  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
+  After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

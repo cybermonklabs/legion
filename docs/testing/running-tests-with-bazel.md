@@ -23,6 +23,10 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
+So the bytes of those files are no input of a Go test of the package that does not name them in `data`: an edit to a document, or to a part of the BUILD file no rule of the test reads (a comment, another target), changes no such test's key, and a pull request selects none of them for it; an edit to the test's own attributes (its args, deps or data) still changes its key, and an `external` or `native-envoy-go` test still runs on every route that requests it.
+A Go test that reads its BUILD file or a top-level document names it in `data`.
+One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
@@ -83,7 +87,7 @@ A wrapped inner carries `ci-inner` and `manual`, so graph selection and wildcard
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`, except `daily-compare`, which is each target's own.
-When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
+When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `test_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
 The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `helm`, `jj`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `quint`, `shellcheck` and `squawk`.

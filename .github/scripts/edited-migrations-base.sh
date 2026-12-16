@@ -12,10 +12,9 @@
 # merge group whose group ahead merged in between, main's merge base with HEAD is that group's
 # head, newer than the base the targets job chose and selected with.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
-# the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
-# that script in a repository it fetched, and find-pr-payload.sh, through which the pr-title job
-# checks each one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline.
+# the base to the group's head for find-pr-payload.sh, through which the pr-title job checks each
+# one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts) reads the
+# base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -61,9 +60,7 @@
 #   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
 #                      fetches the history of.
 #   HEAD               of the repository it runs in: that same commit, whose parents and merge
-#                      base with main it reads. A checkout's HEAD is; priority-conflicts.sh points
-#                      the HEAD of the repository it fetched at the group's head before
-#                      merge-group-entries.sh runs this script there.
+#                      base with main it reads, as a checkout's HEAD is.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
@@ -112,13 +109,6 @@ case "$#:${1:-}" in
   2:--hold) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor | --hold <sha>]" >&2; exit 2 ;;
 esac
-if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
-  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
-  echo "CI_COMPARISON_KIND=none"
-  exit 0
-fi
-event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 # Retry only while the predicate says more history could answer the question. files is
 # with-files, or without-files for a fetch that leaves the files out (the header says which).
@@ -181,7 +171,10 @@ ancestor_ready() {
   fi
 }
 
+# --hold runs whatever the event, so it comes before the no-event exit below: a hold that took that
+# exit would print the no-base fact for a base it never checked, and its caller would read a pass.
 if [ "${1:-}" = --hold ]; then
+  sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
   held=$2
   held_name="the change base"
   [[ $held =~ ^[0-9a-f]{40}$ ]] || { echo "::error::--hold takes one 40-hex commit id, not \"$held\"" >&2; exit 2; }
@@ -193,6 +186,14 @@ if [ "${1:-}" = --hold ]; then
   echo "$held"
   exit 0
 fi
+
+if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
+  echo "CI_COMPARISON_KIND=none"
+  exit 0
+fi
+event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
