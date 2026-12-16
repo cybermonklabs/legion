@@ -311,7 +311,7 @@ func (r *tasksRig) boot() {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
-		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, firsts: map[string]podCopy{}}
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
@@ -414,6 +414,8 @@ type tasksPod struct {
 	launches []tasksPodLaunch
 	// copies is each session's working copy a role's `legion working-copy` made, by its directory.
 	copies map[string]podCopy
+	// firsts is the first working copy any session made of each branch, by the branch.
+	firsts map[string]podCopy
 	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
 	runs []string
 	// dropsBranch makes each run name no branch, as a pod's `legion` before each task had a working
@@ -613,20 +615,33 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	// Each session's copy of a branch is a worktree of its own: the issue's own branch, which the
-	// issue's workspace holds, is checked out again (--force), and a task's is set to origin's.
+	// Each session's copy of a branch is a worktree of its own, on that branch, as a jj workspace
+	// of the clone is: the issue's own branch, which the issue's workspace holds, is checked out
+	// again (--force), and a task's is set to origin's by the first session that makes a copy of it
+	// and checked out again by each later one, since git moves no branch another worktree holds.
 	add := []string{"worktree", "add", "--quiet", "--force", p.rig.local(spec.Issue, dir), branch}
 	if branch != claim.IssueBranch(spec.Issue) {
-		add = []string{"worktree", "add", "--quiet", "--force", "-B", branch, p.rig.local(spec.Issue, dir), "origin/" + branch}
+		_, err := p.gitLocked(clone, "worktree", "add", "--quiet", "--force", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch)
+		switch {
+		case err == nil:
+			add = nil
+		case !strings.Contains(err.Error(), "used by worktree"):
+			return "", err
+		}
 	}
-	if _, err := p.gitLocked(clone, add...); err != nil {
-		return "", err
+	if add != nil {
+		if _, err := p.gitLocked(clone, add...); err != nil {
+			return "", err
+		}
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
 	p.copies[dir] = podCopy{dir: dir, start: start}
+	if _, made := p.firsts[branch]; !made {
+		p.firsts[branch] = p.copies[dir]
+	}
 	return dir, nil
 }
 
@@ -653,11 +668,12 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the working copy a role's `legion working-copy` made for branch, and whether one did.
+// copyOf is the first working copy a role's `legion working-copy` made of branch, and whether one
+// did: the copy the branch's first step started from.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
-	made, ok := r.pod.copies[branch]
+	made, ok := r.pod.firsts[branch]
 	return made, ok
 }
 

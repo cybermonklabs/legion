@@ -239,8 +239,14 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the removal once the delivery is retired: %v", err)
 	}
-	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
-		t.Fatalf("the working copies removed = %+v, want b's, %+v", rig.removed, want)
+	// The removal takes the shared copy an earlier release made and the copy of b's branch of each
+	// agent session whose claim the daemon supervises, the implementer's here.
+	want, err := workspace.TaskLocations(rig.issueCopy(t), "legion/LEGION-208.b", []claim.Agent{"implementer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rig.removed, want) {
+		t.Fatalf("the working copies removed = %+v, want b's shared copy and the implementer's, %+v", rig.removed, want)
 	}
 }
 
