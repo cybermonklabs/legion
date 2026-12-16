@@ -615,9 +615,11 @@ func TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession(t *testing.T) {
 //
 // Controls, each a scratch change that fails the test:
 //   - make answerSegments answer the cut on every separator alone (drop the loop over the parts
-//     between slashes and hashes, as the hold read before): no segment is then the colon id whole,
-//     and each line for HIDDEN's colon session fails, under both memories, with the string as
-//     written;
+//     between slashes and hashes, as the hold read before): no segment of a link is then the
+//     colon id whole, and the link lines for HIDDEN's colon session fail, under both memories,
+//     with the string as written. Its route-target lines still pass, since answerSegments takes
+//     the remainder of a "session:" target whole as a segment, so this control fails the link
+//     lines only;
 //   - drop answerSegments' "session:" remainder: the slash session's line fails with the target
 //     as written.
 func TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon(t *testing.T) {
