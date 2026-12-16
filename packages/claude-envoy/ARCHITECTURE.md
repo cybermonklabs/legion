@@ -29,9 +29,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The mod's socket lives only in a directory its user alone can create in, never `TMPDIR` or `/tmp`: whoever binds the path first can read the conversation and prompt as the person.
 
-- A prompt moves the phase reminder's record and the update-answered marker only once Claude Code's transcript holds the prompt's row, which carries the `prompt_id` its hooks got (`src/legion-phase-hook.ts`).
-  Claude Code writes that row only after the hooks return, so a process killed inside a hook moves nothing, and no rule tells prompts apart by their text, which two prompts may share.
-
 - A Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`src/claude-transcript.ts`), since Claude Code never fsyncs its transcript.
   Each transcript has one syncer, since Linux reports a writeback error once to each file open when it happened: the bridge, where it takes receipts, and otherwise the plugin, which keeps one handle to the file open from its first sync until the session ends.
   A failed fsync holds unknown for good each Send whose row it may have lost, since a retried fsync can succeed without writing the pages the kernel dropped.

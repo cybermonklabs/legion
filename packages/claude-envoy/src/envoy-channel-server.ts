@@ -162,7 +162,6 @@ import {
 } from "./claude-stop"
 import {
   claudeTranscriptRowSync,
-  createClaudePromptFrames,
   type NativeRowSync,
   readClaudeNativeSendTexts,
   readClaudeNativeUserRows,
@@ -4391,15 +4390,14 @@ export interface NativeTranscript {
 }
 
 /**
- * The Claude Code transcript each of a session's readers of it reads: the restore's check of its
- * restored Sends (`restoredNativeUserRows`), the live view, and the phase hook's confirmation of
- * the prompts Claude Code saved (`PhaseHookDeps.promptFrames`). The directory is Claude Code's
+ * The Claude Code transcript a session's readers of it read, the restore's check of its restored
+ * Sends (`restoredNativeUserRows`) and the live view among them. The directory is Claude Code's
  * config directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), and the native session id is the
  * session id where the session follows `/clear`; under the QA override `ENVOY_SESSION_ID`, which
  * names an Envoy identity that follows none, it is the id the mod reports (`modSessionId`), else
  * the one Claude Code started this process with (`CLAUDE_CODE_SESSION_ID`). Undefined where no
- * native id is known: no reader reads a transcript then, the restore's restored Sends wait for a
- * later read, and so do the phase hook's pending prompts.
+ * native id is known: no reader reads a transcript then, and the restore's restored Sends wait
+ * for a later read.
  */
 export function claudeNativeTranscript(
   env: Readonly<Record<string, string | undefined>>,
@@ -4453,11 +4451,9 @@ export function restoredNativeUserRows(
 /** The phase hook's write of one line into a Legion pane's inbox (`PhaseHookDeps.inbox`): it
  *  resolves once the line is taken, so a reminder the bridge holds and then refuses rejects as one
  *  it refused at once, and the hook uncounts it. */
-export function phaseHookInbox(
-  inbox: ChannelNotifier,
-): (text: string, eventId: string) => Promise<void> {
-  return async (text, eventId) => {
-    await untilTaken((await inbox.notification({ content: text, eventId })) ?? undefined)
+export function phaseHookInbox(inbox: ChannelNotifier): (text: string) => Promise<void> {
+  return async (text) => {
+    await untilTaken((await inbox.notification({ content: text })) ?? undefined)
   }
 }
 
@@ -4643,15 +4639,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
   // the turn-end stale-ask hook reads for the id its `Stop` names.
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
-  // INFRA-1026: the link to this session's Claude Code mod, bound below once the MCP transport is
-  // up. It is this process's own socket, closed with the server. `linked` resolves with it for
-  // the live view, which also needs the NATS connection this function opens further down.
-  let modLink: ModLink | undefined
-  const linked = Promise.withResolvers<ModLink>()
-  /** The Claude Code transcript every one of this session's readers of it reads
-   *  (`claudeNativeTranscript`). */
-  const nativeTranscript = claudeNativeTranscript(process.env, () => modLink?.sessionId())
-  const promptFrames = createClaudePromptFrames()
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -4661,13 +4648,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
-          promptFrames: async () => {
-            const transcript = nativeTranscript(identity.id)
-            if (transcript === undefined) {
-              throw new Error("Claude Code has named no native session id for this session")
-            }
-            return await promptFrames(transcript.configDir, transcript.sessionId)
-          },
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
@@ -4735,6 +4715,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
       return { content: [{ type: "text", text: messageFor(error) }], isError: true }
     }
   })
+  // INFRA-1026: the link to this session's Claude Code mod, bound below once the MCP transport is
+  // up. It is this process's own socket, closed with the server. `linked` resolves with it for
+  // the live view, which also needs the NATS connection this function opens further down.
+  let modLink: ModLink | undefined
+  const linked = Promise.withResolvers<ModLink>()
+  /** The Claude Code transcript every one of this session's readers of it reads
+   *  (`claudeNativeTranscript`). */
+  const nativeTranscript = claudeNativeTranscript(process.env, () => modLink?.sessionId())
   // The Agents page's live view of this session, once both the link and the connection are up.
   let agentStream: AgentStreamRunner | undefined
   // The session itself, as this server drives it (`./mod-session`). The link binds after this

@@ -258,7 +258,7 @@ function storedDeliveryNotice(
   if (latest === undefined) return undefined;
   const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
-  const lines = attemptLines(outcome, latest.held_reason);
+  const lines = attemptLines(outcome, { ...deliveryOutcome(latest), sessionGone });
   return lines.length === 0 ? undefined : lines.join("\n");
 }
 
