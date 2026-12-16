@@ -7,14 +7,15 @@
 # and the candidate writer:
 #   - c-size-document: the version-16 build stores plans holding size="90m", "0m" and "10001m";
 #     the ordinary build, whose migrations run forward over that store, reads plan_task.size and
-#     refuses to create one; it reads each stored size as the JSON number it counts in every API
-#     read and in the daemon's plan read; it refuses 1h30m, 2h, 90s and 90M in a parse and a
-#     creation; it keeps a stored size through an unrelated edit and a write repeating it, as 90m
-#     or 90, refuses each write changing a size or giving a task one, through a whole-document
-#     upload, a quote-anchored edit, an attribute edit and an insert, and each setting 0 or 10001,
-#     and takes a size's removal; it takes a Yjs update giving a task size 45, as a page built at
-#     6cece6d2631c sends it through the document's room, and writes it size="45m", every read
-#     giving 45; the candidate writer creates size="90", which the deployed dispatch command lists
+#     writes one as the version-16 build does, as its count followed by one `m`; it reads each
+#     stored size as the JSON number it counts in every API read and in the daemon's plan read; it
+#     takes 1h30m, 2h and 90 in a parse and a creation, writing 90m, 120m and 90m, and refuses 90s
+#     and 90M; it keeps a stored size through an unrelated edit and a write repeating it, as 90m or
+#     90, takes each write changing a size or giving a task one, through a whole-document upload, a
+#     quote-anchored edit, an attribute edit and an insert, and each setting 0 or 10001, and takes a
+#     size's removal; it takes a Yjs update giving a task size 45, as a page built at 6cece6d2631c
+#     sends it through the document's room, and writes it size="45m", every read giving 45; the
+#     candidate writer creates size="90", which the deployed dispatch command lists
 #     with doc-read --blocks where LEGION_E2E_SIZE_DISPATCH_CLI names it, changes it, removes it
 #     and writes 120, 1 and 10000, every API read giving the JSON number, and refuses each value
 #     outside the integer form with no stored change; the ordinary build then reads every version

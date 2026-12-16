@@ -83,27 +83,28 @@ No creation bypass, test-only production setting or mutation control is part of 
 The driver reads each stored version's row and requires each task's opening line as it was written, the size in that build's unit form among them.
 
 The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 19, above the version the build serves.
-It refuses an edit that adds `size="90"` to a task that holds none, and the creation of a document that holds one, saying it reads the attribute but cannot write it yet; the edited document and the issue's documents stay as they were.
+Until the build that creates `size`, it writes a size as the version-16 build of the release before does, which every build serving the store reads: it takes an edit that adds `size` 90 to a task that holds none, and the creation of a document that holds `size="90"`, and writes each as `size="90m"`, every read giving the JSON number 90.
 
 Each stored plan but the copy, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
-The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), and the creation of a document, are each refused for a size spelled with any other unit, saying a size must be a whole number of minutes from 1 to 10000:
+The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), and the creation of a document, each take a size spelled in the version-16 build's grammar or as the plain count, and write it as its count followed by `m`:
 
-- `1h30m`, `2h`, `90s` and `90M`.
+- `1h30m` as `90m`, `2h` as `120m` and `90` as `90m`.
+
+Each refuses a size spelled with any other unit, saying a size must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90), and no document is written:
+
+- `90s` and `90M`.
 
 An unrelated edit of each stored plan but the copy, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
-In `stored-plan.md` these writes are each refused, and each leaves the live text, its token and version, the stored version rows, every read's attributes and the daemon's plan read unchanged.
-A write that changes `a`'s size is refused naming `a`, its type and the count 90 it holds, which the write may give again as `90` (in markdown, `90` or `90m`), or remove: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, an edit of `a`'s attributes giving it 45, and uploads setting `a`'s size to 0 and to 10001.
-A write that gives a size to a task that holds none is refused saying the build reads the attribute but cannot write it yet: the same three giving `b` size 30, an insert at the document's end of a new task holding size 30, and attribute edits setting `b`'s size to 0 and to 10001.
-A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
-One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
+In `stored-plan.md`, a whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
+Then each write that changes `a`'s size or gives `b` one is taken in turn, and its version holds every size in the stored form, every read and the daemon's plan read giving the number it counts: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size `1h30m` (stored `90m`), an edit of `a`'s attributes giving it 45, a whole-document upload giving `b` size 30, a quote-anchored edit rewriting `b` with size `2h` (stored `120m`), an edit of `b`'s attributes giving it 30, an insert at the document's end of a new task `c` holding size 30, and, for 0 and then 10001, an upload setting `a`'s size and an edit setting `b`'s.
 An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
 Then a page built at `6cece6d2631c` sets `a`'s size to 45 through the document's room, as that page's editor sends it (`sizePageSetsSize`).
 The driver plays the page over the room's Hocuspocus framing: it dials `/ws/doc/{id}` as `step-records` in `X-Dispatch-User`, with `schema_version=16`, `schema_creatable=16` and the token `16` that the page presents, takes the room's document, and sends one update that sets the `plan_task` element's `size` to the number 45, written as lib0 writes a JavaScript integer.
 It requires the room to grant the token `read-write`, `a` to hold no size before the update, and the room to answer the update with SyncStatus 1, applied and stored, within 30 s.
-The room checks no element of a browser's update, so the ordinary build takes it although it cannot create `size`, and the room's settlement writes the size in the stored form.
+The room checks no element of a browser's update, and the room's settlement writes the size in the stored form.
 The driver waits up to 30 s for the live text to settle at the next version.
-It requires the live text, `/api/v2`'s read and that version to hold `a` with `size="45m"` and `b` with none, and the live text, `/api/v2`'s document and version reads, the blocks read, the version read and the daemon's plan read to give `a`'s size as 45.
-The creation of a document holding `size="90m"` is refused, and no document is written.
+It requires the live text, `/api/v2`'s read and that version to hold `a` with `size="45m"` and `b` and `c` as they were, and the live text, `/api/v2`'s document and version reads, the blocks read, the version read and the daemon's plan read to give `a`'s size as 45.
+The creation of a document holding `size="90m"` is taken, and its version keeps `size="90m"`.
 Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v1/comments/{id}`: open, its anchor quoting those words and not orphaned.
 An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
 Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
