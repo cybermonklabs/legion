@@ -203,14 +203,14 @@ def with_tools_test(name, test, tools, env = {}, tags = [], deadline = None, dat
     data = service_data(services, data)
     env_inherit = kwargs.pop("env_inherit", [])
 
-    # The owner carries the run: svcinit passes it the arguments and the servers' URLs, and runs
-    # the inner test with them (bazel/sh/defs.bzl's harness_test does the same).
+    # The owner carries the run: svcinit passes it the arguments, the environment and the servers'
+    # URLs, and runs the inner test with them, as bazel/sh/defs.bzl's harness_test does. rules_itest
+    # refuses an environment variable set on both the owner and its inner test.
     args = kwargs.pop("args", [])
     deadline_test(
         name = name + "_inner",
         src = "//bazel/tools:with-tools.sh",
         data = data,
-        env = test_env,
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
