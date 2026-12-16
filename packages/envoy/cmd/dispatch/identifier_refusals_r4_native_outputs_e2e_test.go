@@ -1530,7 +1530,6 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		t.Helper()
 		binder := newIdentifierIDBinder()
 		_ = binder.BindPair(lAsk, rAsk, "asks.id")
-		fieldRowBindAskScope(t, lStack, rStack, lAsk, rAsk, binder)
 		cfg := r4ComparisonConfig{IDBinder: binder, CompatRules: compat, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		return cfg
@@ -2263,7 +2262,6 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	built := cleanReq
 	built.IDPaths, built.TimestampPaths = map[string]string{}, map[string]identifierTimestampBinding{}
 	bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-	fieldRowBindIssueAfterComparison(t, &built, left.stack, hClean.stack, left.ans, hClean.ans, bh.IDBinder)
 	lEph.stop(t)
 	hEph.stop(t)
 	bh.AnswerConfigs = map[string]identifierComparisonConfig{"clean": {IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths}}
