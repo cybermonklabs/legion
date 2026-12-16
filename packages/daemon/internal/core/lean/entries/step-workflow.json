@@ -46,7 +46,8 @@
       "Cores.Acceptance.Workflow.InvalidSpendsKey",
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StartOutputCorrupted",
-      "Cores.Acceptance.Workflow.OtherEventOfKind"
+      "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "Cores.Workflow.Witnesses.WorkStandsGap"
     ],
     "archive": "Cores.Workflow.Link"
   },

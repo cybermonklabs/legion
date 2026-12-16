@@ -804,6 +804,43 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz
     mirror_member: ""
 
+  # The Lean toolchain the airlock model builds with, the release
+  # packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain names, as a declared input in
+  # place of the one elan downloads at run time. ci_tools_archive reads this row and the -aarch64
+  # row below for the repositories lean_linux_amd64 and lean_linux_arm64, and refuses the fetch
+  # where lean-toolchain names another release, so the row answers to that file. The digest is the
+  # one GitHub records for this release asset. The tarball holds the toolchain under
+  # lean-4.35.0-linux/.
+  - name: lean
+    version: 4.35.0
+    digest: 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
+    digest_of: the release tarball lean-4.35.0-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    mirror_member: ""
+
+  # The Lean toolchain for an arm64 machine: the release of the row above, built for aarch64. The
+  # digest is the one GitHub records for this release asset.
+  - name: lean-aarch64
+    version: 4.35.0
+    digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
+    digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    mirror_member: ""
+
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:

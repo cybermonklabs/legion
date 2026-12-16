@@ -6,6 +6,7 @@ go_library(
         "link.go",
         "stub.go",
     ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/leancopy",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -16,5 +17,6 @@ go_test(
     name = "leancopy_test",
     srcs = ["lean_test.go"],
     embed = [":leancopy"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = ["//packages/daemon/internal/core/leanlink"],
 )

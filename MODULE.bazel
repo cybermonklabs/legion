@@ -32,9 +32,11 @@ single_version_override(
     ],
 )
 
-# The real-hub topology test runs the upstream server, not the version linked into Go tests: the
-# release tarball of each nats-server row of .github/ci-tools.yaml, from its GitHub release or
-# else its copy, held to the row's digest (bazel/ci_tools.bzl).
+# The tools tests run as declared inputs, one repository for each CPU type, which
+# bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
+# tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
+# its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
+# is the row's version. The real-hub topology test runs the nats-server rows' server too.
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
 
 ci_tools_archive(
@@ -42,6 +44,7 @@ ci_tools_archive(
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server",
+    strip_prefix = "nats-server-v{version}-linux-amd64",
 )
 
 ci_tools_archive(
@@ -49,6 +52,28 @@ ci_tools_archive(
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server-aarch64",
+    strip_prefix = "nats-server-v{version}-linux-arm64",
+)
+
+# The Lean toolchain lean-toolchain names, whole: lean and lake find their library beside them.
+ci_tools_archive(
+    name = "lean_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+    pin_prefix = "leanprover/lean4:v",
+    row = "lean",
+    strip_prefix = "lean-{version}-linux",
+)
+
+ci_tools_archive(
+    name = "lean_linux_arm64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+    pin_prefix = "leanprover/lean4:v",
+    row = "lean-aarch64",
+    strip_prefix = "lean-{version}-linux_aarch64",
 )
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the

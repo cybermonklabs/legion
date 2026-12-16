@@ -28,6 +28,7 @@ go_test(
         "workflow_workpoint_test.go",
     ],
     embed = [":daemon"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon/leancopy",

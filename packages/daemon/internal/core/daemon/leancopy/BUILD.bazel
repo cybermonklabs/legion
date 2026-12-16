@@ -10,6 +10,7 @@ go_library(
         "workflow_link.go",
         "workflow_stub.go",
     ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/daemon/leancopy",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -34,6 +35,7 @@ go_test(
         "workflow_start_lean_test.go",
     ],
     embed = [":leancopy"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
