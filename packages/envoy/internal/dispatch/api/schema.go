@@ -174,7 +174,7 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
-		reader.text(&read.WordsTree, pmdoc.ServerText(read.Words))
+		reader.text(&read.WordsTree, pmdoc.InputText(read.Words))
 		for at, source := range kind.Sources {
 			held := &read.Sources[at]
 			*held = lensKindSourceRead{

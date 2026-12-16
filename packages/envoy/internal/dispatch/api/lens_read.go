@@ -142,18 +142,11 @@ type riskTexts struct {
 }
 
 // texts walks the risk's three texts, each beside its tree field (textVisit): the one list every
-// answer that holds a risk registers, and the one a write of a risk stores. A read cannot tell a
-// risk a request wrote from one a pre-mortem's conversion wrote, so each is request input here;
-// the conversion's own answer names its texts the server's (PremortemReport.texts).
+// answer that holds a risk registers, and the one a write of a risk stores.
 func (risk *riskTexts) texts(visit textVisit) {
-	risk.textsOf(visit, pmdoc.InputText)
-}
-
-// textsOf is texts with each text made by origin.
-func (risk *riskTexts) textsOf(visit textVisit, origin func(string) pmdoc.Text) {
-	visitTreeText(visit, &risk.HeadingTree, origin(risk.Heading))
-	visitTreeText(visit, &risk.EarlyWarningTree, origin(risk.EarlyWarning))
-	visitTreeText(visit, &risk.PreventionTree, origin(risk.Prevention))
+	visitTreeText(visit, &risk.HeadingTree, pmdoc.InputText(risk.Heading))
+	visitTreeText(visit, &risk.EarlyWarningTree, pmdoc.InputText(risk.EarlyWarning))
+	visitTreeText(visit, &risk.PreventionTree, pmdoc.InputText(risk.Prevention))
 }
 
 // shape registers the risk's three texts (texts) with reader, in the latest mode a stored text
@@ -261,7 +254,7 @@ func (answer *nodeLenses) shape(reader *displayTreeReader) {
 func (lens *lensRead) shape(reader *displayTreeReader) {
 	reader.textOf(&lens.VerdictTree, lens.Verdict, pmdoc.InputText)
 	if lens.Kind != nil {
-		reader.text(&lens.Kind.WordsTree, pmdoc.ServerText(lens.Kind.Words))
+		reader.text(&lens.Kind.WordsTree, pmdoc.InputText(lens.Kind.Words))
 	}
 	for index := range lens.Findings {
 		reader.text(&lens.Findings[index].TextTree, pmdoc.InputText(lens.Findings[index].Text))

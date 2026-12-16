@@ -36,10 +36,10 @@ func InputText(markdown string) Text {
 	return Text{markdown: markdown, origin: inputOrigin}
 }
 
-// ServerText is unstamped markdown the server or a catalogue it holds writes itself, no request's
-// and no block's flat text - a component note's prose, a lens kind's words, a catalogue constraint,
-// a converted premortem's text, a result's observed text it derives from CI, the prefix of an
-// approval question - read, as no stamp says otherwise, in this build's input grammar.
+// ServerText is unstamped markdown no request can write and no block's flat text is - a component
+// note's prose the server imports from a repository, a result's observed text it derives from CI -
+// read, as no stamp says otherwise, in this build's input grammar. A text a request can write is
+// InputText, even where the server writes some of it.
 func ServerText(markdown string) Text {
 	return Text{markdown: markdown, origin: serverOrigin}
 }

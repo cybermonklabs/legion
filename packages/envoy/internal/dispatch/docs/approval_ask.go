@@ -375,7 +375,7 @@ func ApprovalQuestionText(documents []model.AskApprovalDocument, summary string)
 	if err != nil {
 		return "", err
 	}
-	linedPrefix, err := pmdoc.ServerText(prefix).LineFeeds()
+	linedPrefix, err := pmdoc.InputText(prefix).LineFeeds()
 	if err != nil {
 		return "", err
 	}
@@ -410,7 +410,7 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 		if summary, ok := summaryAfter(ask.Question, prefix); ok {
 			return summary, nil
 		}
-		lined, err := pmdoc.ServerText(prefix).LineFeeds()
+		lined, err := pmdoc.InputText(prefix).LineFeeds()
 		if err != nil {
 			return "", err
 		}

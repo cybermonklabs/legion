@@ -239,11 +239,7 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				name := pmdoc.InputText(answer.Name)
-				if answer.Kind == graphstore.KindLensKind {
-					name = pmdoc.ServerText(answer.Name)
-				}
-				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, name.Cut())
+				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, pmdoc.InputText(answer.Name).Cut())
 			}
 		}
 	})

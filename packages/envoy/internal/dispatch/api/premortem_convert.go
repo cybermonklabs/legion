@@ -114,13 +114,13 @@ type PremortemRisk struct {
 }
 
 // texts walks the lens's verdict, where the report holds one, and the three texts of each risk of
-// the report (riskTexts.textsOf), each beside its tree field, in the report's order (textVisit):
+// the report (riskTexts.texts), each beside its tree field, in the report's order (textVisit):
 // the one list its shape registers and a conversion that committed its writes stores
-// (convertPremortemRoute). The conversion wrote each of them, so each is the server's text.
+// (convertPremortemRoute).
 func (report *PremortemReport) texts(visit textVisit) {
-	visitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict, pmdoc.ServerText)
+	visitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict, pmdoc.InputText)
 	for index := range report.Risks {
-		report.Risks[index].textsOf(visit, pmdoc.ServerText)
+		report.Risks[index].texts(visit)
 	}
 }
 
