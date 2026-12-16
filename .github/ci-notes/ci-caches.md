@@ -363,14 +363,14 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 `-count=1` keeps the fill from saving test results, as every reader passes it too.
 
 Who reads what.
-The test legs read this fill's test binaries, package objects and modules through the targets that run the host go's `go test` in the checkout, among them `//packages/envoy/scripts:database_skips_test`, whose harness runs `scripts/database-skips.sh` over five packages with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes it.
+The test legs read this fill's test binaries, package objects and modules through the targets that run the host go's `go test` in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
 The `go-checks` job of ci-results.yaml also runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
 The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.
 
 Why the fill stays this broad.
-A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
+A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
 The trial's total build time was 450 s.
 What the trial leaves out is the compile of every other package's test variant and test main.
 The download the smaller entry would save on a runner remains unmeasured.
@@ -908,8 +908,8 @@ running job services.
 It records pinned and actual platform-image digests, effective command/environment/resource
 settings and supplied manual-service extras as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
 Postgres read-back remains a separate check of the requested settings.
-The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which both
-ordinary and daily invocations verify and read; a target must not override them with `env_inherit`.
+The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which the
+ordinary invocation verifies and reads; a target must not override them with `env_inherit`.
 Source/data/tool edges and the public target's arguments, environment, constraints, race/stamp and
 deadline options are Bazel inputs. A caller comment or unrelated job edit changes none of these
 unless the target declares that file as data. Browser run identity is not a test action input.
@@ -930,7 +930,6 @@ A part of such a target whose own tests use no service gives an empty list, `tag
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
 Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
-The scheduled run of `main` runs the targets tagged `daily-compare` again with no cache and compares each result with the cached one (`.github/scripts/ci-leg.sh`, its `daily` step).
 A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
@@ -970,7 +969,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
   The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)` and the supplied manual-service extras.
-  Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
+  Its ordinary test command reads the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   Browser shard jobs build the program in their own step and call `browser <lane>` to record
   browser service identities in `GITHUB_ENV` before their configured run.

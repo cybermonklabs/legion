@@ -9,13 +9,13 @@ The two targets `//packages/envoy/cmd/cipher:cipher_backend_count_test` and `//p
 
 ## What the database skip counter tests
 
-The skip counter, `packages/envoy/scripts/database-skips.sh`, judges in CI the database skips of the Dispatch API's race targets and of each broker target whose tests open the broker's Postgres.
-`database-skips-check.sh` is the `check` of `api_test`, `api_group1_test` and `api_group2_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`), and of each target of `internal/cipher/...`, `cmd/cipherd` and `internal/holdrecord` (the counter's default table) whose tests open that Postgres, which the target's own `services` start.
-After a target's tests pass it runs the counter's `--report` over the target's own log, naming the target's package with `--package`, so it reads no checkout and runs no `go list`, and runs in the sandbox of a target that starts its own servers.
-`api-no-database-skips.sh`, the `check` of `api_no_database_test`, holds that target's skips to the counter's `EXPECTED_SKIPS` table.
-The Bazel target `//packages/envoy/scripts:database_skips_test` runs the counter's harness, `packages/envoy/scripts/database-skips.test.sh`, in a test leg of ci.yaml.
-The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and ./internal/dispatch/api/ through a Go overlay and holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset and on a report that shows no run (no test of its packages ran, or one package's did not); holds it to failing on a failed test; holds its --timeout to ending a test binary; holds a copy of it with one line of its expected-skip table deleted, in a temporary checkout of this commit, to counting that test's skip; and holds its --count-table to counting the table's packages among those it runs, to counting no skip of the others and failing on their failures, and to database_skips=NONE for a run that holds no package of the table.
-Each control stands beside a run the counter passes, and each run is narrowed with -run to the tests it is about.
+The skip reader, `packages/envoy/scripts/database-skips.sh`, judges in CI the database skips of the Dispatch API's race targets and of each broker target whose tests open the broker's Postgres.
+`database-skips-check.sh` is the `check` of `api_test`, `api_group1_test` and `api_group2_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`), and of each target of `internal/cipher/...`, `cmd/cipherd` and `internal/holdrecord` whose tests open that Postgres, which the target's own `services` start.
+After a target's tests pass it runs the reader's `--report` over the target's own log, naming the target's package with `--package`, so it reads no checkout and runs no `go` command, and runs in the sandbox of a target that starts its own servers.
+`api-no-database-skips.sh`, the `check` of `api_no_database_test`, holds that target's skips to the reader's `EXPECTED_SKIPS` table.
+The Bazel target `//packages/envoy/scripts:database_skips_report_test` runs the reader's contract test, `packages/envoy/scripts/database-skips-report.test.sh`, in a test leg of ci.yaml.
+It reads only the recorded test2json reports in `packages/envoy/scripts/fixtures/database-skips/` and runs no `go` command: a passing report passes, a planted unexpected skip fails naming it, an expected skip passes, a report with no test of the package reads UNKNOWN, a failed test fails, and `-run=` and `-skip=` narrow which `EXPECTED_SKIPS` lines a report must hold.
+Each failing case stands beside a report the reader passes.
 
 ## What the natslive targets run
 

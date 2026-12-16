@@ -2052,10 +2052,6 @@ go_test(
         "go",
         "source_tree",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs, over api_test_inner, the go_test this
-    # target runs with its tools).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/githubrate",

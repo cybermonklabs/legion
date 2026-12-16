@@ -1181,12 +1181,11 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // has its connection is bounded here only by cmd/go's kill; the time this takes is the binary's
 // before the tests, which testdb.TeardownGrace's margin under that kill counts. It makes nothing,
 // and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
-// parsed, and where the command line names -test.list: go test -list runs TestMain and no test,
-// and packages/envoy/scripts/database-skips.sh runs it in CI (eagerServer). It reads the command
-// line (-test.list, -test.timeout) before run, and so parses it, as m.Run would: a package whose
-// TestMain calls SetDefaultParallel calls it before Run. So a run of one test by name, even one
-// that opens no database, looks for Open's template, and makes it where the server holds none of
-// this migration set for this login.
+// parsed, and where the command line names -test.list: go test -list runs TestMain and no test
+// (eagerServer). It reads the command line (-test.list, -test.timeout) before run, and so parses
+// it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it before Run. So a
+// run of one test by name, even one that opens no database, looks for Open's template, and makes
+// it where the server holds none of this migration set for this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under

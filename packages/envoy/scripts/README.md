@@ -863,97 +863,32 @@ Elsewhere it deletes the temporary report on exit; `--report` writes no events f
 
 ## database-skips.sh
 
-The one skip counter of the module's database-backed packages: it runs `go test -json` and
-counts the tests that skipped, and fails on any. A database suite skips, which go test counts
-as a pass and prints nothing for without `-v`, when its variable is unset, and a `t.Skip`
-left in one skips it with the variable set.
+The skip reader of the module's database-backed packages: it reads one package's `go test -json` report and fails on any skip in it but those its `EXPECTED_SKIPS` table names.
+A database suite skips, which go test counts as a pass and prints nothing for without `-v`, when its variable is unset, and a `t.Skip` left in one skips it with the variable set.
+It runs no `go` command.
 
 ```bash
-BROKER_TEST_DATABASE_URL=postgres://… packages/envoy/scripts/database-skips.sh
-DISPATCH_TEST_DATABASE_URL=postgres://… BROKER_TEST_DATABASE_URL=postgres://… \
-  packages/envoy/scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL \
-  --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/
-packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] [PACKAGE... | --package IMPORT_PATH...]
+packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
 ```
 
-A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
-its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
-the packages its `DEFAULT_EXCEPT` takes out of them (it is empty: a race-lane package under the
-broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
-reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
-`BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
-`database_skips=UNKNOWN` naming it, and nothing runs.
-`--race` adds `-race`, and `--timeout D` replaces the `-timeout`, as `GO_TEST_TIMEOUT` does
-when `--timeout` is not given; it bounds each package's test binary and not the run, since
-the packages run several at a time, so one that starts late ends later. `--skip PATTERN` adds
-go test's `-skip`; go test reports nothing for a test it leaves out, so that test is neither
-run nor counted as a skip. `--count-table` runs every `PACKAGE` and counts the skips of the
-default table's packages among them alone; the others' skips are not counted and they are not
-held to showing a run, but a failure of theirs fails go test and so the count. A run whose
-packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
-on go test's result. `--report` reads a `go test -json` report instead and runs nothing, and
-refuses the five options that shape a run of its own (`--var`, `--race`, `--timeout`, `--skip`,
-`--count-table`). Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that
-wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape
-only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no
-whitespace and no regex metacharacter, the rule the test groups list tests by. Any other shape
-(`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error. An `EXPECTED_SKIPS` line whose
-test the pattern leaves out is not held, and every other line is, a line whose test the package
-no longer has among them, which reads UNKNOWN in the report whose pattern takes it. Both are
-refused without `--report`. Beside `--report` alone, `--package IMPORT_PATH` names a package of
-the report by the import path the report gives it, in place of a `PACKAGE`, and takes it to
-have test files, so no `go list` runs. `database-skips-check.sh`, the `check` of a Go target
-whose tests open a database, counts the target's own report so, in the sandbox, where no module
-of the checkout is there to list a pattern in. It repeats, and is refused without `--report` and
-beside a `PACKAGE`.
-Where `RUNNER_TEMP` is set, each test run also keeps an exact copy of its report in
-`$RUNNER_TEMP/go-test-events/database-skips-*.jsonl`. Elsewhere the
-temporary report is deleted on exit. `--report` writes no events file.
+`--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
+`database-skips-check.sh`, the `check` of a Go target whose tests open a database, converts the target's own `test.log` with `go tool test2json` and reads it so, in the target's sandbox.
+To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+`-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
+Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
+An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
 
-It names the packages as `go list` does under the run's own flags, so a pattern spelled
-`./cmd/./cipherd/` counts the package it runs. It prints `SKIP PACKAGE TEST` for each skip of a
-listed package, then `database_skips=N` and, for a run of its own, `go_test_exit=E`. The tests
-`EXPECTED_SKIPS` names in the script skip by their own design in every CI run, which sets the
-database variables and none of what those tests need (a corpus, a seeded database, a built
-Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted; each line gives
-its reason, and a line without one
-is refused. A report that is missing or empty, one in which a listed package with test files
-holds no test that passed or failed (its tests all skipped, or its `TestMain` returned before
-it ran them), and an `EXPECTED_SKIPS` line whose package is listed but whose test the report
-does not hold, print `database_skips=UNKNOWN`, name what could not be read, and exit 1. A
-failed test fails the count, read from a report as in a run. It exits 0 only when tests ran,
-none skipped but the expected ones, none failed, and go test passed. A failure prints, on
-stderr, each failed test, each test a failed package never finished, that package's output
-from its first `panic: ` on, that of its tests that did not pass, and any line test2json files
-under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine
-dump and a data race report among them), the build output and, for a run of its own, go test's
-stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
+It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
+The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted; each line gives its reason, and a line without one is refused.
+`api-no-database-skips.sh`, the `check` of the API's no-database target, reads the same table off this script's text.
+A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
+A failed test fails the count.
+It exits 0 only when tests ran, none skipped but the expected ones and none failed.
+A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
 
-Its CI callers and its harness are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
-`database-skips.test.sh` holds it to eight controls, which a `test-arm64` leg runs as
-`//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
-`./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
-UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
-none) is UNKNOWN, a failed test fails, a race report filed under a passed subtest is printed, and
-a skip in a package spelled other than canonically is counted;
-`--timeout 1s` ends a package's binary; a copy with
-one `EXPECTED_SKIPS` line deleted, in a temporary checkout, counts that test's skip; with
-`--count-table` a skip planted in a package outside the table is not counted, one planted in the
-table's package among them is, a failure planted outside the table fails the count, and a run
-with no package of the table prints `database_skips=NONE`; and beside `--report`, `-run=` and
-`-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
-report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
-no list of whole names and take a name with a non-ASCII letter, and each is refused without
-`--report`; `--package` runs no `go`, passes and counts a report as a pattern does, reads a
-package the report holds no test of as UNKNOWN, and is refused without `--report` and beside a
-`PACKAGE`. The
-eighth holds the test's own output: a
-control that passes prints no line that a reader or a grep of the CI log takes for a test failure
-(`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
-output is printed only beside a control that failed; and each test the script plants is named
-`TestPlanted…`, which it checks against every failed or unfinished test its controls' runs
-printed, so a grep tells a planted failure from a real one. It needs a scratch Postgres named by
-both `BROKER_TEST_DATABASE_URL` and `DISPATCH_TEST_DATABASE_URL`.
+Its CI callers are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
+`database-skips-report.test.sh`, which a `test-arm64` leg runs as `//packages/envoy/scripts:database_skips_report_test`, holds it to its contract over the recorded test2json reports in `fixtures/database-skips/`, with no `go` command: a passing report passes; a planted unexpected skip fails, naming it; an expected skip passes, and a copy of the script without its line counts it; a report with no test of the package that passed or failed, or an empty, missing or broken one, is UNKNOWN; a failed test fails and is printed, also in a test run twice under one name; `-run=` and `-skip=` narrow which lines a report must hold; and a `go` first on `PATH` is never run.
+Each fixture is `go tool test2json -p github.com/sjawhar/envoy/internal/dispatch/api` of a `-v` log, whose lines its `Output` fields hold.
 
 ## forced-order.sh
 

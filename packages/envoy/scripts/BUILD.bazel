@@ -308,49 +308,12 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the database skip counter's test. It plants skips into real tests of five packages
-# through Go overlays and runs the counter, whose go list and go test run in a git worktree of the
-# checkout (git stash create, git worktree add), against both databases of the job's Postgres
-# service: it runs in the checkout, outside the sandbox, and holds what those runs compile and read:
-# the sources of each package's tests and of every package they import, test-only helpers among them
-# (database_skips_go_srcs), and each package's own files, its testdata among them.
-# The Envoy tree also supplies the counter's wildcard ./internal/cipher/... listing/test sources.
+# Job test-arm64: the reader contract of database-skips.sh, over the recorded test2json reports in
+# fixtures/database-skips/ (no go command, database or network).
 harness_test(
-    name = "database_skips_test",
-    timeout = "long",
-    src = "database-skips.test.sh",
-    checkout = True,
-    data = [
-        ":database_skips_go_srcs",
-        ":files",
-        "//:go_work",
-        "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/internal/cipher/api:all_files",
-        "//packages/envoy/internal/dispatch/api:all_files",
-        "//packages/envoy/internal/fold:all_files",
-        "//packages/envoy/internal/holdrecord:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
-# which holds its test files, its library and every package both import (their visibility names
-# this package). A wrapped go_test is named by its public label, whose inner go_srcs reads.
-go_srcs(
-    name = "database_skips_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/cmd/cipherd:cipherd_test",
-        "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
-        "//packages/envoy/internal/fold:fold_test",
-        "//packages/envoy/internal/holdrecord:holdrecord_test",
-    ],
+    name = "database_skips_report_test",
+    src = "database-skips-report.test.sh",
+    data = ["database-skips.sh"] + glob(["fixtures/database-skips/*.jsonl"]),
 )
 
 # Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
@@ -1006,8 +969,8 @@ exports_files(
 # counts the database skips of the Dispatch API's four race targets with a database and of each
 # target of the broker's packages whose tests open its Postgres.
 # Each reads only its runfiles and the go of the test's PATH (go tool test2json, outside any
-# module): backend-count.sh reads the store registry's files, and database-skips.sh is named the
-# target's package (--package), so it lists none with go list and runs in the sandbox.
+# module): backend-count.sh reads the store registry's files, and database-skips.sh, named the
+# target's package (--package), runs no go command, so it runs in the sandbox.
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],

@@ -5,21 +5,19 @@
 # (its `check`; bazel/go/defs.bzl runs it): database-skips.sh's count, taken over this run of the
 # one target. The Dispatch API's race targets run it (//packages/envoy/internal/dispatch/api:api_test,
 # :api_group1_test, :api_group2_test and :api_dispatch_cli_test), and so does each target of the
-# broker's packages (internal/cipher/..., cmd/cipherd and internal/holdrecord, database-skips.sh's
-# DEFAULT_PACKAGES) whose tests open the broker's Postgres. It converts the test's log with
-# `go tool test2json -p <package>` and runs database-skips.sh --report over those events with
-# --package <package> and with -run= and -skip= the target's own -test.run and -test.skip, so a
-# database skip that EXPECTED_SKIPS does not name, or a log that shows no test ran, fails the
-# target.
+# broker's packages (internal/cipher/..., cmd/cipherd and internal/holdrecord) whose tests open
+# the broker's Postgres. It converts the test's log with `go tool test2json -p <package>` and runs
+# database-skips.sh --report over those events with --package <package> and with -run= and -skip=
+# the target's own -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name,
+# or a log that shows no test ran, fails the target.
 #
 # Usage (the wrapper's call): database-skips-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy, whose
 # import path is the envoy module's, github.com/sjawhar/envoy, then the package's directory.
 # Neither command reads the checkout, so a target that starts its own servers runs it in the
-# sandbox: database-skips.sh runs from the target's runfiles (this check's data), and --package
-# names the package, so it runs no go list; go tool test2json runs in TEST_TMPDIR, outside any
-# module, with the go of the PATH the test runs with (.bazelrc: test --test_env=PATH), as
-# backend-count-check.sh runs it.
+# sandbox: database-skips.sh runs from the target's runfiles (this check's data) and runs no go
+# command; go tool test2json runs in TEST_TMPDIR, outside any module, with the go of the PATH the
+# test runs with (.bazelrc: test --test_env=PATH), as backend-count-check.sh runs it.
 #
 # The log holds each test's events only when rules_go's wrapper ran the test with
 # -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
