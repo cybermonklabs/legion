@@ -45,7 +45,8 @@
       "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
       "Cores.Acceptance.Workflow.InvalidSpendsKey",
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
-      "Cores.Acceptance.Workflow.StartOutputCorrupted"
+      "Cores.Acceptance.Workflow.StartOutputCorrupted",
+      "Cores.Acceptance.Workflow.OtherEventOfKind"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -2241,6 +2242,91 @@
       "name": "Workflow.SettleDetermined.free_runs_owed",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_runs_owed"
+    },
+    {
+      "name": "Workflow.step_settle_kind",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_step_settle_kind"
+    },
+    {
+      "name": "Workflow.SettlePassesAt.at_newSettle",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_SettlePassesAt_at_newSettle"
+    },
+    {
+      "name": "Workflow.step_settleStart_kind",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_step_settleStart_kind"
+    },
+    {
+      "name": "Workflow.SettleStartRunsEnd.at_newSettleStart",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_SettleStartRunsEnd_at_newSettleStart"
+    },
+    {
+      "name": "Workflow.ValidReportAdvances.at",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_ValidReportAdvances_at"
+    },
+    {
+      "name": "Workflow.ValidReportAdvancesRule.at",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_ValidReportAdvancesRule_at"
+    },
+    {
+      "name": "Workflow.validReportAdvancesRuleOn_iff",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_validReportAdvancesRuleOn_iff"
+    },
+    {
+      "name": "Workflow.ValidReportAdvancesRuleSettle.at",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_ValidReportAdvancesRuleSettle_at"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettle.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettle.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettleStart.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettleStart.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.case_facts",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_case_facts"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.old_holds",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_old_holds"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.refutes",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_refutes"
     }
   ],
   "faults": [
@@ -3380,6 +3466,36 @@
       "test": "TestLean_Acc_StartOutputCorrupted_refutes",
       "valid": "AccWf.StartOutputCorrupted.corruptAux_is_wrong",
       "valid_test": "TestLean_Acc_StartOutputCorrupted_corruptAux_is_wrong"
+    },
+    {
+      "id": "acc-other-event-settle",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.settle_passes_step",
+      "witness": "AccWf.OtherEventOfKind.AtSettle.refutes",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_refutes",
+      "valid": "AccWf.OtherEventOfKind.AtSettle.old_holds",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtSettle_old_holds"
+    },
+    {
+      "id": "acc-other-event-settle-start",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.settle_start_runs_end_step",
+      "witness": "AccWf.OtherEventOfKind.AtSettleStart.refutes",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_refutes",
+      "valid": "AccWf.OtherEventOfKind.AtSettleStart.old_holds",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_old_holds"
+    },
+    {
+      "id": "acc-other-event-report",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "AccWf.OtherEventOfKind.AtReport.refutes_rule",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_refutes_rule",
+      "valid": "AccWf.OtherEventOfKind.AtReport.old_holds_rule",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtReport_old_holds_rule"
     }
   ]
 }

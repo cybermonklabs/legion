@@ -432,22 +432,36 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
   exact ⟨_, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
     joinedAgain_joinCarried _, rfl⟩
 
-/-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids,
-`f`'s answer to the `Settle` is the four passes in their order, the run end ending only the runs that are over. -/
+/-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the four passes in their order from the
+event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
+  ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
+    ∃ A B C D : Stepping,
+      AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+        JoinedAgain C D ∧ f s e = (D.s, D.effects)
+
+/-- `SettlePassesAt` read at `NewSettle t`. -/
+theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
+    (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = (D.s, D.effects)
+        JoinedAgain C D ∧ f s (NewSettle t) = (D.s, D.effects) :=
+  h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
   simp [step, NewSettle, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
     EventAgentWaitsWithdrawn, EventAwaitAgent]
 
+/-- The copy's `step` answers every event of kind `Settle` with `settle` at the event's time, reading no other field. -/
+theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
+  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
+    EventAgentWaitsWithdrawn, EventAwaitAgent]
+
 /-- The copy's `step` meets `SettlePassesAt`. -/
-theorem settle_passes_step : SettlePassesAt step := fun s t hN => by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s t hN
-  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_at s t).trans hS⟩
+theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
+  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro
@@ -487,6 +501,10 @@ info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [
 #guard_msgs in #print axioms later_effects
 /-- info: 'Workflow.step_settle_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_settle_at
+/-- info: 'Workflow.step_settle_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_settle_kind
+/-- info: 'Workflow.SettlePassesAt.at_newSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettlePassesAt.at_newSettle
 /-- info: 'Workflow.settle_passes_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes_step
 

@@ -824,3 +824,128 @@ func TestLean_SettleDetermined_solo_rejects(t *testing.T) {
 func TestLean_SettleDetermined_solo_shape_rejects(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.solo_shape_rejects")
 }
+
+var r3eAcceptanceWorkflowOtherEventOfKind = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.OtherEventOfKind",
+	"AccWf.OtherEventOfKind.AtReport.case_facts",
+	"AccWf.OtherEventOfKind.AtReport.copy_same",
+	"AccWf.OtherEventOfKind.AtReport.old_holds",
+	"AccWf.OtherEventOfKind.AtReport.old_holds_rule",
+	"AccWf.OtherEventOfKind.AtReport.plant_other",
+	"AccWf.OtherEventOfKind.AtReport.refutes",
+	"AccWf.OtherEventOfKind.AtReport.refutes_rule",
+	"AccWf.OtherEventOfKind.AtSettleStart.copy_same",
+	"AccWf.OtherEventOfKind.AtSettleStart.old_holds",
+	"AccWf.OtherEventOfKind.AtSettleStart.plant_other",
+	"AccWf.OtherEventOfKind.AtSettleStart.refutes",
+	"AccWf.OtherEventOfKind.AtSettle.copy_same",
+	"AccWf.OtherEventOfKind.AtSettle.old_holds",
+	"AccWf.OtherEventOfKind.AtSettle.plant_other",
+	"AccWf.OtherEventOfKind.AtSettle.refutes")
+
+func TestLean_Acc_OtherEventOfKind_AtReport_case_facts(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.case_facts")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_copy_same(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.copy_same")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_old_holds(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.old_holds")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_old_holds_rule(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.old_holds_rule")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_plant_other(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.plant_other")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_refutes(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.refutes")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtReport_refutes_rule(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtReport.refutes_rule")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettleStart_copy_same(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettleStart.copy_same")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettleStart_old_holds(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettleStart.old_holds")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettleStart_plant_other(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettleStart.plant_other")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettleStart_refutes(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettleStart.refutes")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettle_copy_same(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettle.copy_same")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettle_old_holds(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettle.old_holds")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettle_plant_other(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettle.plant_other")
+}
+
+func TestLean_Acc_OtherEventOfKind_AtSettle_refutes(t *testing.T) {
+	r3eAcceptanceWorkflowOtherEventOfKind.Check(t, "AccWf.OtherEventOfKind.AtSettle.refutes")
+}
+
+var r3eWorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
+	"Workflow.ValidReportAdvances.at",
+	"Workflow.ValidReportAdvancesRule.at",
+	"Workflow.validReportAdvancesRuleOn_iff")
+
+func TestLean_Proofs_ValidReportAdvances_at(t *testing.T) {
+	r3eWorkflowProofs.Check(t, "Workflow.ValidReportAdvances.at")
+}
+
+func TestLean_Proofs_ValidReportAdvancesRule_at(t *testing.T) {
+	r3eWorkflowProofs.Check(t, "Workflow.ValidReportAdvancesRule.at")
+}
+
+func TestLean_Proofs_validReportAdvancesRuleOn_iff(t *testing.T) {
+	r3eWorkflowProofs.Check(t, "Workflow.validReportAdvancesRuleOn_iff")
+}
+
+var r3eWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
+	"Workflow.ValidReportAdvancesRuleSettle.at")
+
+func TestLean_ReportRuleSettle_ValidReportAdvancesRuleSettle_at(t *testing.T) {
+	r3eWorkflowReportRuleSettle.Check(t, "Workflow.ValidReportAdvancesRuleSettle.at")
+}
+
+var r3eWorkflowSettlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
+	"Workflow.SettlePassesAt.at_newSettle",
+	"Workflow.step_settle_kind")
+
+func TestLean_SettlePasses_SettlePassesAt_at_newSettle(t *testing.T) {
+	r3eWorkflowSettlePasses.Check(t, "Workflow.SettlePassesAt.at_newSettle")
+}
+
+func TestLean_SettlePasses_step_settle_kind(t *testing.T) {
+	r3eWorkflowSettlePasses.Check(t, "Workflow.step_settle_kind")
+}
+
+var r3eWorkflowSettleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
+	"Workflow.SettleStartRunsEnd.at_newSettleStart",
+	"Workflow.step_settleStart_kind")
+
+func TestLean_SettleRules_SettleStartRunsEnd_at_newSettleStart(t *testing.T) {
+	r3eWorkflowSettleRules.Check(t, "Workflow.SettleStartRunsEnd.at_newSettleStart")
+}
+
+func TestLean_SettleRules_step_settleStart_kind(t *testing.T) {
+	r3eWorkflowSettleRules.Check(t, "Workflow.step_settleStart_kind")
+}
