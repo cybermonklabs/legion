@@ -256,7 +256,6 @@ func defaultsFor(port int) Config {
 		StalledTreeNotice:    6 * time.Hour,
 		WorkerSilence:        30 * time.Minute,
 		WorkerBackground:     4 * time.Hour,
-		ReviewRoundCap:       3,
 		ControllerLaunch:     ControllerLaunchOperator,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).
@@ -438,7 +437,6 @@ github_apps:
     private_key: review-key
 linger_hours: 96
 production_check_hours: 48
-review_round_cap: 5
 worker_silence_minutes: 45
 hooks:
   - name: back-to-implementing
@@ -475,8 +473,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour || cfg.ReviewRoundCap != 5 {
-		t.Errorf("Linger=%s ProductionCheckBound=%s ReviewRoundCap=%d, want 96h, 48h and 5", cfg.Linger, cfg.ProductionCheckBound, cfg.ReviewRoundCap)
+	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
+		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
 	}
 	if cfg.WorkerSilence != 45*time.Minute {
 		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
@@ -1435,16 +1433,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "linger_hours exceeds the timer bound",
 			body: minimalFile + "linger_hours: 597\n",
 			want: "linger_hours must be at most 596",
-		},
-		{
-			name: "review_round_cap is not positive",
-			body: minimalFile + "review_round_cap: 0\n",
-			want: "review_round_cap must be a positive integer",
-		},
-		{
-			name: "review_round_cap is not an integer",
-			body: minimalFile + "review_round_cap: three\n",
-			want: "review_round_cap must be an integer",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2694,11 +2682,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
-		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		// The row holds the one warning for the key; its words are warnedKeys' own.
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
+		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2787,21 +2775,21 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	for _, line := range []string{"max_fix_attempts: 3", "max_fix_attempts: nonsense", "max_fix_attempts: null"} {
 		t.Run(line, func(t *testing.T) {
-			body := minimalFile + "review_round_cap: 7\nadmission_cap: 9\n" + line + "\n"
+			body := minimalFile + "linger_hours: 7\nadmission_cap: 9\n" + line + "\n"
 
 			cfg, err := Load(writeConfigFile(t, body), noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.ReviewRoundCap != 7 || cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
-				t.Errorf("review_round_cap = %d, admission_cap = %d, project = %q; want 7, 9 and DEMO",
-					cfg.ReviewRoundCap, cfg.AdmissionCap, cfg.Project)
+			if cfg.Linger != 7*time.Hour || cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
+				t.Errorf("linger = %s, admission_cap = %d, project = %q; want 7h, 9 and DEMO",
+					cfg.Linger, cfg.AdmissionCap, cfg.Project)
 			}
 			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "max_fix_attempts") {
 				t.Fatalf("Load warned %+v, want the one max_fix_attempts warning", cfg.Warnings)
 			}
 			for _, want := range []string{"max_fix_attempts", "nothing counts fix attempts", "no CI verdict sends work back on its own",
-				"the architect decides when to stop", "review_round_cap"} {
+				"the architect decides when to stop"} {
 				if !strings.Contains(cfg.Warnings[0], want) {
 					t.Errorf("the warning %q does not say %q", cfg.Warnings[0], want)
 				}

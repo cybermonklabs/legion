@@ -74,7 +74,7 @@
 //     Engine.AwaitChildren, which tells no notice of its own.
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
-//     place's, and pr-blocked is the architect's.
+//     place's.
 //   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
 //     read unless queued already; the join's task_branch row and the start it holds.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.

@@ -123,7 +123,7 @@ func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits su
 						Session: failed.Session,
 						State:   string(failed.State),
 						Failure: FailureViewOf(failed),
-					}, Rounds: 1},
+					}},
 				},
 			},
 			failureLingeringIssue: {
@@ -139,7 +139,7 @@ func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits su
 						Session: retired.Session,
 						State:   string(retired.State),
 						Failure: FailureViewOf(retired),
-					}, Rounds: 1},
+					}},
 				},
 			},
 		},

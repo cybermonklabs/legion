@@ -142,7 +142,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Project:              testDispatchProject,
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		ReviewRoundCap:       3,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                func() time.Time { return opened },

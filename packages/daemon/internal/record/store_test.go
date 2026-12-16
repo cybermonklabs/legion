@@ -678,11 +678,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		},
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, Verdict: "pass",
-		// The counts of two kinds of move and the cap the row told for read back as they were
-		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
-		// the column the other rides in.
-		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, CapTold: 3, StepTask: "a", StepPlace: 2}
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
+		// The counts of two kinds of move read back as they were written: the map keeps a count
+		// for each pair it holds.
+		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
 	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
@@ -4339,9 +4338,9 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key,
 			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: claim.Token("implementer-" + issue.Key),
-			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
+			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
-			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + ".", Rounds: 1}))
+			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
 			LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
@@ -4368,7 +4367,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	parent := root.Key
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
-			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, rounds, verdict, summary, entry, entry_task)::text as row_text from phases
+			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
 			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts

@@ -168,8 +168,8 @@ func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testi
 										t.Fatalf("%s, the returned task = %q, want it to hold %q", when, starts[0].Task, want)
 									}
 								}
-								if got := taskOf(t, pool, engine, root.Key).Counts; got.Rounds != 0 || got.Pass != 1 {
-									t.Fatalf("%s, the counts after the return = %+v, want one pass and no review round: the waiting approval rejected nothing",
+								if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 {
+									t.Fatalf("%s, the counts after the return = %+v, want one pass: the waiting approval rejected nothing",
 										when, got)
 								}
 								if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {

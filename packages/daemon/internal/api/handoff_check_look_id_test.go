@@ -36,7 +36,7 @@ func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	now := checkOpenedAt.Add(3 * time.Hour)
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: 336 * time.Hour, Clock: func() time.Time { return now }})
 }
 

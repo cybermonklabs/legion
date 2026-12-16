@@ -27,7 +27,7 @@ import (
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil)
+		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission

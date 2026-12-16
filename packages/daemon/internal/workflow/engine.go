@@ -72,9 +72,8 @@ type Config struct {
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
-	Steps          []record.DesignStep
-	ReviewRoundCap int
-	Linger         time.Duration
+	Steps  []record.DesignStep
+	Linger time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -289,16 +288,12 @@ type Engine struct {
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped review round cap, production check bound,
-// default steps, deployment and clock for every one of them a caller omits, and the daemon's own
-// slot rule (record.MainRule) where it names none. A deployment it takes is a fresh map of
-// Legion's own roles for each engine, so a role one engine adds reaches no other. The engine
-// settles its issues through a workflow core of its own (useOwnCore) until UseCoreEvents gives it
-// the daemon's.
+// New constructs a workflow engine, taking the shipped production check bound, default steps,
+// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
+// (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
+// for each engine, so a role one engine adds reaches no other. The engine settles its issues
+// through a workflow core of its own (useOwnCore) until UseCoreEvents gives it the daemon's.
 func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
-	if cfg.ReviewRoundCap <= 0 {
-		cfg.ReviewRoundCap = 3
-	}
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
@@ -3541,8 +3536,7 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
 // notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
 // the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice to the architect,
-// not the cap's post on the issue (recordRound).
+// the WAITING_ON_CHILDREN refusal (waitingRefusal).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
@@ -4136,21 +4130,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		issue = s.issue
 	}
-	// Two counters move here, and they count different things. Every move back to an earlier phase
-	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
-	// backward move. The pass tells each pass through a phase from the last
-	// (api/handoff.go): a move that counted none would give a completion reporting the last pass's
-	// carrying commit that pass's key, answered as already received instead of refused as a handoff
-	// not written anew. The move's two phases go with the pass, because the move is counted under
-	// its own pair and a hook of the deployment stands on that pair (recordPass,
-	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
-	// The round is the review's — it counts the review rounds review_round_cap bounds, so only a
-	// review that requested changes moves it, or the fail of a step of the type review whose agent
-	// is not the owner (Walk.reviewFails), and a send-back for anything else leaves it
-	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
-	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
-	// counters live on the walk's plan task, or on the implementer's phase row without a plan
-	// (record.Store.ReturnCounts).
+	// Every move back to an earlier phase counts the task a pass: the tester's fail, a review's
+	// request for changes and a worker's backward move. The pass tells each pass through a phase
+	// from the last (api/handoff.go): a move that counted none would give a completion reporting
+	// the last pass's carrying commit that pass's key, answered as already received instead of
+	// refused as a handoff not written anew. The move's two phases go with the pass, because the
+	// move is counted under its own pair and a hook of the deployment stands on that pair
+	// (recordPass, fireWorkBackHooks), so a hook sees every way the work goes back. An open,
+	// unwithdrawn merge request at the current head excuses the pair's move, but not the task's
+	// pass. The counters live on the walk's plan task, or on the implementer's phase row without a
+	// plan (record.Store.ReturnCounts).
 	//
 	// The same reading goes onto the entry the start below raises, in this transaction, because
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
@@ -4171,9 +4160,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// its place (holdForChildren), whatever its tree's design gate reads. It is read before the
 	// counts because the counts run as they run today and say that the parent waits (R10): a move
 	// back still counts its pass and its pair, but no hook of the deployment fires while no role
-	// of the parent has a phase (recordPass), and a request for changes still counts its round,
-	// whose cap message says the parent waits on its children rather than that its worker
-	// started (recordRound).
+	// of the parent has a phase (recordPass).
 	open, err := e.childrenHolding(ctx, tx, issue, s.plan, at, row.To, pr)
 	if err != nil {
 		return err
@@ -4191,19 +4178,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if carried, err = e.carryReturn(ctx, tx, issue, w.Task); err != nil {
 				return err
 			}
-		}
-	}
-	reviewFailed := false
-	if trigger == TriggerStepFailed && s.run != (record.StepRef{}) {
-		run, found, err := e.store.Run(ctx, tx, s.run)
-		if err != nil {
-			return err
-		}
-		reviewFailed = found && w.reviewFails(run)
-	}
-	if trigger == TriggerReviewRejected || reviewFailed {
-		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
-			return err
 		}
 	}
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)

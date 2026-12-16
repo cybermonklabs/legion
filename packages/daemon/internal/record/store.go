@@ -1563,7 +1563,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
@@ -1618,12 +1618,12 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 // with the step the row runs, its task and its place, which with the role's runs pick a role's row
 // now among its rows (RoleRowNowRun), and the row's own entry, which the architect's row holds and a
 // worker's row holds where a release before this one raised it.
-const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
+const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role, task and place), with
 // the columns the state route reads (listedPhaseColumns): the issue, the role, the claim, the
-// handoff commit, the pass, the handoff record and its version, the rounds, the counts of the
+// handoff commit, the pass, the handoff record and its version, the counts of the
 // moves back, the review decision, the entry and the step the row runs, its task and its place.
 // Every other field of a row is zero. An issue with no row has no
 // entry, which reads as the empty list Phases answers for it. The state route reads it in place of
@@ -1689,15 +1689,14 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
-const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary,
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary,
 		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, false, null, $22, $23, $24, $25)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, $20, $21, $22)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
 		handoff_report = excluded.handoff_report, handoff_session = excluded.handoff_session,
-		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
-		cap_told = excluded.cap_told, verdict = excluded.verdict,
+		backward_moves = excluded.backward_moves, verdict = excluded.verdict,
 		summary = excluded.summary, decision = excluded.decision,
 		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`
 
@@ -1797,7 +1796,7 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 	}
 	tag, err := tx.Exec(ctx, statement,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.HandoffReport, phase.HandoffSession,
-		phase.Rounds, phase.ConflictRounds, backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, decision, phase.CompletedAt,
+		backwardMoves, phase.Verdict, phase.Summary, decision, phase.CompletedAt,
 		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
@@ -1828,7 +1827,7 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.HandoffReport, &phase.HandoffSession,
-		&phase.Rounds, &phase.ConflictRounds, &backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
+		&backwardMoves, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
@@ -1867,7 +1866,7 @@ func scanListedPhase(row scanner) (PhaseRow, error) {
 	var phase PhaseRow
 	var role, token string
 	var decision, backwardMoves []byte
-	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds,
+	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion,
 		&backwardMoves, &decision, &phase.Entry, &phase.StepTask, &phase.StepPlace); err != nil {
 		return PhaseRow{}, err
 	}
@@ -3929,11 +3928,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
-	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
-		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
+	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
 		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
 		and task.issue = member.key and task.generation = member.generation
-		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
+		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
@@ -4183,7 +4181,7 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 
 // runStatements are the statements that empty the facts one run owns: the last run's reading of a
 // pull request still open and the task of each run's entry, over the issues where selects, and the
-// handoffs, rounds and counts of the phases rows phases selects, and the step each ran, with the
+// handoffs and counts of the phases rows phases selects, and the step each ran, with the
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
@@ -4202,8 +4200,8 @@ func runStatements(where, phases string) []string {
 		// does conflicting_head, the head the daemon last judged conflicting with its base: like
 		// mergeability beside it, it is GitHub's answer about that head and that base, which a new
 		// generation of the issue's work does not make false. A head that still does not merge
-		// still does not merge, and the count it excuses starts again with the rounds below, so
-		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
+		// still does not merge, and the moves back it excuses are counted again from the clear of
+		// the counts below, so nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
 		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
@@ -4254,13 +4252,12 @@ func runStatements(where, phases string) []string {
 		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
 		// a resume kept on the entry, with the task it was about, and the step each row ran
 		// (step_task, step_place), a step of the last generation's plan, whose task ids the new
-		// generation's plan need not share. The counts go with the rounds: the new generation counts
-		// its moves back from nothing, and the cap mark goes with them, so the architect is told
-		// again at the new generation's own first crossing of the cap. Every agent's reviewed
+		// generation's plan need not share. The counts go too: the new generation counts its moves
+		// back from nothing. Every agent's reviewed
 		// commit and history go with the step's report: the new generation reads the whole change.
 		// Legacy worker-entry columns are cleared as the release that wrote them cleared them.
-		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
+		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', " +
+			"backward_moves = '{}'::jsonb, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }

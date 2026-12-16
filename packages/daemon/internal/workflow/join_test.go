@@ -277,18 +277,17 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 		testerFirst   bool
 		reviewerFirst bool
 		returnTo      int
-		rounds        int
 		back          phase.Phase
 	}{
-		{name: "a tester's fail and a request for changes", tester: "fail", review: "changes_requested", testerFirst: true, rounds: 1, back: phase.Implementing},
-		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested", rounds: 1, back: phase.Implementing},
-		{name: "a tester's fail and an approval", tester: "fail", review: "approved", testerFirst: true, rounds: 0, back: phase.Implementing},
-		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true, rounds: 1, back: phase.Implementing},
-		{name: "a request for changes and then a tester's pass", tester: "pass", review: "changes_requested", rounds: 1, back: phase.Implementing},
-		{name: "a request for changes and then a tester's fail naming the planner", tester: "fail", review: "changes_requested", returnTo: 1, rounds: 1,
+		{name: "a tester's fail and a request for changes", tester: "fail", review: "changes_requested", testerFirst: true, back: phase.Implementing},
+		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested", back: phase.Implementing},
+		{name: "a tester's fail and an approval", tester: "fail", review: "approved", testerFirst: true, back: phase.Implementing},
+		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true, back: phase.Implementing},
+		{name: "a request for changes and then a tester's pass", tester: "pass", review: "changes_requested", back: phase.Implementing},
+		{name: "a request for changes and then a tester's fail naming the planner", tester: "fail", review: "changes_requested", returnTo: 1,
 			back: phase.Planning},
 		{name: "later tester names the planner before the reviewer reports", tester: "fail", review: "changes_requested", testerFirst: true,
-			reviewerFirst: true, returnTo: 1, rounds: 1, back: phase.Planning},
+			reviewerFirst: true, returnTo: 1, back: phase.Planning},
 		{name: "later tester names the planner after the reviewer reports", tester: "fail", review: "approved",
 			reviewerFirst: true, returnTo: 1, back: phase.Planning},
 	} {
@@ -345,8 +344,8 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 			if back := phase.Pair(at, tc.back); len(counts.BackwardMoves) != 1 || counts.BackwardMoves[back] != 1 {
 				t.Fatalf("the moves back after both reports = %v, want one, %s, once: the join returns once", counts.BackwardMoves, back)
 			}
-			if counts.Rounds != tc.rounds || counts.Pass != 1 {
-				t.Fatalf("the counts after the return = %+v, want %d review round(s) and one pass", counts, tc.rounds)
+			if counts.Pass != 1 {
+				t.Fatalf("the counts after the return = %+v, want one pass", counts)
 			}
 			want := []string{"tester testing " + tc.tester, "reviewer reviewing "}
 			if tc.reviewerFirst {
@@ -505,13 +504,12 @@ func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
 		rerun         string
 		want          phase.Phase
 		target        int
-		rounds        int
 	}{
-		{"stale tester fail and current approval", "fail", "approved", false, "pass", phase.Accepting, 0, 0},
-		{"stale tester fail replaced by a new fail", "fail", "approved", false, "fail", phase.Implementing, 0, 0},
-		{"stale tester pass and current changes", "pass", "changes_requested", false, "pass", phase.Implementing, 0, 1},
-		{"stale reviewer changes and current pass", "pass", "changes_requested", true, "approved", phase.Accepting, 0, 0},
-		{"stale reviewer approval and current fail", "fail", "approved", true, "approved", phase.Planning, 1, 0},
+		{"stale tester fail and current approval", "fail", "approved", false, "pass", phase.Accepting, 0},
+		{"stale tester fail replaced by a new fail", "fail", "approved", false, "fail", phase.Implementing, 0},
+		{"stale tester pass and current changes", "pass", "changes_requested", false, "pass", phase.Implementing, 0},
+		{"stale reviewer changes and current pass", "pass", "changes_requested", true, "approved", phase.Accepting, 0},
+		{"stale reviewer approval and current fail", "fail", "approved", true, "approved", phase.Planning, 1},
 	} {
 		for _, testerFirst := range []bool{true, false} {
 			if tc.staleReviewer && testerFirst {
@@ -556,7 +554,7 @@ func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
 					t.Fatalf("running roles = %v, want only the stale %s", roles, staleRole)
 				}
 				task := taskOf(t, pool, engine, root.Key)
-				if task.JoinReturnTo != tc.target || task.Counts.Pass != 0 || task.Counts.Rounds != 0 {
+				if task.JoinReturnTo != tc.target || task.Counts.Pass != 0 {
 					t.Fatalf("task after mixed-head reports = %+v, want target %d and no return or round", task, tc.target)
 				}
 				starts := roleStartsOf(t, pool, root.Key, staleRole)
@@ -571,14 +569,10 @@ func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
 				if got := issueOf(t, pool, engine, root.Key); got.Phase != tc.want {
 					t.Fatalf("after the common-head reports, phase = %s, want %s", got.Phase, tc.want)
 				}
-				counts := taskOf(t, pool, engine, root.Key).Counts
-				if counts.Rounds != tc.rounds {
-					t.Fatalf("rounds = %d, want %d", counts.Rounds, tc.rounds)
-				}
 				if tc.want == phase.Accepting {
 					assertAcceptingOn(t, pool, engine, root.Key, headTwo)
-				} else if counts.Pass != 1 {
-					t.Fatalf("return count = %d, want one common-head return", counts.Pass)
+				} else if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 {
+					t.Fatalf("return count = %d, want one common-head return", got.Pass)
 				}
 			})
 		}
@@ -831,7 +825,7 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 				if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
 					t.Fatalf("mixed-head reports moved %s to %s, want testing until the stale step reports again", root.Key, got.Phase)
 				}
-				if got := taskOf(t, pool, engine, root.Key); got.JoinReturnTo != wantTarget || got.Counts.Pass != 0 || got.Counts.Rounds != 0 {
+				if got := taskOf(t, pool, engine, root.Key); got.JoinReturnTo != wantTarget || got.Counts.Pass != 0 {
 					t.Fatalf("task after the stale report = target %d, counts %+v; want target %d and no return: only a stale tester's target is discarded",
 						got.JoinReturnTo, got.Counts, wantTarget)
 				}
@@ -849,8 +843,8 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 					reviewerDecides(t, pool, engine, "approved", headTwo, "new approval")
 					assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
 				}
-				if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 || got.Rounds != 0 {
-					t.Fatalf("counts = %+v, want one return and no review round", got)
+				if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 {
+					t.Fatalf("counts = %+v, want one return", got)
 				}
 			})
 		}
