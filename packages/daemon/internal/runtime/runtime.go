@@ -67,9 +67,11 @@ type Runtime interface {
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
 	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
-	// relaunches that replace a live process — prompt retirement and the registration deadline —
-	// retire it with Suspend first; a relaunch after a death calls none, since the process is gone
-	// and Spawn and Resume never start a second process on the claim.
+	// relaunches that replace a live process — prompt retirement, the registration deadline, and
+	// the replacement of a process found on a stale plugin, at a stale address, at a reviewer's
+	// moved head, stalled past its backstop or in a controller turn past its bound — retire it with
+	// Suspend first; a relaunch after a death calls none, since the process is gone and Spawn and
+	// Resume never start a second process on the claim.
 	Suspend(ctx context.Context, loc Locator) error
 	// Release ends the claim, whether or not a process runs for it. The process k.Locator records,
 	// while it is still the claim's, is sent a shutdown frame over the claim's connection and given
