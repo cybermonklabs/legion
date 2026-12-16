@@ -256,6 +256,10 @@ const (
 	LeftUnknown         = "unknown"
 	LeftStalled         = "stalled"
 	LeftStaleStack      = "stale_stack"
+	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
+	// end, when the window held it or its tree made it a draft again, or before its queue entry.
+	// The departure's Test names the fact that held it. It holds no head out of a later group.
+	LeftNotReady = "not_ready"
 )
 
 // Reasons for a staging push.
