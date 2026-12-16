@@ -61,12 +61,12 @@ const ciCopyAPI = "$JS.API.STREAM.MSG.GET." + CIEventsStream
 // The publish expects that stream (nats.go's expected-stream header), so no other stream stores it,
 // and a publish no stream answers fails rather than reaching a core subscriber alone. An
 // acknowledgement that still names another stream, or no sequence, fails wrapping ErrCINotStored:
-// such an answer comes from no copy on CIEventsStream. Its bound is the
-// stored path's: publishBound for the acknowledgement, within ctx. A send no stream answers is
-// followed by a read of CIEventsStream's info (sendStored), which the webhook listener's grant
-// holds (natsgrant.WebhookListener). Under a grant that lacks the read the server refuses it, the
-// read returns at once as ErrPublishDenied (the client's own JetStream context reads the refusal
-// through refusedBy), and the connection logs the refusal as one ERROR line naming
+// such an answer comes from no copy on CIEventsStream. One publishBound, within ctx, bounds the
+// whole call: each send, each acknowledgement and each read of a held record. A send no stream
+// answers is followed by a read of CIEventsStream's info (sendStored), which the webhook listener's
+// grant holds (natsgrant.WebhookListener). Under a grant that lacks the read the server refuses
+// it, the read returns at once as ErrPublishDenied (the client's own JetStream context reads the
+// refusal through refusedBy), and the connection logs the refusal as one ERROR line naming
 // $JS.API.STREAM.INFO.ENVOY_CI_EVENTS. No send again can change a grant, so the publish then fails
 // after that one send, as for a stream that is gone, and under such a grant a leader change of the
 // stream fails each publish rather than sending it again.
@@ -86,6 +86,8 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	if c.ciSigner == nil {
 		return StoredAck{}, ErrCIUnsigned
 	}
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -132,8 +134,6 @@ func (c *Client) publishCICopy(ctx context.Context, item contracts.Envelope, dat
 // heldCopyIsOwn reads the record CIEventsStream holds at seq and reports whether it is the client's
 // own signed copy of item's delivery on item's topic. A read that fails wraps ErrCINotStored.
 func (c *Client) heldCopyIsOwn(ctx context.Context, item contracts.Envelope, seq uint64) (bool, error) {
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
-	defer cancel()
 	request, err := json.Marshal(map[string]uint64{"seq": seq})
 	if err != nil {
 		return false, err

@@ -6268,13 +6268,14 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` and `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS` last in its publish. A `workflow_job`
-publish that draws "no responders" reads that stream's info: while the stream is there and
-captures the subject, as during its leader change, the publish is sent again within its 5 s bound,
-and while the stream is absent it is sent once and the route answers `503` after that send. A user
-refused the read, one whose grant lacks it, has the publish sent once too, and its connection logs
-the refusal as one ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`: no send again can
-change a grant, so under such a user a leader change of the stream answers each delivery `503`.
+publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` and
+`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS` last in its publish. A `workflow_job` publish that draws
+"no responders" reads that stream's info: while the stream is there and captures the subject, as
+during its leader change, the publish is sent again within its 5 s bound, and while the stream is
+absent it is sent once and the route answers `503` after that send. A user refused the read, one
+whose grant lacks it, has the publish sent once too, and its connection logs the refusal as one
+ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`: no send again can change a grant, so
+under such a user a leader change of the stream answers each delivery `503`.
 The info read answers the stream's configuration and state, no message. A publish the stream
 answers as a duplicate reads the record the duplicate names (the stored-message read), and the
 listener takes it as its copy only when its own key signed it for the delivery; refused that read,

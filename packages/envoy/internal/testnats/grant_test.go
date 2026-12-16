@@ -39,8 +39,12 @@ func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 	if host := HostGrant(t, "box-a"); !slices.Contains(host.Subscribe.Allow, "notifications.>") {
 		t.Errorf("the host grant does not allow the sessions' subscription to every topic: %q", host.Subscribe.Allow)
 	}
-	if webhook := WebhookListenerGrant(t, "box-a"); !slices.Contains(webhook.Publish.Allow, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS") {
+	webhook := WebhookListenerGrant(t, "box-a")
+	if !slices.Contains(webhook.Publish.Allow, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS") {
 		t.Errorf("the webhook listener grant does not allow the read of the CI events stream its CI publish makes after no stream answered: %q", webhook.Publish.Allow)
+	}
+	if !slices.Contains(webhook.Publish.Allow, "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS") {
+		t.Errorf("the webhook listener grant does not allow the read of the record a CI publish's duplicate answer names: %q", webhook.Publish.Allow)
 	}
 }
 
