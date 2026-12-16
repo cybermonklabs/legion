@@ -294,11 +294,9 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // running member's meta group hears from within muteAfter is restarted, at most muteRestarts times
 // in one call. Each restart starts the listening over for every member, since a restarted member
 // has heard no one yet. On any other server a member nobody has heard yet is slow, not mute, and
-// the wait waits for it on the state above alone: a restart there is decided by a span and not by
-// a fact, so a loaded machine restarts a member that was only slow, which costs the wait time and
-// the clients on that member their connection (CI run 49673880110: two clusters of
-// TestStoppingTheClientStopsItsKeeper each restarted n1 at 15 s, "member n1 is not current with
-// the meta group", on v2.15.1).
+// the wait waits for it on the state above alone: a restart there would be decided by a span and
+// not by a fact, so a loaded machine would restart a member that was only slow, which costs the
+// wait time and the clients on that member their connection.
 //
 // nats-server 2.10.29, which forced-order.sh still links with -server 2.10.29, can start a member
 // whose every Raft message is dropped: its setSystemAccount starts the Raft send queue's goroutine

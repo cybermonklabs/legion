@@ -43,10 +43,9 @@ const (
 // holding the same value. Each gives its request a deadline of its own (stateCell.own): what the
 // test binary's deadline leaves less ownWaitSpare (testwait.Remaining), read as the cell starts, so
 // that deadline ends before the cell's own waits give up. It is not a share of that time among the
-// cells still to run: a loaded runner can take a correct cell past such a share (a ForceReconnect
-// cell read its own deadline ended at 9.79 s, under two pinned CPUs and six busy workers), and a
-// cell whose request waits its deadline out fails the test at that cell, naming it, whatever the
-// cells after it are left.
+// cells still to run: a loaded runner can take a correct cell past such a share, and a cell whose
+// request waits its deadline out fails the test at that cell, naming it, whatever the cells after
+// it are left.
 func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
