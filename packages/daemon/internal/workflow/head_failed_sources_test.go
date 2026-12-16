@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -97,6 +98,17 @@ func hfApplied(t *testing.T, what string, result intake.Result) {
 	}
 }
 
+// hfStartSays fails the test unless start's task, the text its worker is sent, holds each of words
+// in turn.
+func hfStartSays(t *testing.T, start record.SuperviseRequest, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if !strings.Contains(start.Task, w) {
+			t.Fatalf("the %s's start of task %s is sent %q, want it to hold %q", start.Role, start.PlanTask, start.Task, w)
+		}
+	}
+}
+
 // A CI settlement that applies for the head the record holds and names a failed check raises the
 // core's head_failed{ci} for the task whose branch the pull request is on (Engine.ciFailedAt,
 // whichever task that is: ciFailureRaises answers true), and the core sends the work back to where
@@ -105,19 +117,23 @@ func hfApplied(t *testing.T, what string, result intake.Result) {
 // and f, `tester`, needing a, at its tester with the run of that step open, its own pull request
 // #42 open at head on the issue's branch. The settlement of head that fails unit returns a to its
 // implementer, counted (its Pass and its review rounds each one up), the implementer owed one start
-// of it; f waits passed at its tester; and the tester's run ends failed, returning nowhere. Once
-// a's implementer reports again, a second settlement of the same head that fails more (a newer
-// generation, which applies) changes nothing more: the event's key names the pull request and the
-// head, which the first one spent, so a is not sent back a second time for one head, which a raise
-// under a fresh key would do (a returnable again, and f's pull request still at head). A task that
-// implements, a at its tester on a plan of one, goes back to its first implementation step,
-// counted, its implementer started once at the entry above the one it ran.
+// of it, whose task says why in head_failed's own words and names the failing check; f waits passed
+// at its tester; and the tester's run ends failed, returning nowhere. Once a's implementer reports
+// again, a second settlement of the same head that fails more (a newer generation, which applies)
+// changes nothing more: the event's key names the pull request and the head, which the first one
+// spent, so a is not sent back a second time for one head, which a raise under a fresh key would do
+// (a returnable again, and f's pull request still at head). A task that implements, a at its tester
+// on a plan of one, goes back to its first implementation step, counted, its implementer started
+// once at the entry above the one it ran, with the same words naming a.
 //
 // The fault it catches is a settlement that raises nothing (its control: ciFailureRaises answering
-// false, under which a stays done with no return counted), and a key that does not stay spent for
-// the head (its control: the key naming the settlement's generation too, under which the second
-// settlement sends a back again). Its other control is a settlement of a head the record no longer
-// holds, which moves nothing.
+// false, under which a stays done with no return counted), a key that does not stay spent for the
+// head (its control: the key naming the settlement's generation too, under which the second
+// settlement sends a back again), a start the runner refuses for carrying no report (its control:
+// workflowcore's carry.go as fb0b21e2 wrote it), and a returned input's start that says the
+// attestation report in place of head_failed's words (its control: oweTask's reason of a failed
+// input always the attestation report). Its other control is a settlement of a head the record no
+// longer holds, which moves nothing.
 func TestAHeadFailedFromCISendsTheInputBackOncePerHead(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -171,9 +187,11 @@ func TestAHeadFailedFromCISendsTheInputBackOncePerHead(t *testing.T) {
 			t.Fatalf("after a failed check at head f stands %+v, want it passed at its tester", got)
 		}
 		hfRunEndedFailed(t, pool, engine, fTester, 0)
-		if starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a"); len(starts) != 1 {
+		starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a")
+		if len(starts) != 1 {
 			t.Fatalf("after a failed check at head the implementer's starts of a = %+v, want one", starts)
 		}
+		hfStartSays(t, starts[0], "a CI check failed at head head of task f of LEGION-208", "; failing: unit")
 
 		hfApplied(t, "a's implementation", apply("a-implemented", completedBy(t, key, claim.RoleImplementer, "implementer", "a", "")))
 		passed := hfStandsOf(t, pool, engine, "a")
@@ -220,9 +238,11 @@ func TestAHeadFailedFromCISendsTheInputBackOncePerHead(t *testing.T) {
 			t.Fatalf("after a failed check at the head of a, which implements, a stands %+v, want %+v: back at its implementer, counted", got, want)
 		}
 		hfRunEndedFailed(t, pool, engine, aTester, 1)
-		if starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a"); len(starts) != 1 || starts[0].Entry != 2 {
+		starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a")
+		if len(starts) != 1 || starts[0].Entry != 2 {
 			t.Fatalf("after a failed check at the head of a, which implements, the implementer's starts of a = %+v, want one at entry 2", starts)
 		}
+		hfStartSays(t, starts[0], "a CI check failed at head head of task a of LEGION-208", "; failing: unit")
 	})
 }
 
@@ -233,13 +253,15 @@ func TestAHeadFailedFromCISendsTheInputBackOncePerHead(t *testing.T) {
 // no merge of its own, and f, `tester`, needing a, the task that merges, at its merge with the
 // merger's run open, its own pull request #42 open at head on the issue's branch. The read of #42
 // at head that answered writes no merge_queue_removal row; a returns to its implementer, counted,
-// the implementer owed one start of it; f waits passed at its merge; and the merger's run ends
-// failed, returning nowhere.
+// the implementer owed one start of it, whose task says why in head_failed's own words; f waits
+// passed at its merge; and the merger's run ends failed, returning nowhere.
 //
 // Its controls: a read that never answered (Unread), which cannot tell a removal from the merge,
 // and a merging task that implements, each write the merger's message and move nothing; and the
-// fault it catches is a read that raises nothing (its control: mergeFailedAt answering false at
-// once, under which the first row writes the message and a stays done).
+// faults it catches are a read that raises nothing (its control: mergeFailedAt answering false at
+// once, under which the first row writes the message and a stays done), a start the runner refuses
+// for carrying no report, and a returned input's start that says the attestation report in place of
+// head_failed's words (their controls: those of TestAHeadFailedFromCISendsTheInputBackOncePerHead).
 func TestAHeadFailedFromTheMergeQueueSendsTheInputBack(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -299,9 +321,11 @@ func TestAHeadFailedFromTheMergeQueueSendsTheInputBack(t *testing.T) {
 			t.Fatalf("after the failed merge f stands %+v, want it passed at its merge", got)
 		}
 		hfRunEndedFailed(t, pool, engine, merger, 0)
-		if starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a"); len(starts) != 1 {
+		starts := startsOfTask(t, pool, key, claim.RoleImplementer, "a")
+		if len(starts) != 1 {
 			t.Fatalf("after the failed merge the implementer's starts of a = %+v, want one", starts)
 		}
+		hfStartSays(t, starts[0], "the merge of task f of LEGION-208 failed at head head")
 	})
 
 	t.Run("control: a read that never answered tells the merger and moves nothing", func(t *testing.T) {
