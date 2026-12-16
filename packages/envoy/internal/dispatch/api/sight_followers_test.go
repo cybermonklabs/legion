@@ -28,17 +28,20 @@ import (
 // tests read. The issue's ask list drives the same followers read (loadAskThreads), so the rule the
 // Inbox binds is held here.
 //
-// Controls, each a scratch change that fails the test:
-//   - in listCommentThreadFollowers, drop the followersSeenBy call: the outsider reads the
-//     session, failing at "the outsider reads /api/v1/comments/<SEEN's comment>/followers naming
-//     HIDDEN's session";
-//   - in listAskFollowers, drop it: the same line for /api/v1/asks/<SEEN's ask>/followers;
-//   - in getAsk (api/asks.go), drop it: the same line for /api/v1/asks/<SEEN's ask> and for its
-//     v2 twin with include=thread;
-//   - in loadInboxAskFollowers, drop the followerListsSeenBy call: the same line for
+// Controls, each a scratch change that fails the test. The answer hold (answer_hold.go) blanks
+// HIDDEN's session id in every answer to the outsider, so a row the read keeps for that session
+// still stands, its id empty: a control fails at the line that reads what the hold does not blank.
+//   - in listCommentThreadFollowers, drop the followersSeenBy call: the thread's row keeps the
+//     session's title, failing at "the outsider reads /api/v1/comments/<SEEN's comment>/followers
+//     naming HIDDEN's session The private follower";
+//   - in listAskFollowers, drop it: an ask's row holds no title, so it fails at the count,
+//     "/api/v1/asks/<SEEN's ask>/followers lists 1 rows to the control and 1 to the outsider";
+//   - in getAsk (api/asks.go), drop it: the same count line for /api/v1/asks/<SEEN's ask> and for
+//     its v2 twin with include=thread;
+//   - in loadInboxAskFollowers, drop the followerListsSeenBy call: the same count line for
 //     /api/v1/issues/<SEEN's issue>/asks?thread=1;
 //   - in followersSeenBy, return rows before the viewer is read, and in followerListsSeenBy
-//     return nil first: every one of those lines fails;
+//     return nil first: every count line fails, and the thread's title line with them;
 //   - in followersSeenBy, drop every row instead (`return !seen[session(row)]` to `return true`):
 //     the control reads no follower anywhere, failing at "the control reads … without HIDDEN's
 //     session".
