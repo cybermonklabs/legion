@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
@@ -6,6 +8,7 @@ import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversatio
 import {
   Journal,
   type Rig,
+  RpcRefused,
   restartSession,
   type TranscriptRow,
   text,
@@ -70,6 +73,88 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
   return reports;
 }
 
+/**
+ * Whether journal row `row` is the pane's row of a person's Send of `body`: a user row, no meta row
+ * and no tool result, of its exact words, that the pane wrote after the Send was made, when the
+ * journal held `after` lines, and not the card's own row (`card`, its uuid), whose words a Send of
+ * the card's text repeats. Each such row carries the Send, a redelivery's among them.
+ */
+export function paneSendRow(
+  row: TranscriptRow,
+  body: string,
+  after: number,
+  card: string | undefined
+): boolean {
+  return (
+    row.type === "user" &&
+    row.isMeta !== true &&
+    row.line > after &&
+    text(row.uuid) !== card &&
+    exactUserText(row, body)
+  );
+}
+
+/**
+ * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
+ * report records and nothing is judged by: the delivery's id, a Send's stored message or the
+ * card's listener event; the bridge's `Envoy delivery <id> starts a turn` lines; a Send's accepts
+ * in Dispatch's log, each `[attempt, status]`; and the transcript rows that carry it.
+ */
+export type PaneDelivery = {
+  deliveryId: string;
+  bridgeTurns: number;
+  accepts?: [attempt: number, status: number][];
+  transcriptRows: number;
+};
+
+/**
+ * `PaneDelivery` of `deliveryId` from the bridge's log of each launch of the pane (`bridge`),
+ * Dispatch's log for a Send (`dispatch`, undefined for the card) and the count of transcript rows
+ * that carry the delivery (`carriers`).
+ */
+export function paneDelivery(
+  deliveryId: string,
+  bridge: readonly string[],
+  dispatch: string | undefined,
+  carriers: number
+): PaneDelivery {
+  const turn = `[claude-bridge] Envoy delivery ${deliveryId} starts a turn`;
+  const bridgeTurns = bridge.reduce(
+    (sum, log) => sum + log.split("\n").filter((line) => line.includes(turn)).length,
+    0
+  );
+  if (dispatch === undefined) return { deliveryId, bridgeTurns, transcriptRows: carriers };
+  const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
+    const at = line.indexOf(path);
+    if (at < 0 || !line.includes(" method=POST ")) return [];
+    const attempt = /^(\d+)\/accept(?:\s|$)/.exec(line.slice(at + path.length))?.[1];
+    const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
+    return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
+  });
+  return { deliveryId, bridgeTurns, accepts, transcriptRows: carriers };
+}
+
+/**
+ * The failure of the padding when the pane stays busy past its one retry (`padWhenIdle`), as a
+ * bridge that redelivers a Send leaves it: the busy answer, and the counts of each delivery that
+ * reached the pane more than once, or of every delivery where none did.
+ */
+export function busyPaneFailure(
+  answer: string,
+  deliveries: readonly { kind: string; delivery: PaneDelivery }[]
+): string {
+  const again = deliveries.filter(
+    ({ delivery }) =>
+      delivery.bridgeTurns > 1 || delivery.transcriptRows > 1 || (delivery.accepts?.length ?? 0) > 1
+  );
+  const named = (again.length > 0 ? again : deliveries).map(
+    ({ kind, delivery }) =>
+      `${kind} (${delivery.deliveryId}): ${delivery.bridgeTurns} bridge turns, ${delivery.accepts?.length ?? 0} accepts, ${delivery.transcriptRows} transcript rows`
+  );
+  return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
+}
+
 /** The real Claude Code pane's delivered card and pasted Sends, including restart and history. */
 async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Promise<Report[]> {
   const { signal } = view;
@@ -110,12 +195,38 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     );
     cardText = messageBody(cardRow).join("\n");
   });
+  // Each delivery to the pane, whose counts every report of its case records.
+  const deliveries: {
+    kind: string;
+    operation: string;
+    deliveryId: () => string;
+    send: boolean;
+    carriers: (rows: TranscriptRow[]) => TranscriptRow[];
+  }[] = [];
+  // The journal's length when the person sent the card's words, which repeat the card's own.
+  let pasteAt = Number.POSITIVE_INFINITY;
+  const cardCarriers = (rows: TranscriptRow[]) =>
+    rows.filter(
+      (row) =>
+        row.type === "user" &&
+        row.isMeta !== true &&
+        row.line <= pasteAt &&
+        holdsCard(row, cardEvent)
+    );
+  deliveries.push({
+    kind: "pane Envoy card",
+    operation: cardOperation,
+    deliveryId: () => cardEvent,
+    send: false,
+    carriers: cardCarriers,
+  });
   const cases: Check[] = [
     {
       // That row's native id alone (`claudeSource`) names the case's frame and row, as for a Codex
       // card: no words are matched, since the person's paste of the card and the resumed session's
       // start context hold them too.
       baseline: "missing",
+      carriers: cardCarriers,
       eventBody: claudeEnvoyBody,
       id: claudeSource,
       kind: "pane Envoy card",
@@ -133,25 +244,67 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const sent = new Map<string, StoredSend>();
   for (const message of messages) {
     const operation = `person's ${message.kind} to the pane`;
+    const after = (await journal.read()).length;
+    if (pasteAt === Number.POSITIVE_INFINITY) pasteAt = after;
+    const ofSend = (row: TranscriptRow, body: string) =>
+      paneSendRow(row, body, after, cardRow === undefined ? undefined : text(cardRow.uuid));
     await attempt(operation, async () => {
       const body = message.body();
       if (body === "") throw new Error("No card text to paste");
       sent.set(operation, await view.sendAndEndWatch(body));
-      await seen("the pane's row of the person's message", (row) => exactUserText(row, body));
+      await seen("the pane's row of the person's message", (row) => ofSend(row, body));
       await waitIdle(runtime, signal);
     });
     const stored = sent.get(operation);
+    const carriers = (rows: TranscriptRow[]) =>
+      stored === undefined ? [] : rows.filter((row) => ofSend(row, stored.body));
+    if (stored !== undefined) {
+      deliveries.push({
+        kind: message.kind,
+        operation,
+        deliveryId: () => stored.id,
+        send: true,
+        carriers,
+      });
+    }
     cases.push({
       baseline: "missing",
+      carriers,
       ...(stored === undefined ? {} : { dispatch: stored }),
       kind: message.kind,
       operation,
       role: "user",
-      select: (rows) =>
-        stored === undefined ? undefined : rows.find((row) => exactUserText(row, stored.body)),
+      select: (rows) => carriers(rows)[0],
       testId: user,
     });
   }
+  // What the bridge's logs since the stack started, Dispatch's log and the transcript hold of each
+  // delivery now.
+  const counted = async () => {
+    const logs = (await readdir(runtime.home)).filter((name) => /^stderr-\d+\.log$/.test(name));
+    const [bridge, dispatch, rows] = await Promise.all([
+      Promise.all(logs.map((name) => readFile(join(runtime.home, name), "utf8"))),
+      readFile(rig.dispatchLog, "utf8"),
+      journal.read(),
+    ]);
+    const scoped = scope(rows);
+    return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers }) =>
+      deliveryId() === ""
+        ? []
+        : [
+            {
+              kind,
+              operation,
+              delivery: paneDelivery(
+                deliveryId(),
+                bridge,
+                send ? dispatch : undefined,
+                carriers(scoped).length
+              ),
+            },
+          ]
+    );
+  };
   const reports = await checkPhase({
     baseline: false,
     cases,
@@ -185,7 +338,12 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   await attempt(paddingOperation, async () => {
     const count = AGENT_STREAM_LIMITS.historyMessages + 1;
     for (let index = 1; index <= count; index++) {
-      await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+      try {
+        await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+      } catch (error) {
+        if (!(error instanceof RpcRefused) || error.code !== "session_busy") throw error;
+        throw new Error(busyPaneFailure(error.message, await counted()));
+      }
     }
     const { written, echoes } = await waitFor(
       "the native Claude Code padding command echoes",
@@ -237,11 +395,15 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
       (report.phase === restartPhase ? failures.get(restartOperation) : undefined) ??
       (report.phase.endsWith("Load earlier turns") ? failures.get(paddingOperation) : undefined)
   );
+  const recorded = new Map(
+    (await counted()).map(({ operation, delivery }) => [operation, delivery] as const)
+  );
   for (const report of reports)
     report.evidence = {
       listenerEventId: cardEvent,
       paneCardText: cardText,
       transcript: runtime.transcript,
+      delivery: recorded.get(report.operation),
     };
   return [...reports, ...unreportedFailures(failures, reports, phase)];
 }

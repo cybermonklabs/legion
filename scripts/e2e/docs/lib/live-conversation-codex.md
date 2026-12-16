@@ -20,11 +20,12 @@ For each delivery the driver keeps, without its words, what the plugin recorded:
 `codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
 Its cases are each event row of the fixture, with the id, sender and words of `conversation-kinds.frames.json`, and each delivery's row: a card under its sender with its message as its words, and a person's message as the person's row with its Dispatch tag.
 It then waits until the host has published the hook's person's message: it subscribes the session's agent view over Dispatch's live socket as the rig's person, as the live view does, and waits up to 60 seconds for a message frame that names the message's Dispatch id (`dispatchMessageId`), in the replay the host answers or published after it.
+Dispatch refuses a signed-in person's socket that names no page build, so the socket names `dev` in `web_build`, as [`lib/live-socket.ts`](live-socket.md#liblive-socketts) builds it.
 The socket is the driver's own, so the page does not open the session before the rows that follow.
 The merge base's host places a message the hook took once it sees the hook take it, past every row it placed before, so one it placed after reading those rows would stand below them, inside the replay window; the wait keeps that message older than the window on every run, on either host.
 Without that frame, the hook's cases fail as a native operation.
 It then writes 201 assistant rows and a turn whose card is queued at its end, which says the follower read past them, and only then opens the view, where `checkPhase` presses "Load earlier turns".
-A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission.
+A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission, while the opening must still draw rows of the session's replay.
 
 `codexOldPluginScenario` writes half the fixture and an assistant marker row, then opens the view and waits for that marker's exact words.
 Each marker uses the timestamp of the fixture line before it, not the wall clock.
@@ -35,8 +36,8 @@ Neither marker counts as the required live fixture frame.
 
 It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
 It reads `dispatch.log` only from the byte offset recorded at the start of the step.
-It fails on a browser error, on a `level=ERROR` line of `dispatch.log` written during the step, and on a `level=WARN` line there that names an agent, a frame or a stream.
-The one exception is a reference run's console error for the merge base's own history support probe, which that web sends and its Dispatch answers 409 for a host with no history responder.
+It fails on a browser error and on a line there that `dispatchLogRefusals` refuses: an error, a warning that names an agent, a frame or a stream, or a request answered 4xx or 5xx.
+The one exception is a reference run's console error for the merge base's own history support probe, which that web sends and its Dispatch answers 409 for a host with no history responder, and that Dispatch's log lines of those answers (`oldPluginRefusals`).
 `ConversationPage` records candidate console-error URLs in `historyProbeErrors`.
 It records response URLs, statuses and the public probe-header flag in `historyProbeResponses`.
 It records failed HTTP transfers in `historyProbeFailures`, from Playwright's `requestfailed` event.

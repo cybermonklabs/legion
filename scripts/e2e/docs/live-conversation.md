@@ -178,6 +178,7 @@ Read `report.json` for the native journal line and ID, the settled wire IDs, the
 For each event, the driver checks the ordered wire parts and matches the visible source and exact body in the sender-styled row.
 If an attachment contains no conversation words, the driver expects a source with no body.
 For the event over 16,000 characters, it checks the initial folded preview, opens the disclosure, and compares the entire body through the final words, live and again after reload.
+Before each read of the rows, it opens each folded reasoning part, whose words a web that folds a finished one draws only while it is open; a web that never folds one has none to open.
 The person's message still uses the person row, and each stored Dispatch Send appears once.
 The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and, on the baseline, a slash command's output.
 On the head, the output of the bridge's seeded `/rename`, `/effort high`, `/usage` and `/compact` each shows under `Claude Code command output` with its words and no tags, after the command's echo; the baseline must omit each one.
@@ -449,7 +450,9 @@ The first native prompt must produce the real SessionStart record and exactly on
 
 - The real Claude Code pane takes an Envoy card and the pasted Dispatch blocks, then restarts under the same id.
   Its native `/effort` commands supply history padding without model calls.
-  Each command is sent once the pane has settled, and one the pane refuses busy (`session_busy`), as a turn began after it settled, is sent once more when the pane settles again; a second refusal fails the run.
+  Each command is sent once the pane has settled, and one the pane refuses busy (`session_busy`), as a turn began after it settled, is sent once more when the pane settles again; a second refusal fails the run, naming the busy answer and the counts of each delivery that reached the pane more than once, as a bridge that redelivers a Send leaves the pane busy.
+  A bridge can deliver one Send or the card more than once: every transcript row that carries it must be drawn as the case's one row, and each row that carries a Send as the person's own, live, after a reload and in the earlier turns ([`lib/live-conversation-sender-origin.ts`](./lib/live-conversation-sender-origin.md#liblive-conversation-sender-origints)).
+  Each pane case's report records, as `evidence.delivery`, the delivery's id, the bridge's turns for it, a Send's accepts in `dispatch.log` and the transcript rows that carry it, and no count fails the case by itself.
 
 Every target is checked live and after reload, then again after it leaves the opening replay and the person presses the existing "Load earlier turns".
 The presses stop once the thread draws each target from its own native row (`stillUndrawn` in [`lib/live-conversation-check.ts`](../lib/live-conversation-check.ts)): a stored Send counts as drawn only once a frame of the session's row of it has come, since Dispatch draws its own copy of each Send whatever the session does.
@@ -505,7 +508,9 @@ It also checks multiline DOM whitespace against exact raw frame words, and bound
 `A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity` feeds the literal guard and the assessor a reloaded Send's row, keyed by its stored message, and the same words under another Send's key or `data-dispatch-turn`, under an undeclared key, beside an undeclared tag, in a frame claiming that key, and under the Send's own native id naming another stored message.
 `Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row` draws the native layout, the opening's stored Send copies above the replay's rows, and requires every paged case at its place, then refuses a case out of journal order and one drawn among the replay's rows.
 `Load earlier turns refuses a stored Send left above paged rows older than it` leaves a Send's copy, and then both, where the opening drew them, above the older paged case, then draws a Send above an older reply that no case checks, and requires each refusal, and one for a Send's row that no frame of its native row draws.
+`Transcript order compares every pair of cases, and a bundle's items on their one line by their place in it` (`journalOrderInversions`) refuses an item of a bundled entry drawn below a later case, which a comparison of neighbours alone never makes, the entry's items drawn in each other's place, and a case drawn below every later case against each of them, and passes two cases of one line that name no item of it in either order.
 `Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is` draws the opening's copy of a Send, which the assessor counts as the Send's row, with no frame of the session's row of it, and requires another press, then draws that row from the page that holds it and requires none.
+`Load earlier turns requires the session's replay rows of a baseline that answers no page too` (`earlierTurnsProblems`) refuses a baseline's view that drew only Dispatch's copy of a Send and none of the session's replay, and passes one that drew the replay and read no page.
 `A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
 `A head event on an older web is its exact frame's row, heading first` takes that event's row with its words rendered as markdown, and refuses it without its source heading as its first line, with the heading after the words or run into them, from a frame without that heading, and in the other web's style.
 `An older web's exact-frame comparison reads 1,000,000 characters within 1,000 ms` refuses, within that bound, a frame whose last character is not the session's own.
@@ -516,11 +521,19 @@ It also requires a task notification whose words differ between the runs to show
 `A reference of another run, or one lacking a case, is refused` takes recorded cases by phase, kind and operation in their order, and refuses a missing case, a drawn row recorded without its style, and a report that is no `--baseline --older-dispatch` run, names no plugins revision or records no case.
 `On main's web, a head event is drawn once under its id, heading first` takes a compaction summary whose words that web renders as markdown, and refuses it drawn twice, its frame or its row under another id, and a first line that is not the heading alone.
 `Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers` passes a 200, a 101 and unrelated warnings, and refuses a 409, a 400, a 503, an error and a warning about a frame.
+`The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them` (`oldPluginRefusals`) refuses a 409 that Dispatch logs at INFO in the head run, even the probe's, and in the reference run excuses as many of its session's history 409s as the page saw the probe answered 409, and none where a page error, a probe answered 500, a failed probe or no probe answer stands beside them.
 `A pending Send binds below the rows taken before it and above its own turn's rows` feeds the binding check (`bindingProblems`) an Oh My Pi Send bound below the context row the session wrote as it took the Send, then with the Send's reply below it, a Claude Code Send bound below the held turn's reply and above its own hook context and reply, and a Send the session never took bound below every row, and requires no refusal for any of them.
 `A binding refuses a replaced Send, a later turn above it and an older row below it` requires a refusal for another element bound in the Send's place or standing for it at the poll, a replacement with no record of the Send's own element binding it, a row written after the take above the Send, a row written before the take or drawn before the press below it, a row of the next turn below it, any row below a Send the session never took, a row that names no row of the journal, the Send's own take drawn again below it, and a focus that moved before the Send bound.
 `A waiting Send stands above a pending Send only if both wait and it was drawn first` passes an earlier Send, bound and still waiting, drawn above an Aside when the Aside binds, and refuses it once the session had taken the Aside by that binding, once the earlier Send was not drawn before the Aside's press, and once it stands below the Aside.
 It passes a Send of the view whose stored message the page had not yet named, which waits too, and refuses it once the Aside was taken.
 `A reloaded Send stands below each row the session wrote before its take and above each later row` places a Send at its take, at its stored time, waiting again, in the replay alone and not drawn, and requires, for each, the names of the earlier rows drawn below the Send and of the later rows drawn above it.
+`The Codex host's revision is the checkout's merge base with origin/main, which a clone without it fetches by name` (`codexMergeBase`) clones an issue branch alone from a repository whose `main` moved past the branch's start, and requires that start and the fetched `origin/main`, then a refusal that names `--plugins-from` for a checkout with no origin.
+`A pasted card's case reads the pane's row written after the Send, never the card's own row` (`paneSendRow`) finds no row of the Send before the pane writes the paste, and refuses a row of its words written before the Send and the card's own row written again after it.
+`A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves` (`paneDelivery`) reads a second `starts a turn` line in the log of the launch after the restart, a second accept attempt and a second row of the Send's exact words, and counts 2 of each, beside a row written before the press, a meta row and another delivery's lines, which it leaves out.
+`A pane Send is drawn as one person's row however many transcript rows carry it` passes two rows of the Send drawn as its one person's row, and refuses the second drawn as an event row and drawn as a second person's row.
+`A pane left busy after the bridge's deliveries fails naming each Send it redelivered and the busy answer` (`busyPaneFailure`) names the busy answer and the redelivered Send's id, bridge turns, accepts and transcript rows, and every delivery's counts where none was redelivered.
+`Case 4 counts a card that delivers the withdrawn Send as the Send entering the conversation` (`enteredConversation`) counts Oh My Pi's own row of the Send, its card naming the stored message or holding its words, and the pane's card holding its words, and not the later prompt, another Send's card or the handled attempt.
+`The driver's own live socket names a page build, as Dispatch requires of a person's socket` (`personLiveSocket`) requires `web_build=dev` on the socket the driver opens as the rig's person, and none on an agent's.
 These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
 ### Local realtime backend
@@ -597,13 +610,15 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history     
 Before it writes the rows that push the targets out of the replay, the driver waits until the host has published the hook's person's message: a frame naming its Dispatch id, which Dispatch relays to an agent view of the driver's own.
 The merge base's host places a message the hook took once it sees the hook take it, so without the wait the message could come after those rows, inside the replay; with it, the message is older than the replay window on every run.
 Each target must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads, under its sender with its exact words, above every row the replay drew, live and after a reload.
-The baseline builds the plugins and the web app from the merge base, [`6b508202`](https://github.com/cybermonklabs/legion/commit/6b508202a09d55743b6aedc3fef4daad7d1e94a2), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
+Each pair of targets must stand in the rollout's order, and the items of one bundled entry, which its one line draws, in their order in it (`journalOrderInversions`).
+The baseline builds the plugins and the web app from the merge base, which the driver derives at run time as `git merge-base origin/main HEAD`, fetching `main` from `origin` by name first where the clone holds no `origin/main`, and prints after `Merge base:` and records in the report as `mergeBase`; `--plugins-from` names another revision instead.
+That host answers no history page: no press reads one, and every target is an omission (`omission witnessed`), while the view must still draw rows of the session's replay, so the baseline fails only on the missing pages.
 A baseline of `--codex-history` with `--sender-origin` or `--send-order` names `--plugins-from`, since their baselines differ; on one head stack the three run in the order `--sender-origin`, `--send-order`, `--codex-history`, and write `head-sender-origin-send-order-codex-history-report.json` and its trace.
 Each run writes `<head|baseline>-codex-history-report.json` and `<head|baseline>-codex-history-trace.zip`.
 
 ## An older Codex host
 
-`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`6b508202`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
+`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (derived and recorded as [Codex rows older than the replay](#codex-rows-older-than-the-replay) says, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
 The first, `--older-dispatch`, runs against the merge base's own Dispatch, `SESSION_DELIVERY_DISPATCH_BIN` built from it, and its web app, and records each row that view draws.
 The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload.
 Before the second command, set `REFERENCE` to the directory the first run prints after `Evidence:`:
@@ -617,7 +632,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin \
 ```
 
 The head run refuses to start without `--codex-reference`, and the first prints `Conversation proof: reference recorded`.
-Both require no refusal in `dispatch.log` during the step, some fixture row as a live frame, and some message frame with no `order`, which the merge base's host never writes.
+Both require, in `dispatch.log` from the step's start, no error, no warning that names an agent, a frame or a stream, and no request answered 4xx or 5xx (`dispatchLogRefusals`), and both require some fixture row as a live frame and some message frame with no `order`, which the merge base's host never writes.
 The head run requires no browser error.
 The reference run allows one kind of browser error: the merge base's web sends the history support probe, which that Dispatch answers `409 AGENT_HISTORY_NO_ANSWER` for a host with no history responder, and Chromium logs that answer.
 The report records these probe fields:
@@ -643,6 +658,7 @@ The reference exception requires all four conditions:
 
 A matching URL alone excuses nothing.
 HTTP 400, 403 and 500 responses, failed transfers, page errors and unrelated console errors invalidate the reference.
+Where all four hold, the reference run also excuses that Dispatch's log lines of the answers: Dispatch logs a request's path without its query, so as many lines of the session's `/stream/history` answered 409 as the probe's 409 answers are excused, and no other line; the head run excuses none.
 The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame with no `order`, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
 Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's version and digests, the fixture's digest, what the transport carried, the refusals and the rows drawn.
 

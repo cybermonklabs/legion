@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import type { Row, SendBinding, SendOrder, Wire } from "./live-conversation-browser";
 import {
   assess,
@@ -7,6 +11,8 @@ import {
   dispatchLogRefusals,
   drawnBelowReplay,
   drawnLines,
+  earlierTurnsProblems,
+  type HistoryProbeRecord,
   journalOrderInversions,
   literalTagsExposed,
   MainReference,
@@ -21,7 +27,13 @@ import {
   stillUndrawn,
   takePlaceInversions,
 } from "./live-conversation-check";
-import { type Fields, fields } from "./live-conversation-runtime";
+import { codexMergeBase, oldPluginRefusals, personLiveSocket } from "./live-conversation-codex";
+import { type Fields, fields, type TranscriptRow } from "./live-conversation-runtime";
+import { enteredConversation } from "./live-conversation-send-order";
+import { busyPaneFailure, paneDelivery, paneSendRow } from "./live-conversation-sender-origin";
+import { liveSocketURL } from "./live-socket";
+
+const temporary = temporaryDirectories("live-conversation-sender-check");
 
 function frame(id: string, body: string, dispatchMessageId?: string): Fields {
   return {
@@ -521,7 +533,10 @@ test("Load earlier turns bounds the pages by the replay's own rows and refuses a
   // The person's row drawn among the replay's rows.
   const replayed = judgeHistory([p1, sendA, p2, sendB, p3, r1, older, sendC, r2]);
   expect(replayed.below).toEqual([0]);
-  expect(replayed.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(replayed.reversed).toEqual([
+    ["older person row", "Dispatch Send a"],
+    ["older person row", "Dispatch Send b"],
+  ]);
   expect(replayed.misplaced).toEqual([
     ["Dispatch Send a", "native-older"],
     ["Dispatch Send b", "native-older"],
@@ -538,7 +553,10 @@ test("Load earlier turns refuses a stored Send left above paged rows older than 
   expect(stayed.misplaced).toEqual([["Dispatch Send a", "native-older"]]);
   // Both copies left where the opening drew them.
   const both = judgeHistory([sendA, sendB, older, p1, p2, p3, r1, sendC, r2]);
-  expect(both.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(both.reversed).toEqual([
+    ["older person row", "Dispatch Send a"],
+    ["older person row", "Dispatch Send b"],
+  ]);
   expect(both.misplaced).toEqual([
     ["Dispatch Send a", "native-older"],
     ["Dispatch Send b", "native-older"],
@@ -556,6 +574,43 @@ test("Load earlier turns refuses a stored Send left above paged rows older than 
   expect(misplacedAmongRows([{ line: 20, index: 1, shown: 0 }], [sendA.id], untaken)).toEqual([
     { index: 1 },
   ]);
+});
+
+test("Transcript order compares every pair of cases, and a bundle's items on their one line by their place in it", () => {
+  // Case A on line 10, the items 0 and 1 of one bundled entry on line 20, case B on line 30.
+  const cases = [
+    { row: { line: 10 }, id: "e:msg-a" },
+    { row: { line: 20 }, id: "e:msg-bundle:0" },
+    { row: { line: 20 }, id: "e:msg-bundle:1" },
+    { row: { line: 30 }, id: "e:msg-b" },
+  ];
+  const names = ["A", "I0", "I1", "B"];
+  const reversed = (...shown: number[]) =>
+    journalOrderInversions(
+      cases,
+      shown.map((index) => ({ index }))
+    ).map(({ previous, current }) => [names[previous.index], names[current.index]]);
+  expect(reversed(0, 1, 2, 3)).toEqual([]);
+  // Item 0 drawn below case B, which a comparison of neighbours alone never makes.
+  expect(reversed(0, 3, 1, 2)).toEqual([
+    ["I0", "I1"],
+    ["I0", "B"],
+  ]);
+  // The bundle's items drawn in each other's place.
+  expect(reversed(0, 2, 1, 3)).toEqual([["I0", "I1"]]);
+  // Case A drawn last stands out of place against every case after it.
+  expect(reversed(3, 0, 1, 2)).toEqual([
+    ["A", "I0"],
+    ["A", "I1"],
+    ["A", "B"],
+  ]);
+  // Two cases of one line that name no item of it have no order between them.
+  expect(
+    journalOrderInversions(
+      [{ row: { line: 10 }, id: "e:card" }, { row: { line: 10 } }],
+      [{ index: 1 }, { index: 0 }]
+    )
+  ).toEqual([]);
 });
 
 /**
@@ -589,6 +644,34 @@ test("Load earlier turns presses again while only Dispatch's copy of a stored Se
   // The page that holds the session's row of Send a is in, and the thread draws that row.
   const paged = [older, p1, sendA, p2, sendB, p3, r1, sendC, r2];
   expect(pressesAgain(sendCase, 20, historyFrames, paged)).toBe(false);
+});
+
+test("Load earlier turns requires the session's replay rows of a baseline that answers no page too", () => {
+  const observation = (ids: string[], replayed: string[], presses: number) => ({
+    opening: { ids, replayed },
+    presses,
+    start: false,
+  });
+  // A baseline view that drew Dispatch's own copy of a Send and none of the session's replay.
+  expect(
+    earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false, true)
+  ).toEqual(["opening replay: the thread drew no row of the session's replay"]);
+  // One that drew the replay and read no page: only the pages are missing.
+  expect(
+    earlierTurnsProblems(
+      "opening replay",
+      observation(["dispatch:send-a", "r1"], ["r1"], 0),
+      false,
+      true
+    )
+  ).toEqual([]);
+  expect(
+    earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false, true)
+  ).toEqual(["reload replay: a press of Load earlier turns read a page"]);
+  // The head, which offers pages, is held to the replay as before.
+  expect(
+    earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2), true, false)
+  ).toEqual(["reload replay: the thread drew no row of the session's replay"]);
 });
 
 /**
@@ -1263,6 +1346,66 @@ test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () 
   }
 });
 
+test("The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them", () => {
+  const session = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
+  const request = (route: string, path: string, status: number) =>
+    `level=INFO msg="dispatch: request" method=GET route=${route} path=${path} status=${status}`;
+  const history = "/api/v1/agents/{session_id}/stream/history";
+  const probeAnswer = request(history, `/api/v1/agents/${session}/stream/history`, 409);
+  const frames = request(
+    "/api/v1/agents/{session_id}/frames",
+    `/api/v1/agents/${session}/frames`,
+    409
+  );
+  const answered = request(
+    "/api/v1/agents/{session_id}/frames",
+    `/api/v1/agents/${session}/frames`,
+    200
+  );
+  const probe = `http://127.0.0.1:41000/api/v1/agents/${session}/stream/history?before=probe`;
+  // The merge base's web logs the probe's 409 as a console error at the probe's address.
+  const refused: HistoryProbeRecord = {
+    session,
+    errors: ["browser console error"],
+    historyProbeErrors: [probe],
+    historyProbeResponses: [{ url: probe, status: 409, probeHeader: false }],
+    historyProbeFailures: [],
+  };
+  const quiet: HistoryProbeRecord = {
+    session,
+    errors: [],
+    historyProbeErrors: [],
+    historyProbeResponses: [],
+    historyProbeFailures: [],
+  };
+  // Dispatch logs a refusal at INFO, which the head run refuses as dispatchLogRefusals does.
+  expect(oldPluginRefusals([answered, frames].join("\n"), false, quiet)).toEqual([frames]);
+  expect(oldPluginRefusals(probeAnswer, false, refused)).toEqual([probeAnswer]);
+  // A reference run excuses as many of its session's history 409s as the page saw probe 409s.
+  expect(oldPluginRefusals([answered, probeAnswer].join("\n"), true, refused)).toEqual([]);
+  expect(oldPluginRefusals([probeAnswer, probeAnswer].join("\n"), true, refused)).toEqual([
+    probeAnswer,
+  ]);
+  expect(oldPluginRefusals([probeAnswer, frames].join("\n"), true, refused)).toEqual([frames]);
+  const elsewhere = request(history, "/api/v1/agents/another-session/stream/history", 409);
+  expect(oldPluginRefusals(elsewhere, true, refused)).toEqual([elsewhere]);
+  // No answer is excused where the browser's errors are not all the probe's 409s.
+  for (const page of [
+    { ...refused, errors: [...refused.errors, "pageerror"] },
+    {
+      ...refused,
+      historyProbeResponses: [
+        ...refused.historyProbeResponses,
+        { url: probe, status: 500, probeHeader: false },
+      ],
+    },
+    { ...refused, historyProbeFailures: [probe] },
+    quiet,
+  ]) {
+    expect(oldPluginRefusals(probeAnswer, true, page)).toEqual([probeAnswer]);
+  }
+});
+
 test("The copied-row watch refuses a copy drawn beside its original, and a watch that read nothing", () => {
   const markers = ["CONVERSATION-CTX-VISIBLE", "CONVERSATION-CTX-NOTE"];
   const watch = (): RowWatch => ({ markers, changes: 0, seen: {}, doubled: [] });
@@ -1297,4 +1440,304 @@ test("The copied-row watch refuses a copy drawn beside its original, and a watch
   expect(rowWatchProblems(watch(), [])).toEqual([
     "the thread watch saw no change of the thread's rows",
   ]);
+});
+
+/** A git command in HOME's own environment (versionControlEnvironment(home)), which throws on
+ *  failure. */
+function git(home: string, args: readonly string[], input?: string): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    env: {
+      ...gitEnvironment(home),
+      GIT_AUTHOR_NAME: "Legion Test",
+      GIT_AUTHOR_EMAIL: "legion-test@example.invalid",
+      GIT_COMMITTER_NAME: "Legion Test",
+      GIT_COMMITTER_EMAIL: "legion-test@example.invalid",
+    },
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().trim();
+}
+
+/** The environment git runs in under HOME: none of the pod's git, jj or credential settings. */
+function gitEnvironment(home: string): Record<string, string> {
+  return { PATH: process.env.PATH ?? "", ...versionControlEnvironment(home) };
+}
+
+/** A commit of `repository` holding `words`, made with git's plumbing, on `parent`. */
+function commit(home: string, repository: string, words: string, parent?: string): string {
+  const blob = git(home, ["-C", repository, "hash-object", "-w", "--stdin"], words);
+  const tree = git(home, ["-C", repository, "mktree"], `100644 blob ${blob}\tREADME\n`);
+  return git(home, [
+    "-C",
+    repository,
+    "commit-tree",
+    ...(parent === undefined ? [] : ["-p", parent]),
+    "-m",
+    words,
+    tree,
+  ]);
+}
+
+test("The Codex host's revision is the checkout's merge base with origin/main, which a clone without it fetches by name", async () => {
+  const directory = temporary();
+  const home = join(directory, "home");
+  mkdirSync(home);
+  // main moved on past the commit the issue branch started from.
+  const origin = join(directory, "origin");
+  git(home, ["init", "--quiet", "--initial-branch=main", origin]);
+  const start = commit(home, origin, "the branch's start\n");
+  const main = commit(home, origin, "main after the branch\n", start);
+  const head = commit(home, origin, "the branch's head\n", start);
+  git(home, ["-C", origin, "update-ref", "refs/heads/main", main]);
+  git(home, ["-C", origin, "update-ref", "refs/heads/legion/LINUX-1", head]);
+  const clone = join(directory, "clone");
+  git(home, ["clone", "--quiet", "--single-branch", "--branch", "legion/LINUX-1", origin, clone]);
+  expect(git(home, ["-C", clone, "for-each-ref", "refs/remotes/origin/main"])).toBe("");
+
+  expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(start);
+  expect(git(home, ["-C", clone, "rev-parse", "refs/remotes/origin/main"])).toBe(main);
+  // A checkout with no origin to fetch main from names the flag that sets the revision instead.
+  const alone = join(directory, "alone");
+  git(home, ["init", "--quiet", "--initial-branch=main", alone]);
+  await expect(codexMergeBase(alone, gitEnvironment(home))).rejects.toThrow("--plugins-from");
+});
+
+test("A pasted card's case reads the pane's row written after the Send, never the card's own row", () => {
+  const card = [
+    "Envoy message from conversation-driver",
+    "  id: 019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+    "CONVERSATION-ORIGIN-PANE-CARD-1a2b3c4d",
+  ].join("\n");
+  const userRow = (line: number, uuid: string, words: string): TranscriptRow => ({
+    line,
+    type: "user",
+    uuid,
+    message: { role: "user", content: [{ type: "text", text: words }] },
+  });
+  const cardRow = userRow(4, "card-row", card);
+  const pasted = userRow(9, "pasted-row", card);
+  // The journal held 6 lines when the person sent the card's words.
+  const select = (rows: TranscriptRow[]) =>
+    rows.find((row) => paneSendRow(row, card, 6, "card-row"));
+  // Before the pane writes the paste, the case has no native witness.
+  expect(select([cardRow])).toBeUndefined();
+  expect(select([cardRow, pasted])).toBe(pasted);
+  // A row of those words written before the Send, or the card's own row however late, is no row
+  // of the Send.
+  expect(select([userRow(5, "earlier-row", card)])).toBeUndefined();
+  expect(select([userRow(8, "card-row", card)])).toBeUndefined();
+  expect(select([userRow(8, "other-words", `${card} and more`)])).toBeUndefined();
+});
+
+// A pane Send of a Claude Code block, which main's bridge redelivers, and its two transcript rows.
+const paneSend = {
+  id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+  body: "<local-command-stdout>CONVERSATION-ORIGIN-COMMAND-1a2b3c4d: the person pasted this block. Reply OK only and call no tools.</local-command-stdout>",
+};
+const paneRow = (line: number, uuid: string, extra: Fields = {}): TranscriptRow => ({
+  line,
+  type: "user",
+  uuid,
+  message: { role: "user", content: [{ type: "text", text: paneSend.body }] },
+  ...extra,
+});
+// The journal held 5 lines when the person pressed Send; a meta row of the words is no delivery.
+const paneCarriers = [
+  paneRow(3, "before-press"),
+  paneRow(7, "first-delivery"),
+  paneRow(9, "second-delivery"),
+  paneRow(10, "meta-row", { isMeta: true }),
+].filter((row) => paneSendRow(row, paneSend.body, 5, undefined));
+
+test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
+  const turn = (id: string) => `[claude-bridge] Envoy delivery ${id} starts a turn`;
+  // The launch before the restart and the one after it each started a turn for the Send.
+  const bridge = [
+    `${turn(paneSend.id)}\n${turn("019b2c4e-0000-7000-8000-000000000001")}\n`,
+    `[claude-bridge] resumed session\n${turn(paneSend.id)}\n`,
+  ];
+  const accept = (id: string, attempt: number, status: number) =>
+    `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
+  const dispatch = [
+    accept(paneSend.id, 1, 200),
+    accept("019b2c4e-0000-7000-8000-000000000001", 1, 200),
+    accept(paneSend.id, 2, 409),
+  ].join("\n");
+  expect(paneCarriers.map(({ uuid }) => uuid)).toEqual(["first-delivery", "second-delivery"]);
+  expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
+    deliveryId: paneSend.id,
+    bridgeTurns: 2,
+    accepts: [
+      [1, 200],
+      [2, 409],
+    ],
+    transcriptRows: 2,
+  });
+  // A card records no accepts.
+  expect(paneDelivery("evt-card", [turn("evt-card")], undefined, 1)).toEqual({
+    deliveryId: "evt-card",
+    bridgeTurns: 1,
+    transcriptRows: 1,
+  });
+});
+
+test("A pane Send is drawn as one person's row however many transcript rows carry it", () => {
+  const send: Check = {
+    baseline: "missing",
+    dispatch: paneSend,
+    kind: "pasted Claude Code command-output block",
+    operation: "person's pasted Claude Code command-output block to the pane",
+    role: "user",
+    testId: "agent-message-user",
+  };
+  const judge = (drawn: Row[]) =>
+    problems(
+      assess(
+        send,
+        { row: paneCarriers[0], carriers: paneCarriers },
+        drawn,
+        {
+          messages: new Map([
+            ["u:first-delivery", frame("u:first-delivery", paneSend.body, paneSend.id)],
+          ]),
+          results: new Map(),
+        },
+        "shown",
+        new Set(),
+        false,
+        false
+      ),
+      "shown"
+    );
+  const own = row("u:first-delivery", paneSend.body, paneSend.id);
+  // Two rows carry the Send and the thread draws it once, as the person's own row.
+  expect(judge([own])).toEqual([]);
+  // The second delivery drawn as an event row is not the person's own.
+  const event: Row = {
+    ...row("e:second-delivery", paneSend.body),
+    testId: "agent-message-event",
+    event: { source: "Claude Code command output", body: paneSend.body, expanded: null },
+  };
+  expect(judge([own, event])).toContain(
+    "a row that carries the Send is not drawn as the person's own: e:second-delivery"
+  );
+  // The second delivery drawn as a second person's row draws the Send twice.
+  expect(judge([own, row("u:second-delivery", paneSend.body)])).toContain(
+    "2 matching rendered rows, expected one"
+  );
+});
+
+test("A pane left busy after the bridge's deliveries fails naming each Send it redelivered and the busy answer", () => {
+  const deliveries = [
+    {
+      kind: "pasted Claude Code command-output block",
+      delivery: {
+        deliveryId: paneSend.id,
+        bridgeTurns: 7,
+        accepts: [
+          [1, 200],
+          [2, 200],
+        ] as [number, number][],
+        transcriptRows: 7,
+      },
+    },
+    {
+      kind: "typed Dispatch item header inside a message",
+      delivery: {
+        deliveryId: "019b2c4e-0000-7000-8000-000000000002",
+        bridgeTurns: 1,
+        accepts: [[1, 200]] as [number, number][],
+        transcriptRows: 1,
+      },
+    },
+  ];
+  expect(busyPaneFailure("prompt refused (session_busy)", deliveries)).toBe(
+    `the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): pasted Claude Code command-output block (${paneSend.id}): 7 bridge turns, 2 accepts, 7 transcript rows`
+  );
+  // Where the bridge redelivered nothing, every delivery's counts are named.
+  expect(busyPaneFailure("prompt refused (session_busy)", deliveries.slice(1))).toBe(
+    "the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): typed Dispatch item header inside a message (019b2c4e-0000-7000-8000-000000000002): 1 bridge turns, 1 accepts, 1 transcript rows"
+  );
+});
+
+test("Case 4 counts a card that delivers the withdrawn Send as the Send entering the conversation", () => {
+  const stored = {
+    id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+    body: "Reply CONVERSATION-PI-ORDER-CASE4-ACK. Do not call tools.",
+  };
+  const pi = { label: "pi" } as const;
+  const cc = { label: "cc" } as const;
+  const piTurn: TranscriptRow = {
+    line: 30,
+    type: "message",
+    message: { role: "user", content: [{ type: "text", text: stored.body }], tag: stored.id },
+  };
+  const piCard: TranscriptRow = {
+    line: 31,
+    type: "custom_message",
+    customType: "envoy-message",
+    content: "Envoy message from a person in Dispatch",
+    details: { dispatchMessageId: stored.id },
+  };
+  const piCardWords: TranscriptRow = {
+    line: 32,
+    type: "custom_message",
+    customType: "envoy-message",
+    content: `Envoy message from a person in Dispatch\n${stored.body}`,
+    details: {},
+  };
+  const paneCard: TranscriptRow = {
+    line: 33,
+    type: "user",
+    uuid: "pane-card",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: `Envoy message from a person in Dispatch\n${stored.body}` }],
+    },
+  };
+  expect(enteredConversation(pi, piTurn, stored)).toBe(true);
+  expect(enteredConversation(pi, piCard, stored)).toBe(true);
+  expect(enteredConversation(pi, piCardWords, stored)).toBe(true);
+  expect(enteredConversation(cc, paneCard, stored)).toBe(true);
+  // The later turn's prompt, another Send's card and the handled attempt are none of the Send.
+  const later: TranscriptRow = {
+    line: 34,
+    type: "user",
+    uuid: "later-prompt",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "Reply CONVERSATION-PI-ORDER-CASE4-AFTER-ACK. Do not call tools." },
+      ],
+    },
+  };
+  expect(enteredConversation(cc, later, stored)).toBe(false);
+  expect(
+    enteredConversation(pi, { ...piCard, details: { dispatchMessageId: "another-send" } }, stored)
+  ).toBe(false);
+  const attempt: TranscriptRow = {
+    line: 35,
+    type: "custom",
+    customType: "envoy-dispatch-handled-attempt",
+    data: { message_id: stored.id },
+  };
+  expect(enteredConversation(pi, attempt, stored)).toBe(false);
+});
+
+test("The driver's own live socket names a page build, as Dispatch requires of a person's socket", () => {
+  expect(personLiveSocket("http://127.0.0.1:41000").href).toBe(
+    "ws://127.0.0.1:41000/ws/live?web_build=dev"
+  );
+  expect(personLiveSocket("https://dispatch.internal.example").href).toBe(
+    "wss://dispatch.internal.example/ws/live?web_build=dev"
+  );
+  // An agent's bearer names no build.
+  expect(liveSocketURL("http://127.0.0.1:41000", undefined).href).toBe(
+    "ws://127.0.0.1:41000/ws/live"
+  );
 });

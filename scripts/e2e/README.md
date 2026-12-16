@@ -405,6 +405,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
 
+## [lib/live-socket.ts](docs/lib/live-socket.md)
+
 ## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)

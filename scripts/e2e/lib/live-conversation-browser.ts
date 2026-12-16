@@ -1097,6 +1097,14 @@ export class ConversationPage {
         await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
       }
     }
+    // A finished reasoning part draws its words only while its toggle is open. A web that never
+    // folds one draws no toggle, so there is none to open.
+    const foldedReasoning = thread
+      .getByTestId("agent-reasoning-toggle")
+      .and(thread.locator('[aria-expanded="false"]'));
+    while ((await foldedReasoning.count()) > 0) {
+      await foldedReasoning.first().click({ timeout: budget.remaining() });
+    }
     const rows = await thread.evaluate(
       (root) => {
         const visibleText = (element: Element | null) =>

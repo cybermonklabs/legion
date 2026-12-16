@@ -115,6 +115,11 @@ export type Check = {
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
+  /**
+   * Each row of the transcript that carries the case's delivery, a redelivery among them: the
+   * thread must draw them all as the case's one row, and, for a Send, as the person's own.
+   */
+  carriers?: (rows: TranscriptRow[]) => TranscriptRow[];
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
@@ -128,6 +133,7 @@ type Selected = {
   body?: string[];
   attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
+  carriers?: TranscriptRow[];
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
 type Observation = {
@@ -286,29 +292,35 @@ export function drawnBelowReplay(
 type Placed = { line: number; index: number; shown: number };
 
 /**
- * Transcript order: each case an observation drew at or above the case whose native row the
- * journal wrote just before its own (`current`, against `previous`). Tool results are nested in
- * the earlier call's card, not placed at the later journal line, and a Pi mode's `message_end`
- * row can be written before its host predecessor (`Check.nativeOrder`), so neither takes a place.
+ * Transcript order: each pair of cases an observation drew in another order than the journal's,
+ * `current` drawn at or above `previous`, whose native row the journal wrote on an earlier line, or
+ * on the same line as an earlier item: one row of a bundled entry draws each of its items, and a
+ * case's frame id ends in its item's place in it (`<entry>:<n>`). Two cases of one line that do not
+ * both name an item of it have no order between them. Tool results are nested in the earlier
+ * call's card, not placed at the later journal line, and a Pi mode's `message_end` row can be
+ * written before its host predecessor (`Check.nativeOrder`), so neither takes a place.
  */
 export function journalOrderInversions(
-  selected: readonly Pick<Selected, "row" | "hook" | "tool">[],
-  observed: readonly Result[]
+  selected: readonly (Pick<Selected, "row" | "hook" | "tool"> & { id?: string })[],
+  observed: readonly Pick<Result, "index">[]
 ): { previous: Placed; current: Placed }[] {
   const inOrder = selected
-    .flatMap(({ row, hook, tool }, index): Placed[] => {
+    .flatMap(({ row, hook, tool, id }, index): (Placed & { item?: number })[] => {
       const shown = observed[index]?.index ?? -1;
+      const item = /:(\d+)$/.exec(id ?? "")?.[1];
       return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
-        ? [{ line: row.line, index, shown }]
+        ? [{ line: row.line, item: item === undefined ? undefined : Number(item), index, shown }]
         : [];
     })
-    .sort((a, b) => a.line - b.line);
-  return inOrder.flatMap((current, index) => {
-    const previous = inOrder[index - 1];
-    return previous && previous.line < current.line && previous.shown >= current.shown
-      ? [{ previous, current }]
-      : [];
-  });
+    .sort((a, b) => a.line - b.line || (a.item ?? -1) - (b.item ?? -1));
+  return inOrder.flatMap((current, later) =>
+    inOrder.slice(0, later).flatMap((previous) => {
+      const before =
+        previous.line < current.line ||
+        (previous.item !== undefined && current.item !== undefined && previous.item < current.item);
+      return before && previous.shown >= current.shown ? [{ previous, current }] : [];
+    })
+  );
 }
 
 /**
@@ -539,8 +551,17 @@ export function assess(
   const call = callParts[slot];
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
+  // The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), so
+  // each row drawn of a carrier of the delivery, a redelivery's among them, is a row of this case.
+  const carried = new Set(
+    (selected.carriers ?? []).flatMap((carrier) => (text(carrier.uuid) ? [text(carrier.uuid)] : []))
+  );
+  const carries = (shown: Row) =>
+    shown.id.includes(":") && carried.has(shown.id.slice(shown.id.lastIndexOf(":") + 1));
   const matchesDom = rows.flatMap((shown, index) => {
-    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
+    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId) || carries(shown)) {
+      return [index];
+    }
     // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
     // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
     if (
@@ -588,6 +609,12 @@ export function assess(
     return [];
   });
   const index = matchesDom[0] ?? -1;
+  const carriedOtherwise = dispatch
+    ? matchesDom.flatMap((at) => {
+        const shown = rows[at];
+        return shown && carries(shown) && shown.testId !== personRow ? [shown.id] : [];
+      })
+    : [];
   const dom = rows[index];
   const domText = dom?.text.map(normalize) ?? [];
   const first = wireText[0];
@@ -751,6 +778,7 @@ export function assess(
         openedFromFolded,
       }),
     ...(projected && { domDigest: digest(projected) }),
+    ...(carriedOtherwise.length > 0 && { carriedOtherwise }),
   };
 }
 
@@ -772,6 +800,8 @@ type Result = {
    * drawn, whitespace aside (`drawn`), and whether those are the frame's words (`own`).
    */
   words?: { frame: string; drawn: string; own: boolean };
+  /** The drawn rows of a Send's carriers (`Check.carriers`) that are not the person's own. */
+  carriedOtherwise?: string[];
 };
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
@@ -783,7 +813,7 @@ function nativeWitness(row: TranscriptRow): NativeWitness {
   };
 }
 
-/** This row drawn at or above the case whose row the journal wrote just before it. */
+/** This row drawn at or above a case the journal wrote before it (`journalOrderInversions`). */
 type OrderInversion = {
   against: string;
   againstLine: number;
@@ -855,6 +885,11 @@ export function problems(observed: Result, expected: Baseline): string[] {
   const failures: string[] = [];
   if (!observed.transport) failures.push("no matching frame");
   if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
+  if (observed.carriedOtherwise !== undefined) {
+    failures.push(
+      `a row that carries the Send is not drawn as the person's own: ${observed.carriedOtherwise.join(", ")}`
+    );
+  }
   if (observed.count > 0 && !observed.source) {
     failures.push(
       expected === "wrong source"
@@ -1038,6 +1073,31 @@ export function dispatchLogRefusals(log: string): string[] {
       line.includes("level=ERROR") ||
       (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
       /\bstatus=[45]\d\d\b/.test(line)
+  );
+}
+
+/** What a page recorded of its browser errors and of its history support probe, for its session. */
+export type HistoryProbeRecord = Pick<
+  ConversationPage,
+  "errors" | "historyProbeErrors" | "historyProbeResponses" | "historyProbeFailures" | "session"
+>;
+
+/**
+ * Whether every browser error of `page` is a 409 answer to its history support probe, which an
+ * older web sends and its Dispatch answers 409 for a session with no history responder: every
+ * error at the probe's address, as many 409 answers as those errors, every other answer a 2xx, and
+ * no probe request failed, whether or not Chromium logged it. The address alone excuses nothing: a
+ * probe answered 400, 403 or 500, a failed probe, a page error or any other error excuses none.
+ */
+export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
+  const refusals = page.historyProbeResponses.filter(({ status }) => status === 409).length;
+  return (
+    page.errors.length === page.historyProbeErrors.length &&
+    page.historyProbeErrors.length === refusals &&
+    page.historyProbeFailures.length === 0 &&
+    page.historyProbeResponses.every(
+      ({ status }) => status === 409 || (status >= 200 && status < 300)
+    )
   );
 }
 
@@ -1302,6 +1362,43 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
   return failures;
 }
 
+/**
+ * Why one observation's presses of "Load earlier turns" (`when`) fail, where the session offers
+ * history pages (`historyOffered`) or answers none, as a baseline's does. `undrawn`: some case
+ * with a native witness is drawn nowhere in the settled observation.
+ */
+export function earlierTurnsProblems(
+  when: string,
+  {
+    failure,
+    opening,
+    presses,
+    start,
+  }: Pick<EarlierTurns, "failure" | "presses" | "start"> & {
+    opening: Pick<Observation, "ids" | "replayed">;
+  },
+  historyOffered: boolean,
+  undrawn: boolean
+): string[] {
+  const failures: string[] = [];
+  if (failure !== undefined) failures.push(`${when}: ${failure}`);
+  if (opening.ids.length === 0) {
+    failures.push(`${when}: the thread drew no rows`);
+  } else if (opening.replayed.length === 0) {
+    // The replay's own rows bound the pages' rows, and a baseline that drew none of them would
+    // witness no omission of the pages; a stored Send Dispatch drew alone is no such row.
+    failures.push(`${when}: the thread drew no row of the session's replay`);
+  }
+  if (!historyOffered) {
+    if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
+  } else if (presses === 0) {
+    failures.push(`${when}: no press of Load earlier turns read a page`);
+  } else if (!start && undrawn) {
+    failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
+  }
+  return failures;
+}
+
 export async function checkPhase({
   view,
   journal,
@@ -1404,6 +1501,7 @@ export async function checkPhase({
               body: attachment?.body ?? (bodyInput && check.eventBody?.(bodyInput)),
               attachment,
               bodyRow,
+              carriers: check.carriers?.(rows),
             };
           })
         );
@@ -1904,6 +2002,10 @@ export async function checkPhase({
       bodyWitness: bodyRow && nativeWitness(bodyRow),
     };
   });
+  const withIds = selected.map((chosen, index) => {
+    const id = cases[index]?.id;
+    return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
+  });
   for (const [label, key, observed] of [
     ["before reload", "beforeReload", live.results],
     ["after reload", "afterReload", replay?.results ?? []],
@@ -1912,7 +2014,7 @@ export async function checkPhase({
     const orderable = observed.map((result, index) =>
       sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 }
     );
-    for (const { previous, current } of journalOrderInversions(selected, orderable)) {
+    for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
       const report = reports[current.index];
       const against = cases[previous.index]?.kind;
       // The baseline's known ordering defect is this case's witness; the head still fails it.
@@ -2000,27 +2102,13 @@ export async function checkPhase({
         failures.push(`${when}: no observation`);
         continue;
       }
-      const { failure, opening, presses, start } = earlier;
+      const { opening, presses, start } = earlier;
       earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
-      if (failure !== undefined) failures.push(`${when}: ${failure}`);
-      if (opening.ids.length === 0) {
-        failures.push(`${when}: the thread drew no rows`);
-      } else if (historyOffered && opening.replayed.length === 0) {
-        // The replay's own rows bound the pages' rows; a stored Send Dispatch drew alone is none.
-        failures.push(`${when}: the thread drew no row of the session's replay`);
-      }
-      if (!historyOffered) {
-        if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
-      } else if (presses === 0) {
-        failures.push(`${when}: no press of Load earlier turns read a page`);
-      } else if (
-        !start &&
+      const undrawn =
         settledView?.results.some(
           (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
-        )
-      ) {
-        failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
-      }
+        ) ?? false;
+      failures.push(...earlierTurnsProblems(when, earlier, historyOffered, undrawn));
     }
     reports.push({
       baseline: historyOffered ? "shown" : "missing",

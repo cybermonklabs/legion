@@ -3,7 +3,15 @@ import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
-import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
+import {
+  type Check,
+  checkPhase,
+  dispatchLogRefusals,
+  type HistoryProbeRecord,
+  historyProbeExcused,
+  type Report,
+  unreportedFailures,
+} from "./live-conversation-check";
 import {
   blocks,
   type CodexRuntime,
@@ -25,6 +33,7 @@ import {
   recordFailure,
   user,
 } from "./live-conversation-scenarios";
+import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 
 const repository = resolve(import.meta.dir, "../../..");
 /** The rollout of c-codex-frames: one entry of each kind of the record. */
@@ -49,6 +58,55 @@ const fixtureDeliveries: Record<string, true> = {
 export function codexOf(rig: Rig): CodexRuntime {
   if (rig.codex === undefined) throw new Error("The stack started no Codex session (--codex)");
   return rig.codex;
+}
+
+/**
+ * The merge base on `main` of the checkout at `checkout`, `git merge-base origin/main HEAD`: the
+ * Codex host whose frames carry no `order` (c-codex-old-plugin) and that answers no history page
+ * (c-codex-history's control). A clone that holds no `origin/main` fetches `main` from `origin` by
+ * name first, since a clone can hold only the branches it was made for. `env` is git's.
+ */
+export async function codexMergeBase(
+  checkout: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<string> {
+  const git = async (...args: string[]) => {
+    const child = Bun.spawn(["git", "-C", checkout, ...args], {
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { status, out: out.trim(), err: err.trim() };
+  };
+  const instead = "name the Codex host's revision with --plugins-from";
+  const held = await git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}");
+  if (held.status !== 0) {
+    const fetched = await git(
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "origin",
+      "+refs/heads/main:refs/remotes/origin/main"
+    );
+    if (fetched.status !== 0) {
+      throw new Error(
+        `git fetch of origin's main in ${checkout} failed: ${fetched.err}; ${instead}`
+      );
+    }
+  }
+  const base = await git("merge-base", "origin/main", "HEAD");
+  if (base.status !== 0 || base.out === "") {
+    throw new Error(
+      `git merge-base origin/main HEAD in ${checkout} failed: ${base.err}; ${instead}`
+    );
+  }
+  return base.out;
 }
 
 /** Each line of the c-codex-frames rollout as written, and the SHA-256 of the file. */
@@ -519,6 +577,12 @@ const BunWebSocket = WebSocket as unknown as new (
   options: { readonly headers: Record<string, string> }
 ) => WebSocket;
 
+/** The live socket the driver opens on Dispatch at `dispatch` as the rig's person, which, signed
+ *  in, names a page build. */
+export function personLiveSocket(dispatch: string): URL {
+  return liveSocketURL(dispatch, SCRIPT_WEB_BUILD);
+}
+
 /**
  * The first message frame of the Codex session for which `wanted` holds, as Dispatch relays the
  * host's frames to an agent view the driver subscribes over the live socket as the rig's person,
@@ -532,8 +596,7 @@ async function publishedFrame(
   wanted: (message: Fields) => boolean,
   ms: number
 ): Promise<Fields> {
-  const url = new URL("/ws/live", step.rig.url);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const url = personLiveSocket(step.rig.url);
   const headers = { "X-Dispatch-User": step.rig.person };
   const sub = "published-frame";
   return within(
@@ -892,16 +955,32 @@ function carried(wires: readonly Wire[]): { counts: Record<string, number>; unor
   return { counts, unordered };
 }
 
-/** Dispatch's log lines from byte `from` on that refuse or fail an agent's frames or view: every
- *  error, and every warning that names an agent, a frame or a stream. */
-async function refusals(log: string, from: number): Promise<string[]> {
-  return (await Bun.file(log).slice(from).text())
-    .split("\n")
-    .filter(
-      (line) =>
-        line.includes("level=ERROR") ||
-        (line.includes("level=WARN") && /agent|frame|stream/i.test(line))
-    );
+/**
+ * The lines of `log`, Dispatch's log from the step's start, that refuse or fail what the step
+ * asked (`dispatchLogRefusals`). In the reference run (`referenceRun`) the merge base's web sends
+ * the history support probe, which its own Dispatch answers 409 and logs with the request's path
+ * and no query. Where the driver excuses the page's browser errors as those answers
+ * (`historyProbeExcused`), as many lines of the page's session's history route answered 409 are
+ * excused as the page saw the probe answered 409, and no more.
+ */
+export function oldPluginRefusals(
+  log: string,
+  referenceRun: boolean,
+  page: HistoryProbeRecord
+): string[] {
+  const refused = dispatchLogRefusals(log);
+  if (!referenceRun || !historyProbeExcused(page)) return refused;
+  let excused = page.historyProbeResponses.filter(({ status }) => status === 409).length;
+  const session = encodeURIComponent(page.session);
+  return refused.filter((line) => {
+    const probe =
+      [1, 2].some((version) =>
+        line.includes(` path=/api/v${version}/agents/${session}/stream/history `)
+      ) && /\bstatus=409\b/.test(line);
+    if (!probe || excused === 0) return true;
+    excused--;
+    return false;
+  });
 }
 
 /** The report phase of c-codex-old-plugin, which a head run finds in its reference report. */
@@ -1013,7 +1092,11 @@ export async function codexOldPluginScenario(
     signal.throwIfAborted();
     failures.push(`native operation: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const refused = await refusals(rig.dispatchLog, logFrom);
+  const refused = oldPluginRefusals(
+    await Bun.file(rig.dispatchLog).slice(logFrom).text(),
+    reference === undefined,
+    view
+  );
   if (refused.length > 0) failures.push(`Dispatch's log refused or failed: ${refused[0]}`);
   if (live.length === 0 || reload.length === 0) failures.push("the thread drew no rows");
   const drawn = (rows: Row[]) =>

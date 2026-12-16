@@ -38,6 +38,7 @@ import {
   bashCall,
   bashResult,
   custom,
+  customBody,
   earlierPresses,
   exactUserText,
   holdGate,
@@ -62,11 +63,29 @@ type Runner = {
 
 /** The native row of the person's message `stored`: the user row of its exact words, which Oh My
  *  Pi tags with the Dispatch message. */
-function takenRow(runner: Runner, row: TranscriptRow, stored: StoredSend): boolean {
+function takenRow(runner: Pick<Runner, "label">, row: TranscriptRow, stored: StoredSend): boolean {
   return (
     exactUserText(row, stored.body) &&
     (runner.label === "cc" || fields(row.message).tag === stored.id)
   );
+}
+
+/**
+ * Whether journal row `row` shows that the person's message `stored` entered the conversation: the
+ * session's own row of it (`takenRow`), or a card that delivers it, as case 2 shows a Send can
+ * become, which names its stored message (Oh My Pi's `details.dispatchMessageId`) or whose words
+ * hold the Send's.
+ */
+export function enteredConversation(
+  runner: Pick<Runner, "label">,
+  row: TranscriptRow,
+  stored: StoredSend
+): boolean {
+  if (takenRow(runner, row, stored)) return true;
+  const card = custom("envoy-message")(row);
+  if (card && text(fields(row.details).dispatchMessageId) === stored.id) return true;
+  const words = card ? customBody(row) : roleOf(row) === "user" ? messageBody(row) : [];
+  return words.join("\n").includes(stored.body);
 }
 
 /** The session's own rows of its journal from line `after` on. */
@@ -1289,7 +1308,7 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
     await waitIdle(runner.runtime, signal);
     failures.push(...(await bindingOrder(runner, send, undefined)));
     const turns = (await rowsAfter(runner, heldLine)).filter((row) =>
-      takenRow(runner, row, send.stored)
+      enteredConversation(runner, row, send.stored)
     );
     if (turns.length > 0) failures.push("the session took the withdrawn Send");
     evidence.delivery = {

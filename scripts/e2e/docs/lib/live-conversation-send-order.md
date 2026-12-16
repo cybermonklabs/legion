@@ -55,7 +55,7 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
 
 - Case 4, a Send the session never takes.
 
-  The Send queues behind a held call, and the live view's Stop withdraws it: Dispatch must record `withdrawn_at`, and the journal must hold no row of it.
+  The Send queues behind a held call, and the live view's Stop withdraws it: Dispatch must record `withdrawn_at`, and the journal must hold no row of it, neither the session's own row of its words nor a card that delivers it, as case 2 shows a Send can become: one that names its stored message or holds its words (`enteredConversation`).
   After a later turn, the Send must still be the thread's last row live, and after a reload it must stand at its stored time, below the held turn's prompt and above the later turn.
 
 Each report carries the case's native evidence: journal lines, the steering queue, the bridge's lines, Dispatch's attempt, each binding with the journal's length when the driver found it, each Send watch, and the order it read.

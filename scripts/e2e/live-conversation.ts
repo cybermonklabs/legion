@@ -30,9 +30,6 @@ const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 // The `main` that deploys the Oh My Pi pin whose recoveries copy rows onto a new branch: the
 // control of the copied-rows step.
 const copiedRowsMainRevision = "47db61791228a58a99b917bcb3a630bedf5d3ede";
-// The merge base on `main` of this change's branch: the Codex host whose frames carry no order
-// (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
-const codexBaseRevision = "6b508202a09d55743b6aedc3fef4daad7d1e94a2";
 // The head before the sender changes, which reads a row's sender from its words: the control of
 // c-sender-origin.
 const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
@@ -82,16 +79,18 @@ ${historyMainRevision}, --copied-rows' to ${copiedRowsMainRevision}; a baseline 
 or --copied-rows with another of these steps names --plugins-from.
 --sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
 (c-codex-history) run on a stack with a Codex session, alone or together, without the other
-steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to
-${codexBaseRevision}; a baseline of --codex-history with --sender-origin names --plugins-from.
+steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to the
+merge base, git merge-base origin/main HEAD (main fetched from origin first where the clone has no
+origin/main); a baseline of --codex-history with --sender-origin names --plugins-from.
 --send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
 --sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
---codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host of ${codexBaseRevision}
-unless --plugins-from names another, with the web app --web-dist names. With --older-dispatch it
+--codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host of that merge base unless
+--plugins-from names another, with the web app --web-dist names. With --older-dispatch it
 records the rows the merge base's own Dispatch and web draw; with --codex-reference FILE, that
-run's report, it requires each of those rows.
+run's report, it requires each of those rows. Each run that derives the merge base prints it and
+records it in its report (mergeBase).
 --older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
 the original-main omission control). Expect its legacy person style while retaining every
 sender, word, identity and order check. Omit it for the head web, even with old plugins.
@@ -200,7 +199,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     values["plugins-from"] === undefined
   ) {
     throw new Error(
-      `Run --history-page's baseline (${historyMainRevision}) and --copied-rows' (${copiedRowsMainRevision}) apart from each other and from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
+      `Run --history-page's baseline (${historyMainRevision}) and --copied-rows' (${copiedRowsMainRevision}) apart from each other and from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (the merge base) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
@@ -220,21 +219,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         ? `${label}-${steps.join("-")}`
         : label;
   const temp = await realpath(scratch);
-  // The plugins' revision when --plugins-from names none: the merge base for the older Codex host,
-  // and each step's own control for a baseline.
-  const defaultRevision = (): string | undefined => {
-    if (oldPlugin) return codexBaseRevision;
-    if (!values.baseline) return undefined;
-    if (codexSteps.includes("codex-history")) return codexBaseRevision;
-    if (codexSteps.length > 0) return orderBaseRevision;
-    if (focused.includes("history-page")) return historyMainRevision;
-    if (focused.includes("copied-rows")) return copiedRowsMainRevision;
-    return focused.length > 0 ? claudeMainRevision : mainRevision;
-  };
-  const rev = values["plugins-from"] ?? defaultRevision();
-  if (profile !== undefined && values.baseline && rev !== mainRevision) {
-    throw new Error(`The native attachment baseline uses ${mainRevision}`);
-  }
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
@@ -255,11 +239,11 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   const [
     { withBrowser },
     { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
-    { codexHistoryScenario, codexOldPluginScenario },
+    { codexHistoryScenario, codexMergeBase, codexOldPluginScenario },
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, MainReference },
+    { dispatchLogRefusals, historyProbeExcused, MainReference },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
@@ -269,6 +253,26 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
   ]);
+  // The plugins' revision when --plugins-from names none: the merge base for the older Codex host
+  // and for c-codex-history's control, and each other step's own control for a baseline.
+  const mergeBase =
+    values["plugins-from"] === undefined &&
+    (oldPlugin || (values.baseline === true && codexSteps.includes("codex-history")))
+      ? await codexMergeBase(resolve(import.meta.dir, "../.."))
+      : undefined;
+  if (mergeBase !== undefined)
+    console.log(`Merge base: ${mergeBase} (git merge-base origin/main HEAD)`);
+  const defaultRevision = (): string | undefined => {
+    if (!values.baseline) return undefined;
+    if (codexSteps.length > 0) return orderBaseRevision;
+    if (focused.includes("history-page")) return historyMainRevision;
+    if (focused.includes("copied-rows")) return copiedRowsMainRevision;
+    return focused.length > 0 ? claudeMainRevision : mainRevision;
+  };
+  const rev = values["plugins-from"] ?? mergeBase ?? defaultRevision();
+  if (profile !== undefined && values.baseline && rev !== mainRevision) {
+    throw new Error(`The native attachment baseline uses ${mainRevision}`);
+  }
   // `main`'s own drawing of these plugins, which each case of a --main-reference run must match.
   let mainReference: InstanceType<typeof MainReference> | undefined;
   if (values["main-reference"] !== undefined) {
@@ -281,7 +285,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     }
   }
   // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
-  // before the stack stops, must refuse nothing they or the view asked of it.
+  // before the stack stops, must refuse nothing they or the view asked of it. c-codex-old-plugin
+  // reads its own step's part of the log the same way (`codexOldPluginScenario`).
   const checksDispatchLog = values["older-dispatch"] === true && !values.baseline && !oldPlugin;
   let dispatchRefusals: string[] | undefined;
   // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
@@ -604,21 +609,17 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
-  // An older web sends the history support probe, and a Dispatch answers 409 for a session with no
-  // history responder, which Chromium logs as a console error at the probe's address. That 409 is
-  // the no-history answer two runs witness: a reference run, which still records its rows, and the
-  // baseline of --codex-history alone, whose `main` reads no page. Either may hold those errors,
-  // but the address alone excuses none: every browser error must be at the probe's address, the
-  // probe's 409 answers must be exactly as many as those errors, every other answer to the probe
-  // must be a 2xx, and no probe request may have failed, whether or not Chromium logged it. A probe
-  // answered 400, 403 or 500, a failed probe, a page error or any other error leaves the run
-  // invalid, and every other run, each head run among them, stays invalid on any browser error.
-  const probeRefusals = historyProbeResponses.filter(({ status }) => status === 409).length;
-  const probeErrorsExcused =
-    browserErrors.length === historyProbeErrors.length &&
-    historyProbeErrors.length === probeRefusals &&
-    historyProbeFailures.length === 0 &&
-    historyProbeResponses.every(({ status }) => status === 409 || (status >= 200 && status < 300));
+  // An older web's history support probe is answered 409 for a session with no history responder,
+  // which Chromium logs as a console error at the probe's address: the no-history answer two runs
+  // witness, a reference run, which still records its rows, and the baseline of --codex-history
+  // alone, whose `main` reads no page. Either may hold those errors as `historyProbeExcused` allows,
+  // and every other run, each head run among them, stays invalid on any browser error.
+  const probeErrorsExcused = historyProbeExcused({
+    errors: browserErrors,
+    historyProbeErrors,
+    historyProbeResponses,
+    historyProbeFailures,
+  });
   const historyControl =
     values.baseline === true && codexSteps.length === 1 && codexSteps[0] === "codex-history";
   const valid =
@@ -656,6 +657,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         failures,
         label,
         mainReference: mainReference?.path,
+        mergeBase,
         olderDispatch: values["older-dispatch"] === true,
         plugins: rig?.plugins,
         nativePiProvider,
