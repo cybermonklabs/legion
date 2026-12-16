@@ -72,7 +72,11 @@ func (r retiredIndex) qualifiedTable() string {
 // pg_class.relname), unquoted, joined by a dot. A recurring rebuild of the database's indexes
 // rebuilds none of them.
 func RetiredIndexes() []string {
-	return nil
+	names := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		names[i] = index.qualified(index.name)
+	}
+	return names
 }
 
 // IndexRetired reports whether qualifiedName, an index's schema and name as the catalog spells
@@ -81,7 +85,9 @@ func RetiredIndexes() []string {
 // each index it finds and starts no rebuild of one it answers true for. A name without its schema
 // is no retired index's.
 func IndexRetired(qualifiedName string) bool {
-	return slices.Contains([]string(nil), qualifiedName)
+	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
+		return index.qualified(index.name) == qualifiedName
+	})
 }
 
 // IndexRetirementLockKey is the session-level advisory key RetireIndexes holds, on the one
@@ -142,7 +148,28 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // one), it drops no leftover, since the build may own the index the catalog reads as not valid,
 // and answers ErrIndexRetirementDeferred, naming the builds, for a later try.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
-	return nil, nil
+	owed, err := s.indexRetirementOwed(ctx)
+	if err != nil || !owed {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
+	}()
+	conn := pooled.Conn()
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
+	for _, index := range retiredIndexes {
+		gone, err := retireIndex(ctx, conn, locking, index)
+		dropped = append(dropped, gone...)
+		if err != nil {
+			return dropped, err
+		}
+	}
+	return dropped, nil
 }
 
 // indexRetirementOwedSQL answers whether the table $1 names holds the retired index $2 or an index

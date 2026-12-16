@@ -241,7 +241,12 @@ type IndexDrop struct {
 // migration is drop as the marked migration that holds its statement, and that statement as
 // concurrentIndex reads it.
 func (d IndexDrop) migration() (Migration, concurrentStatement) {
-	return Migration{Name: d.Name, NonTransactional: true}, concurrentStatement{Drop: true}
+	index := pgx.Identifier{d.Index}
+	if d.Schema != "" {
+		index = pgx.Identifier{d.Schema, d.Index}
+	}
+	sql := "drop index concurrently if exists " + index.Sanitize()
+	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
 }
 
 // ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
@@ -249,7 +254,14 @@ func (d IndexDrop) migration() (Migration, concurrentStatement) {
 // timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
 // back. It calls no parser (IndexDrop).
 func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return nil
+	migration, statement := drop.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, nil)
 }
 
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
