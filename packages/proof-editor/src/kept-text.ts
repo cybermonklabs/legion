@@ -135,23 +135,17 @@ function runsOf(rows: readonly KeptRow[]): string[] {
   const runs: Run[] = [];
   const placed = new Map<string, Node>();
   const inEntry = (id: string | null): id is string => id !== null && units.has(id);
-  const link = (node: Node, after: Node | undefined, run: Run): void => {
-    node.run = run;
-    node.prev = after;
-    node.next = after === undefined ? run.head : after.next;
-    if (node.next !== undefined) node.next.prev = node;
+  /** Places the unit `id` in `run`, just after `after`, or at the run's head where `after` is
+   *  undefined. */
+  const link = (id: string, unit: Unit, after: Node | undefined, run: Run): void => {
+    const next = after === undefined ? run.head : after.next;
+    const node: Node = { id, next, prev: after, run, unit };
+    if (next !== undefined) next.prev = node;
     if (after === undefined) run.head = node;
     else after.next = node;
-    placed.set(node.id, node);
+    placed.set(id, node);
   };
   const integrate = (id: string, unit: Unit): void => {
-    const node: Node = {
-      id,
-      next: undefined,
-      prev: undefined,
-      run: undefined as unknown as Run,
-      unit,
-    };
     const leftNode = inEntry(unit.left) ? placed.get(unit.left) : undefined;
     if (leftNode !== undefined) {
       // Yjs's own integration, among the items the entry holds (`Item.integrate`): from just
@@ -182,17 +176,17 @@ function runsOf(rows: readonly KeptRow[]): string[] {
         }
         at = at.next;
       }
-      link(node, after, leftNode.run);
+      link(id, unit, after, leftNode.run);
       return;
     }
     const rightNode = inEntry(unit.right) ? placed.get(unit.right) : undefined;
     if (rightNode !== undefined) {
-      link(node, rightNode.prev, rightNode.run);
+      link(id, unit, rightNode.prev, rightNode.run);
       return;
     }
     const run: Run = { first: { clock: unit.clock, row: unit.row }, head: undefined };
     runs.push(run);
-    link(node, undefined, run);
+    link(id, unit, undefined, run);
   };
 
   // An item's origins existed before it, so each is placed once the origins it holds are. An item
