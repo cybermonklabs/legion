@@ -5,7 +5,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -302,4 +305,108 @@ func firstField(row map[string]any, names ...string) any {
 		}
 	}
 	return nil
+}
+
+func (f *historyFixture) stored(endpoint string) map[string][]string {
+	f.t.Helper()
+	out := f.admin(endpoint, "SELECT source_table, source_id FROM "+historyTarget+" FINAL ORDER BY source_table, source_id FORMAT TSV")
+	got := map[string][]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if table, id, ok := strings.Cut(line, "\t"); ok {
+			got[table] = append(got[table], id)
+		}
+	}
+	return got
+}
+
+// storedCount counts the rows of the tables copied once, as they are stored, every duplicate
+// included: loadStore stops the table's merges, so ClickHouse collapses no double before this count.
+func (f *historyFixture) storedCount() int {
+	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget+
+		" WHERE source_table NOT IN ('pull_request_heads', 'delivery_pull_requests')"))
+	return n
+}
+
+func (f *historyFixture) anyStored() int {
+	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget))
+	return n
+}
+
+// firstKeyDifference names the first key the store and the source disagree on, since two lists of
+// one length can still hold different keys, as a copy that keys a row by another name does.
+func firstKeyDifference(got, want []string) string {
+	for i := 0; i < max(len(got), len(want)); i++ {
+		g, w := "none", "none"
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			return fmt.Sprintf("; the first key they differ on is %q, want %q", g, w)
+		}
+	}
+	return ""
+}
+
+// seesADoubledRow is the control of the physical count: it stores one stored row a second time
+// and holds the count to seeing it, since the table merges nothing while the test runs.
+func (f *historyFixture) seesADoubledRow() {
+	before := f.storedCount()
+	f.admin(f.first, "INSERT INTO "+historyTarget+" SELECT * FROM "+historyTarget+" WHERE source_table = 'events' LIMIT 1 "+
+		"SETTINGS insert_deduplicate = 0")
+	if after := f.storedCount(); after != before+1 {
+		f.t.Fatalf("a row stored a second time leaves %d physical rows, want %d: the count cannot see a doubled row", after, before+1)
+	}
+}
+
+// physicalCounts is how many times each row of the tables copied once is stored, keyed by its
+// table and id, with the table's merges stopped (loadStore).
+func (f *historyFixture) physicalCounts() map[string]int {
+	out := f.admin(f.first, "SELECT source_table, source_id, count() FROM "+historyTarget+
+		" WHERE source_table NOT IN ('pull_request_heads', 'delivery_pull_requests') GROUP BY source_table, source_id FORMAT TSV")
+	counts := map[string]int{}
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			continue
+		}
+		n, err := strconv.Atoi(fields[2])
+		if err != nil {
+			f.t.Fatalf("a count of %q: %v", line, err)
+		}
+		counts[fields[0]+"\t"+fields[1]] = n
+	}
+	return counts
+}
+
+// storesEveryRowBeforeItsCut holds the store to the rows read before the copy ran: each table holds
+// exactly the rows written before its cut that its parties do not alone read, each once under FINAL
+// and doubled physically by exactly doubled rows, and each stored row equals its source
+// (checkRows).
+func (f *historyFixture) storesEveryRowBeforeItsCut(label string, doubled int) {
+	t := f.t
+	t.Helper()
+	got := f.stored(f.first)
+	for _, table := range historyTablesCopied {
+		if !slices.Equal(got[table.name], f.want[table.name]) {
+			t.Errorf("%s: %s holds %d rows, want the %d written before its cut that its parties do not alone read%s",
+				label, table.name, len(got[table.name]), len(f.want[table.name]), firstKeyDifference(got[table.name], f.want[table.name]))
+		}
+		for _, key := range f.scoped[table.name] {
+			if _, found := slices.BinarySearch(got[table.name], key); found {
+				t.Errorf("%s: %s %s is its parties' alone and is stored", label, table.name, key)
+			}
+		}
+	}
+	if n := f.storedCount(); n != f.physical+doubled {
+		t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost, and %d doubled", label, n, f.physical+doubled, doubled)
+	}
+	checkRows(t, f.dispatch, f.rowCuts, f.nodeCutOf, f.marks, func(sql string) string { return f.admin(f.first, sql) })
+}
+
+func (f *historyFixture) storedOne(sql string) string {
+	f.t.Helper()
+	return f.admin(f.first, sql+" FORMAT TSVRaw")
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -15,8 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,7 @@ func TestHistoryAcceptance(t *testing.T) {
 	f.survivesKillsAndAnExpiredToken()
 	f.storesEveryRowBeforeItsCut("after the kills and the expiry", 0)
 	f.seesADoubledRow()
+	f.survivesAKillInAStepTableThenAWindowsRun()
 	f.decidesEachCutRowByName()
 	f.marksEachWholeReadsRows()
 	f.walksTheObservationsInAnyPageSize()
@@ -296,31 +298,6 @@ func (f *historyFixture) killAt(n int, afterStore bool) {
 		f.kill()
 		return true
 	}, f.tokens.refresh)
-}
-
-func (f *historyFixture) stored(endpoint string) map[string][]string {
-	f.t.Helper()
-	out := f.admin(endpoint, "SELECT source_table, source_id FROM "+historyTarget+" FINAL ORDER BY source_table, source_id FORMAT TSV")
-	got := map[string][]string{}
-	for line := range strings.SplitSeq(out, "\n") {
-		if table, id, ok := strings.Cut(line, "\t"); ok {
-			got[table] = append(got[table], id)
-		}
-	}
-	return got
-}
-
-// storedCount counts the rows of the tables copied once, as they are stored, every duplicate
-// included: loadStore stops the table's merges, so ClickHouse collapses no double before this count.
-func (f *historyFixture) storedCount() int {
-	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget+
-		" WHERE source_table NOT IN ('pull_request_heads', 'delivery_pull_requests')"))
-	return n
-}
-
-func (f *historyFixture) anyStored() int {
-	n, _ := strconv.Atoi(f.admin(f.first, "SELECT count() FROM "+historyTarget))
-	return n
 }
 
 // refuses runs the copy and wants a refusal naming exactly the cut sources lacking holds no
@@ -583,63 +560,82 @@ func (f *historyFixture) survivesKillsAndAnExpiredToken() {
 	}
 }
 
-// firstKeyDifference names the first key the store and the source disagree on, since two lists of
-// one length can still hold different keys, as a copy that keys a row by another name does.
-func firstKeyDifference(got, want []string) string {
-	for i := 0; i < max(len(got), len(want)); i++ {
-		g, w := "none", "none"
-		if i < len(got) {
-			g = got[i]
-		}
-		if i < len(want) {
-			w = want[i]
-		}
-		if g != w {
-			return fmt.Sprintf("; the first key they differ on is %q, want %q", g, w)
-		}
-	}
-	return ""
-}
+// tuplesLine finds a line of workflow_tuples in an insert's body, as historyLine renders it.
+var tuplesLine = regexp.MustCompile(`"source_table"\s*:\s*"workflow_tuples"`)
 
-// seesADoubledRow is the control of the physical count: it stores one stored row a second time
-// and holds the count to seeing it, since the table merges nothing while the test runs.
-func (f *historyFixture) seesADoubledRow() {
-	before := f.storedCount()
-	f.admin(f.first, "INSERT INTO "+historyTarget+" SELECT * FROM "+historyTarget+" WHERE source_table = 'events' LIMIT 1 "+
-		"SETTINGS insert_deduplicate = 0")
-	if after := f.storedCount(); after != before+1 {
-		f.t.Fatalf("a row stored a second time leaves %d physical rows, want %d: the count cannot see a doubled row", after, before+1)
-	}
-}
-
-// storesEveryRowBeforeItsCut holds the store to the rows read before the copy ran: each table holds
-// exactly the rows written before its cut that its parties do not alone read, each once under FINAL
-// and doubled physically by exactly doubled rows, and each stored row equals its source
-// (checkRows).
-func (f *historyFixture) storesEveryRowBeforeItsCut(label string, doubled int) {
+// survivesAKillInAStepTableThenAWindowsRun kills the one-time copy part-way through
+// workflow_tuples, runs the windows run, and restarts the copy, as a deployment's daily windows run
+// can come before the Job's retry. The door refuses the copy's first insert of tuples for its size,
+// so the copy sends it as two halves, and the copy is killed once the first half is stored. The
+// windows run then stores the rollback window's rows, whose keys lie above the rows the killed copy
+// stored. After the restart every row before its cut is stored exactly once: only a window's row,
+// which the windows run and a one-time copy each store, is stored more than once.
+func (f *historyFixture) survivesAKillInAStepTableThenAWindowsRun() {
 	t := f.t
-	t.Helper()
-	got := f.stored(f.first)
-	for _, table := range historyTablesCopied {
-		if !slices.Equal(got[table.name], f.want[table.name]) {
-			t.Errorf("%s: %s holds %d rows, want the %d written before its cut that its parties do not alone read%s",
-				label, table.name, len(got[table.name]), len(f.want[table.name]), firstKeyDifference(got[table.name], f.want[table.name]))
+	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
+	tuplesInserts := 0
+	f.door.setHooks(func(w http.ResponseWriter, forward *http.Request) bool {
+		if !strings.HasPrefix(forward.URL.Query().Get("query"), "INSERT") {
+			return false
 		}
-		for _, key := range f.scoped[table.name] {
-			if _, found := slices.BinarySearch(got[table.name], key); found {
-				t.Errorf("%s: %s %s is its parties' alone and is stored", label, table.name, key)
+		body, err := io.ReadAll(forward.Body)
+		if err != nil {
+			t.Errorf("read an insert's body: %v", err)
+			return false
+		}
+		forward.Body = io.NopCloser(bytes.NewReader(body))
+		if !tuplesLine.Match(body) {
+			return false
+		}
+		tuplesInserts++
+		switch tuplesInserts {
+		case 1:
+			http.Error(w, "the insert is over the door's bound", http.StatusRequestEntityTooLarge)
+			return true
+		case 2:
+			recorder := httptest.NewRecorder()
+			f.door.next.ServeHTTP(recorder, forward)
+			if recorder.Code != http.StatusOK {
+				t.Errorf("the half of the tuples the copy is killed after was refused: %d %s", recorder.Code, recorder.Body)
 			}
+			f.kill()
+			return true
+		}
+		return false
+	}, f.tokens.refresh)
+	if out, err := f.run("killed-in-tuples"); err == nil {
+		t.Fatalf("the copy killed in workflow_tuples exited cleanly:\n%s", out)
+	}
+	f.door.setHooks(nil, f.tokens.refresh)
+	if stored := len(f.stored(f.first)["workflow_tuples"]); stored == 0 || stored >= len(f.want["workflow_tuples"]) {
+		t.Fatalf("the copy killed in workflow_tuples stored %d of its %d rows, want it killed part-way through", stored, len(f.want["workflow_tuples"]))
+	}
+	before := f.physicalCounts()
+	if out, err := f.runWindows("windows-after-kill"); err != nil {
+		t.Fatalf("the windows run after the kill: %v\n%s", err, out)
+	}
+	window := map[string]bool{}
+	for key, n := range f.physicalCounts() {
+		if n > before[key] {
+			window[key] = true
 		}
 	}
-	if n := f.storedCount(); n != f.physical+doubled {
-		t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost, and %d doubled", label, n, f.physical+doubled, doubled)
+	if len(window) == 0 {
+		t.Fatal("the windows run after the kill stored no row, so the case tests nothing")
 	}
-	checkRows(t, f.dispatch, f.rowCuts, f.nodeCutOf, f.marks, func(sql string) string { return f.admin(f.first, sql) })
-}
-
-func (f *historyFixture) storedOne(sql string) string {
-	f.t.Helper()
-	return f.admin(f.first, sql+" FORMAT TSVRaw")
+	if out, err := f.run("restarted-after-windows"); err != nil {
+		t.Fatalf("the copy restarted after the windows run: %v\n%s", err, out)
+	}
+	doubled := 0
+	for key, n := range f.physicalCounts() {
+		switch {
+		case window[key]:
+			doubled += n - 1
+		case n != 1:
+			t.Errorf("%s, which is no window's row, is stored %d times, want once", key, n)
+		}
+	}
+	f.storesEveryRowBeforeItsCut("after a kill in workflow_tuples, a windows run and a restart", doubled)
 }
 
 // decidesEachCutRowByName checks, by name, the rows each cut and a string attribute's text decide:

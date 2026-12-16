@@ -443,7 +443,9 @@ A restart reads the highest key stored of each table and goes on after it; the p
 copied whole again.
 For the step, run and plan tables it reads the highest key stored of a row written before the
 build cut, since a windows run stores a window's rows under the same tables and their keys lie
-above nearly every row before the cut: a resume from them would skip those rows for good.
+above nearly every row before the cut: a resume from them would skip those rows for good. That
+holds whether the windows run came before the one-time copy reached those tables, or after the copy
+was killed part-way through one and before its retry.
 The cut is floored to the millisecond the stored write time keeps, which only moves the resume
 point earlier, and a row read again collapses on its key.
 ClickHouse 26.8 inserts asynchronously by default (`async_insert`), so an insert in flight when the
