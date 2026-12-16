@@ -272,6 +272,135 @@ func pinnedPauseHoldBaseline(texts []string) (string, error) {
 	return selected, nil
 }
 
+// historicalUpsertArgs is the values main's upsert text takes, each the value the current upsert
+// sent for the same column. main's later claims columns shifted the current text's placeholders,
+// so the current values by position no longer fit main's text.
+func historicalUpsertArgs(mainText, nowText string, nowArgs []any) ([]any, error) {
+	mainSlots, err := upsertSlots(mainText)
+	if err != nil {
+		return nil, fmt.Errorf("main's upsert: %w", err)
+	}
+	nowSlots, err := upsertSlots(nowText)
+	if err != nil {
+		return nil, fmt.Errorf("the current upsert: %w", err)
+	}
+	nowOf := map[int]int{}
+	for _, column := range slices.Sorted(maps.Keys(mainSlots)) {
+		mainNumbers, nowNumbers := mainSlots[column], nowSlots[column]
+		if len(nowNumbers) != len(mainNumbers) {
+			continue
+		}
+		for i, n := range mainNumbers {
+			if previous, seen := nowOf[n]; seen && previous != nowNumbers[i] {
+				return nil, fmt.Errorf("main's $%d stands for the current $%d and $%d", n, previous, nowNumbers[i])
+			}
+			nowOf[n] = nowNumbers[i]
+		}
+	}
+	args := make([]any, parameters(mainText))
+	for i := range args {
+		now, ok := nowOf[i+1]
+		if !ok || now > len(nowArgs) {
+			return nil, fmt.Errorf("main's $%d writes no column the current upsert sent a value for", i+1)
+		}
+		args[i] = nowArgs[now-1]
+	}
+	return args, nil
+}
+
+// upsertSlots is, for each column an upsert's insert or its conflict update writes, the
+// placeholders that column's expression reads, in order.
+func upsertSlots(text string) (map[string][]int, error) {
+	flat := flattenHistoricalSQL(text)
+	insert := strings.Index(flat, "insert into claims (")
+	if insert < 0 {
+		return nil, errors.New("no insert into claims")
+	}
+	columnsOpen := insert + len("insert into claims ")
+	columnsClose := closingParen(flat, columnsOpen)
+	values := strings.Index(flat[columnsClose:], " values (")
+	if columnsClose < 0 || values < 0 {
+		return nil, errors.New("no column list and values list")
+	}
+	valuesOpen := columnsClose + values + len(" values ")
+	valuesClose := closingParen(flat, valuesOpen)
+	if valuesClose < 0 {
+		return nil, errors.New("an unclosed values list")
+	}
+	columns, exprs := topLevelParts(flat[columnsOpen+1:columnsClose]), topLevelParts(flat[valuesOpen+1:valuesClose])
+	if len(columns) != len(exprs) {
+		return nil, fmt.Errorf("%d columns and %d values", len(columns), len(exprs))
+	}
+	slots := map[string][]int{}
+	for i, column := range columns {
+		slots["insert "+column] = placeholderNumbers(exprs[i])
+	}
+	if set := strings.Index(flat, " do update set "); set > 0 {
+		for _, assignment := range topLevelParts(flat[set+len(" do update set "):]) {
+			if column, expr, ok := strings.Cut(assignment, " = "); ok {
+				slots["set "+column] = placeholderNumbers(expr)
+			}
+		}
+	}
+	return slots, nil
+}
+
+func placeholderNumbers(expr string) []int {
+	var numbers []int
+	for _, match := range placeholderNumber.FindAllStringSubmatch(expr, -1) {
+		n, _ := strconv.Atoi(match[1])
+		numbers = append(numbers, n)
+	}
+	return numbers
+}
+
+// closingParen is the index of the parenthesis that closes the one at open, outside quoted text,
+// or -1.
+func closingParen(text string, open int) int {
+	depth, quote := 0, byte(0)
+	for i := open; i < len(text); i++ {
+		switch c := text[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// topLevelParts splits text at each comma outside parentheses and quoted text, trimming each part.
+func topLevelParts(text string) []string {
+	var parts []string
+	depth, quote, start := 0, byte(0), 0
+	for i := range len(text) {
+		switch c := text[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == ',' && depth == 0:
+			parts = append(parts, strings.TrimSpace(text[start:i]))
+			start = i + 1
+		}
+	}
+	return append(parts, strings.TrimSpace(text[start:]))
+}
+
 // seededBeforeClaimsReads is a database migrated through every embedded migration but claims_reads
 // (beforeClaimsReads) holding seed, a store on it, and how many claims it holds and how many of
 // those are live. The pages of claims keep the free room a production table's updates leave, so a
@@ -475,16 +604,15 @@ func spreadBlockBound(key string, aloneTotal, mainTotal int64) (int64, string, b
 }
 
 // measuredBlockBound holds the three measured exceptions to their absolute block counts. The owner
-// accepted them as the measured numbers. recordedNames and RecentClaimIssues are
-// measured at main b1706c03: main's eight new claims columns (migrations 20261210175931,
-// 20261211074433 and 20261211130303) widen every seeded row, so the ten-times heap holds 20,143
-// pages where it held 17,625, and both reads grew with it (from 18,840 and 19,760).
+// accepted them as the measured numbers. recordedNames and RecentClaimIssues are measured at main
+// c88a0f6d, where each reads 44 blocks more than at main b1706c03 (19,295 and 20,136) while the
+// ten-times heap of claims still holds 20,143 pages.
 func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
 	switch key {
 	case "internal/store recordedNames 1":
-		return 19295, "the recorded-names pin of 19295"
+		return 19339, "the recorded-names pin of 19339"
 	case "internal/record Postgres.RecentClaimIssues 1":
-		return 20136, "the recent-issues pin of 20136"
+		return 20180, "the recent-issues pin of 20180"
 	case "internal/store upsertClaim 1":
 		return 47, "the upsert pin of 47"
 	case "internal/store Store.EveryClaimOfProjectTx 1":
@@ -859,8 +987,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if !explicit {
 			args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
 		}
-		if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
+		switch pair.now {
+		case "internal/record Postgres.RecentClaimIssues 1":
 			args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
+		case "internal/store upsertClaim 1":
+			var err error
+			if args, err = historicalUpsertArgs(mainTexts[0], sent[0].SQL, sent[0].Args); err != nil {
+				t.Errorf("main's %s: %v", pair.main, err)
+				continue
+			}
 		}
 		options := pgx.TxOptions{}
 		if pair.now == "internal/store Store.PausePodHoldsSince 1" {

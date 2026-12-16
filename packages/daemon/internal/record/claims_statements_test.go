@@ -178,7 +178,7 @@ const (
 
 // Each named record statement reads claims through its kind's index, with an equality on the
 // index key and bounded rows in both generic and custom plans, on a fixture with 10,000 retired
-// claims. RecentClaimIssues is the exception: it reads the table once at boot.
+// claims. RecentClaimIssues reads the shown claims through claims_issue_lifecycle and claims_tree.
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	st := recordFixture(t)
