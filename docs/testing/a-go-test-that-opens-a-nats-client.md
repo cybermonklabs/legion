@@ -32,6 +32,9 @@ The deadlines the bus arms itself for a bucket call (`bus.RequestTimeout`) run o
 They run on the wall clock for a connection no client owns, such as a raw `testnats.Connect` connection.
 The fixture holds the client's clock until the shared give-up (`bustest.MovedAtTheGiveUp`).
 The client's requests and start wait until that give-up (`bustest.Answered`).
+A request whose context names no deadline on a bucket's jetstream handle, such as a write's acknowledgement or a read of a key, waits until that give-up too, not nats.go's own five seconds on the wall clock (`bus.WithJetStreamDefaultTimeout`, which `bustest.Held` sets and no deployed client sets).
+So a test on a held client needs no deadline of its own on such a call; under `go test -timeout 0` the call keeps nats.go's five seconds.
+A call whose own code bounds a context with no deadline on the wall clock, such as `kvchunk.PurgeMarkers`' `bus.RequestTimeout`, still takes the test's deadline (`testwait.Context(t)`).
 
 When the test command has a deadline (a nonzero `go test -timeout`), a watch's consumer create is held to that request wait on the client's clock.
 The wait ends the create alone, not the watcher it built (`bus.KeyValue.WatchKeys`).

@@ -39,6 +39,7 @@ go_test(
     embed = [":natsd_lib"],
     # Its tests build natsd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

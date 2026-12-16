@@ -57,6 +57,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "native-envoy-go",
         "requires-network",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of

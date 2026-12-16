@@ -11,6 +11,7 @@ package supervise
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -50,6 +51,126 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 			h.wantState(StateReady)
 		})
 	}
+}
+
+// Every replacement of a process that still runs and that nothing else asked to stop stops it
+// before its start (stopsFirst): a stale address, here the controller's role profile the
+// controller keeper reports on any runtime, a reviewer's moved head, the stall backstop and a
+// controller turn past its bound, beside the stale plugin
+// (TestAStalePluginRelaunchesTheClaimChargingNothing). The fake refuses a Resume over a process
+// nothing stopped, as the tmux runtime does once its stop grace is spent
+// (fake.Runtime.RefuseRunningPrevious), so the one resume each case asks for comes up only because
+// the replacement stopped the running process first, and nothing is charged.
+func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// up walks a claim to where the replacement is raised, and answers what raises it.
+		up func(*testing.T) (*harness, func())
+	}{
+		{"a stale address", func(t *testing.T) (*harness, func()) {
+			h := controllerUp(t)
+			return h, func() { h.must(profileStale(h)) }
+		}},
+		{"a reviewer's moved head", func(t *testing.T) (*harness, func()) {
+			h, recorded := newReviewerHarness(t, "head-1")
+			h.reach(StateIdle)
+			recorded.set("head-2")
+			h.specs.setReviewHead("head-2")
+			return h, func() { h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"}) }
+		}},
+		{"the stall backstop", func(t *testing.T) (*harness, func()) {
+			h := newHarness(t)
+			h.workingOnATask("implement the plan")
+			h.advance(time.Minute)
+			h.stepped("bash", "toolu_turn1_0", toolArgs, false)
+			last := h.clock.Now()
+			h.advance(backstopBound + time.Minute)
+			return h, func() { h.must(h.backstop(last)) }
+		}},
+		{"a controller turn past its bound", func(t *testing.T) (*harness, func()) {
+			h := controllerUp(t)
+			start := h.inATurn()
+			h.advance(turnBound + time.Minute)
+			return h, func() { h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start}) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, raise := tc.up(t)
+			running := h.locator()
+			h.rt.RefuseRunningPrevious = true
+			before := len(h.rt.Calls())
+
+			raise()
+
+			h.wantState(StateLaunching)
+			h.wantBudgets(Budgets{})
+			calls := h.rt.Calls()[before:]
+			stopped, resumed, resumes := -1, -1, 0
+			for i, call := range calls {
+				switch call.Method {
+				case "Suspend":
+					if stopped < 0 && call.Locator == running {
+						stopped = i
+					}
+				case "Resume":
+					if resumed < 0 {
+						resumed = i
+					}
+					resumes++
+				}
+			}
+			if resumes != 1 || stopped < 0 || stopped > resumed || calls[resumed].Previous == nil || *calls[resumed].Previous != running {
+				t.Fatalf("the runtime saw %+v, want the running process %+v suspended before the one resume after it", calls, running)
+			}
+		})
+	}
+}
+
+// A stop-first replacement whose stop the runtime refuses goes straight on to its start: the
+// Sandbox runtime refuses at once the stop of a role whose launcher dials a stream this daemon has
+// moved from, a process it reports at a stale address, and its Resume replaces that pod. The
+// refusal is logged at Warn and is no failure of the launch: nothing is charged, the one Resume
+// follows over the process the stop could not reach, and the start that comes up leaves no
+// unconfirmed stop behind.
+func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateIdle)
+	running := h.locator()
+	refused := errors.New("its launcher is not connected and dials a stream this daemon has moved from")
+	h.rt.FailSuspend(refused)
+	before := len(h.rt.Calls())
+
+	h.observe(runtime.StaleAddress)
+
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	var stops, resumes []fake.Call
+	for _, call := range h.rt.Calls()[before:] {
+		switch call.Method {
+		case "Suspend":
+			stops = append(stops, call)
+		case "Resume":
+			if len(stops) == 0 {
+				t.Fatalf("the runtime saw a Resume before any stop: %+v", h.rt.Calls()[before:])
+			}
+			resumes = append(resumes, call)
+		}
+	}
+	if len(stops) != 1 || stops[0].Locator != running || len(resumes) != 1 || resumes[0].Previous == nil || *resumes[0].Previous != running {
+		t.Fatalf("stops %+v, resumes %+v, want the one refused stop of %+v and the one Resume over it after", stops, resumes, running)
+	}
+	if warned := h.logs.lines("level=WARN", "did not confirm the stop of the running process this launch replaces", refused.Error()); len(warned) != 1 {
+		t.Fatalf("warned %v, want the refused stop logged once at Warn", warned)
+	}
+	h.m.mu.Lock()
+	unconfirmed := h.m.stopUnconfirmed
+	h.m.mu.Unlock()
+	if unconfirmed {
+		t.Fatal("the start that came up left the refused stop recorded as unconfirmed")
+	}
+	h.relaunched()
+	h.wantState(StateReady)
+	h.wantBudgets(Budgets{})
 }
 
 // A claim mid-launch — relaunching already, its shim not yet connected to this daemon at all —

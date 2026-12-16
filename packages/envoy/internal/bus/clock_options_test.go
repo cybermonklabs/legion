@@ -24,15 +24,16 @@ import (
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each
-// option says: a client built without the option, or with its zero value, reads the bus's own
-// clock, duration or read, and one built with it reads what it set. Then, for each timer WithClock
-// moves, a client given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is
-// still pending, read off the fake (requireArmed) and off what the wait would do next, while the
-// fake stands just before the timer's deadline; it ends once the fake reaches it. Each wait for a
-// fact is testwait's or the fake's (AwaitArmedAt), so a timer that is not on the fake fails its row
-// naming the deadline the row waited to see armed. WithDialClock's one timer, the wait between a
-// connect's tries, is held so in connect_trailing_wait_test.go.
+// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, WithJetStreamDefaultTimeout,
+// withConnectedVersion) to what each option says: a client built without the option, or with its
+// zero value, reads the bus's own (or nats.go's own) clock, duration or read, and one built with it
+// reads what it set. Then, for each timer WithClock moves, a client given a clocktest.Fake arms
+// that timer on the fake, and the wait the timer ends is still pending, read off the fake
+// (requireArmed) and off what the wait would do next, while the fake stands just before the timer's
+// deadline; it ends once the fake reaches it. Each wait for a fact is testwait's or the fake's
+// (AwaitArmedAt), so a timer that is not on the fake fails its row naming the deadline the row
+// waited to see armed. WithDialClock's one timer, the wait between a connect's tries, is held so in
+// connect_trailing_wait_test.go.
 
 // WithClock sets the clock a client's own timers run on: a client built without it, or with nil,
 // runs them on the real clock, and one built with a fake on that fake. The row reads the clock the
@@ -67,6 +68,66 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 	}
 	if got := clientOwning(nil).ownClock(); got != clock.Real() {
 		t.Fatalf("the clock of a connection no client owns = %T, want the real clock", got)
+	}
+}
+
+// natsGosDefaultTimeout is nats.go's own default timeout of a jetstream handle opened with no
+// option (jetstream.New's defaultAPITimeout, nats.go v1.55.0 jetstream.go:481), which nats.go
+// does not export: the bound it gives a request on the handle whose context names no deadline.
+const natsGosDefaultTimeout = 5 * time.Second
+
+// WithJetStreamDefaultTimeout sets the default timeout of the jetstream handle that a KV handle
+// opened on the client's connection goes through (wrapKeyValue): the bound nats.go gives a request
+// on it whose context names no deadline. A client built without it, or with zero or less, keeps
+// nats.go's own 5 s, as a connection no client owns does, and one built with a minute takes the
+// minute. The row reads the timeout off the handle's jetstream context (jetstream.JetStream's
+// Options), so it waits out no bound.
+func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	for _, row := range []struct {
+		name string
+		// options are the client's; unowned opens the handle on a connection no client owns.
+		options []ConnectOption
+		unowned bool
+		want    time.Duration
+	}{
+		{name: "without the option", want: natsGosDefaultTimeout},
+		{name: "with zero", options: []ConnectOption{WithJetStreamDefaultTimeout(0)}, want: natsGosDefaultTimeout},
+		{name: "with less than zero", options: []ConnectOption{WithJetStreamDefaultTimeout(-time.Second)}, want: natsGosDefaultTimeout},
+		{name: "with a minute", options: []ConnectOption{WithJetStreamDefaultTimeout(time.Minute)}, want: time.Minute},
+		{name: "on a connection no client owns", unowned: true, want: natsGosDefaultTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var (
+				conn *nats.Conn
+				js   nats.JetStreamContext
+			)
+			if row.unowned {
+				conn = testnats.Connect(t, uri)
+				t.Cleanup(conn.Close)
+				var err error
+				if js, err = conn.JetStream(testnats.MaxWait(t)); err != nil {
+					t.Fatalf("open the legacy jetstream context: %v", err)
+				}
+			} else {
+				client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				t.Cleanup(func() { closeClient(t, client) })
+				conn, js = client.Connection(), client.JS()
+			}
+			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
+			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+			if err != nil {
+				t.Fatalf("open the bucket: %v", err)
+			}
+			if got := kv.Streams().Options().DefaultTimeout; got != row.want {
+				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, row.want)
+			}
+		})
 	}
 }
 
