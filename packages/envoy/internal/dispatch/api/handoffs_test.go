@@ -497,46 +497,90 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	}
 }
 
-// The Legion daemon of an issue writes a step's handoff under the session that holds the step,
-// which its own broker token cannot prove: the record's author is the session the body names, not
-// marked proven. A broker token that proves the daemon's session but holds no legion-status, and
-// one that holds legion-status but proves another session, are each 403 ACTOR_SESSION_MISMATCH,
-// and record nothing.
+// The Legion daemon of an issue's own project writes a step's handoff under the session that holds
+// the step, which its own broker token cannot prove: the record's author is the session the body
+// names, not marked proven, on both routes, and the access-log line names the daemon as the caller
+// that sent it. Every other caller that proves a session and names another is 403
+// ACTOR_SESSION_MISMATCH and records nothing: the daemon of another project (which may write this
+// issue's other records as itself), a token that proves the daemon's session but holds no
+// legion-status, and one that holds legion-status but proves another session. The issue's daemon
+// naming a blank session id is that same refusal, naming the blank id.
 func TestTheIssuesDaemonWritesAHandoffUnderTheStepsSession(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	logged, logger := serverLog()
+	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
 	caller := newBrokerCaller(t)
-	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": brokerTestProject}); created.Code != http.StatusCreated {
-		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
+	for _, project := range []string{brokerTestProject, "OTH"} {
+		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+			t.Fatalf("create the project %s: status=%d body=%s", project, created.Code, created.Body.String())
+		}
 	}
 	issue := createdIssue(t, "file the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": brokerTestProject, "title": "A handoff the daemon writes", "force": true,
 	})).Key
-	const daemonToken, unscopedDaemonToken, roleToken = "the-issues-daemon", "a-daemon-token-holding-no-legion-status", "a-role-token-holding-legion-status"
+	const daemonToken, otherDaemonToken, unscopedDaemonToken, roleToken = "the-issues-daemon",
+		"another-projects-daemon", "a-daemon-token-holding-no-legion-status", "a-role-token-holding-legion-status"
 	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	other := liveNamedToken(caller.jkt)
+	other.Session, other.Projects, other.Scope = legionDaemonSessionPrefix+"OTH", []string{"OTH"}, ciphertoken.ScopeLegionStatus
+	rig.broker.Says(otherDaemonToken, other)
 	unscoped := liveDaemonToken(caller.jkt)
 	unscoped.Scope = "dispatch.write"
 	rig.broker.Says(unscopedDaemonToken, unscoped)
 	role := liveNamedToken(caller.jkt)
 	role.Scope = ciphertoken.ScopeLegionStatus
 	rig.broker.Says(roleToken, role)
-	write := func(token string) *httptest.ResponseRecorder {
+	tester := map[string]any{"kind": "session", "id": "ses-tester"}
+	write := func(token, version string, actor map[string]any) *httptest.ResponseRecorder {
+		if version == "v2" {
+			return rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", token, map[string]any{
+				"actor": actor, "phase": "test", "body": `{"head":"abc"}`,
+			}))
+		}
 		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/test", token, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": "ses-tester"}, "body": `{"head":"abc"}`,
+			"actor": actor, "body": `{"head":"abc"}`,
 		}))
 	}
 
-	for _, token := range []string{unscopedDaemonToken, roleToken} {
-		if refused := write(token); refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_SESSION_MISMATCH" {
-			t.Fatalf("%s: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", token, refused.Code, refused.Body.String())
+	for _, refused := range []struct {
+		name, token, version string
+		actor                map[string]any
+		says                 string
+	}{
+		{"another project's daemon", otherDaemonToken, "v1", tester, "another writer"},
+		{"another project's daemon on v2", otherDaemonToken, "v2", tester, "another writer"},
+		{"the daemon's session without legion-status", unscopedDaemonToken, "v1", tester, "another writer"},
+		{"legion-status on another session", roleToken, "v1", tester, "another writer"},
+		{"the issue's daemon naming a blank session id", daemonToken, "v1", map[string]any{"kind": "session", "id": " "}, "blank id"},
+	} {
+		answer := write(refused.token, refused.version, refused.actor)
+		body := decodeBody[refusalAnswer](t, answer)
+		if answer.Code != http.StatusForbidden || body.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(body.Error, refused.says) {
+			t.Errorf("%s: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH saying %q", refused.name, answer.Code, answer.Body.String(), refused.says)
 		}
 	}
-	written := write(daemonToken)
-	if written.Code != http.StatusCreated {
-		t.Fatalf("the daemon's write: status=%d body=%s, want 201", written.Code, written.Body.String())
+	if got := countRows(t, rig.database, "select count(*) from handoffs where issue_key = $1", issue); got != 0 {
+		t.Fatalf("the refused writes stored %d handoffs, want none", got)
 	}
-	handoff := decodeBody[model.HandoffSummary](t, written)
-	if handoff.Version != 1 || handoff.Author.Kind != "session" || handoff.Author.ID != "ses-tester" || handoff.Author.Proven {
-		t.Fatalf("the daemon's write = %+v, want version 1 by the session ses-tester, not proven", handoff)
+
+	for i, version := range []string{"v1", "v2"} {
+		before := len(accessLines(t, logged))
+		written := write(daemonToken, version, tester)
+		if written.Code != http.StatusCreated {
+			t.Fatalf("the daemon's %s write: status=%d body=%s, want 201", version, written.Code, written.Body.String())
+		}
+		handoff := decodeBody[model.HandoffSummary](t, written)
+		if handoff.Version != i+1 || handoff.Author.Kind != "session" || handoff.Author.ID != "ses-tester" || handoff.Author.Proven {
+			t.Fatalf("the daemon's %s write = %+v, want version %d by the session ses-tester, not proven", version, handoff, i+1)
+		}
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("the daemon's %s write wrote %d access-log lines:\n%s", version, len(lines), strings.Join(lines, "\n"))
+		}
+		for _, want := range []string{`caller_kind=session`, `caller=` + legionDaemonSessionPrefix + brokerTestProject + ` `, `credential=broker-token:` + brokerTestPerson} {
+			if !strings.Contains(lines[0]+" ", want) {
+				t.Errorf("the daemon's %s write's access-log line %q does not carry %q", version, lines[0], want)
+			}
+		}
 	}
 }

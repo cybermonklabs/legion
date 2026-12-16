@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -56,7 +57,7 @@ type createHandoffInput struct {
 
 // createHandoff records one phase handoff: POST /api/v1/issues/{key}/handoffs/{phase}. Only a
 // bearer naming a session writes one (handoffWriter): an agent's own session, or the session of a
-// step the issue's Legion daemon writes the report of. The version is the next of the issue's
+// step that the Legion daemon of the issue's own project writes the report of. The version is the next of the issue's
 // phase, taken under the issue's owner lock, and handoff.recorded is appended in the same
 // transaction. A handoff gets no write advice and no reference edges, and its event notifies no one
 // (events.Broker.Notify wakes on a person's writes only).
@@ -124,17 +125,36 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 }
 
 // handoffWriter is the session a handoff is recorded under: the bearer caller's own
-// (bearerSessionActor), or, where the caller is the issue's Legion daemon on a broker token that
-// proves its own session (isIssueDaemon), the session the body names. The daemon writes the
-// report a step's completion carries under the session that holds the step's claim, which its
-// token cannot prove; that author is recorded as a body-named session is, not proven.
+// (bearerSessionActor), or, where the caller is the issue's own Legion daemon - a broker token
+// that proves legion-daemon:<the issue's project> and holds legion-status (isIssueDaemon, asked
+// with that session) - another session the body names. The daemon writes the report a step's
+// completion carries under the session that holds the step's claim, which its token cannot
+// prove; that author is recorded as a body-named session is, not proven. The daemon of another
+// project, which isIssueDaemon lets write an issue's other records as itself, is no such caller:
+// it names no third session here, and its write takes the ordinary path.
+//
+// The daemon's write keeps the daemon as the access-log line's caller, beside the
+// broker-token credential that proved it: the line names who sent the write, and the record names
+// whose step it reports. A session id that is blank names no step's session, so the daemon is
+// refused naming that fault, as the mismatch it was before this exception.
 func (s *server) handoffWriter(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	if credentialProvesSession(authenticated) && actorNamesWriter(supplied) && supplied.Kind == "session" &&
-		strings.TrimSpace(supplied.ID) != authenticated.ID &&
-		s.isIssueDaemon(r, model.Actor{Kind: "session", ID: authenticated.ID}, r.PathValue("key")) {
-		return bearerSessionActor(r, model.Actor{}, supplied)
+	key := r.PathValue("key")
+	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+	if !credentialProvesSession(authenticated) || authenticated.ID != daemon.ID ||
+		!actorNamesWriter(supplied) || supplied.Kind != "session" ||
+		strings.TrimSpace(supplied.ID) == authenticated.ID || !s.isIssueDaemon(r, daemon, key) {
+		return bearerSessionActor(r, authenticated, supplied)
 	}
-	return bearerSessionActor(r, authenticated, supplied)
+	if strings.TrimSpace(supplied.ID) == "" {
+		return model.Actor{}, errorf(apicode.ActorSessionMismatch,
+			"the issue's Legion daemon named a session with a blank id: actor.id names the session of the step the handoff reports")
+	}
+	actor, err := bearerSessionActor(r, model.Actor{}, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	accesslog.Note(r.Context(), accesslog.KindSession, authenticated.ID)
+	return actor, nil
 }
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its

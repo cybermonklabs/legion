@@ -50,7 +50,8 @@ type Option func(*HTTPClient)
 
 // WritesAs makes every write of the client name session as its actor, on an issue of any project.
 // Under dispatch_token_broker the daemon passes the session its broker token proves, because
-// Dispatch refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH).
+// Dispatch refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH), save
+// the handoff of a step of its own project's issue, which names the step's session.
 func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
 }

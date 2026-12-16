@@ -51,12 +51,12 @@ A proof naming an origin that none of these settings names, a former address inc
 That list is the one setting of its own this credential takes.
 A verified caller acts as the session the token names, for the person it names, or, where the broker names none, for the service it names (the fleet of the machine holding it, the service a read entry names, or the identity a job entry lists), and `actor` in the body does not decide that session:
 absent is accepted, one naming the same session is accepted and its `origin` kept, and one naming any other writer is `403 ACTOR_SESSION_MISMATCH`, which names no session and points the caller at `GET /api/v1/whoami` for the one the token carries.
-The one exception is a handoff: the issue's Legion daemon, on its own broker token holding `legion-status`, names in `actor` the session of the step it writes the handoff for, and that session is the record's author, not marked proven.
-A token scoped to one project carries that project on every actor it writes, set from the token and never from the body;
+The one exception is a handoff: the Legion daemon of the issue's own project, on its own broker token holding `legion-status`, names in `actor` the session of the step it writes the handoff for, and that session is the record's author, not marked proven; another project's daemon, which writes the issue's other records as itself, is refused it as any other caller is, and the access-log line of the daemon's write names the daemon as its caller.
+A token scoped to one project carries that project on every actor it writes, set from the token and never from the body, save the step's session that the issue's daemon names on a handoff, which carries no project;
 a token scoped to its person names no single project and carries none.
 A read-only token names no project, unless it narrows a token scoped to one project, and then it names that project as the one it reads as and writes none.
 A job's `public` token names no one project either (below).
-Every actor such a write records carries `proven: true`, as a browser's person does, while a session a body names under any other credential carries no `proven`:
+Every actor such a write records carries `proven: true`, as a browser's person does, save the step's session that the issue's daemon names on a handoff, while a session a body names under any other credential carries no `proven`:
 a reader that trusts only a session the server saw proved reads that mark, and a document version's author keeps it only when every write merged into that author carried it.
 Each refusal is its own code and none repeats the token.
 `brokerTokenActor`'s comment (`internal/dispatch/api/broker_token.go`) lists each code, its status and when Dispatch answers it, and `ciphertoken.ErrNotASession` lists every case of a live token that is no session's credential.
@@ -7650,7 +7650,7 @@ Each item below names a field of the line, then what it holds.
 
   Only on a `session` line: the credential behind the session.
   `token:<owner>`, `service:<subject>`, `shared-token`, or, for a broker-issued token, `broker-token:<person>`, which is `broker-token:service:<service>` for a token that names no person (a machine's, or a job's, whose service is the identity its job entry lists).
-  For every one but a broker-issued token's, that session id is the caller's own text; under a broker-issued token the credential itself named it.
+  For every one but a broker-issued token's, that session id is the caller's own text; under a broker-issued token the credential itself named it, including on the handoff the issue's daemon writes for a step's session, whose line names the daemon and whose record names the step's session.
 
 - `member_of`
 

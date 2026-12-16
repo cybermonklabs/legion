@@ -1547,7 +1547,8 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 // daemonDispatchClient is the daemon's Dispatch client of cfg, whose every request goes through
 // transport (dispatchCredential). Under dispatch_token_broker every write names the session the
 // daemon's broker token proves, legion-daemon:<its own project> (dispatch.WritesAs). Dispatch
-// refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH), and the daemon
+// refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH), save the
+// handoff of a step of its own project's issue, which names the step's session, and the daemon
 // writes the issues of other projects too, when it runs a claim on one (legion claims spawn). With
 // the setting off the bearer proves no session, and each write names the session of the daemon of
 // the issue's project (dispatch.DaemonSession), as it did before the setting. release is the build
