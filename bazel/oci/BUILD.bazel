@@ -30,10 +30,10 @@ oci_context(
 
 oci_archive(
     name = "modes_archive",
+    out = "modes.oci.tar",
     context = ":modes_context",
     dockerfile = "testdata/modes/Dockerfile",
     metadata = "modes.oci.json",
-    out = "modes.oci.tar",
 )
 
 harness_test(
