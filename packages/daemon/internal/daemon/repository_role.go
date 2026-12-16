@@ -191,10 +191,12 @@ func roleBranchKey(repo, branch string) string {
 // moved the branch from (before) and to (after). On a branch a launch read, a push that moved the
 // branch on from the commit the daemon holds names the commit it stands at, and the same push
 // delivered again changes nothing; any other push, a deletion of the branch among them, leaves the
-// daemon holding none. Each push is the newest the branch heard, but one that did not move the
-// branch on from the commit the daemon holds and moved it to the commit the newest push left it at
-// or to a commit one of the roleBranchPushMemory latest pushes moved it from: the same push
-// delivered again, or one delivered after later pushes, as Dispatch's redelivery sweep brings one.
+// daemon holding none. Each push is the newest the branch heard, but one that moved the branch on
+// from neither the commit the daemon holds nor the newest push's commit, and moved it to the
+// commit the newest push left it at or to a commit one of the roleBranchPushMemory latest pushes
+// moved it from: the same push delivered again, or one delivered after later pushes, as Dispatch's
+// redelivery sweep brings one. A push from the newest push's commit is newer than it even where it
+// moves the branch back to an earlier commit, as a revert by force-push does.
 func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,7 +213,9 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	default:
 		head.commit = ""
 	}
-	if follows || after == record.NoCommit || (after != head.newest && !slices.Contains(head.past, after)) {
+	newer := follows || after == record.NoCommit || (head.newest != "" && before == head.newest) ||
+		(after != head.newest && !slices.Contains(head.past, after))
+	if newer {
 		head.newest, head.heard = after, r.now()
 	}
 	if before != record.NoCommit && !slices.Contains(head.past, before) {

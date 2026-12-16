@@ -553,3 +553,58 @@ func TestAPushRedeliveredAfterTwoLaterOnesLeavesTheNewestPush(t *testing.T) {
 		t.Fatalf("the launches waited %v, want no wait: the head names the newest push's commit", *waits)
 	}
 }
+
+// A push that moves the branch on from the newest push's commit is newer than that push, though it
+// moves the branch to a commit an earlier push moved it from, as a revert by force-push does: no
+// redelivered older push starts from the newest one's commit. With no commit held, a read of the
+// head that lags the revert and still names the reverted commit is asked again and teaches the
+// daemon nothing, so the launch after GitHub serves the revert reads the file the revert left.
+func TestAForcePushBackFromTheNewestPushIsNewestWhereAHeadReadLagsIt(t *testing.T) {
+	t.Parallel()
+	github := newRoleFileGitHub(t, atBothHeads())
+	files, _, _ := recordingRoleFiles(github)
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+	github.moveBranch("main", movedHead)
+	files.pushed("acme/widgets", "main", mainHead, movedHead)
+	files.pushed("acme/widgets", "main", movedHead, mainHead)
+
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
+	github.moveBranch("main", mainHead)
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+}
+
+// A revert by force-push that comes while a launch reads the branch's head, which GitHub answers
+// with the reverted commit, is the newest push, so that answer is asked again and the launch takes
+// the file the revert left, as does the launch after it.
+func TestAForcePushBackFromTheNewestPushIsNewestWhereAHeadReadRacesIt(t *testing.T) {
+	t.Parallel()
+	github := newRoleFileGitHub(t, atBothHeads())
+	files, _, _ := recordingRoleFiles(github)
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+	github.moveBranch("main", movedHead)
+	files.pushed("acme/widgets", "main", mainHead, movedHead)
+	github.whileReadingHead(func() {
+		github.heads["main"] = mainHead
+		files.pushed("acme/widgets", "main", movedHead, mainHead)
+	})
+
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+}
+
+// A revert by force-push from the commit the daemon holds follows that commit, so it names the
+// commit the branch stands at: the next launch reads only the file there, with no read of the head
+// and no wait.
+func TestAForcePushBackFromTheHeldCommitNamesTheCommitItLeftTheBranchAt(t *testing.T) {
+	t.Parallel()
+	github, files, _, waits := pushedPastMain(t, atBothHeads())
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
+	github.moveBranch("main", mainHead)
+	files.pushed("acme/widgets", "main", movedHead, mainHead)
+
+	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
+	github.assertReads(t, "after a force push back from the held commit", 2, mainHead, mainHead, movedHead, mainHead)
+	if len(*waits) != 0 {
+		t.Fatalf("the launches waited %v, want no wait", *waits)
+	}
+}
