@@ -202,6 +202,8 @@ type whoamiUser struct {
 	Kind   string   `json:"kind" enum:"user"`
 	Login  string   `json:"login"`
 	Scopes []string `json:"scopes"`
+	// MemberKind is the person's member kind (memberKindOf), absent where it was not resolved.
+	MemberKind *string `json:"member_kind,omitempty" enum:"full,restricted" description:"full: the person sees every public project and the private projects whose lists name them. restricted: they see only the projects whose lists name them. Absent from a Dispatch older than the field."`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none.
 	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
@@ -231,6 +233,9 @@ type whoamiAgent struct {
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`
 	Session *string  `json:"session"`
+	// MemberKind is the member kind of the person the credential acts for (memberKindOf), left out
+	// for a credential that acts for none.
+	MemberKind *string `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
 	// ProjectScope is the project scope of an access token the secrets broker issued, as the
 	// broker answered it and read as its base word (model.Credential.ProjectScope): `named` for a
 	// token an operator's or a job's entry mapped to its project, and for an account entry's token
@@ -287,10 +292,16 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	r, viewer, resolved, err := s.requestViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	memberKind := memberKindOf(viewer, resolved)
 	scopes := whoamiScopes(actor.Credential)
 	origins := s.deps.WhoamiOrigins
 	if human {
-		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, Origins: origins})
+		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
 		return
 	}
 	var owner *string
@@ -318,6 +329,7 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		Scopes:         scopes,
 		Service:        actor.Service,
 		Session:        session,
+		MemberKind:     memberKind,
 		ProjectScope:   projectScope,
 		SignInRequired: signInRequired,
 		Origins:        origins,
@@ -339,4 +351,18 @@ func whoamiScopes(credential *model.Credential) []string {
 		return []string{}
 	}
 	return credential.Scopes
+}
+
+// memberKindOf is the member kind whoami and GET /api/v2/me answer for the person viewer acts for
+// (requestViewer, which resolved it where resolved): restricted where the viewer is a restricted
+// member's, who sees only the projects whose lists name them, full for any other person, and nil
+// for a viewer that acts for no person or was not resolved.
+func memberKindOf(viewer model.Viewer, resolved bool) *string {
+	switch {
+	case !resolved || viewer.Person == "":
+		return nil
+	case viewer.Restricted:
+		return new(string(model.MemberRestricted))
+	}
+	return new(string(model.MemberFull))
 }

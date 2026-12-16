@@ -110,6 +110,17 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
+	// email: a person acting for one of them lists the members and sets a member's kind
+	// (members.go), and reads and changes every project's access record (routeRow.AdminsReach,
+	// project_access.go), though none of a private project's content its list does not give them.
+	// Empty names nobody.
+	Admins []string
+	// AccessAccounts are the subjects of the verified service-account tokens that read the
+	// project and person access answers the secrets broker reads (cmd/dispatch:
+	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go). Empty names none, and those routes admit no
+	// caller.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -438,6 +449,9 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
+	Admins         []string
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -669,6 +683,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		Admins:                   input.Admins,
+		AccessAccounts:           input.AccessAccounts,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,10 +74,18 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
 		}
 	}
+	var err error
+	if boot.Admins, err = adminsSetting(env); err != nil {
+		return bootConfig{}, err
+	}
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			boot.AccessAccounts = append(boot.AccessAccounts, subject)
+		}
+	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	var err error
 	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -229,6 +238,26 @@ func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
 		}
 	}
 	return link, nil
+}
+
+// adminsSetting reads DISPATCH_ADMINS, a comma-separated list of lowercase emails, each trimmed
+// and named once; unset or empty, it names nobody. An entry that is no person's email as Dispatch
+// stores one refuses startup, naming the entry's place and never its text, which can be an email.
+func adminsSetting(env settingValues) ([]string, error) {
+	var admins []string
+	for i, entry := range strings.Split(env.get("DISPATCH_ADMINS"), ",") {
+		email := strings.TrimSpace(entry)
+		if email == "" {
+			continue
+		}
+		if err := principal.CheckPersonLogin(email); err != nil {
+			return nil, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
+		}
+		if !slices.Contains(admins, email) {
+			admins = append(admins, email)
+		}
+	}
+	return admins, nil
 }
 
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the

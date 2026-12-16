@@ -103,6 +103,9 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		// alice, every step's person, is the tour's administrator, so the member routes and every
+		// project's access record answer her (routes_v2_tour_access_test.go).
+		admins: []string{"alice"},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)

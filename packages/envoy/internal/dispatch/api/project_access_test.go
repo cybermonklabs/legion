@@ -1,0 +1,411 @@
+package api
+
+// project_access_test.go holds a project's access record (project_access.go), the members
+// (members.go), the secrets broker's access answers (access_answer.go) and a personal token's list
+// of projects (tokenProjects) to who may read and write each, through the server whole.
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// The people of the access fixture: a project's owner, an administrator (DISPATCH_ADMINS) the
+// project's list does not name, a full member, and a restricted member.
+const (
+	accessOwner      = "owner@example.com"
+	accessAdmin      = "admin@example.com"
+	accessFull       = "full@example.com"
+	accessRestricted = "restricted@example.com"
+)
+
+// accessFixture is a server whose one administrator is accessAdmin, holding the four people.
+type accessFixture struct {
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+}
+
+func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
+	t.Helper()
+	options.admins = []string{accessAdmin}
+	handler, database, deps := newTestServer(t, options)
+	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full", accessRestricted: "restricted"} {
+		seedMember(t, database, deps, email, kind, "")
+	}
+	return accessFixture{handler: handler, database: database, deps: deps}
+}
+
+// project makes key, a public project accessOwner owns, with one issue, and answers the issue's key.
+func (f accessFixture) project(t *testing.T, key string) string {
+	t.Helper()
+	if created := f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, accessOwner); created.Code != http.StatusCreated {
+		t.Fatalf("create %s: %d %s", key, created.Code, created.Body.String())
+	}
+	accessWrite(t, f.database, "give "+key+" to its owner", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(context.Background(), tx, f.deps.Events, key, accessOwner, model.Actor{Kind: "user", ID: accessOwner})
+		return err
+	})
+	return createdIssue(t, "file "+key+"'s issue", f.send(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": key, "title": "Work of " + key, "spec": "# Spec\n\nA passage of " + key + "."}, accessOwner)).Key
+}
+
+func (f accessFixture) send(t *testing.T, method, target string, body any, login string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, f.handler, method, target, body, login)
+}
+
+// wantAccess fails t unless response is status, and, for a refusal, carries code.
+func wantAccess(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code apicode.Code) {
+	t.Helper()
+	if response.Code != status || !code.IsZero() && gateRefusalOf(response).Code != code.Name() {
+		t.Errorf("%s: %d %.400s, want %d %s", what, response.Code, response.Body.String(), status, code.Name())
+	}
+}
+
+// makePrivate makes key private as its owner, and stops the test unless the stored record reads
+// private, so a later step never runs against a project still public.
+func (f accessFixture) makePrivate(t *testing.T, key string) {
+	t.Helper()
+	made := f.send(t, http.MethodPut, "/api/v2/projects/"+key+"/access", map[string]any{"visibility": model.ProjectPrivate}, accessOwner)
+	if made.Code != http.StatusOK {
+		t.Fatalf("make %s private: %d %s", key, made.Code, made.Body.String())
+	}
+	if record, err := access.ReadProject(context.Background(), f.database.Pool, key, access.VisibilityArgument(*model.ServerViewer)); err != nil ||
+		record.Visibility != model.ProjectPrivate {
+		t.Fatalf("%s after the owner made it private reads %+v (%v), want private", key, record, err)
+	}
+}
+
+// accessChangers is the person each project.access_changed of key names as its actor, oldest first.
+func (f accessFixture) accessChangers(t *testing.T, key string) []string {
+	t.Helper()
+	rows, err := f.database.Pool.Query(context.Background(), `
+		select coalesce(actor->>'id', '') from events where type = 'project.access_changed' and project_key = $1 order by id
+	`, key)
+	if err != nil {
+		t.Fatalf("read %s's access changes: %v", key, err)
+	}
+	changers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read %s's access changes: %v", key, err)
+	}
+	return changers
+}
+
+// Only the owner, while a full member, and an administrator change a project's access: a full
+// member who sees the project and a restricted member its list names are refused, at /api/v1 too.
+func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "OWNED")
+	wantAccess(t, "the owner lists the restricted member", f.send(t, http.MethodPut,
+		"/api/v2/projects/OWNED/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		put := func(login string) *httptest.ResponseRecorder {
+			return f.send(t, http.MethodPut, version+"/projects/OWNED/access", map[string]any{"visibility": model.ProjectPublic}, login)
+		}
+		for _, refused := range []string{accessFull, accessRestricted} {
+			wantAccess(t, version+" visibility by "+refused, put(refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
+			wantAccess(t, version+" a person listed by "+refused, f.send(t, http.MethodPut,
+				version+"/projects/OWNED/access/persons/other@example.com", nil, refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
+
+		}
+		for _, taken := range []string{accessOwner, accessAdmin} {
+			wantAccess(t, version+" visibility by "+taken, put(taken), http.StatusOK, apicode.Code{})
+		}
+	}
+	wantAccess(t, "a write naming neither owner nor visibility", f.send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
+		map[string]any{}, accessOwner), http.StatusBadRequest, apicode.ProjectAccessInput)
+
+	wantAccess(t, "a transfer to a restricted member", f.send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
+		map[string]any{"owner": accessRestricted}, accessOwner), http.StatusBadRequest, apicode.OwnerNotAllowed)
+
+	// An owner who is no longer a full member does not act as one.
+	seedExec(t, f.database, "make the owner restricted", `update people set member_kind = 'restricted' where email = $1`, accessOwner)
+	wantAccess(t, "visibility by the owner made restricted", f.send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
+		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusForbidden, apicode.ProjectOwnerRequired)
+
+}
+
+// The owner makes a project private on its access record: from then on a full member its list does
+// not name reads none of it, and one it names reads it until taken off.
+func TestTheOwnerMakesAProjectPrivate(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "SECRET")
+	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
+	if code := readIssue(); code != http.StatusOK {
+		t.Fatalf("a full member's read of the public project's issue: %d, want 200", code)
+	}
+	made := f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": model.ProjectPrivate}, accessOwner)
+	wantAccess(t, "the owner makes SECRET private", made, http.StatusOK, apicode.Code{})
+	if record := decodeBody[model.ProjectAccess](t, made); record.Visibility != model.ProjectPrivate || record.Owner != accessOwner {
+		t.Errorf("the write answered %+v, want SECRET private and owned by %s", record, accessOwner)
+	}
+	if code := readIssue(); code != http.StatusNotFound {
+		t.Errorf("a full member's read of the private project's issue: %d, want 404", code)
+	}
+	hidden := f.send(t, http.MethodGet, "/api/v2/projects/SECRET/access", nil, accessFull)
+	missing := f.send(t, http.MethodGet, "/api/v2/projects/NOPE/access", nil, accessFull)
+	if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden) != (refusalAnswer{
+		Code: gateRefusalOf(missing).Code, Error: strings.ReplaceAll(gateRefusalOf(missing).Error, "NOPE", "SECRET"),
+	}) {
+		t.Errorf("a full member's read of SECRET's access: %d %s; of a key no project holds: %d %s; want one 404",
+			hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	wantAccess(t, "a full member's write of SECRET's access, answered as a key no project holds", f.send(t, http.MethodPut,
+		"/api/v2/projects/SECRET/access", map[string]any{"visibility": model.ProjectPublic}, accessFull),
+		http.StatusNotFound, apicode.ProjectNotFound)
+	wantAccess(t, "the owner lists the full member", f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access/persons/"+accessFull,
+		nil, accessOwner), http.StatusOK, apicode.Code{})
+
+	if code := readIssue(); code != http.StatusOK {
+		t.Errorf("a listed full member's read of the private project's issue: %d, want 200", code)
+	}
+	wantAccess(t, "the owner takes the full member off", f.send(t, http.MethodDelete, "/api/v2/projects/SECRET/access/persons/"+accessFull,
+		nil, accessOwner), http.StatusOK, apicode.Code{})
+
+	if code := readIssue(); code != http.StatusNotFound {
+		t.Errorf("a full member taken off the list reads the private project's issue: %d, want 404", code)
+	}
+	if changers := f.accessChangers(t, "SECRET"); len(changers) < 3 || !slices.Equal(changers[len(changers)-3:], []string{accessOwner, accessOwner, accessOwner}) {
+		t.Errorf("SECRET's access changes name %v, want the owner's three last", changers)
+	}
+}
+
+// An administrator not on a private project's list reads and writes its access record, and still
+// reads none of its content; each write is recorded as theirs.
+func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "HIDDEN")
+	f.makePrivate(t, "HIDDEN")
+	read := f.send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, accessAdmin)
+	wantAccess(t, "the administrator reads HIDDEN's access", read, http.StatusOK, apicode.Code{})
+	if record := decodeBody[model.ProjectAccess](t, read); record.Owner != accessOwner || record.Visibility != model.ProjectPrivate {
+		t.Errorf("the administrator read %+v, want HIDDEN private and owned by %s", record, accessOwner)
+	}
+	wantAccess(t, "the administrator reads HIDDEN's issue", f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessAdmin),
+		http.StatusNotFound, apicode.Code{})
+
+	wantAccess(t, "a full member reads HIDDEN's access", f.send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, accessFull),
+		http.StatusNotFound, apicode.ProjectNotFound)
+
+	given := f.send(t, http.MethodPut, "/api/v2/projects/HIDDEN/access", map[string]any{"owner": accessFull}, accessAdmin)
+	wantAccess(t, "the administrator gives HIDDEN to the full member", given, http.StatusOK, apicode.Code{})
+	if record := decodeBody[model.ProjectAccess](t, given); record.Owner != accessFull {
+		t.Errorf("the transfer answered %+v, want HIDDEN owned by %s", record, accessFull)
+	}
+	if changers := f.accessChangers(t, "HIDDEN"); len(changers) == 0 || changers[len(changers)-1] != accessAdmin {
+		t.Errorf("HIDDEN's access changes name %v, want the administrator's last", changers)
+	}
+	wantAccess(t, "the administrator reads HIDDEN's issue after the transfer", f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessAdmin),
+		http.StatusNotFound, apicode.Code{})
+
+}
+
+// An administrator makes a full member restricted, and back; nobody else may, and a person who
+// owns a project is not made restricted.
+func TestAnAdminMarksAPersonLimited(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "OPEN")
+	mark := func(login, email, kind string) *httptest.ResponseRecorder {
+		return f.send(t, http.MethodPut, "/api/v2/members/"+email, map[string]any{"member_kind": kind}, login)
+	}
+	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
+	wantAccess(t, "a full member marks another", mark(accessOwner, accessFull, "restricted"), http.StatusForbidden, apicode.AdminRequired)
+	marked := mark(accessAdmin, accessFull, "restricted")
+	wantAccess(t, "the administrator makes the full member restricted", marked, http.StatusOK, apicode.Code{})
+	if member := decodeBody[model.Member](t, marked); member != (model.Member{Email: accessFull, MemberKind: "restricted"}) {
+		t.Errorf("the mark answered %+v, want %s restricted", member, accessFull)
+	}
+	// whoami and /api/v2/me answer the kind the mark left, which a client reads to tell a full
+	// member's sight of a public project from a restricted member's.
+	kindOf := func(target string) string {
+		return decodeBody[struct {
+			MemberKind string `json:"member_kind"`
+		}](t, f.send(t, http.MethodGet, target, nil, accessFull)).MemberKind
+	}
+	for _, target := range []string{"/api/v1/whoami", "/api/v2/me"} {
+		if kind := kindOf(target); kind != "restricted" {
+			t.Errorf("%s answers member_kind %q for the person made restricted, want restricted", target, kind)
+		}
+	}
+	if code := readIssue(); code != http.StatusNotFound {
+		t.Errorf("the restricted member's read of a public project that does not list them: %d, want 404", code)
+	}
+	var owed bool
+	if err := f.database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from machine_login_revocations where email = $1 and done_at is null)`, accessFull).Scan(&owed); err != nil || !owed {
+		t.Errorf("a revocation of the restricted member's machine logins is owed=%t (%v), want owed: they lost OPEN", owed, err)
+	}
+	listed := f.send(t, http.MethodGet, "/api/v2/members", nil, accessAdmin)
+	wantAccess(t, "the administrator lists the members", listed, http.StatusOK, apicode.Code{})
+	if members := decodeBody[page[model.Member]](t, listed); !slices.Contains(members.Items, model.Member{Email: accessFull, MemberKind: "restricted"}) {
+		t.Errorf("the members list %+v, want %s restricted among them", members.Items, accessFull)
+	}
+	wantAccess(t, "a full member lists the members", f.send(t, http.MethodGet, "/api/v2/members", nil, accessOwner),
+		http.StatusForbidden, apicode.AdminRequired)
+
+	wantAccess(t, "the administrator makes them full again", mark(accessAdmin, accessFull, "full"), http.StatusOK, apicode.Code{})
+	if code := readIssue(); code != http.StatusOK {
+		t.Errorf("the full member's read of the public project again: %d, want 200", code)
+	}
+	if kind := kindOf("/api/v1/whoami"); kind != "full" {
+		t.Errorf("whoami answers member_kind %q for the person made full again, want full", kind)
+	}
+	wantAccess(t, "a person nobody signed in as", mark(accessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
+	owns := mark(accessAdmin, accessOwner, "restricted")
+	wantAccess(t, "the owner made restricted", owns, http.StatusConflict, apicode.MemberOwns)
+	if refusal := gateRefusalOf(owns); !strings.Contains(refusal.Error, "OPEN") {
+		t.Errorf("the refusal %q does not name OPEN, which the administrator sees", refusal.Error)
+	}
+	if kind, err := access.MemberKind(context.Background(), f.database.Pool, accessOwner); err != nil || kind != model.MemberFull {
+		t.Errorf("the owner's kind after the refusal = %q (%v), want full", kind, err)
+	}
+}
+
+// A restricted member's token lists the projects it reads, each one they see, and reads one of them
+// once it turns private; a full member's token that does not list it does not.
+func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "SEEN")
+	f.project(t, "OTHER")
+	wantAccess(t, "the owner lists the restricted member on SEEN", f.send(t, http.MethodPut,
+		"/api/v2/projects/SEEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
+
+	mint := func(login string, projects []string, scopes ...string) *httptest.ResponseRecorder {
+		body := map[string]any{"name": fmt.Sprintf("a token of %d projects", len(projects)), "scopes": scopes}
+		if projects != nil {
+			body["projects"] = projects
+		}
+		return f.send(t, http.MethodPost, "/api/v2/me/agent-tokens", body, login)
+	}
+	wantAccess(t, "a restricted member's token listing nothing", mint(accessRestricted, nil, model.ScopePerson),
+		http.StatusBadRequest, apicode.ProjectsRequired)
+
+	wantAccess(t, "a restricted member's token listing a project they do not see", mint(accessRestricted, []string{"OTHER"}, model.ScopePerson),
+		http.StatusBadRequest, apicode.TokenProjectsInput)
+
+	wantAccess(t, "a read-only token listing a project", mint(accessRestricted, []string{"SEEN"}, model.ScopeRead),
+		http.StatusBadRequest, apicode.TokenProjectsInput)
+
+	// 17 projects the full member sees, so only the bound can refuse the longer list.
+	many := make([]string, 17)
+	for i := range many {
+		many[i] = fmt.Sprintf("P%d", i)
+		if created := f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": many[i], "name": many[i]}, accessFull); created.Code != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", many[i], created.Code, created.Body.String())
+		}
+	}
+	wantAccess(t, "a token listing 16 projects", mint(accessFull, many[:16], model.ScopePerson), http.StatusCreated, apicode.Code{})
+	wantAccess(t, "a token listing 17 projects", mint(accessFull, many, model.ScopePerson), http.StatusBadRequest, apicode.TokenProjectsInput)
+	minted := mint(accessRestricted, []string{"SEEN", "SEEN"}, model.ScopePerson)
+	wantAccess(t, "a restricted member's token listing SEEN", minted, http.StatusCreated, apicode.Code{})
+	token := decodeBody[struct {
+		Token    string   `json:"token"`
+		Projects []string `json:"projects"`
+	}](t, minted)
+	if !slices.Equal(token.Projects, []string{"SEEN"}) {
+		t.Errorf("the token lists %v, want [SEEN] once", token.Projects)
+	}
+	unlisted := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, mint(accessFull, nil, model.ScopePerson)).Token
+	f.makePrivate(t, "SEEN")
+	if read := agentRequest(t, f.handler, http.MethodGet, "/api/v2/issues/"+issue, nil, token.Token); read.Code != http.StatusOK {
+		t.Errorf("the restricted member's token reads SEEN's issue once SEEN is private: %d %.300s, want 200", read.Code, read.Body.String())
+	}
+	if read := agentRequest(t, f.handler, http.MethodGet, "/api/v2/issues/"+issue, nil, unlisted); read.Code != http.StatusNotFound {
+		t.Errorf("a full member's token that lists no project reads SEEN's issue once SEEN is private: %d, want 404", read.Code)
+	}
+	wantAccess(t, "a full member's token listing private SEEN they are not listed on", mint(accessFull, []string{"SEEN"}, model.ScopePerson),
+		http.StatusBadRequest, apicode.TokenProjectsInput)
+
+	tokens := decodeBody[page[model.AgentToken]](t, f.send(t, http.MethodGet, "/api/v2/me/agent-tokens", nil, accessRestricted))
+	if len(tokens.Items) != 1 || !slices.Equal(tokens.Items[0].Projects, []string{"SEEN"}) {
+		t.Errorf("the restricted member's tokens list %+v, want one listing SEEN", tokens.Items)
+	}
+}
+
+// The access answers the secrets broker reads answer a verified service-account token whose
+// subject DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private project it does not see
+// too, and refuse every other caller: as for a key no project holds where it does not see PRIV,
+// and 403 ACCESS_ACCOUNT_REQUIRED where it does.
+func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject}})
+	f.project(t, "PRIV")
+	wantAccess(t, "the owner lists the restricted member on PRIV", f.send(t, http.MethodPut,
+		"/api/v2/projects/PRIV/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
+
+	f.makePrivate(t, "PRIV")
+	account := issuer.mint(t, serviceTokenAudience)
+	// The owner's token lists PRIV, so it sees the private project and reaches the handler.
+	owners := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
+		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, accessOwner)
+	wantAccess(t, "the owner mints a token listing PRIV", owners, http.StatusCreated, apicode.Code{})
+	refused := map[string]struct {
+		token      string
+		membership int
+	}{
+		"another workload's token": {issuer.Mint(t, issuer.signing, issuer.Claims("system:serviceaccount:legion:another-workload", serviceTokenAudience)),
+			http.StatusNotFound},
+		"the owner's personal token": {decodeBody[struct {
+			Token string `json:"token"`
+		}](t, owners).Token, http.StatusForbidden},
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		answer := func(person string) model.AccessAnswer {
+			response := agentRequest(t, f.handler, http.MethodGet, version+"/projects/PRIV/membership?person="+person, nil, account)
+			wantAccess(t, version+" PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
+			return decodeBody[model.AccessAnswer](t, response)
+		}
+		if got := answer(accessRestricted); !got.Visible || got.MemberKind != "restricted" || got.Visibility != model.ProjectPrivate || got.Owner != accessOwner {
+			t.Errorf("%s: PRIV's answer for its listed restricted member = %+v, want visible, restricted, private, owned by %s", version, got, accessOwner)
+		}
+		if got := answer(accessFull); got.Visible {
+			t.Errorf("%s: PRIV's answer for a full member it does not list = %+v, want not visible", version, got)
+		}
+		if got := answer(""); got.Visible {
+			t.Errorf("%s: PRIV's answer for no person = %+v, want not visible, since PRIV is private", version, got)
+		}
+		person := agentRequest(t, f.handler, http.MethodGet, version+"/access/person?person="+accessRestricted, nil, account)
+		wantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
+		if got := decodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
+			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
+		}
+		wantAccess(t, version+" a person answer naming nobody", agentRequest(t, f.handler, http.MethodGet, version+"/access/person", nil, account),
+			http.StatusBadRequest, apicode.InvalidQuery)
+
+		wantAccess(t, version+" a key no project holds", agentRequest(t, f.handler, http.MethodGet, version+"/projects/NOPE/membership", nil, account),
+			http.StatusNotFound, apicode.ProjectNotFound)
+
+		for name, caller := range refused {
+			membership := agentRequest(t, f.handler, http.MethodGet, version+"/projects/PRIV/membership?person="+accessRestricted, nil, caller.token)
+			code := apicode.AccessAccountRequired
+			if caller.membership == http.StatusNotFound {
+				code = apicode.ProjectNotFound
+			}
+			wantAccess(t, version+" PRIV's membership by "+name, membership, caller.membership, code)
+			wantAccess(t, version+" the person answer by "+name, agentRequest(t, f.handler, http.MethodGet,
+				version+"/access/person?person="+accessRestricted, nil, caller.token), http.StatusForbidden, apicode.AccessAccountRequired)
+		}
+	}
+}

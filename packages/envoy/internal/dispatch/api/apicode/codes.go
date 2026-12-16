@@ -641,6 +641,47 @@ var (
 	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
+// The codes of who may see a project and who changes that: a project's access (the api package's
+// project_access.go), the members (members.go), the secrets broker's access answers
+// (access_answer.go), and the list of projects a personal token's mint gives it (tokenProjects).
+// Each of their routes is a row served at /api/v1 and /api/v2 by one declaration, and the
+// token's mint answers alike at both, so each code answers alike in both versions.
+var (
+	// ProjectAccessInput refuses an access write that names neither an owner nor a visibility, a
+	// visibility that is neither public nor private, or a person by no email.
+	ProjectAccessInput = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest)
+	// ProjectOwnerRequired refuses an access write by a caller who sees the project and is neither
+	// an administrator (DISPATCH_ADMINS) nor its owner while a full member.
+	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
+	// OwnerNotAllowed refuses a transfer to a new owner who is no full member who has signed in.
+	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest)
+	// AccessListFull refuses a person added to an access list that names its most already.
+	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
+	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
+	// machine logins a revocation while an approval of theirs is being relayed to the secrets
+	// broker (store.ErrMachineLoginApprovalInFlight); the removal is tried again.
+	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
+	// AdminRequired refuses a member route to a caller who acts for no administrator.
+	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)
+	// MemberInput refuses a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest)
+	// MemberNotFound is a member write naming an email nobody has signed in with.
+	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound)
+	// MemberOwns refuses making a person restricted while they own a project or an access group,
+	// since only a full member owns one.
+	MemberOwns = both("MEMBER_OWNS", http.StatusConflict)
+	// AccessAccountRequired refuses an access answer to a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
+	// lists, a project the minting credential does not see or no project holds, or a list on a
+	// read-only token.
+	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest)
+	// ProjectsRequired refuses a restricted member's personal token that lists no project.
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest)
+)
+
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
 // constant with the v1 name and status its sites wrote, and a v2 name of its own.
 var (
