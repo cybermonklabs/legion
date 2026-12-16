@@ -24,6 +24,11 @@ type controllerAPIRig struct {
 func newControllerAPIRig(t *testing.T, options testServerOptions) *controllerAPIRig {
 	t.Helper()
 	rig := &controllerAPIRig{brokerTokenRig: newBrokerTokenRigOn(t, options), caller: newBrokerCaller(t)}
+	// A booted Dispatch has filled session_projects (access.FillSessionProjects), which this
+	// server never boots to do. Without the marker, the session rule passes no session but the
+	// viewer's own once the private-project case makes a project private, and the answer hold
+	// blanks each controller session a record places.
+	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	for _, project := range []string{brokerTestProject, otherControllerProject} {
 		made := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
 		requireTaken(t, "create project "+project, made, http.StatusCreated)
