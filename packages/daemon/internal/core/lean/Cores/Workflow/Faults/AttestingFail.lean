@@ -4,9 +4,10 @@ import Cores.Workflow.Faults.AttestingMoves
 /-!
 # Dropping failed reports on attesting plans
 
-Both planted steps agree with the copy except on a valid failed report on an attesting plan. `dropNormal` drops the
+The planted steps agree with the copy except on a valid failed report on an attesting plan. `dropNormal` drops the
 failed test of an implementing task; `dropInputs` drops the failed test of an attesting task and does not return its
-failed input. Both spend the key and emit nothing. Clauses 22 and 23 reject these steps, respectively.
+failed input; both spend the key and emit nothing. `wrongEmpty` moves every task one place on and emits nothing where
+the failure holds no failed input. Clauses 22, 23 and 24 reject these steps, respectively.
 -/
 
 namespace Workflow.Faults.AttestingFail
@@ -74,37 +75,33 @@ theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   rw [← ht] at hk'
   exact absurd hk' (by decide +kernel)
 
-/-- A fault that returns an input even though the failed-evidence list is empty. -/
+/-- A fault that moves every task one place on, with no effect, where the failed-evidence list is empty. -/
 def wrongEmpty (s : State) (e : Event) : State × List Effect :=
   if s = laterEvidenceCase ∧ e = NewReport 200 inputsFailReport then
     AttestingMoves.moved s e.report
   else step s e
 
-/-- The adjacent case is valid, its failed-evidence list empty, and the faulty step moves an input. -/
+/-- The adjacent case is valid, its failed-evidence list empty; the faulty step emits nothing, and the copy emits. -/
 theorem empty_case :
     Valid laterEvidenceCase inputsFailReport ∧ ¬ LateReviewed laterEvidenceCase inputsFailReport ∧
     FailedAttest laterEvidenceCase 200 inputsFailReport ∧ EmptyFailedAttest laterEvidenceCase 200 inputsFailReport ∧
-    (laterEvidenceCase.tasks.map (·.id)).Nodup ∧
-    ((AttestingMoves.moved laterEvidenceCase inputsFailReport).1.tasks.getD 0 default).«at» =
-      (laterEvidenceCase.tasks.getD 0 default).«at» + 1 ∧
-    (laterEvidenceCase.tasks.getD 0 default).«at» + 1 ≠ (laterEvidenceCase.tasks.getD 0 default).«at» ∧
-    ((AttestingMoves.moved laterEvidenceCase inputsFailReport).1.tasks.getD 0 default).state ≠ TaskDone ∧
-    ((AttestingMoves.moved laterEvidenceCase inputsFailReport).1.tasks.getD 0 default).wait ≠ WaitAttestation := by
+    (wrongEmpty laterEvidenceCase (NewReport 200 inputsFailReport)).2 = [] ∧
+    (step laterEvidenceCase (NewReport 200 inputsFailReport)).2 ≠ [] := by
   decide +kernel
 
-/-- Clause 24 fails: no input returns before settling, and this step silently moves one. -/
+/-- Clause 24 fails: a failure with no failed input returns its task, whose entry emits, and the settle only appends
+effects; this step emits nothing. -/
 theorem refutes_empty : ¬ ValidReportAdvances wrongEmpty := by
   intro h
-  obtain ⟨hv, hnl, hf, he, hN, hat, hne, hst, hw⟩ := empty_case
+  obtain ⟨hv, hnl, hf, he, hnil, -⟩ := empty_case
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h24, _⟩ :=
     h.at laterEvidenceCase 200 inputsFailReport
-  obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h24 hv rfl hnl hf he
-  have hout : wrongEmpty laterEvidenceCase (NewReport 200 inputsFailReport) =
-      AttestingMoves.moved laterEvidenceCase inputsFailReport := by
-    simp only [wrongEmpty, and_self, ↓reduceIte]
-    rfl
-  rw [hout] at hSF
-  exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw
+  obtain ⟨pre, hS, hR⟩ := h24 hv rfl hnl hf he
+  obtain ⟨m, hm⟩ := settle_grows pre
+  have h2 := congrArg Prod.snd hS
+  simp only at h2
+  rw [hnil, hm] at h2
+  exact returnsFrom_ne rfl hR (List.append_eq_nil_iff.mp h2.symm).1
 
 /-- info: 'Workflow.Faults.AttestingFail.refutes_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_empty

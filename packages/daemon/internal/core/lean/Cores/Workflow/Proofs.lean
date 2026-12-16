@@ -6680,10 +6680,6 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (FailedInputsDone 
   unfold FailedInputsDone
   infer_instance
 
-def failedReturnedEnd (s : State) (t : Core.Time) (r : Report) : List Effect :=
-  if (failTask s t r).wait == WaitAttestation then []
-  else [endStepOf { worked s t r with result := ResultFailed }]
-
 /--
 The return of the failed input `id` from the stepping `B`, for the attesting task `t` whose row at its place is `row`
 (doc.go "To return"): an input that did not pass, or has no implementing place, stays as it is. Else it moves to its
@@ -7093,8 +7089,12 @@ theorem failedAttest_at (hf : FailedAttest s t r) : (Case.task s r).«at» ≠ 0
     (by rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide)
     (by rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide))
 
-theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hf : FailedAttest s t r) (hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) := by
+/-- A fail whose inputs `returnAttested` does not return returns its task from the fail's base, then its attestations
+settle. -/
+theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
+    (hf : FailedAttest s t r)
+    (hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) = (false, failBase s t r)) :
+    NormalReturnOutcome s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨_, _, _, _, _, hNT, _⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hlt, hti⟩ := hv.found
@@ -7105,11 +7105,6 @@ theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl 
     rw [taskIndex_map hids, hid]
     show (taskIndex s.tasks (Case.task s r).id).1 = _
     rw [hti]
-  have hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) = (false, failBase s t r) := by
-    rcases hn with h | h | h
-    · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inl h))
-    · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inr h))
-    · exact (returnAttested_answers _ _ _).2.2.2 h
   have hm := afterTaken_failAttest hv ha hnl hf
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_⟩
   rw [hm]
@@ -7118,6 +7113,14 @@ theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl 
     simp only [List.length_map] at this
     rw [this]; exact hlt
   exact returns_from hret hidx hlenB (by rw [getD_at_of_noTaskMoves_base hNT]; exact failedAttest_at hf) rfl
+
+theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
+    (hf : FailedAttest s t r) (hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) := by
+  refine normalReturn_of_ret hv ha hnl hf ?_
+  rcases hn with h | h | h
+  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inl h))
+  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inr h))
+  · exact (returnAttested_answers _ _ _).2.2.2 h
 
 /-- A normal return emits the entered task and the run's end. -/
 theorem returnsFrom_ne {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
@@ -7138,25 +7141,16 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (EmptyFailedAttest
   unfold EmptyFailedAttest
   infer_instance
 
-/-- A fail with no failed input moves no task before the attestations settle. -/
+/-- A fail with no failed input returns nothing of its inputs (`returnAttested` answers `false`), so it returns its
+task as any step does: the step the report names, else the first implementing step before it, else its own step
+again. This is LEGION's decision of 2026-12-16 11:25Z. -/
 theorem clause_emptyFailedAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hf : FailedAttest s t r) (he : EmptyFailedAttest s t r) :
-    StaysAttest s t r (report s t r) (failedReturnedEnd s t r) := by
+    NormalReturnOutcome s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
-  obtain ⟨k1, k2, -, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
+  obtain ⟨-, -, -, -, -, -, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨himp, hin, hfailed⟩ := he
-  have hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
-      (true, failBase s t r) := (returnAttested_answers _ _ _).2.2.1 katt himp hin hfailed
-  have hretro : (Case.stands s r == Retro) = false := by
-    rcases hf with ⟨hT, _⟩ | ⟨h, _, _⟩
-    · rcases hT with h | h <;> rw [stands_beq h] <;> decide
-    · rw [stands_beq h]
-      decide
-  refine stays_attest_from (notices := failedReturnedEnd s t r) hv hretro k1 k2 (failBase_attestTaken hc ha) k4 k5
-    k6 ?_
-  rw [afterTaken_failAttest hv ha hnl hf, returnWork_returned hret]
-  unfold failedReturnedEnd failTask
-  split <;> rfl
+  exact normalReturn_of_ret hv ha hnl hf ((returnAttested_answers _ _ _).2.2.1 katt himp hin hfailed)
 end
 
 
@@ -7455,8 +7449,7 @@ theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
 theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ NormalReturnOutcome s t r (report s t r) ∨
-       ReturnsInputs s t r (report s t r) ∨ StaysAttest s t r (report s t r) (failedReturnedEnd s t r) ∨
-       StaysAttest s t r (report s t r) []) := by
+       ReturnsInputs s t r (report s t r) ∨ StaysAttest s t r (report s t r) []) := by
   refine ⟨fun h => clause8 hv h hf, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hlate)
@@ -7470,10 +7463,10 @@ theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
         have hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] :=
           fun h => hnormal (Or.inr (Or.inl h))
         by_cases hempty : failedOf (failBase s t r) (Case.index s r) = []
-        · exact Or.inr (Or.inr (Or.inr (Or.inl (clause_emptyFailedAttest hv ha hlate hfail ⟨himp, hin, hempty⟩))))
+        · exact Or.inr (Or.inl (clause_emptyFailedAttest hv ha hlate hfail ⟨himp, hin, hempty⟩))
         · exact Or.inr (Or.inr (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty
             fun h => hnormal (Or.inr (Or.inr h)))))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (clause_reviewRejectRefused hv ha hlate hreject))))
+    · exact Or.inr (Or.inr (Or.inr (clause_reviewRejectRefused hv ha hlate hreject)))
 
 
 theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Still s t r) : StillAttest s t r := by
@@ -7577,7 +7570,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcome s t r out ∨ NormalReturnOutcome s t r out ∨
-          ReturnsInputs s t r out ∨ StaysAttest s t r out (failedReturnedEnd s t r) ∨ StaysAttest s t r out [])) ∧
+          ReturnsInputs s t r out ∨ StaysAttest s t r out [])) ∧
     (Valid s r → HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcome s t r out ∨ StaysAttest s t r out [missingNotice s r])) ∧
@@ -7620,7 +7613,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       failedOf (failBase s t r) (Case.index s r) ≠ [] → ¬ FailedInputsDone s t r →
       ReturnsInputs s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
-      EmptyFailedAttest s t r → StaysAttest s t r out (failedReturnedEnd s t r)) ∧
+      EmptyFailedAttest s t r → NormalReturnOutcome s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → PassingStep s t r →
       GateHoldsAny s t r → HeldAnyOutcome s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewAttestRefused s t r → StaysAttest s t r out []) ∧
@@ -8183,11 +8176,13 @@ def laterEvidenceCase : State :=
       task := "a", attester := "d", position := 1, entry := 1, attempt := 1, verdict := VerdictPass,
       readHead := "h2", sourceHead := "h2" }] }
 
-/-- Clause 24: this valid fail leaves no matching failed evidence; settling emits a rejoin. -/
+/-- Clause 24: this valid fail leaves no matching failed evidence, so it returns `d` to its own step, which runs
+again; `d`'s join is not current, so the same step's settle withdraws that start and rejoins `d`. -/
 theorem valid_report_advances_coverage_24 :
     Valid laterEvidenceCase inputsFailReport ∧ ¬ LateReviewed laterEvidenceCase inputsFailReport ∧
     FailedAttest laterEvidenceCase 200 inputsFailReport ∧ EmptyFailedAttest laterEvidenceCase 200 inputsFailReport ∧
-    ((step laterEvidenceCase (NewReport 200 inputsFailReport)).2.map (·.kind)) = [EffectEndStep, EffectJoin] := by
+    ((step laterEvidenceCase (NewReport 200 inputsFailReport)).2.map (·.kind)) =
+      [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep, EffectMoot, EffectJoin] := by
   decide +kernel
 
 /-- Clause 25: an approved reviewing pass on an attesting plan is held by the gate. -/
@@ -9379,8 +9374,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ NormalReturnOutcomeWith S s t r out ∨
-          ReturnsInputsWith S s t r out ∨ StaysAttestWith S s t r out (failedReturnedEnd s t r) ∨
-          StaysAttestWith S s t r out [])) ∧
+          ReturnsInputsWith S s t r out ∨ StaysAttestWith S s t r out [])) ∧
     (ReportRule.Valid s r → ReportRule.HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [missingNotice s r])) ∧
@@ -9427,7 +9421,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       failedOf (failBase s t r) (Case.index s r) ≠ [] → ¬ FailedInputsDone s t r →
       ReturnsInputsWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
-      EmptyFailedAttest s t r → StaysAttestWith S s t r out (failedReturnedEnd s t r)) ∧
+      EmptyFailedAttest s t r → NormalReturnOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → PassingStep s t r →
       GateHoldsAny s t r → HeldAnyOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReviewAttestRefused s t r →

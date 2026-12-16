@@ -565,6 +565,21 @@
       "test": "TestLean_Witnesses_DoneInputs_passed_input_still_waits"
     },
     {
+      "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.named_step_entered",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_named_step_entered"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.no_implementation_before",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_no_implementation_before"
+    },
+    {
       "name": "Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text",
       "module": "Cores.Workflow.Witnesses.MergedForwardReview",
       "test": "TestLean_Witnesses_MergedForwardReview_custom_review_role_gets_review_text"
@@ -4230,6 +4245,16 @@
       "test": "TestLean_Faults_ReviewReturnSol_duplicate_keeps"
     },
     {
+      "name": "Workflow.Faults.ReviewModelSol.copy_returns",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "test": "TestLean_Faults_ReviewModelSol_copy_returns"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReportRefused.entry_task_kept",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "test": "TestLean_Faults_ReviewReportRefused_entry_task_kept"
+    },
+    {
       "name": "Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present",
       "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
       "test": "TestLean_Faults_ReviewReturnWholeSol_corrupt_open_payload_present"
@@ -5414,6 +5439,26 @@
       "valid_test": "TestLean_Faults_FailReturns_return_facts"
     },
     {
+      "id": "fail-returns-no-inputs-defect",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule",
+      "test": "TestLean_Faults_FailReturns_no_inputs_defect_refuted_rule",
+      "valid": "Workflow.Faults.FailReturns.no_inputs_facts",
+      "valid_test": "TestLean_Faults_FailReturns_no_inputs_facts"
+    },
+    {
+      "id": "fail-returns-no-inputs-defect-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.FailReturns.no_inputs_defect_refuted",
+      "test": "TestLean_Faults_FailReturns_no_inputs_defect_refuted",
+      "valid": "Workflow.Faults.FailReturns.no_inputs_facts",
+      "valid_test": "TestLean_Faults_FailReturns_no_inputs_facts"
+    },
+    {
       "id": "done-inputs-wait",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.DoneInputsWait",
@@ -5432,6 +5477,46 @@
       "test": "TestLean_Faults_DoneInputsWait_refutes",
       "valid": "Workflow.Faults.DoneInputsWait.waits_differs",
       "valid_test": "TestLean_Faults_DoneInputsWait_waits_differs"
+    },
+    {
+      "id": "empty-failed-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes_rule",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes_rule",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "empty-failed-stays-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "mr-review-report-bad-input",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.ReviewReportRefused.badInput_refuted_rule",
+      "test": "TestLean_Faults_ReviewReportRefused_badInput_refuted_rule",
+      "valid": "Workflow.Faults.ReviewReportRefused.bad_input_facts",
+      "valid_test": "TestLean_Faults_ReviewReportRefused_bad_input_facts"
+    },
+    {
+      "id": "mr-review-report-bad-input-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.ReviewReportRefused.badInput_refuted",
+      "test": "TestLean_Faults_ReviewReportRefused_badInput_refuted",
+      "valid": "Workflow.Faults.ReviewReportRefused.bad_input_facts",
+      "valid_test": "TestLean_Faults_ReviewReportRefused_bad_input_facts"
     },
     {
       "id": "acc-pull-request-silent",
@@ -5632,6 +5717,36 @@
       "test": "TestLean_Faults_ReviewReturnRefused2_poisoned_refused",
       "valid": "Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole",
       "valid_test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
+    },
+    {
+      "id": "mr-review-model-end-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.endOnly_refused",
+      "test": "TestLean_Faults_ReviewModelSol_endOnly_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "mr-review-model-no-op",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.noOp_refused",
+      "test": "TestLean_Faults_ReviewModelSol_noOp_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "mr-review-model-ignore-non-fix",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.ignoreNonFix_refused",
+      "test": "TestLean_Faults_ReviewModelSol_ignoreNonFix_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
     }
   ]
 }
