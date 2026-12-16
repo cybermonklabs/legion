@@ -2,7 +2,9 @@
 
 // The checks of stale_plugin_background_live_test.go's two runs, each a method its test calls
 // through step, in the order the tests call them: the main run's Oh My Pi and tmux part and its
-// host part, and the failed-read run's four.
+// host part, and the failed-read run's four. The main run's limit case is
+// stale_plugin_background_limit_live_test.go's, and every main-run check before it waits on pass
+// lines through awaitPassesInTime.
 package daemon
 
 import (
@@ -95,7 +97,7 @@ func (r *staleBackgroundLive) controllerRelaunch() {
 // its generation.
 func (r *staleBackgroundLive) missingReport() {
 	m := r.byName["M"]
-	r.awaitPasses(r.holdMark, 2)
+	r.awaitPassesInTime(r.holdMark, 2)
 	if now := r.row(m.token); now.Generation != r.before[m.token].Generation {
 		r.fail("M was relaunched with no report: generation %d, was %d", now.Generation, r.before[m.token].Generation)
 	}
@@ -230,7 +232,7 @@ func (r *staleBackgroundLive) raceChildAlive() {
 // relaunched, and has no second hold line.
 func (r *staleBackgroundLive) sweepHold() {
 	w := r.byName["W"]
-	r.awaitPasses(r.holdMark, 2)
+	r.awaitPassesInTime(r.holdMark, 2)
 	if now := r.row(w.token); now.Generation != r.before[w.token].Generation {
 		r.fail("W was relaunched: generation %d, was %d", now.Generation, r.before[w.token].Generation)
 	}
@@ -240,11 +242,12 @@ func (r *staleBackgroundLive) sweepHold() {
 	r.pass("W kept generation %d and one hold line over %d pass lines", r.before[w.token].Generation, r.daemon.countFrom(r.holdMark, passLine))
 }
 
-// refreshOnce is w-refresh-once (W, child W, a watch started here) and r-refresh-once (R, child
-// R, paced-park's watch): the driver ends the child, and exactly one relaunch follows, bound to
-// the marker through watch; the same session resumes; the new process registers at the fixed
-// contract; launch_failures stays; no relaunch follows over two more pass lines. It reads no
-// ended_work: a settled, idle replacement records none (supervise's recordEnd).
+// refreshOnce is w-refresh-once (W, child W, a watch started here), r-refresh-once (R, child R,
+// paced-park's watch) and limit-marker (L, child L0, a watch started there): the driver ends the
+// child, and exactly one relaunch follows, bound to the marker through watch; the same session
+// resumes; the new process registers at the fixed contract; launch_failures stays; no relaunch
+// follows over two more pass lines. It reads no ended_work: a settled, idle replacement records
+// none (supervise's recordEnd).
 func (r *staleBackgroundLive) refreshOnce(w *staleWorker, child *staleChild, watch *replacement) {
 	was := r.row(w.token)
 	r.flag(child)
@@ -258,7 +261,7 @@ func (r *staleBackgroundLive) refreshOnce(w *staleWorker, child *staleChild, wat
 	if now.LaunchFailures != was.LaunchFailures {
 		r.fail("%s's launch_failures moved from %d to %d", w.token, was.LaunchFailures, now.LaunchFailures)
 	}
-	r.awaitPasses(r.daemon.count(), 2)
+	r.awaitPassesInTime(r.daemon.count(), 2)
 	if after := r.row(w.token); after.Generation != was.Generation+1 {
 		r.fail("%s was relaunched again: generation %d", w.token, after.Generation)
 	}
@@ -435,7 +438,7 @@ func (r *staleBackgroundLive) hostRefreshOnce() {
 	r.boundToMarker(h.token, seen, h1)
 	r.boundToMarker(h.token, seen, h2)
 	now := r.awaitRegistered(h.token, was.Generation+1)
-	r.awaitPasses(r.daemon.count(), 1)
+	r.awaitPassesInTime(r.daemon.count(), 1)
 	if after := r.row(h.token); after.Generation != was.Generation+1 {
 		r.fail("H was relaunched again: generation %d", after.Generation)
 	}

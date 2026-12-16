@@ -169,6 +169,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [stale-plugin-background-controls.sh](docs/stale-plugin-background-controls.md)
 
+## [stale-plugin-background-limit-controls.sh](docs/stale-plugin-background-limit-controls.md)
+
 ## [stale-plugin-no-install-kind.sh](docs/stale-plugin-no-install-kind.md)
 
 The older commit's own daemon launches its Claude Code worker; HEAD then serves its genuine ready and activity calls, delivers an operator task, and keeps the older pod.

@@ -36,13 +36,19 @@
 // calls alone. GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare acme/widgets
 // that holds main and each issue's branch.
 //
+// The main run ends with the limit case (stale_plugin_background_limit_live_test.go): a hold past
+// the run's short `worker_background_hours` tells its owner, once for the hold and once more for a
+// task that comes to wait after that telling, and the held work goes on.
+//
 // The proof prints one line `check <name>: pass|fail <detail>` for each check, in the order its
 // test calls them, and stops at the first check that fails: a control arm of
-// scripts/e2e/stale-plugin-background-controls.sh reads which check failed first. A race the
-// pacing did not give (race's or race-report's reading after R's dueAt) prints
+// scripts/e2e/stale-plugin-background-controls.sh or of
+// scripts/e2e/stale-plugin-background-limit-controls.sh reads which check failed first. A race the
+// pacing did not give (race's or race-report's reading after R's dueAt), or a wait on pass lines
+// before the limit case that ends past the fixed boot plus the limit (awaitPassesInTime), prints
 // `check <name>: void <detail>`, which the script answers with exit 2. Every wait is on a fact — a
-// store row, a log line, a file, a field of the daemon's state or of its claim listing — bounded
-// by the wait's own limit; no sleep decides an order.
+// store row, a log line, a file, a field of the daemon's state or of its claim listing, a publish
+// the listener took — bounded by the wait's own limit; no sleep decides an order.
 //
 // Its evidence, in the directory STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR names: checks.txt (each
 // check's line), old-daemon.log and fixed-daemon.log (each daemon's JSON log), daemon-lines.jsonl
@@ -53,7 +59,10 @@
 // (the host's request log and its stderr), dispatch-pane-requests.log, and what takeDown keeps
 // before it ends the panes (keepDiagnostics): model-requests.jsonl and model-rules.jsonl (every
 // request each model stand-in took, and each scripted answer with whether a request took it),
-// sessions/ (every Oh My Pi session file of the run) and panes/ (each tmux pane's screen).
+// sessions/ (every Oh My Pi session file of the run) and panes/ (each tmux pane's screen). The
+// limit case adds tellings.jsonl (each refresh-held notice the listener took, when the driver first
+// read it), pass-waits.jsonl (when each wait on pass lines before it ended), and, where L is
+// relaunched before its child ends, limit-child-observations.jsonl and limit-interrupted-work.jsonl.
 package daemon
 
 import (
@@ -78,6 +87,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testexec"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -136,7 +146,7 @@ const (
 
 // The bounds of the proof's waits, each a span the fact it waits for may take.
 const (
-	// staleOldBootWithin bounds the old daemon's boot wave: up to seven seeded launches through a
+	// staleOldBootWithin bounds the old daemon's boot wave: up to eight seeded launches through a
 	// pacing of one wake a minute, each pane starting Oh My Pi, taking its task and starting its
 	// child.
 	staleOldBootWithin = 15 * time.Minute
@@ -175,7 +185,11 @@ type staleWorkerSpec struct{ name, child string }
 // at every pass of the fixed daemon and posted uncredited, and every pass writes its pass line.
 // A pass writes that line only where it posts a claim (daemon's refreshStalePlugins), so a wait
 // for "N more pass lines" after the last other stale claim has refreshed would wait for a line no
-// sweep writes; the beacon makes every sweep a fact the waits can count.
+// sweep writes; the beacon makes every sweep a fact the waits can count. In the main run B is a
+// limit role too: held with no task past the limit, then given a task that waits past it.
+//
+// L, in the main run, is the limit case's held role: its child L0 runs until limit-marker, and a
+// task of the operator's waits for it from the fixed boot on.
 //
 // M is launched last, so the phase reminder timer its start turn arms fires five minutes later,
 // well after missing-report's two passes. It starts no turn: the fixed daemon refuses its owed
@@ -183,7 +197,7 @@ type staleWorkerSpec struct{ name, child string }
 // the pane report that wake's change, and that activity report between turns is what ends M's
 // unreported hold.
 var (
-	staleMainWorkers  = []staleWorkerSpec{{"B", "B0"}, {"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"H", "H1"}, {"I", ""}, {"M", ""}}
+	staleMainWorkers  = []staleWorkerSpec{{"B", "B0"}, {"L", "L0"}, {"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"H", "H1"}, {"I", ""}, {"M", ""}}
 	staleFaultWorkers = []staleWorkerSpec{{"B", "B0"}, {"F", "F1"}}
 )
 
@@ -263,6 +277,19 @@ type staleBackgroundLive struct {
 	// rWatch is paced-park's lifecycle watch of R, binding R0 and child R, which r-refresh-once
 	// awaits.
 	rWatch *replacement
+	// limitFrom is when the main run started the fixed daemon (zero in the failed-read run): the
+	// limit case counts from it. limitOriginal pins child L0 before that boot. limitTask is L's
+	// task, queued right after it, and laterTask B's, queued once B's first telling is read.
+	// limitChecks is set once the limit case starts (awaitPassesInTime).
+	limitFrom     time.Time
+	limitOriginal staleChildIdentity
+	limitTask     *api.DeliveryView
+	laterTask     *api.DeliveryView
+	limitChecks   bool
+	// tellings is every refresh-held notice the listener took, as followTellings first read it,
+	// and tellingsRead how many of the listener's publishes it has read.
+	tellings     []staleTelling
+	tellingsRead int
 
 	// current is the check in progress and printed whether its line has been printed, so a wait
 	// that fails inside a check still prints that check's fail line (step).
@@ -277,7 +304,8 @@ type staleBackgroundLive struct {
 }
 
 // TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's twelve checks, from
-// boot-hold to initial-registration, then the host part's eight, from host-register to no-refusal.
+// boot-hold to initial-registration, the host part's eight, from host-register to no-refusal,
+// and the limit case's five, from limit-child-alive to limit-marker.
 func TestStalePluginBackgroundLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -310,6 +338,15 @@ func TestStalePluginBackgroundLive(t *testing.T) {
 	r.step("host-old-generation", r.hostOldGeneration)
 	r.step("no-refusal", r.noRefusal)
 	r.host.close(r)
+
+	r.step("limit-child-alive", r.limitChildAlive)
+	r.step("limit-told", r.limitTold)
+	r.step("limit-told-once", r.limitToldOnce)
+	r.step("limit-later-task", r.limitLaterTask)
+	r.step("limit-marker", func() {
+		l := r.byName["L"]
+		r.refreshOnce(l, l.child, r.watchLifecycle(l, l.child))
+	})
 }
 
 // TestStalePluginActivityReadFaultLive is the failed-read run: one worker F, child F1, and a fixed
@@ -597,6 +634,8 @@ func (r *staleBackgroundLive) holdSocket() {
 // and lets out one wake a minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what
 // makes R's refresh park behind D's. The registration deadline is thirty boot timeouts, an hour,
 // so I's held start is still adopted, not relaunched, when initial-registration lets it go.
+// `worker_background_hours` is the limit case's short limit (staleLimit), and
+// `worker_silence_minutes` the floor the loader holds that limit above (staleSilence).
 func (r *staleBackgroundLive) writeConfig(overlays map[string]string) string {
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
@@ -620,6 +659,8 @@ controller: daemon
 worker_wakes_per_minute: 1
 worker_wake_burst: 1
 worker_boot_registration_deadline_intervals: 30
+worker_silence_minutes: %g
+worker_background_hours: %g
 projects: {%s: {}}
 runtime:
   tmux:
@@ -631,7 +672,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, r.cfg.Bind, r.cfg.Port, r.cfg.DaemonURL, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile,
-		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), r.cfg.Project,
+		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), staleSilence.Minutes(), staleLimit.Hours(), r.cfg.Project,
 		overlays["operator"], overlays["operator-models"], overlays["implementer"], overlays["controller"], app("implement"), app("review"))
 	path := filepath.Join(r.work, "legion.yaml")
 	writeProofFile(r.t, path, body)
@@ -834,7 +875,8 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 }
 
 // swapDaemons ends the setup before boot-hold: the old daemon stops, every pane and child still
-// runs, M's report is cleared at its generation, and the fixed daemon boots on profile `new`.
+// runs, M's report is cleared at its generation, and the fixed daemon boots on profile `new`. In
+// the main run, child L0 is pinned before that boot and L's task is queued right after it.
 func (r *staleBackgroundLive) swapDaemons() {
 	t := r.t
 	if r.faultFile == "" {
@@ -879,8 +921,15 @@ func (r *staleBackgroundLive) swapDaemons() {
 	if r.faultFile != "" {
 		extra = append(extra, staleFaultFileEnv+"="+r.faultFile)
 	}
+	_, limit := r.byName["L"]
+	if limit {
+		r.pinLimitChild()
+	}
 	r.startDaemon("fixed", r.fixedLegion, extra...)
 	r.daemon = r.fixed.log
+	if limit {
+		r.queueLimitTask()
+	}
 }
 
 // ---- the daemon's JSON log -------------------------------------------------------------------------------

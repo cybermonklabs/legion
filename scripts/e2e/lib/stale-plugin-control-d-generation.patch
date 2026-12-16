@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index ee0fea3..781b2d9 100644
+index 86aebca..ff76ae2 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -61,6 +61,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+@@ -70,6 +70,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
@@ -14,18 +14,18 @@ index ee0fea3..781b2d9 100644
  		s.refuseReportClaim(w, r, req.ClaimToken)
  		return
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index 624479f..13956ef 100644
+index 0a610e9..5ee94c2 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
-@@ -13,6 +13,7 @@ import (
- 	"net/http"
+@@ -14,6 +14,7 @@ import (
  	"reflect"
+ 	"strconv"
  	"strings"
 +	"sync" // Control arm d-generation: issuedSecrets' lock.
  	"time"
  
  	"github.com/sjawhar/legion/daemon/internal/capabilities"
-@@ -139,6 +140,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
+@@ -144,6 +145,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
  		s.claimFailure(w, r, "register", launch.Claim, err)
  		return
  	}
@@ -34,7 +34,7 @@ index 624479f..13956ef 100644
  	c := m.Claim()
  	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
  		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-@@ -648,6 +651,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
+@@ -753,6 +756,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
  	return m, held, true
  }
  

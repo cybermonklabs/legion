@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 86aebcac92..8265a247a0 100644
+index 86aebca..8265a24 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
 @@ -87,9 +87,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
@@ -14,7 +14,7 @@ index 86aebcac92..8265a247a0 100644
  		return
  	}
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 4928cb061f..33caef6b39 100644
+index 04a4c15..ba7c3e4 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
 @@ -3,6 +3,7 @@ package supervise
@@ -47,7 +47,7 @@ index 4928cb061f..33caef6b39 100644
  // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
  // re-decides it through refreshPlugin as it stands then: by that point the claim is idle, so the
  // relaunch runs where the process's report says nothing of its own runs, and waits again for
-@@ -799,6 +808,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -828,6 +837,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  		report, _, readErr = m.readLaunchActivity(ctx)
  		hold = reportHold(m.claim, report, readErr)
  	}
@@ -55,6 +55,6 @@ index 4928cb061f..33caef6b39 100644
 +	if hold != HoldNone {
 +		heldOnce.Store(m, true)
 +	}
- 	switch hold {
- 	case HoldNone:
- 		m.loggedHold = loggedHold{}
+ 	if hold == HoldNone {
+ 		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+ 		return false

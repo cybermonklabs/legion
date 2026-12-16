@@ -1,0 +1,266 @@
+import { expect } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
+
+// Extract only the real judgment, never source the executable proof or launch a daemon.
+const script = join(import.meta.dir, "../stale-plugin-background-limit-controls.sh");
+const functions = scriptFunctions(script);
+const judgeArm = functions("judge_arm");
+const validLimitWitness = functions("valid_limit_witness");
+const helperGuard = nameMissingHelpers(script);
+const programs = ["bash", "wc", "jq"];
+const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
+const { describe, test } = hostGate({ programs });
+const scratch = temporaryDirectories("stale-plugin-background-limit-verdicts");
+// The record the driver's writeLimitWitness writes for L's replacement at the limit.
+const record: Record<string, unknown> = {
+  check: "limit-child-alive",
+  child: "L0",
+  pid: 5120,
+  startTicks: 731000,
+  observedAt: "2026-12-16T09:30:00Z",
+  childEnded: true,
+  markerAbsent: true,
+  fromGeneration: 2,
+  toGeneration: 3,
+};
+const witness = `${JSON.stringify(record)}\n`;
+const order: [string, string, ...string[]] = [
+  "boot-hold",
+  "controller-relaunch",
+  "missing-report",
+  "paced-take",
+  "paced-park",
+  "race",
+  "race-report",
+  "race-child-alive",
+  "sweep-hold",
+  "w-refresh-once",
+  "r-refresh-once",
+  "initial-registration",
+  "host-register",
+  "host-activity",
+  "host-fences",
+  "host-read-record",
+  "host-grant-refused",
+  "host-refresh-once",
+  "host-old-generation",
+  "no-refusal",
+  "limit-child-alive",
+  "limit-told",
+  "limit-told-once",
+  "limit-later-task",
+  "limit-marker",
+];
+const want = "limit-child-alive";
+const generationOnly = "L was relaunched 19m30s after the fixed boot: generation 3, was 2";
+const earlier = (check = want) =>
+  order.slice(0, order.indexOf(check)).map((name) => `check ${name}: pass held`);
+const failed = (detail = generationOnly) => [...earlier(), `check ${want}: fail ${detail}`];
+
+/** Run judge_arm with only host binaries and a clean child environment: no startup files or shims. */
+function judge(
+  evidence: string | null,
+  {
+    lines = failed(),
+    status = 1,
+    check = want,
+    unreadable = false,
+    misplaced = false,
+    file = "limit-interrupted-work.jsonl",
+  }: {
+    lines?: string[] | null;
+    status?: number;
+    check?: string;
+    unreadable?: boolean;
+    misplaced?: boolean;
+    file?: string;
+  } = {}
+) {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const main = join(dir, "main");
+  mkdirSync(bin);
+  mkdirSync(main);
+  for (const [name, path] of found) {
+    if (path !== null) symlinkSync(path, join(bin, name));
+  }
+  const checks = join(main, "checks.txt");
+  if (lines !== null) writeFileSync(checks, `${lines.join("\n")}\n`);
+  const output = join(misplaced ? dir : main, file);
+  // A directory fails the read even as root; chmod(000) does not.
+  if (unreadable) mkdirSync(output);
+  else if (evidence !== null) writeFileSync(output, evidence);
+  const run = Bun.spawnSync(
+    [
+      join(bin, "bash"),
+      "--noprofile",
+      "--norc",
+      "-c",
+      `set -euo pipefail
+${helperGuard}
+${validLimitWitness}
+${judgeArm}
+order=(${order.join(" ")})
+judge_arm "$1" "$2" "$3"
+printf '%s\\n%s\\n' "$outcome" "$why"`,
+      "judge-arm",
+      check,
+      String(status),
+      checks,
+    ],
+    { cwd: dir, env: { PATH: bin, HOME: dir, TMPDIR: dir, LC_ALL: "C" } }
+  );
+  const out = run.stdout.toString();
+  const err = run.stderr.toString();
+  expectNoMissingHelpers(out, err);
+  expect(run.exitCode).toBe(0);
+  expect(err).toBe("");
+  const [outcome, why] = out.trimEnd().split("\n");
+  return { outcome, why };
+}
+
+describe("the m-limit-kill control", () => {
+  test("rejects a bare generation-move failure without an observed interruption", () => {
+    expect(judge(null).outcome).toBe("none");
+  });
+
+  test("accepts the complete witness of L0's interrupted work", () => {
+    expect(judge(witness)).toEqual({ outcome: "bites", why: generationOnly });
+  });
+
+  test("rejects the m-wake witness's file in place of its own", () => {
+    expect(judge(witness, { file: "interrupted-work.jsonl" }).outcome).toBe("none");
+  });
+
+  const witnessOutputs: [string, string][] = [
+    ["empty", ""],
+    ["whitespace", " \n"],
+    ["malformed", "{broken\n"],
+    ["null", "null\n"],
+    ["array", `[${JSON.stringify(record)}]\n`],
+    ["multiple records", witness + witness],
+    ["trailing invalid JSON", `${witness}broken\n`],
+    ["empty object", "{}\n"],
+  ];
+  for (const [name, evidence] of witnessOutputs) {
+    test(`rejects ${name} witness output`, () => {
+      expect(judge(evidence).outcome).toBe("none");
+    });
+  }
+
+  test("rejects unreadable witness output", () => {
+    expect(judge(null, { unreadable: true }).outcome).toBe("none");
+  });
+
+  test("rejects a witness outside the checks' main evidence directory", () => {
+    expect(judge(witness, { misplaced: true }).outcome).toBe("none");
+  });
+
+  for (const field of Object.keys(record)) {
+    test(`rejects a witness missing ${field}`, () => {
+      const incomplete = { ...record };
+      delete incomplete[field];
+      expect(judge(`${JSON.stringify(incomplete)}\n`).outcome).toBe("none");
+    });
+  }
+
+  const invalid: [string, unknown][] = [
+    ["check", "race-child-alive"],
+    ["check", true],
+    ["child", "R"],
+    ["child", "L"],
+    ["child", 0],
+    ["pid", 0],
+    ["pid", -1],
+    ["pid", 4.5],
+    ["pid", "5120"],
+    ["startTicks", 0],
+    ["startTicks", -1],
+    ["startTicks", 731000.5],
+    ["startTicks", "731000"],
+    ["fromGeneration", 0],
+    ["fromGeneration", -1],
+    ["fromGeneration", 2.5],
+    ["fromGeneration", "2"],
+    ["toGeneration", 2],
+    ["toGeneration", 1],
+    ["toGeneration", 3.5],
+    ["toGeneration", "3"],
+    ["observedAt", ""],
+    ["observedAt", 1],
+    ["childEnded", false],
+    ["childEnded", "true"],
+    ["markerAbsent", false],
+    ["markerAbsent", "true"],
+  ];
+  for (const [field, value] of invalid) {
+    test(`rejects ${field}=${JSON.stringify(value)}`, () => {
+      expect(judge(`${JSON.stringify({ ...record, [field]: value })}\n`).outcome).toBe("none");
+    });
+  }
+
+  test("rejects the generic harness failure without a witness", () => {
+    expect(judge(null, { lines: failed("a wait or read inside the check failed") }).outcome).toBe(
+      "none"
+    );
+  });
+
+  test("keeps an earlier failure from biting even with a valid witness", () => {
+    const lines = [...earlier("no-refusal"), "check no-refusal: fail early"];
+    expect(judge(witness, { lines }).outcome).toBe("none");
+  });
+
+  test("rejects checks out of order even with a valid witness", () => {
+    const firstTwo: [string, string] = [
+      `check ${order[0]}: pass held`,
+      `check ${order[1]}: pass held`,
+    ];
+    const lines = [firstTwo[1], firstTwo[0], ...failed().slice(2)];
+    expect(judge(witness, { lines }).outcome).toBe("none");
+  });
+
+  test("rejects further checks after the named failure even with a valid witness", () => {
+    expect(judge(witness, { lines: [...failed(), "check limit-told: pass held"] }).outcome).toBe(
+      "none"
+    );
+  });
+
+  test("keeps a passing run from biting even with a valid witness", () => {
+    expect(judge(witness, { status: 0 }).outcome).toBe("none");
+  });
+
+  test("keeps a passing expected check from biting", () => {
+    const lines = [...earlier(), `check ${want}: pass held`];
+    expect(judge(witness, { lines }).outcome).toBe("none");
+  });
+
+  test("keeps a void run void", () => {
+    const lines = [...earlier("host-refresh-once"), "check host-refresh-once: void too slow"];
+    expect(judge(null, { lines }).outcome).toBe("void");
+  });
+
+  test("keeps a preflight refusal refused", () => {
+    expect(judge(null, { lines: null, status: 2 }).outcome).toBe("refused");
+  });
+
+  test("keeps a run with no checks from biting", () => {
+    expect(judge(null, { lines: null }).outcome).toBe("none");
+  });
+});
+
+describe("the other limit arms' judgment", () => {
+  for (const check of ["limit-told", "limit-told-once"]) {
+    test(`bites at ${check} without a witness`, () => {
+      const lines = [...earlier(check), `check ${check}: fail the arm's expected failure`];
+      expect(judge(null, { check, lines }).outcome).toBe("bites");
+    });
+
+    test(`does not bite at ${check} where limit-child-alive failed first`, () => {
+      expect(judge(witness, { check }).outcome).toBe("none");
+    });
+  }
+});

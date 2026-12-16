@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 7b6ae60..a7d2f05 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -164,6 +164,11 @@ func (s *supervision) now() time.Time {
+ // that was waiting at the telling was named by it.
+ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, *supervise.Delivery) {
+ 	task := waitingTask(c)
++	// Control arm m-limit-repeat: a hold past its limit is told at every decision and every sweep,
++	// each telling under a mark of its own, whether or not it was told before.
++	if workflow.PastBound(hold.HeldSince, limit, now) {
++		return fmt.Sprintf("%s:%d", refreshHoldEventID(c.Token, hold.Generation), now.UnixNano()), task
++	}
+ 	if hold.ToldAt.IsZero() {
+ 		if !workflow.PastBound(hold.HeldSince, limit, now) {
+ 			return "", nil

@@ -27,10 +27,11 @@ It takes the selected tree into its own directory once and builds the driver onc
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
 `.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of a label run or the nightly pass.
-Its `timeout_minutes` of 265 is 1.5 times the whole container runtime of a passing run of the command above, rounded up to the next five minutes: 10,409 seconds (173 minutes 29 seconds) × 1.5 / 60 = 260.225 minutes, rounded up to 265.
-The reference run covers ten passing arms and a script runtime of 10,291 seconds.
-The budget uses the whole container runtime.
-An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 45-minute deadline is itself no control.
+Its `timeout_minutes` of 280 is 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes.
+The reference run took 10,409 seconds of container runtime (173 minutes 29 seconds) over ten passing arms, with a script runtime of 10,291 seconds; the budget uses the whole container runtime.
+The reference run seeded no worker L; L, the limit case's role, adds one launch to the old daemon's boot wave of each arm, a minute at one wake a minute, so the expected runtime is 11,009 seconds.
+1.5 times 11,009 seconds is 16,513.5 seconds, 275.2 minutes, rounded up to 280.
+An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
 
 ## The arms
 

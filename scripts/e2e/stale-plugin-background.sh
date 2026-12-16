@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The live proof that an automatic plugin-contract refresh does not replace a worker's process
 # while the background work that process reported still runs, that the refresh comes once that
-# work ends, that the project controller keeps its immediate refresh, and that an old plugin is
-# served its re-registration, its ready and its activity reports while its refresh waits. Two
+# work ends, that the project controller keeps its immediate refresh, that an old plugin is
+# served its re-registration, its ready and its activity reports while its refresh waits, and that
+# a refresh held past `worker_background_hours` tells the held role's owner, once for the hold and
+# once more for a task that comes to wait after that telling, while the held work goes on. Two
 # builds of the daemon, the old side and the fixed side, run one after the other over one store,
 # one state directory, one tmux server and one held API socket, as external `legion start`
 # processes, with real Oh My Pi panes on each side's own plugins; the driver
@@ -15,9 +17,11 @@
 # store database, a state directory and an evidence subdirectory of its own:
 #   main        TestStalePluginBackgroundLive: the Oh My Pi and tmux part (boot-hold,
 #               controller-relaunch, missing-report, paced-take, paced-park, race, race-report,
-#               race-child-alive, sweep-hold, w-refresh-once, r-refresh-once, initial-registration)
-#               and the host part (host-register, host-activity, host-fences, host-read-record,
-#               host-grant-refused, host-refresh-once, host-old-generation, no-refusal);
+#               race-child-alive, sweep-hold, w-refresh-once, r-refresh-once, initial-registration),
+#               the host part (host-register, host-activity, host-fences, host-read-record,
+#               host-grant-refused, host-refresh-once, host-old-generation, no-refusal) and the
+#               limit case, with `worker_background_hours` at 0.3 (limit-child-alive, limit-told,
+#               limit-told-once, limit-later-task, limit-marker);
 #   read-fault  TestStalePluginActivityReadFaultLive: its fixed side is the checkout with
 #               lib/stale-plugin-fault-activity-read.go.txt written beside daemon/daemon.go and
 #               daemon.go's one wiring of supervise.Deps.ClaimActivity pointed at it, so the
@@ -96,7 +100,8 @@
 # each `legion version` and each plugin's version and integrity go to bindings.txt.
 #
 # Exit 0: every run made passed. Exit 2: an input refused (a LEGION_OMP_PATH that is unset, not
-# absolute or not executable among them), a failed preflight, or a race the pacing did not give
+# absolute or not executable among them), a failed preflight, a race the pacing did not give, or a
+# main run whose waits on pass lines before the limit case ended past the fixed boot plus the limit
 # (`check <name>: void …`), each naming the fact. Exit 1: every other failure.
 # The last line is `stale plugin background e2e: PASS|FAIL … (evidence: <dir>)`.
 set -euo pipefail
@@ -197,7 +202,7 @@ outcomes=()
 # lib/run-verdict.sh's run_verdict, PASS only for a run that reached its end (run_end) with status
 # 0, which every run it made passing gives. run_verdict ends the subshell it runs in, so this shell
 # then waits until the transcript's tee has written that line (transcript_close) and exits with
-# run_verdict's status, 2 kept for a refusal or a void race.
+# run_verdict's status, 2 kept for a refusal or a void run.
 finish() {
   local status=$? verdict_status=0
   rm -rf "$setup_dir"
@@ -494,7 +499,7 @@ run_proof() {
     outcomes+=("$run pass")
   elif [[ "$first" == *": void "* ]]; then
     outcomes+=("$run void")
-    echo "stale plugin background $run: void race: $first"
+    echo "stale plugin background $run: void: $first"
   else
     outcomes+=("$run fail")
     echo "stale plugin background $run: first failed check: ${first:-none; the run failed before its first check, see $dir/transcript.log}"
@@ -503,7 +508,7 @@ run_proof() {
 
 for run in "${runs[@]}"; do
   case "$run" in
-    main) run_proof main TestStalePluginBackgroundLive "$fixed_legion" 45m ;;
+    main) run_proof main TestStalePluginBackgroundLive "$fixed_legion" 80m ;;
     read-fault) run_proof read-fault TestStalePluginActivityReadFaultLive "$fault_legion" 25m ;;
   esac
 done

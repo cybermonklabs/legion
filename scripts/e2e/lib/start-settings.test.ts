@@ -2248,6 +2248,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "stale-plugin-background-limit-controls.sh's judge_arm takes its local name from the check-name capture of a checks.txt line (:196-198) and compares it with the driver's order and the arm's expected check (:199, :210, :219, :227); it names a check, not a credential.",
+        refused: [
+          ...[199, 210, 219, 227].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background-limit-controls.sh:" +
+              line +
+              ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}"'
+          ),
+        ],
+      },
+      {
         why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:284-287), passes them to npm pack/view and checks the tarball's integrity (:289-294). integrity_of's $1 is a tarball path (:299-305). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:423-426), reads name/version from package.json (:404-405), then installs and checks the profile's enabled name/version and resolved path (:406-417). The old/fixed plugin paths come from pack_from (:338, :367) or the verified release tarballs (:390, :392). The reader reads a function's arguments by their positions and approximates command output by input words, so the two version captures reach the tarballs, their digests, the manifest's name and version and the installed path; install_tarball's profile and unpack directory, which no call takes from them, carry neither. These complete findings concern package metadata and file operands, not secret-named settings.",
         refused: [
           'scripts/e2e/stale-plugin-background.sh:414: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
