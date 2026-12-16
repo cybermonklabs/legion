@@ -1978,21 +1978,33 @@ test("the read of several records against a Dispatch with no such route reads ea
     if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
     if (path === reads[1]) {
       return Response.json(
-        { code: "ASK_NOT_FOUND", error: "ask ask-1 not found" },
-        { headers: { "Retry-After": "3" }, status: 404 }
+        {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        { headers: { "Retry-After": "Wed, 16 Dec 2026 04:00:00 GMT" }, status: 404 }
       );
     }
     return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
   });
   const api = createApiClient(stub.fetch, undefined, async () => {});
 
+  // A refusal's member carries its whole body and the `Retry-After` its route wrote, as written,
+  // as the read of several would have handed them on.
   expect(await api.getReferenceReads(reads)).toEqual({
     items: [
       { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
       {
-        body: { code: "ASK_NOT_FOUND", error: "ask ask-1 not found" },
+        body: {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
         read: reads[1] as string,
-        retry_after: "3",
+        retry_after: "Wed, 16 Dec 2026 04:00:00 GMT",
         status: 404,
       },
     ],
@@ -2008,6 +2020,37 @@ test("the read of several records against a Dispatch with no such route reads ea
     { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
   ]);
   expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
+});
+
+// Where it reads each record alone, the page holds at most as many of those reads open at once as
+// a browser opens to one host: a page can name a few hundred records.
+test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
+  const reads = Array.from({ length: 40 }, (_, index) => `/api/v1/issues/CORE-${index + 1}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    // Each read stays open until the microtasks of every other started read have run.
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+
+  const answer = await api.getReferenceReads(reads);
+
+  expect(answer.items?.map((item) => item.read)).toEqual(reads);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
 });
 
 // Only a Dispatch that serves no states route is read through the full list: a states read the

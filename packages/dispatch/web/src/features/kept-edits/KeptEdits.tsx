@@ -235,18 +235,25 @@ export function KeptEditsPanel({
   // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the
   // groups and their entries are made again only when the rows, the answer or the transport
   // change.
+  // The answer is compared by what it says, not by its object: a host draws the panel with a new
+  // `{ kind: "removed" }` on every render of its own.
+  const answerKind = documentAnswer?.kind;
+  const answerDeleteCount =
+    documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
   const grouped = useMemo(() => {
     const transportModule = transport.data;
-    if (transportModule === undefined || rows.data === undefined || documentAnswer === undefined) {
+    if (transportModule === undefined || rows.data === undefined || answerKind === undefined) {
       return [];
     }
-    return keptGroups(rows.data, documentAnswer, waitingReadOnly).map(
-      ({ reason, rows: group }) => ({
-        entries: transportModule.keptEntries(group),
-        reason,
-      })
-    );
-  }, [transport.data, rows.data, documentAnswer, waitingReadOnly]);
+    const said: DocumentAnswer =
+      answerKind === "live"
+        ? { deleteCount: answerDeleteCount, kind: "live" }
+        : { kind: answerKind };
+    return keptGroups(rows.data, said, waitingReadOnly).map(({ reason, rows: group }) => ({
+      entries: transportModule.keptEntries(group),
+      reason,
+    }));
+  }, [transport.data, rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
   if (transport.data === undefined || rows.data === undefined || documentAnswer === undefined) {
     return null;
   }

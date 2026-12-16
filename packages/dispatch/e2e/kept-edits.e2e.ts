@@ -438,6 +438,8 @@ test("a row that names no login shows on a live document only once the reader's 
 // A removal frees the document's name, and a new document of that name is a document of its own:
 // the rows the browser kept of the one that is gone belong to it, by its artifact id, and the new
 // document shows none of them. A page of the new document sends and keeps its own.
+// SLOW(>=2s): a tab typing offline, a document made at the freed name, its page admitted and
+// watched for the store's window, and the Inbox's list read.
 test("the edits kept of a removed document show on it alone, and not on a new document of the same name", async ({
   browser,
 }) => {
@@ -450,23 +452,36 @@ test("the edits kept of a removed document show on it alone, and not on a new do
     await page.close();
     await removeDocumentRow(document.id);
 
-    // A document of the freed name, made as the first was: its own id, and no row of its own.
+    // A document of the freed name, made as the first was: its own id, at the same address, and
+    // no row of its own.
     const issue = document.path.split("/")[2] ?? "";
     const { artifact } = await createIssueArtifact(issue, {
       content: `# Same name notes\n\n${SHOWS}\n`,
       name: "Same name notes",
     });
     expect(artifact.id).not.toBe(document.id);
+    expect(artifact.slug, "the new document's slug, the removed one's").toBe(
+      document.path.split("/").at(-1)
+    );
 
+    // The new document's page is admitted and restores what it holds for that document, and the
+    // store is watched through it: the removed document's rows stay, and none of them reaches this
+    // page. The line to kept edits shows only where the page keeps rows of its own document.
     const fresh = await alice.newPage();
     await fresh.goto(`/issues/${issue}/artifacts/${artifact.slug}`);
     await expect(documentEditor(fresh)).toContainText(SHOWS);
+    await expect(connectedDot(fresh)).toHaveText("connected");
+    await rowsStay(
+      fresh,
+      document.id,
+      rows,
+      "the removed document's rows, while a page of the new document of its name was admitted"
+    );
     await expect(documentEditor(fresh)).not.toContainText(kept);
+    await expect(fresh.getByTestId("kept-edits-link")).toHaveCount(0);
     expect(await storedRows(fresh, artifact.id), "the new document's own rows").toEqual([]);
-    await expect(keptEditsPanel(fresh)).toHaveCount(0);
 
-    // The removed document's rows are where they were, and its own panel shows them.
-    expect(await missingRows(fresh, document.id, rows)).toEqual([]);
+    // The removed document's own panel shows them.
     const panel = await openKeptEditsFromInbox(fresh, document.id);
     await expect(keptEditEntry(panel, kept)).toBeVisible();
   } finally {
@@ -478,6 +493,8 @@ test("the edits kept of a removed document show on it alone, and not on a new do
 // whose text the document already holds, as every build has since the saved edits were added. The
 // pass reports how many such rows this tree's page dropped and fails on none of it; a count of 0
 // is no reading at all, and the pass says so rather than passing.
+// SLOW(>=2s): a tab typing offline, a page restoring and sending its rows, and a page restoring
+// copies of them under another client, counted once all have gone or the count's wait has run.
 test("residual R-2: a writable restore drops a saved row whose text the document already holds", async ({
   browser,
 }) => {

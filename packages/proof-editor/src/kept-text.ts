@@ -20,7 +20,8 @@ import * as Y from "yjs";
 import type { KeptRow, PendingKey } from "./pending-edits";
 
 /** One entry of kept rows: the rows it joins, their time range, and the runs of text they carry
- *  and did not delete, empty where they hold only deletions or formatting changes. */
+ *  and did not delete, empty where they carry no text: a deletion, a formatting change, or content
+ *  of another kind, an image among them. */
 export interface KeptEntry {
   keys: PendingKey[];
   from: number;

@@ -2406,6 +2406,12 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
     const older = await context.newPage();
     await older.goto(document.path);
     await expect(documentEditor(older)).toContainText(stored.trim());
+    // Read-only, as R-1 asks: a writable admission would drop the same rows by its restore, which
+    // is R-2 and not this pass's.
+    await expect(
+      documentEditor(older),
+      `${builds.b}'s page of the closed issue's document, admitted read-only`
+    ).toHaveAttribute("contenteditable", "false");
     // A pruned row has nothing on the page to say it has gone: the count waits, bounded, for all
     // of them, and reports how many went (`missingCount`).
     pruned = await missingCount(older, document.id, copies);
@@ -2420,6 +2426,67 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
   // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
   // pass read nothing - that page's read-only admission pruned none - so it is no result.
   test.skip(pruned === 0, "no row was pruned: this pass read nothing of R-1");
+});
+
+// R-2 of the spec's residuals in the older build's tabs, counted rather than asserted: a page of
+// a build before the kept rows, admitted writable, restores the saved rows of its own key and
+// drops each whose text the document already holds. Production's tabs are such pages until each
+// is reloaded, so the pass reports how many rows that build's page dropped and fails on none of
+// it; a count of 0 is no reading at all, and the pass says so rather than passing.
+// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
+// writable over it.
+test(`residual R-2: a page of ${builds.b} admitted writable drops the rows of its own key whose text the document already holds`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Residual R-2 older", ["R-2 older notes"]);
+  if (document === undefined) throw new Error("one document");
+  const stored = " Typed once and stored.";
+  const context = await splitContext(browser, "a", "a");
+  let dropped = 0;
+  let seeded = 0;
+  try {
+    // The text reaches the document: a tab types it offline, and a page of A restores and sends
+    // it. Copies of its rows in the older build's key then hold text the document already holds.
+    const tab = await typedOffline(context, document, stored);
+    await tab.page.close();
+    const sending = await context.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
+      .toContain(stored.trim());
+    const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
+    seeded = copies.length;
+    await seedRows(sending, copies);
+    await sending.close();
+
+    // A page of the older build, admitted writable: the issue is open.
+    await pinContext(context, "b", "b");
+    const older = await context.newPage();
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(stored.trim());
+    // Writable, as R-2 asks: a read-only admission would prune the same rows, which is R-1.
+    await expect(
+      documentEditor(older),
+      `${builds.b}'s page of the open issue's document, admitted writable`
+    ).toHaveAttribute("contenteditable", "true");
+    // A dropped row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went (`missingCount`).
+    dropped = await missingCount(older, document.id, copies);
+  } finally {
+    await context.close();
+  }
+  test.info().annotations.push({
+    description: `${dropped} of ${seeded} rows whose text the document already held were dropped by ${builds.b}'s writable page`,
+    type: "residual R-2",
+  });
+  console.log(`residual R-2 (${builds.b}): ${dropped} of ${seeded} rows dropped`);
+  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
+  // pass read nothing - that page's writable restore dropped none - so it is no result.
+  test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
 });
 
 // SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded

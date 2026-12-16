@@ -204,21 +204,17 @@ test("an entry of a million rows reads its time range without overflowing the ca
 
 // One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is
 // read by placing each character against the others, which must cost the run's length and not its
-// square. The run's length is chosen so that the two readings are far apart: measured here, the
-// quadratic reading took 9.2 s and the linear one 0.2 s, and a browser tab runs it to draw the
-// panel.
-test("an entry of one run of sixty thousand characters reads its text", () => {
+// square. The row holds no clock of its own: the run is long enough that a reading of the square's
+// cost runs past the deadline the suite gives every row (`bun test --timeout 47000`). Measured
+// here, the quadratic reading took 9.2 s at 60,000 characters, so about 100 s at 200,000, and the
+// linear one a fraction of a second.
+test("an entry of one run of two hundred thousand characters reads its text", () => {
   const server = serverWith("shared", 100);
-  const typed = "A sentence of the person's own. ".repeat(1_875);
-  expect(typed.length).toBe(60_000);
+  const typed = "A sentence of the person's own. ".repeat(6_250);
+  expect(typed.length).toBe(200_000);
   const rows = rowsOf(server, 7, [(browser) => typeInto(browser, typed)]);
 
-  const started = performance.now();
   const [entry] = keptEntries(rows);
-  const elapsed = performance.now() - started;
 
   expect(entry?.runs).toEqual([typed]);
-  // Far above what the linear reading takes here and far below the quadratic one: the row says
-  // which of the two the code is, not how fast this machine is.
-  expect(elapsed).toBeLessThan(5_000);
 });

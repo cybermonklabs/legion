@@ -48,6 +48,7 @@ import {
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
+import { settledWithLimit } from "../lib/settled";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -203,7 +204,13 @@ export class ApiError extends Error {
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
+  /** The body the refusal came with, every field of it, as Dispatch wrote it: the read of several
+   *  records hands it on whole where it reads each record alone (`getReferenceReads`). */
+  readonly body: Record<string, unknown>;
+  /** The `Retry-After` the refusal carried, as written; undefined when it carried none. */
+  readonly retryAfter: string | undefined;
+
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, retryAfter?: string) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -213,6 +220,8 @@ export class ApiError extends Error {
     this.issues = payload.issues ?? undefined;
     this.changed = payload.changed ?? undefined;
     this.retryAfterMs = retryAfterMs;
+    this.body = payload as Record<string, unknown>;
+    this.retryAfter = retryAfter;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
     this.deletedAt = payload.deleted_at;
@@ -1096,8 +1105,18 @@ function retryAfterMs(response: Response): number | undefined {
 
 async function errorFrom(response: Response): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  return new ApiError(response.status, payload, retryAfterMs(response));
+  const retryAfter = response.headers.get("Retry-After")?.trim();
+  return new ApiError(
+    response.status,
+    payload,
+    retryAfterMs(response),
+    retryAfter === "" ? undefined : retryAfter
+  );
 }
+
+/** How many records a page reads at a time at their own routes, where the Dispatch behind it
+ *  has no read of several (`getReferenceReads`): as many as a browser opens to one host. */
+const REFERENCE_READS_IN_FLIGHT = 6;
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
@@ -2663,24 +2682,29 @@ export class DispatchApiClient {
         this.#referenceReadsRouteAbsent = true;
       }
     }
-    const items = await Promise.all(reads.map((read) => this.oneReferenceRead(read)));
+    const settled = await settledWithLimit(reads, REFERENCE_READS_IN_FLIGHT, (read) =>
+      this.oneReferenceRead(read)
+    );
+    const items = settled.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     return { items, limit: items.length, offset: 0, total: items.length };
   }
 
   /** One member of a read of several records, read at its own path: the status and body that
-   *  path answers this caller, a refusal's among them, in the shape the route's member holds. */
+   *  path answers this caller, a refusal's whole body and the `Retry-After` its route wrote among
+   *  them, in the shape the route's member holds. */
   private async oneReferenceRead(read: string): Promise<ReferenceReadMember> {
     try {
       return { body: (await this.json<Record<string, unknown>>(read)) ?? {}, read, status: 200 };
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       return {
-        body: { code: error.code, error: error.message },
+        body: error.body,
         read,
         status: error.status,
-        ...(error.retryAfterMs === undefined
-          ? {}
-          : { retry_after: String(Math.round(error.retryAfterMs / 1_000)) }),
+        ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
       };
     }
   }
