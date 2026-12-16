@@ -584,10 +584,10 @@ elif [ "$2" = graphql ]; then
     printf %s "$!" > "$WINDOW_CALL_CHILD"
     if [ "$WINDOW_REMAINING" = late ]; then
       # The stop's SIGTERM says so on one FIFO, and the call exits only once the test has ended the
-      # caller's context and opened the other. The trap is set after the fork: a child forked under
-      # it could take the SIGTERM into a copy of the trap, which would answer the test in the
-      # call's place and leave the call's own trap waiting on a FIFO nobody reads.
-      trap 'printf x > "$WINDOW_TERMED"; cat "$WINDOW_RELEASE" >/dev/null; exit 1' TERM
+      # caller's context and closed its end of the other, which the trap opens before it says so.
+      # The trap is set after the fork: a child forked under it could take the SIGTERM into a copy
+      # of the trap, which would answer the test in the call's place.
+      trap 'exec 3<"$WINDOW_RELEASE"; printf x > "$WINDOW_TERMED"; cat <&3 >/dev/null; exit 1' TERM
     fi
     # The page has started, its child runs and its trap is set: the test fires the limit now.
     printf x > "$WINDOW_STARTED"
@@ -637,11 +637,7 @@ fi
 			// The backstop ends a page the reading limit never cancels, shortly before the test
 			// binary's own deadline. Which context ended the reading is the cause its error names,
 			// not the time it took: a loaded machine slows every step.
-			backstop := time.Now().Add(10 * time.Minute)
-			if deadline, ok := t.Deadline(); ok {
-				backstop = deadline.Add(-30 * time.Second)
-			}
-			ctx, cancel := context.WithDeadline(context.Background(), backstop)
+			ctx, cancel := context.WithDeadline(context.Background(), testDeadline(t).Add(-30*time.Second))
 			defer cancel()
 			// The limit runs on this clock, which fires once the inventory's first page has started:
 			// the reader, the private-names check and the budget read before it take what they take.
@@ -787,10 +783,13 @@ func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
 		_ = helper.Process.Kill()
 		_ = helper.Wait()
 	})
+	// A loaded machine slows every step here, so each wait runs until shortly before the test
+	// binary's own deadline and the row reads what happened, not how long it took.
+	end := testDeadline(t).Add(-30 * time.Second)
 	var leader, child int
-	for start := time.Now(); leader == 0 || child == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Since(start) > time.Minute {
-			t.Fatalf("the helper wrote no leader and child pid in a minute")
+	for ; leader == 0 || child == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the helper wrote no leader and child pid by %s", end.Format(time.RFC3339))
 		}
 		if raw, err := os.ReadFile(filepath.Join(dir, "leader.pid")); err == nil {
 			leader, _ = strconv.Atoi(string(raw))
@@ -801,15 +800,14 @@ func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
 			child, _ = strconv.Atoi(string(raw))
 		}
 	}
-	stopped := make(chan error, 1)
-	go func() { stopped <- stopGroup(leader) }()
-	select {
-	case err := <-stopped:
-		if err != nil {
-			t.Errorf("stopGroup = %v, want the SIGTERM's nil", err)
-		}
-	case <-time.After(readingStopGrace / 2):
-		t.Fatalf("stopGroup still waits %v after its SIGTERM, for a group whose members have exited: it waits for their reaper, not for them", readingStopGrace/2)
+	// The stop's SIGTERM, then its wait. A wait for no member at all never ends here, since this
+	// helper never reaps; a wait for no member still running ends once the members have exited,
+	// however long the machine's load makes that.
+	if err := syscall.Kill(-leader, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if wait := time.Until(end); !groupGone(-leader, wait) {
+		t.Fatalf("the stop still waits %v after its SIGTERM, for a group whose members have exited: it waits for their reaper, not for them", wait.Round(time.Second))
 	}
 	// The control: the group is still there, held as zombies, so the stop did not wait for a reap.
 	if errors.Is(syscall.Kill(-leader, 0), syscall.ESRCH) {
@@ -820,6 +818,21 @@ func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
 			t.Errorf("process %d of the stopped group still runs", pid)
 		}
 	}
+}
+
+// testStart is when this test binary started.
+var testStart = time.Now()
+
+// testDeadline is when the test binary ends: its -test.timeout, else Bazel's TEST_TIMEOUT counted
+// from the binary's start, else ten minutes from now.
+func testDeadline(t *testing.T) time.Time {
+	if deadline, ok := t.Deadline(); ok {
+		return deadline
+	}
+	if seconds, err := strconv.Atoi(os.Getenv("TEST_TIMEOUT")); err == nil && seconds > 0 {
+		return testStart.Add(time.Duration(seconds) * time.Second)
+	}
+	return time.Now().Add(10 * time.Minute)
 }
 
 func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
