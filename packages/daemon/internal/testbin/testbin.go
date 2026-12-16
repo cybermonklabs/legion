@@ -75,9 +75,10 @@ func probeCommand(ctx context.Context, home string) *exec.Cmd {
 	return probe
 }
 
-// binary is the path variable names. A run without one skips, except on GitHub Actions, where
-// ci.yaml's daemon-go job installs every pin and a skip would hide the only check of the code a
-// real binary exercises.
+// binary is the path variable names. A run without one skips, except on GitHub Actions, where the
+// target that runs the tool declares it (a tools entry of bazel/tools/defs.bzl, or an install of
+// ci.yaml for the pins that have one) and a skip would hide the only check of the code a real
+// binary exercises.
 func binary(t *testing.T, variable, name string) string {
 	t.Helper()
 	path := os.Getenv(variable)
@@ -85,7 +86,7 @@ func binary(t *testing.T, variable, name string) string {
 	case path != "":
 		return path
 	case os.Getenv("GITHUB_ACTIONS") == "true":
-		t.Fatalf("%s is unset on GitHub Actions: name the pinned %s binary (ci.yaml's daemon-go job installs it)", variable, name)
+		t.Fatalf("%s is unset on GitHub Actions: name the pinned %s binary (the target that runs it declares the tool, bazel/tools/defs.bzl)", variable, name)
 	}
 	t.Skipf("%s names no %s binary", variable, name)
 	return ""
