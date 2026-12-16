@@ -303,11 +303,10 @@ Out of scope here: channel/user display names, permalinks, reaction aggregates (
 - "How to read a notification": one annotated rendered block; `to: you` means your inbox; `from` + `reply_with` is the reply target — never a session id quoted in the body (the misrouting incident, described without identifiers); `at` for freshness; `id` for `in_reply_to`.
 - "Talking to another session": use `in_reply_to` for every answer; `expects_reply: none` for FYIs; `urgency` only when true; put the artefact URL in the message, not the prose; never address a session by tmux pane.
 - "Waiting for CI or a merge": subscribe to `pr.<n>.>`, then end the turn — `pr.<n>.checks` wakes you when the head settles, `pr.<n>` `closed` with `merged: true` tells you it merged. No `gh` pollers. Explain re-arm (`superseded_settlement`).
-- "When a subscription is silent": the `warnings` on subscribe; `envoy_list`; the App must be installed on the repository (generic wording, no private repo names).
+- "When a subscription is silent": the `warnings` on subscribe; `envoy_list`; the App must be installed on the repository (generic wording).
 - "Roles": publish to a role returns the holder or an error; `envoy_role_get` to find one.
 - Keep the Slack, Ghost Wispr, WhatsApp, Legion role-token, and exception-lane sections but update Slack to describe prose summaries and structured payloads (subtype, thread, bot label).
 - Delete stale patterns and the WhatsApp synthetic smoke-test section if it no longer reflects the runtime (verify against packages/envoy; if still accurate, keep it, shortened).
-- No private identifiers: `example-org/example-repo`, `T01234567`, `C01234567`.
 
 - [ ] Steps: read the four task reports for the exact produced strings; rewrite; verify every topic named in the skill exists in `packages/contracts/src/subject.ts` or the normalizer at the integrated head and every tool named exists in `packages/envoy-client/src/tool-contract.ts`; commit `docs(envoy): skill teaches the pr.<n>.> default, the rendered block, and reply etiquette`.
 

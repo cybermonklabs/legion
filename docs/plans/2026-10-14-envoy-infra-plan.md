@@ -610,10 +610,10 @@ but not including the tag push: four tarballs, each `tar tzf` listing exactly
 `docs/site/src/content/docs/dispatch/envoy.md` ("Running the listener": "With Pulumi").
 
 - [ ] Write: what the plugin deploys; `pulumi package add envoy-infra@<v> --server 'https://github.com/sjawhar/legion/releases/download/envoy-infra-v${VERSION}'`;
-  `host:Listener`'s inputs with a TypeScript and a YAML example (placeholders only); the
+  `host:Listener`'s inputs with a TypeScript and a YAML example; the
   providers rule; `adopt` and the preview that proves a move; the module's own `go.work` (R1);
-  how to run the unit and live tests. Use `updating-docs`. Run `bunx biome check .` and
-  `.github/scripts/check-private-names.sh`. Commit `docs(envoy-infra): host:Listener`.
+  how to run the unit and live tests. Use `updating-docs`. Run `bunx biome check .`. Commit
+  `docs(envoy-infra): host:Listener`.
 
 ### Task 1.6: production check, after merge
 
@@ -821,9 +821,7 @@ These semantics are ported from the reference implementation, and the unit tests
   map, which has no key order, and names `core.Object` as the fix; on a float; on a string that is
   not valid UTF-8; and on an `Object` holding a key twice (`pyfmt.go:28-40, 75-80, 88-95, 119-122`).
 
-- [ ] **Step 1: goldens from the reference.** The reference's renderer writes its own two header
-  lines, and they name its repository's module and a private issue key. So the goldens are made
-  in three steps:
+- [ ] **Step 1: goldens from the reference.** The goldens are made in three steps:
   1. Run the reference's renderer on the placeholder authorization in this task's brief: three
      keyed users `example-listener`, `example-daemon` and `example-fallback` (a `NoAuthUser` must
      name a keyed user without a seed), one pending user `example-pending`, `NoAuthUser`
@@ -838,8 +836,7 @@ These semantics are ported from the reference implementation, and the unit tests
 
   Run the script that does this in the deployment repository's clone, and do not commit it. The
   commit message says that the goldens were rendered by the reference implementation from
-  placeholder inputs, with the header lines substituted, and names neither the deployment nor
-  its repository.
+  placeholder inputs, with the header lines substituted.
 - [ ] **Step 2: failing tests.**
   - A validation table with one row per refusal.
   - The goldens, matched byte for byte.
@@ -1058,8 +1055,7 @@ The store uses aws-sdk-go-v2, pinned at the versions the tech stack line records
   public key. The secret id, account and key come from that deployment's stack configuration, given
   in the brief. Both must answer as the reference script does today. Whether `core` renders that
   deployment's authorizations byte for byte is shown by E11: its task definitions must not change.
-  The record goes on the deployment repository's PR. This PR gets outcomes and durations only, with
-  placeholders.
+  The record goes on the deployment repository's PR. This PR gets outcomes and durations.
 
 ---
 
@@ -1176,7 +1172,7 @@ GCP-only consumer's SDK shows no `aws` type. The Python and Go SDKs name it `nat
   [<StartScript>]}` when `authorization` is set, and the reference's plain launch when it is not.
   The sidecar's script is exactly as in the inventory. Goldens are rendered by the reference
   implementation from placeholder inputs. Its start script embeds the config text, whose first two
-  lines name its repository's module and a private issue key, inside the container JSON, so the
+  lines are the reference's own header, inside the container JSON, so the
   scratch script replaces the reference module's `render_server_config` with a wrapper that
   substitutes exactly those two lines (Task 2.1's header lines) and then runs the reference's own
   container-definition code unchanged. The check: neither original header line appears in any
@@ -1278,8 +1274,7 @@ type WebhookListener struct {
     9020, a circuit breaker, a health-check grace, and custom timeouts of 15 minutes on create and
     update. It depends on `natsServiceArn`.
   - The eight log metric filters and the five alarms, with the pattern and description text each
-    one has in the inventory. That text names no deployment: confirm this as you port it, and stop
-    and report if it does.
+    one has in the inventory.
 
   Ordering inputs go through `pulumi.DependsOnInputs`. Each of these is refused before any
   registration, naming the field and its webhook (a nil `StringPtrInput` is visible at
@@ -1390,9 +1385,7 @@ deployment plan's PR 0), in which a standalone slot runs a listener with no webh
 Once that PR has a commit, the coordinator supplies it in the brief:
 
 - [x] Render the empty-list container definition with that commit's reference code from placeholder
-  inputs, and commit it as the second golden. No deployment value reaches it, so the render needs no
-  substitution; the full list's goldens replace the reference's literal reviewer App ID with a
-  placeholder.
+  inputs, and commit it as the second golden.
 - [x] `aws:WebhookListener` and `render webhook-listener-env` accept `webhooks: []` as well as the
   full list, and still refuse any other list, naming it; the component refuses `webhooks` omitted.
   The component's output for `[]` matches the golden byte for byte; a refusal row per partial list
@@ -1655,8 +1648,7 @@ after the firewall). Both container units come from one builder: `Requires=docke
   `docs(envoy-infra): NATS hub`.
 - [ ] **Pre-merge proof.** The slice's acceptance (E8, E9) runs in the first GCP deployment's
   repository, per its plan, against this branch's built plugin and CLI. That plan's tester records
-  the result there. This PR gets a summary of outcomes and durations, with placeholders only: no
-  project, tailnet, host name or address.
+  the result there. This PR gets a summary of outcomes and durations.
 
 ---
 

@@ -200,7 +200,7 @@ and `packages/dispatch/e2e/run-server.sh:89` if its settings need the new name.
 - [x] Document the two sign-in modes, the Google client to create (a web client, the redirect URI
   `<origin>/auth/callback`, whose host must be https and end in a public suffix, or loopback http
   for local use), the domain setting, D2's `sub` rule and its group-mode residual, and D7's outage
-  behaviour. Placeholders only (`example.com`).
+  behaviour.
 - [x] Build the docs site, which generates the configuration reference.
 
 ### Task 5: live proof

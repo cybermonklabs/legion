@@ -10,7 +10,7 @@ We checked each entry for credentials before copying it.
 | `real-ask-envoy.jsonl` | the daemon's ask to merge the base forward, as the Envoy renderer delivered it to the implementer | `01a21150-9f6d-7151-8882-ce4b4b4b44fe` (host `legion-infra`) | 5172 | 2026-11-26 04:01:56.501Z |
 
 Copy entries only for pull requests in this repository.
-Do not include terms that the repository's leak check forbids.
+Do not include credentials, customers' names or private code.
 
 **The worker stream holds no such ask.**
 The daemon publishes the ask only to the role's own Envoy topic (`packages/daemon/internal/record/outbox.go`'s `MergeForwardAsk`, published by `packages/daemon/internal/daemon/merge_forward.go`).

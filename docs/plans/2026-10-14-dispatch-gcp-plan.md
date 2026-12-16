@@ -1114,8 +1114,7 @@ deployment at the component).
 - Dispatch's containers run as a non-zero uid (`kubectl exec … -- id -u`), the image's `envoy`.
 - Google accepts the `ts.net` redirect URI for the sign-in client.
 
-- [ ] Write them; `bun run build` in `docs/site` passes and `check-private-names.sh` passes on the
-  built site. Commit `docs(envoy-infra): gcp:Dispatch`.
+- [ ] Write them; `bun run build` in `docs/site` passes. Commit `docs(envoy-infra): gcp:Dispatch`.
 
 ### Task 7.7: pre-merge proof, in the first deployment
 
@@ -1125,8 +1124,7 @@ deployment at the component).
   `dispatch-google-signin`, built by `release-envoy-listener.yaml`'s `workflow_dispatch` and pinned
   by digest), after that deployment's hub holds Dispatch's user (Task 6.4) and its tailnet policy
   carries `tag:example-dispatch`. That plan's tester
-  records the result there; this PR gets a summary of outcomes and durations with placeholders only:
-  no project, tailnet, host name, address or account.
+  records the result there; this PR gets a summary of outcomes and durations.
 - [ ] The slice's PR, stacked on slice 6's; after merge, `release-envoy-infra.yaml`'s `envoy-infra-v*` tag goes
   on the PR, and the deployment's plan pins it.
 
