@@ -404,10 +404,10 @@ export function continueInboxOpenTarget(element: HTMLElement, next: HTMLElement)
 }
 
 /** A tagged element of the body `body` whose words no paint of it can stand for any more loses its
- *  tag: a Mermaid block's source, moved into the figure of its diagram, which no renewal times;
+ *  tag: a Mermaid block's source, moved behind its drawn diagram's disclosure;
  *  and the words a withdrawn snippet hands back to its paragraph, which may hold a paint the watch
  *  took under the tag before it gave them up, where Chromium makes one entry for a box. While the
- *  open waits, `body` is renewed instead, which hands its words to a fresh element; a body that
+ *  open waits, `body` is renewed instead, which tags what it now draws; a body that
  *  left the open's scope, and so dropped its tag, takes none. */
 export function withdrawInboxOpenTarget(element: HTMLElement, body: Element): void {
   if (!tagged.delete(element)) return;
@@ -712,8 +712,13 @@ const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
  *  header, each a flex item, so a box between the figure, or the list item around it, and the
  *  words. */
 const TEXT_HOLDERS = `[data-snippet-part], ${TEXT_BLOCKS}`;
-/** A body's candidate holders: the holders of words and the images a renewal can time. */
-export const INBOX_OPEN_CANDIDATES = `${TEXT_HOLDERS}, img`;
+/** The summaries of drawn diagrams' source disclosures. Chromium times nothing in a diagram's
+ *  shadow root, and a summary is drawn in the task that draws its diagram, so its paint stands for
+ *  the diagram's. */
+const DIAGRAM_SUMMARIES = ".dispatch-mermaid > .dispatch-mermaid-source > summary";
+/** A body's candidate holders: the holders of words, the images a renewal can time, and the
+ *  summaries that stand for diagrams. */
+export const INBOX_OPEN_CANDIDATES = `${TEXT_HOLDERS}, img, ${DIAGRAM_SUMMARIES}`;
 /** The text blocks' displays whose box a style-only recalc rebuilds in place. */
 const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
   block: true,
@@ -725,7 +730,7 @@ const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
  *  A selected or focused holder keeps its nodes and is renewed in place. Recovery needs a visible
  *  target: replacing an offscreen fallback would queue another ineffective recovery through its
  *  own mutation. `undefined` wraps the body's own children; null leaves a body without available
- *  words or an image unchanged. Reads but never moves. */
+ *  words, an image or a drawn diagram unchanged. Reads but never moves. */
 function paintTarget(
   root: HTMLElement,
   portalHosts: readonly HTMLElement[],
@@ -777,6 +782,12 @@ function paintTarget(
     if (!shown || visible(image)) return image;
   }
   if (held !== undefined) return held;
+  // A diagram's renderer listens on its summary, so the summary keeps its nodes.
+  for (const summary of root.querySelectorAll<HTMLElement>(DIAGRAM_SUMMARIES)) {
+    if (shown && !visible(summary)) continue;
+    const display = retainedDisplay(summary);
+    if (display !== undefined) return { display, retained: summary };
+  }
   if (first !== undefined) return again && shown ? null : first;
   if (
     !available(root) ||
