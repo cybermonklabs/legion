@@ -41,8 +41,7 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
    Run it in the tree that the check used.
    If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
-   Read observed values from the tested head's own output, never an external expected list or file.
-   Expected values can come from outside the head.
+   Read observed values from the tested head's own output; only expected values may come from outside it.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
    Merely wrong, empty or missing input is insufficient.
 
@@ -75,8 +74,7 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.
    With no preceding tester, the reviewer runs its non-CI checks at the resulting head, not borrowing implementation passes.
-   The next deciding role that did not create the cleanup head assesses the carries: the reviewer after tester cleanup, the architect after reviewer cleanup or when no reviewer precedes acceptance.
-   The accepting architect decides its own cleanup's carries.
+   The next deciding role that did not create the cleanup head assesses its carries: the reviewer after a tester's cleanup, the architect after a reviewer's or its own, or when no reviewer precedes acceptance.
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
