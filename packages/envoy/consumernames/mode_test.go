@@ -31,3 +31,28 @@ func TestAnUnknownModeRefusesNamingTheVariableAndTheValue(t *testing.T) {
 		}
 	}
 }
+
+// The setting check takes exactly the values a process takes at its start, refuses any other
+// naming the setting and quoting the value, and refuses a value holding a seed first, naming the
+// setting and never the value.
+func TestTheSettingCheckTakesWhatAProcessTakesAndNeverEchoesASeed(t *testing.T) {
+	t.Parallel()
+	noSeed := func(string) bool { return false }
+	for _, value := range []string{"", "fixed", "fresh"} {
+		if err := CheckSetting("listener.consumerNames", value, noSeed); err != nil {
+			t.Errorf("CheckSetting(%q) = %v, want it taken", value, err)
+		}
+	}
+	for _, value := range []string{"Fresh", "fresh ", "on", "fixed,fresh"} {
+		err := CheckSetting("listener.consumerNames", value, noSeed)
+		want := `listener.consumerNames "` + value + `" must be "fixed" or "fresh" (ENVOY_CONSUMER_NAMES); leave it unset for fixed`
+		if err == nil || err.Error() != want {
+			t.Errorf("CheckSetting(%q) = %v, want %q", value, err, want)
+		}
+	}
+	secret := "fresh-SUAEXAMPLE"
+	err := CheckSetting("listener.consumerNames", secret, func(v string) bool { return v == secret })
+	if err == nil || err.Error() != "listener.consumerNames holds an nkey seed (not echoed)" || strings.Contains(err.Error(), secret) {
+		t.Errorf("a seed's refusal = %v, want the setting named and the value left out", err)
+	}
+}

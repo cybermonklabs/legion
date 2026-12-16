@@ -17,20 +17,12 @@ const EnvConsumerNames = consumernames.ModeEnvVar
 // component that renders one is refused before it registers anything rather than deploying a
 // creator that will not start. input is the caller's own path for the setting, as CheckAllowedHosts
 // takes it: "consumerNames" for a listener's config, and a component's spelling, such as
-// "listener.consumerNames", for its own input. "" (unset), "fixed" and "fresh" are taken, exactly
-// as written: case and surrounding whitespace count, and a list is no mode. A value holding an
-// nkey seed is refused first, naming input and never the value, since the refusal below quotes
-// it.
-//
-// The rule is the creators' own: consumernames.ParseMode. A creator built before that package reads
-// no such setting and runs fixed whatever it holds.
+// "listener.consumerNames", for its own input. The rule and its words are
+// consumernames.CheckSetting's, as an InputError for input. A creator built before that package
+// reads no such setting and runs fixed whatever it holds.
 func CheckConsumerNames(input, value string) error {
-	if bus.HoldsSeed(value) {
-		return InputErrorf(input, "%w", SeedRefusal(input))
+	if err := consumernames.CheckSetting(input, value, bus.HoldsSeed); err != nil {
+		return InputErrorf(input, "%w", err)
 	}
-	if _, err := consumernames.ParseMode(value); err == nil {
-		return nil
-	}
-	return InputErrorf(input, "%s %q must be %q or %q (%s); leave it unset for %s",
-		input, value, consumernames.ModeFixed, consumernames.ModeFresh, EnvConsumerNames, consumernames.ModeFixed)
+	return nil
 }

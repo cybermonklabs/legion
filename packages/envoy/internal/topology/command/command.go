@@ -101,7 +101,7 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		return usage("--admit-wait must be 0 or greater")
 	}
 	value := getenv(consumernames.ModeEnvVar)
-	if err := checkConsumerNames(value); err != nil {
+	if err := consumernames.CheckSetting(consumernames.ModeEnvVar, value, bus.HoldsSeed); err != nil {
 		return usage(err.Error())
 	}
 	names := reconcile.FixedNames
@@ -150,21 +150,6 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		return 1
 	}
 	return 0
-}
-
-// checkConsumerNames refuses an ENVOY_CONSUMER_NAMES a consumer creator would refuse at its start
-// (consumernames.ParseMode): "" (unset), "fixed" and "fresh", exactly as written. A value holding
-// an nkey seed is refused first, naming the setting and never the value, since the refusal below
-// quotes it. Its words are infra/core's CheckConsumerNames', which a component's input takes.
-func checkConsumerNames(value string) error {
-	if bus.HoldsSeed(value) {
-		return errors.New(consumernames.ModeEnvVar + " holds an nkey seed (not echoed)")
-	}
-	if _, err := consumernames.ParseMode(value); err == nil {
-		return nil
-	}
-	return fmt.Errorf("%s %q must be %q or %q (%s); leave it unset for %s",
-		consumernames.ModeEnvVar, value, consumernames.ModeFixed, consumernames.ModeFresh, consumernames.ModeEnvVar, consumernames.ModeFixed)
 }
 
 // connect reads the chosen credential on each attempt. File errors name the flag and system

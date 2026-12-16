@@ -24,7 +24,9 @@ const (
 	CIKeyIDHeader = "Envoy-CI-Key-Id"
 	// CISignedAtHeader is when the listener signed the message, in Unix milliseconds.
 	CISignedAtHeader = "Envoy-CI-Signed-At"
-	// CIDeliveryHeader is GitHub's delivery GUID, the X-GitHub-Delivery the listener verified.
+	// CIDeliveryHeader is GitHub's delivery GUID: the X-GitHub-Delivery the listener received with
+	// a body whose GitHub signature verified. GitHub's signature covers the body, not this header,
+	// so the listener's signature vouches for that pairing and nothing more.
 	CIDeliveryHeader = "Envoy-CI-Delivery"
 	// CIEventHeader is GitHub's event name, which is the last token of the message's subject.
 	CIEventHeader = "Envoy-CI-Event"

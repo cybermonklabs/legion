@@ -22,7 +22,7 @@ func GithubCISubject(owner, repo, kind string) string {
 // as GitHub sent it, whose signature the webhook route checked over these bytes, and input.Body
 // is the same body decoded. The payload is raw whole, so a reader of the stream reads every field
 // GitHub sent; the summary names the action, the repository, the job and its status. The dedupe
-// key is the GitHub lane's, github.<delivery>, which the CI lane publishes as its message id.
+// key is the GitHub lane's, github.<delivery>.
 func GithubWorkflowJobEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
 	owner, repo := githubRepo(input.Body)
 	status := nestedString(input.Body, "workflow_job", "status")

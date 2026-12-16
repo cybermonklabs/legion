@@ -5081,9 +5081,10 @@ read it:
 a source of `ENVOY_CI_EVENTS` added to the notification stream copies them there (below).
 Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night
 included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
-a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recovery", items 4 and
-7) sets it at ten times the measured stored bytes per replica with 30% free, and the stream is
-not provisioned before that proof (`topology` package, `ciEventsMaxBytes`). Its row names an
+a stand-in: the combined load proof, a replay of signed fixtures of the combined GitHub mix
+against a staging listener with the event store's writer running (`loadtest/cmd/webhook-replay`),
+sets it at ten times the measured stored bytes per replica with 30% free, and the stream is not
+provisioned before that proof (`topology` package, `ciEventsMaxBytes`). Its row names an
 identity key, `envoy_stream_id`, which the event store keys its rows by: `topology apply` writes a
 new identity under it when it makes the stream, keeps it at every update of its own, and gives a
 held stream that carries none a new one, which `topology check` reports first. So the identity

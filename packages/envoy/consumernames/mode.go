@@ -1,6 +1,7 @@
 package consumernames
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -40,4 +41,21 @@ func ParseMode(value string) (Mode, error) {
 // ModeFromEnv is ParseMode of the process's ModeEnvVar.
 func ModeFromEnv() (Mode, error) {
 	return ParseMode(os.Getenv(ModeEnvVar))
+}
+
+// CheckSetting refuses value, the setting a caller names input, where a process would refuse it at
+// its start (ParseMode): "" (unset), "fixed" and "fresh" are taken, exactly as written, so case
+// and surrounding whitespace count and a list is no mode. A value holdsSeed finds an nkey seed in
+// is refused first, naming input and never the value, since the other refusal quotes it. Every
+// checker of the setting before a process starts (infra/core's CheckConsumerNames, envoy-topology)
+// refuses through this, so their words stay one; holdsSeed is bus.HoldsSeed, which imports this
+// package.
+func CheckSetting(input, value string, holdsSeed func(string) bool) error {
+	if holdsSeed(value) {
+		return errors.New(input + " holds an nkey seed (not echoed)")
+	}
+	if _, err := ParseMode(value); err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s %q must be %q or %q (%s); leave it unset for %s", input, value, ModeFixed, ModeFresh, ModeEnvVar, ModeFixed)
 }

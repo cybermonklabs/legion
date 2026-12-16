@@ -1,8 +1,8 @@
 # webhook-replay
 
 `webhook-replay` sends signed GitHub webhook deliveries to a listener's `/webhook/github` at fixed
-rates. It is the replay half of the CI lane's combined load proof
-(dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7): signed
+rates. It is the replay half of the CI lane's combined load proof, which sets `ENVOY_CI_EVENTS`'
+byte limit at ten times the stored bytes it measures with the event store's writer running: signed
 fixtures of the combined mix sent to a staging listener, never the App's subscription.
 
 Two inputs, either or both:
@@ -38,7 +38,7 @@ operator reads:
 ```sh
 W=$(mktemp -d)
 go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json -seed 1 -out "$W/corpus"
-# Today's rate: workflow_job 29/s (INFRA-8514's census, 7,518,671 a 72 hours); the corpus at the mix's
+# Today's rate: workflow_job 29/s (the census of workflow_job deliveries, 7,518,671 in 72 hours); the corpus at the mix's
 # measured GitHub rate (the mix file's deliveries over its reading's window).
 go run ./loadtest/cmd/webhook-replay -url https://<staging listener>/webhook/github -secret-file "$SECRET_FILE" \
   -corpus "$W/corpus" -corpus-rate <mix rate> -jobs scripts/fixtures/github/recorded -job-rate 29 \
