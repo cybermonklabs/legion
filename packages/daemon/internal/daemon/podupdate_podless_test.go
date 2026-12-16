@@ -336,12 +336,18 @@ func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
 
 // runParkedLaunch moves the rig's clock to letOut, the turn the wake pacing gave role's launch
 // when it parked that launch at parkedAt (wantLaunchParked), and runs the launch as the pacing's
-// timer runs it at its turn.
+// timers run it at its turn. Two timers may be armed for that moment, the pacer's let-out and the
+// machine's wait on it (waitOnMachine), which a start of a queued claim arms; the claim launches
+// once whichever fires first, so the turn is held to one launch of role, not to one timer.
 func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Time) {
 	r.t.Helper()
 	r.clockAt(letOut)
-	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired != 1 {
-		r.t.Fatalf("the wake pacing ran %d launches at its turn, want the %s's one", fired, role)
+	before := len(r.launchesOf(role))
+	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired == 0 {
+		r.t.Fatalf("no timer of the wake pacing was armed for the %s's turn", role)
+	}
+	if launched := len(r.launchesOf(role)) - before; launched != 1 {
+		r.t.Fatalf("the wake pacing's turn ran %d launches of the %s, want one", launched, role)
 	}
 }
 

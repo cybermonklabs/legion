@@ -1382,7 +1382,9 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	case endRecreated:
 		rig.displacedInto(tester, podUpdateReplacementPod)
 		switch kind.woken() {
-		case wokenRefused:
+		case wokenRefused, releasedLostSession:
+			// The fresh session's launch, like the woken one's, waits on P: its retry comes up in
+			// the pod in P's place, which ends that wait.
 			if pod := rig.retriesInto(refusals, implementer, podUpdateReplacementPod); pod != podUpdateReplacementPod {
 				t.Fatalf("the implementer's retry came up in pod %s, want the pod in P's place, %s", pod, podUpdateReplacementPod)
 			}
