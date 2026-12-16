@@ -223,6 +223,16 @@ class CopySource {
     return node;
   }
 
+  /** The seam `source` as `fn`'s last statement, where an earlier statement can hold the same one. */
+  last(fn: FunctionDeclaration, source: string, name: string): Node {
+    const node = fn.body!.statements.at(-1);
+    if (node === undefined || this.signature(node.getText(this.file)) !== this.signature(source)) {
+      throw new SetupError(`${this.path}: ${fn.name?.text}: ${name} is not its last statement`);
+    }
+    this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
+    return node;
+  }
+
   markReturn(node: Node, observation: string): void {
     const returned = this.one(this.ownReturns(node), "the observed return");
     const value = returned.expression;
@@ -317,7 +327,10 @@ function instrument(source: CopySource, formNames: string[]): boolean {
   source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, [empty, left]) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
-  const refusal = source.fn("refusal", 5);
+  const refusal = source.fn("refusal", 6);
+  // A plan that misplaces a block takes no refusal: the key throws `unlisted`'s error, whose own
+  // observation then names this guard.
+  source.markReturn(source.seam(refusal, "if (failed.some(({ failure }) => failure.misplaced)) return undefined;", "misplaced plan"), 'guard("misplaced plan", failed)');
   for (const [guard, path] of [
     ['if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";', "X3"],
     ['if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";', "X4"],
@@ -335,7 +348,7 @@ function instrument(source: CopySource, formNames: string[]): boolean {
   ]) {
     source.markReturn(source.seam(refusal, guard, path), `note("${path}", failed)`);
   }
-  source.seam(refusal, "return undefined;", "no named refusal");
+  source.last(refusal, "return undefined;", "no named refusal");
   const unlisted = source.fn("unlisted", 1);
   source.seam(unlisted, "const report = JSON.stringify({ caret, failures, intent, text });", "unlisted failure payload");
   source.enter(unlisted, 'note("unlisted", { intent, failures })');
@@ -347,12 +360,19 @@ interface Trace {
   readonly events: readonly { readonly path: string; readonly details?: unknown }[];
 }
 
+// A guard that returns no refusal is no terminal path of its own: it names itself in the next
+// observation, the throw's `unlisted`.
 const OBSERVER_SOURCE = `
 let trace: { intent?: unknown; events: { path: string; details?: unknown }[] } = { events: [] };
-export function reset() { trace = { events: [] }; }
+let pending: { guard: string; guarded: unknown } | undefined;
+export function reset() { trace = { events: [] }; pending = undefined; }
 export function take() { return trace; }
 export function intent(value: unknown) { trace.intent = value; }
-export function note(path: string, details?: unknown) { trace.events.push({ path, details }); }
+export function guard(name: string, guarded: unknown) { pending = { guard: name, guarded }; }
+export function note(path: string, details?: unknown) {
+  trace.events.push({ path, details: pending === undefined ? details : { ...(details as object), ...pending } });
+  pending = undefined;
+}
 export function form(name: string, failed: unknown) {
   const paths: Record<string, string> = ${JSON.stringify(FORM_PATHS)};
   const own = ${JSON.stringify(OWN_LINE)};
