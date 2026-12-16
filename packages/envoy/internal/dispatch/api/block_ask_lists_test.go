@@ -223,7 +223,8 @@ func TestADefineShowsADecisionBlocksRowWordingWithItsDollarsAsText(t *testing.T)
 	}}
 	const kept = "Cost $n$ now? Pay $n$ Spend $n$ today. Was $n$ dear?"
 	eachBuild(t, func(t *testing.T, creating bool) {
-		got, err := (&server{}).definedText(context.Background(), where, record, model.Actor{Kind: "user", ID: "alice"})
+		alice := model.Actor{Kind: "user", ID: "alice"}
+		got, err := (&server{}).definedText(context.Background(), where, record, alice, alice)
 		if err != nil {
 			t.Fatalf("definedText: %v", err)
 		}

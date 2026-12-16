@@ -2305,7 +2305,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"docs.AskBlockWording(markdown, subject.BlockID, stamp)": grammarPassesGrammar,
 		},
 		"server.createDefinition": {
-			"s.definedText(ctx, where, record, person)": "Passes the Define subject, whose kind and block math choose the " +
+			"s.definedText(ctx, where, record, person, caller)": "Passes the Define subject, whose kind and block math choose the " +
 				"grammar each part is shown in (definedText).",
 		},
 	},

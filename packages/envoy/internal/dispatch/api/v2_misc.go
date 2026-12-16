@@ -173,17 +173,18 @@ type blockLinksV2 struct {
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
 // answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
-	who := s.requestReader(r)
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, who, documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -206,12 +207,14 @@ type referenceTargetsV2Query struct {
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
