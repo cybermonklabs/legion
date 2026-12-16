@@ -173,7 +173,9 @@ func TestAHeldSendLeftBeforeItsPublishIsEndedByItsSender(t *testing.T) {
 // the stream's acknowledgement has reached a subscription on every inbox of the client's
 // connection and flushes that connection once more, so the forward's own inbox holds it too, then
 // cuts the link. The caller's wait ends at that loss with the flush still held, and
-// StartRequestStoredWithin must answer a forward whose Wait answers the stored sequence.
+// StartRequestStoredWithin must answer a forward whose Wait answers the stored sequence. No bound of
+// ConnLockWait of the forward runs out (lockWaitHeldForGood), so none answers the loss, unsent,
+// before the publish reaches the gate on a loaded machine.
 //
 // The control is the hand-off to Wait refused to a forward whose caller holds a lock:
 // StartRequestStoredWithin then answers the loss, and the row fails there.
@@ -210,7 +212,7 @@ func TestALockHeldForwardLeftAfterItsGateWithItsAcknowledgementQueuedAnswersIt(t
 	starts := make(chan start, 1)
 	flush.armed.Store(true)
 	go func() {
-		forward, err := client.StartRequestStoredWithin(WithLockHeld(ctx), subject, contracts.Envelope{EventID: "evt-held-forward-queued", Topic: subject}, "held-forward-queued", Keep{})
+		forward, err := client.StartRequestStoredWithin(WithLockHeld(lockWaitHeldForGood(ctx)), subject, contracts.Envelope{EventID: "evt-held-forward-queued", Topic: subject}, "held-forward-queued", Keep{})
 		starts <- start{forward: forward, err: err}
 	}()
 	testwait.Receive(t, "the held forward's flush", flush.entered)
@@ -238,6 +240,10 @@ func TestALockHeldForwardLeftAfterItsGateWithItsAcknowledgementQueuedAnswersIt(t
 // has no reconnect to wait for, and a wait that answered the loss with no client would take the
 // close away from the handle's own naming (watchedOn, lostIfClosed).
 //
+// No bound of ConnLockWait of the call runs out (lockWaitHeldForGood): the read of the status of a
+// connection that is up answers at once, and a bound that ran out on a loaded machine would answer
+// the loss the row must not read.
+//
 // The control is the commit before this fix, where a closed connection read as down and the call
 // answered ErrRequestLostWithConnection, naming no client, without starting.
 func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
@@ -260,7 +266,7 @@ func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	var calls int
-	_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (struct{}, error) {
+	_, answeredCall, err := BoundedOn(WithLockHeld(lockWaitHeldForGood(ctx)), kv, func() (struct{}, error) {
 		calls++
 		return struct{}{}, conn.Flush()
 	})
@@ -278,6 +284,9 @@ func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 // lets a closed connection through (awaitConnectedFor), so the call is made and nats.go's close
 // answer is named by the handle's own client. A loss that named no client would leave Reconnected
 // reporting false, and the caller would read a connection it can still use as gone for good.
+//
+// No bound of ConnLockWait of either call runs out (lockWaitHeldForGood), for the reason the closed
+// connection's row gives.
 //
 // The control is the commit before this fix, where the wait read the closed connection as down and
 // answered a loss naming no client, with the call never made.
@@ -297,7 +306,8 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+	held := WithLockHeld(lockWaitHeldForGood(ctx))
+	_, answeredCall, err := BoundedOn(held, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 	if answeredCall || !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, nats.ErrConnectionClosed) {
 		t.Fatalf("a marked call on the handle of the replaced connection answered %v (answered %t), want the loss, unsent, and not nats.ErrConnectionClosed", err, answeredCall)
 	}
@@ -305,7 +315,7 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 		t.Fatalf("Reconnected did not match %v, so the loss names no client and its caller reads it as lasting", err)
 	}
 	fresh := lostReplyBucket(t, client)
-	if _, _, err := BoundedOn(WithLockHeld(ctx), fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, _, err := BoundedOn(held, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a marked call on a handle of the client's connection answered %v, want the bucket's own answer", err)
 	}
 }

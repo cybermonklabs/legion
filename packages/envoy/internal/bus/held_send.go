@@ -6,9 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -60,10 +60,12 @@ var errSendShut = errors.New("bus: the request's caller stopped waiting before i
 // which published nothing and can draw no reply.
 //
 // A panic of the subscribe, the reads or the publish is the send's answer: an error that names it
-// with its stack (heldSendPanicked), with the send not known, since the publish may have gone out.
+// with its stack (heldSendPanic), with the send not known, since the publish may have gone out.
 // A request with no lock held makes its send on its caller's goroutine, where a panic meets
 // whatever recovers that caller (an HTTP server's handler, a lane's loop); a goroutine of the bus's
-// own has no such caller, so a panic left to run there would end the whole process.
+// own has no such caller, so a panic left to run there would end the whole process. A panic no
+// caller reads, the caller having stopped waiting, is logged at ERROR with its stack to the
+// client's logger (Client.log), so it is never silent.
 type heldSend struct {
 	gate  atomic.Int32
 	owner atomic.Int32
@@ -85,8 +87,8 @@ type heldResult struct {
 // startHeldSend starts the held send of a request on conn: subscribe subscribes its reply inbox, and
 // send makes the rest of the send, publishing with the func it is handed, which passes the gate
 // before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate. A panic
-// of either is the send's error (heldSendPanicked), which a caller that has stopped waiting never
-// reads, as it reads no other answer of the send.
+// of either is the send's error (heldSendPanic); a caller that has stopped waiting reads no answer
+// of the send, so the sender logs that panic itself.
 func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscription, error), send func(publish func(*nats.Msg) error) error) *heldSend {
 	s := &heldSend{publishing: make(chan struct{}), result: make(chan heldResult, 1)}
 	publish := func(msg *nats.Msg) error {
@@ -119,41 +121,55 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		if inbox != nil && s.owner.Load() == inboxSender {
 			_ = inbox.Unsubscribe()
 		}
+		var panicked heldSendPanic
+		if errors.As(err, &panicked) {
+			c.log().Error("envoy nats a held send panicked after its caller stopped waiting",
+				slog.String("panic", fmt.Sprint(panicked.value)),
+				slog.String("stack", string(panicked.stack)))
+		}
 	}()
 	return s
 }
 
 // recoveredSend runs send, the subscribe and send of a held send (startHeldSend), and answers a panic
-// of it as heldSendPanicked's error rather than letting it end the process.
+// of it as a heldSendPanic rather than letting it end the process.
 func recoveredSend(send func() error) (err error) {
 	defer func() {
 		if value := recover(); value != nil {
-			err = heldSendPanicked(value)
+			err = heldSendPanic{value: value, stack: debug.Stack()}
 		}
 	}()
 	return send()
 }
 
-// heldSendPanicked is the answer of a held send whose subscribe or send panicked with value: an
-// error naming the value, which it wraps when the value is an error, followed by the stack of the
-// goroutine that panicked, which is the one place the panic's origin is still known once the
-// caller reads the answer.
-func heldSendPanicked(value any) error {
-	if err, ok := value.(error); ok {
-		return fmt.Errorf("bus: the request's send panicked: %w\n%s", err, debug.Stack())
-	}
-	return fmt.Errorf("bus: the request's send panicked: %v\n%s", value, debug.Stack())
+// heldSendPanic is the answer of a held send whose subscribe or send panicked: the value it panicked
+// with, which it wraps when that is an error, and the stack of the goroutine that panicked, which is
+// the one place the panic's origin is still known once the caller reads the answer, or once the
+// sender logs it for a caller that stopped waiting.
+type heldSendPanic struct {
+	value any
+	stack []byte
+}
+
+func (p heldSendPanic) Error() string {
+	return fmt.Sprintf("bus: the request's send panicked: %v\n%s", p.value, p.stack)
+}
+
+func (p heldSendPanic) Unwrap() error {
+	err, _ := p.value.(error)
+	return err
 }
 
 // wait waits for s's answer within requestCtx, the context the request's watch ends at its
 // connection's loss (connWatch.bound), which ctx's end ends too, and within ConnLockWait while the
-// gate is open (heldSend). answered is false when the caller stopped waiting first: unsent then says
-// nothing was or will be published, and the sender ends its inbox, and result.inbox is the inbox of
-// a send the publish had begun, which the caller owns and ends (leave).
+// gate is open (heldSend, lockWaitContext). answered is false when the caller stopped waiting
+// first: unsent then says nothing was or will be published, and the sender ends its inbox, and
+// result.inbox is the inbox of a send the publish had begun, which the caller owns and ends
+// (leave).
 func (s *heldSend) wait(requestCtx context.Context) (result heldResult, answered, unsent bool) {
-	budget := time.NewTimer(ConnLockWait)
-	defer budget.Stop()
-	spent, publishing := budget.C, s.publishing
+	budget, stop := lockWaitContext(context.WithoutCancel(requestCtx))
+	defer stop()
+	spent, publishing := budget.Done(), s.publishing
 	for {
 		select {
 		case result = <-s.result:

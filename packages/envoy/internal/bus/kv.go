@@ -746,7 +746,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
-		bounded, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+		bounded, cancel := lockWaitContext(context.WithoutCancel(ctx))
 		defer cancel()
 		if reconnecting, answered := readWithin(bounded, func() bool { return connecting(conn) }); !answered || reconnecting {
 			return (*Client)(nil).lostOrClosed(nil, true)
