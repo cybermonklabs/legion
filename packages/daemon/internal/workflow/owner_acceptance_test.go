@@ -356,7 +356,7 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 }
 
 // acceptingChildPlan writes the plan of LEGION-209 at generation 3, the default steps as task a,
-// running at its acceptance, step 5: a child whose task stop_task can stop there.
+// running at its acceptance, step 5.
 func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const key = "LEGION-209"

@@ -21,12 +21,10 @@ import (
 // record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
 // a row but k's is of the row's role, so the starts of that role are k's.
 //
-// Engine.start has six callers, five of which a row drives:
+// Engine.start has five callers, four of which a row drives:
 //   - Engine.startReady (tasks.go): a task's first start ("startReady");
 //   - Engine.transition (engine.go): a transition to the next step ("transition"), a move back
 //     ("move back"), and a retry of a held review whose round settles ("retry");
-//   - Engine.restartTask (plan_stop.go): the restart of a stopped task at its place
-//     ("restart");
 //   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
 //     ("return from children"): y, held for its open child at its reviewer's step, comes back to
@@ -47,12 +45,11 @@ import (
 // no record the daemon writes stands such a parent held for its children with x running on k,
 // and StartHeldRetro, which starts only a parent that stands so, has no row.
 //
-// The fault it catches is any start of a step that bypasses waitForAgent (its controls:
-// Engine.restartTask or Engine.transition calling a copy of Engine.start without waitForAgent,
-// failing its own row).
+// The fault it catches is any start of a step that bypasses waitForAgent (its control:
+// Engine.transition calling a copy of Engine.start without waitForAgent, failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
-	// These rows seed y already running or stopped, so the issue is past admitted. Start the
+	// These rows seed y already running, so the issue is past admitted. Start the
 	// waiting x through the ready-task producer, as a plan update does, rather than reopen the
 	// gate, which correctly starts nothing once a task has left admitted.
 	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
