@@ -181,11 +181,13 @@ func TestEachAttachedPartitionGetsRowSecurityAndItsParentsPolicies(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// Each wanted expression is the function it calls, which pg_get_expr prints with or without
-	// its schema as the search path decides.
+	// Each wanted expression is compared whole, after policyExpression has taken away what
+	// pg_get_expr may add or leave out: the schema public before a function, the parentheses around
+	// the whole, white space and the case of a keyword. So `dispatch_request_role()` without its
+	// `not`, or a wrapper's call followed by `and false`, fails here and is not read as a match.
 	want := map[string]policy{
 		"viewer":         {command: "*", roles: "dispatch_app", permissive: true, using: "dispatch_rule_em(project_key, kind, id)", withCheck: "dispatch_rule_em(project_key, kind, id)"},
-		"other_roles":    {command: "*", roles: "public", permissive: true, using: "dispatch_request_role()", withCheck: "dispatch_request_role()"},
+		"other_roles":    {command: "*", roles: "public", permissive: true, using: "not dispatch_request_role()", withCheck: "not dispatch_request_role()"},
 		"limited_reader": {command: "r", roles: LimitedReaderRole, permissive: false, using: "dispatch_limited_rule_em(project_key, kind, id)"},
 	}
 	for _, table := range []string{"meaning_vectors_p_labl", "meaning_vectors_p_mvbare", "meaning_vectors_p_mvpart"} {
@@ -201,8 +203,8 @@ func TestEachAttachedPartitionGetsRowSecurityAndItsParentsPolicies(t *testing.T)
 			case got.command != w.command || got.permissive != w.permissive || got.roles != w.roles:
 				t.Errorf("%s's policy %s is for command %s, permissive %t, to %s; want command %s, permissive %t, to %s",
 					table, name, got.command, got.permissive, got.roles, w.command, w.permissive, w.roles)
-			case !strings.Contains(got.using, w.using) || (w.withCheck == "") != (got.withCheck == "") || !strings.Contains(got.withCheck, w.withCheck):
-				t.Errorf("%s's policy %s uses %q and checks %q; want a use of %q and a check of %q",
+			case policyExpression(got.using) != policyExpression(w.using) || policyExpression(got.withCheck) != policyExpression(w.withCheck):
+				t.Errorf("%s's policy %s uses %q and checks %q; want it to use %q and check %q",
 					table, name, got.using, got.withCheck, w.using, w.withCheck)
 			}
 		}
@@ -212,6 +214,35 @@ func TestEachAttachedPartitionGetsRowSecurityAndItsParentsPolicies(t *testing.T)
 			}
 		}
 	}
+}
+
+// policyExpression is a policy expression with what pg_get_expr may add or leave out taken away:
+// each `public.` before a name, every white space character, the case of a keyword, and each pair of
+// parentheses that holds the whole expression. Nothing else is taken away, so two expressions that
+// differ in any operator, call or argument stay different.
+func policyExpression(expression string) string {
+	expression = strings.ToLower(strings.ReplaceAll(expression, "public.", ""))
+	expression = strings.Join(strings.Fields(expression), "")
+	for len(expression) >= 2 && expression[0] == '(' && expression[len(expression)-1] == ')' {
+		depth, wraps := 0, true
+		for i, r := range expression {
+			switch r {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			if depth == 0 && i < len(expression)-1 {
+				wraps = false
+				break
+			}
+		}
+		if !wraps {
+			break
+		}
+		expression = expression[1 : len(expression)-1]
+	}
+	return expression
 }
 
 func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
