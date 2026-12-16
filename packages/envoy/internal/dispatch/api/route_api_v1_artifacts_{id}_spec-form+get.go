@@ -22,8 +22,8 @@ var _ = declareRoute(routeDecl{
 		"root field names the nearest configured root or is null if there is none, or if the caller may not " +
 		"read its issue. The judgment is the same for every caller, and what a caller is told is held to " +
 		"what it may read: terms and unread entries of an issue it may not read are left out, and a finding " +
-		"that names the document of such an issue keeps its own text and says that a document the caller " +
-		"may not read is the cause. The refuses_approval field " +
+		"that names the document of such an issue no longer names that document or its issue, and says that " +
+		"a document the caller may not read is the cause. The refuses_approval field " +
 		"is true only if the document is in scope and has a finding. Dispatch checks the document even if no " +
 		"root is configured. It stops the check when the client cancels the request. Each term entry contains " +
 		"term, definition, document, version and issue. Dispatch sorts the list by term and returns an empty " +

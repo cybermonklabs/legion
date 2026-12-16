@@ -88,27 +88,41 @@ func UnreadListFinding(document string, version int, issue, cause string) Findin
 }
 
 // Withheld is the finding as a reader is told it who may not read the other document it names
-// (Issue). Its own text stays, so the reader learns which of its texts breaks the form, and the
-// words that name that document are replaced by words that name none, which say that a document
-// the reader may not read is the cause: the detail of a second definition, and the node, the place
-// and the detail of an approved version Dispatch cannot read, whose node is that document's name
-// (UnreadListFinding). A finding of no other document is itself.
+// (Issue): WithheldFrom with that reader "you".
 func (f Finding) Withheld() Finding {
+	return f.WithheldFrom("you")
+}
+
+// WithheldFrom is the finding as it is told to reader, who may not read the other document it
+// names (Issue): "you", or "some readers of this request" for words every reader of a request
+// reads alike, which a full member who reads that document reads too. Its own text stays, so the
+// reader learns which of its texts breaks the form, and the words that name that document are
+// replaced by words that name none, which say that a document reader may not read is the cause:
+// the detail of a second definition, which for a term line outside Terms keeps that line's own
+// cause, and the node, the place and the detail of an approved version Dispatch cannot read, whose
+// node is that document's name (UnreadListFinding). A finding of no other document is itself.
+func (f Finding) WithheldFrom(reader string) Finding {
 	if f.Issue == "" {
 		return f
 	}
-	switch f.Rule {
-	case ruleTermSecondDefinition:
-		f.Detail = "an approved document under the root that you may not read already defines this term. " +
+	hidden := "a document under the root that " + reader + " may not read"
+	switch {
+	case f.Rule == ruleTermSecondDefinition && f.Kind == KindTermLine:
+		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " defines this term. " +
+			"This line has the form of a definition, but it is not under a heading Terms. If it is no definition, change its form. " +
+			"If it is a definition, use another term, or ask a person who may read that document to change the definition there"
+	case f.Rule == ruleTermSecondDefinition:
+		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " already defines this term. " +
 			"Use another term, or ask a person who may read that document to change the definition there"
-	case ruleUnreadable:
-		f.Node = "that you may not read"
+	case f.Rule == ruleUnreadable:
+		f.Node = "that " + reader + " may not read"
 		f.Where = "an approved version under the root"
-		f.Detail = "Dispatch cannot read an approved version of a document under the root that you may not read, " +
+		f.Detail = "Dispatch cannot read an approved version of " + hidden + ", " +
 			"so it cannot compare its terms with the definitions of this request. " +
 			"Ask a person who may read that document to write a new version of it"
 	default:
-		f.Detail = "a document under the root that you may not read is part of this finding"
+		f.Node, f.Where = "that "+reader+" may not read", "a version under the root"
+		f.Detail = hidden + " is part of this finding"
 	}
 	f.Issue = ""
 	return f

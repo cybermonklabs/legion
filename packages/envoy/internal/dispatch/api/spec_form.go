@@ -421,7 +421,12 @@ type specFormRefusal struct {
 // is every reader's, and the withheld words tell its author that a document they may not read is
 // its cause.
 func (r *specFormRefusal) heldTo(ctx context.Context, q queryer) (*specFormRefusal, error) {
-	_, findings, list, err := specFormAnswerFor(ctx, q, "", nil, r.findings, specFormList{Unread: r.unread})
+	return r.heldFrom(ctx, q, "you")
+}
+
+// heldFrom is heldTo with the withheld words told to reader (specFormHeldFrom).
+func (r *specFormRefusal) heldFrom(ctx context.Context, q queryer, reader string) (*specFormRefusal, error) {
+	_, findings, list, err := specFormHeldFrom(ctx, q, "", nil, r.findings, specFormList{Unread: r.unread}, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -439,10 +444,16 @@ func (r *specFormRefusal) heldTo(ctx context.Context, q queryer) (*specFormRefus
 	return &held, nil
 }
 
+// askReaders is who the withheld words of a resolution stored on an ask are told to: every reader
+// of that ask reads one text, a full member who reads the withheld document among them, so the
+// words say some of them may not read it, never that the one reading may not.
+const askReaders = "some readers of this request"
+
 // heldToAskReaders is the refusal as every reader of the ask askID may be told it: held
-// (heldTo) to a viewer that sees the ask's project alone, as a restricted member on that project's
-// list does, since a resolution stored on the ask is one text each of its readers reads. An ask
-// of no project is held to a viewer that sees none.
+// (heldFrom) to a viewer that sees the ask's project alone, as a restricted member on that
+// project's list does, since a resolution stored on the ask is one text each of its readers
+// reads, with its withheld words told to them all (askReaders). An ask of no project is held to a
+// viewer that sees none.
 func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q queryer, askID string) (*specFormRefusal, error) {
 	var project *string
 	if err := q.QueryRow(ctx, `select coalesce(i.project_key, d.project_key) from asks a
@@ -455,7 +466,7 @@ func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q queryer, askID
 	if project != nil {
 		reader.Sees = []string{*project}
 	}
-	return r.heldTo(context.WithValue(ctx, viewerKey{}, reader), q)
+	return r.heldFrom(context.WithValue(ctx, viewerKey{}, reader), q, askReaders)
 }
 
 // notes is the line of each version in unread.

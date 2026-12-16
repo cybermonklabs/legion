@@ -191,12 +191,20 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // may read: the root is named only to a caller that may read it; the list keeps a term, and an
 // approved version Dispatch could not read, only where the caller may read the issue that holds
 // it, the root's own terms.md among them; a finding whose other issue (specform.Finding.Issue) the
-// caller may not read keeps its own text and loses the words that name that issue's document
-// (specform.Finding.Withheld), so its author still learns which text breaks the form and why; and
+// caller may not read loses the words that name that issue's document, its name too where the
+// finding is that document's (specform.Finding.Withheld), and keeps any text of the caller's own,
+// so its author still learns which text breaks the form and why; and
 // a finding is kept only where its document is the one read or one the caller sees
 // (access.DocumentClause). Each issue is judged by seenIssueKeys. A viewer that sees every row is
 // answered the root, the list and every finding as they are.
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
+	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
+}
+
+// specFormHeldFrom is specFormAnswerFor with the withheld words told to reader
+// (specform.Finding.WithheldFrom): "you" for an answer its caller reads, or words for every
+// reader of a stored text (askReaders).
+func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList, reader string) (*string, []specFormFinding, specFormList, error) {
 	if !viewerHidesRows(ctx) {
 		return root, findings, list, nil
 	}
@@ -231,7 +239,7 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 	findings = slices.Clone(findings)
 	for index, finding := range findings {
 		if hidden[finding.Issue] {
-			findings[index].Finding = finding.Withheld()
+			findings[index].Finding = finding.WithheldFrom(reader)
 		}
 	}
 	var ids []string

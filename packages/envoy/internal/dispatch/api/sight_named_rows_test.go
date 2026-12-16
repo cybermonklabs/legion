@@ -445,7 +445,8 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 // its approval request opens while HIDDEN's terms.md, which defines gale too, waits for approval.
 // Once that terms.md is approved, the SEEN issue's close and reopen leave the request resolved, and
 // its stored reason, which every reader of the SEEN issue reads, names no HIDDEN issue: it says
-// that a document its reader may not read is the cause (heldToAskReaders).
+// that a document some readers of the request may not read is the cause (heldToAskReaders,
+// askReaders), and never "you", since a full member who reads that document reads the reason too.
 func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
@@ -472,22 +473,25 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
 		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
 	}
-	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || !strings.Contains(reason, "that you may not read already defines this term") {
-		t.Errorf("request %s's stored reason names HIDDEN or not that a document its reader may not read is the cause:\n%s", ask, reason)
+	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || strings.Contains(reason, "you may not read") ||
+		!strings.Contains(reason, "that "+askReaders+" may not read already defines this term") {
+		t.Errorf("request %s's stored reason names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, reason)
 	}
 }
 
-// TestAHiddenUnreadVersionIsNamedNowhere: HIDDEN's issue is a spec root whose approved terms.md
-// Dispatch cannot read (storeUnreadableVersion), and two SEEN specs under it each define a term,
-// so the judgment of each refuses its definition with a finding of that terms.md (rule unreadable,
-// specform.UnreadListFinding), whose node is that document's name. A member on HIDDEN's list is
-// told terms.md and HIDDEN-1, which shows each answer below could show a leak; a full member who
-// does not see HIDDEN is told neither, in the spec form read, in the 409 of an approval request,
-// or in the stored reason of a request a reopen leaves resolved (specform.Finding.Withheld), and
-// each is still told that a document it may not read is the cause.
+// TestAHiddenUnreadVersionIsNamedNowhere: HIDDEN's issue is a spec root whose approved terms
+// document, named hidden-hearth-ledger.md, Dispatch cannot read (storeUnreadableVersion), and two
+// SEEN specs under it each define a term, so the judgment of each refuses its definition with a
+// finding of that document (rule unreadable, specform.UnreadListFinding), whose node is that
+// document's name. A member on HIDDEN's list is told the name and HIDDEN-1 in the spec form read
+// and the 409, which shows each answer below could show a leak; a full member who does not see
+// HIDDEN is told neither, in the spec form read, in the 409 of an approval request, or in the
+// stored reason of a request a reopen leaves resolved (specform.Finding.WithheldFrom), and each
+// answer still says that a document its reader may not read is the cause.
 func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
+	const name = "hidden-hearth-ledger.md"
 	var terms model.Artifact
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
 		// Before HIDDEN turns private, while every agent may write it.
@@ -497,6 +501,9 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	if f.hidden.issue != root {
 		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
 	}
+	// The root's terms document is found by its slug, so a name of its own changes nothing but what
+	// a finding of it names.
+	seedExec(t, f.rig.database, "name the root's terms document", `update artifacts set name = $2 where id = $1`, terms.ID, name)
 	handler := f.rig.handler
 	file := func(title, term string) model.Issue {
 		issue := createdIssue(t, "file SEEN's issue that defines "+term, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -505,12 +512,11 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		awaitSettled(t, f.rig.database, issue.PrimaryArtifactID)
 		return issue
 	}
-	// The first spec's request opens while terms.md reads, so its reopen is judged below.
+	// The first spec's request opens while the terms document reads, so its reopen is judged below.
 	restored := file("Defines breeze", "breeze")
 	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, restored.PrimaryArtifactID, nil)).Ask.ID
 	storeUnreadableVersion(t, f.rig.database, terms.ID, 1)
 	requested := file("Defines squall", "squall")
-	const cause = "that you may not read"
 	for _, asked := range []struct {
 		login string
 		sees  bool
@@ -523,11 +529,11 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 			response *httptest.ResponseRecorder
 		}{{"the spec form read", http.StatusOK, read}, {"the approval request", http.StatusConflict, refused}} {
 			body := answer.response.Body.String()
-			names := strings.Contains(body, "terms.md") && strings.Contains(body, sightHidden)
+			names := strings.Contains(body, name) && strings.Contains(body, sightHidden)
 			if answer.response.Code != answer.code || names != asked.sees ||
-				(!asked.sees && (strings.Contains(body, "terms.md") || strings.Contains(body, sightHidden) || !strings.Contains(body, cause))) {
-				t.Errorf("%s of %s as %s: %d %s; want %d naming terms.md and %s %t, and otherwise a document %s",
-					answer.what, requested.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, sightHidden, asked.sees, cause)
+				(!asked.sees && (strings.Contains(body, name) || strings.Contains(body, sightHidden) || !strings.Contains(body, "that you may not read"))) {
+				t.Errorf("%s of %s as %s: %d %s; want %d naming %s and %s %t, and otherwise a document that you may not read",
+					answer.what, requested.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, name, sightHidden, asked.sees)
 			}
 		}
 	}
@@ -539,8 +545,54 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
 		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
 	}
-	if reason := got.Resolution.Reason; strings.Contains(reason, "terms.md") || strings.Contains(reason, sightHidden) || !strings.Contains(reason, cause) {
-		t.Errorf("request %s's stored reason names terms.md or HIDDEN, or not that a document its reader may not read is the cause:\n%s", ask, reason)
+	if reason := got.Resolution.Reason; strings.Contains(reason, name) || strings.Contains(reason, sightHidden) ||
+		strings.Contains(reason, "you may not read") || !strings.Contains(reason, "that "+askReaders+" may not read") {
+		t.Errorf("request %s's stored reason names %s or HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, name, reason)
+	}
+}
+
+// TestAHiddenTermLineDefinitionIsNamedNowhere: HIDDEN's root terms.md defines gale, and a SEEN
+// spec under it names gale in a line of the term-line form under another heading, which is no
+// definition but reads as a second one (specform's lineBreaks), so its finding names the place of
+// HIDDEN's definition. A member on HIDDEN's list is told HIDDEN-1 in the spec form read and the 409;
+// a full member who does not see HIDDEN is told neither HIDDEN-1 nor HIDDEN, and is told the line's
+// own cause, that it has the form of a definition outside a heading Terms, with words that say a
+// document it may not read defines the term (specform.Finding.WithheldFrom).
+func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it.
+		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+		approveFormDocument(t, f.rig.handler, terms.ID)
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	glossary := createdIssue(t, "file SEEN's issue that names gale under Glossary", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Names gale under Glossary", "parent": root, "force": true,
+			"spec": "# Spec\n\n## Glossary\n\n- " + termLine("gale", "A light wind.") + "\n"}, "alice"))
+	awaitSettled(t, f.rig.database, glossary.PrimaryArtifactID)
+	const lineCause = "This line has the form of a definition, but it is not under a heading Terms"
+	for _, asked := range []struct {
+		login string
+		sees  bool
+	}{{sightControl, true}, {sightOutsider, false}} {
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		for _, answer := range []struct {
+			what     string
+			code     int
+			response *httptest.ResponseRecorder
+		}{{"the spec form read", http.StatusOK, read}, {"the approval request", http.StatusConflict, refused}} {
+			body := answer.response.Body.String()
+			if answer.response.Code != answer.code || strings.Contains(body, root) != asked.sees || !strings.Contains(body, lineCause) ||
+				(!asked.sees && (strings.Contains(body, sightHidden) || !strings.Contains(body, "that you may not read defines this term"))) {
+				t.Errorf("%s of %s as %s: %d %s; want %d naming %s %t, the line's own cause, and otherwise a document that you may not read",
+					answer.what, glossary.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, root, asked.sees)
+			}
+		}
 	}
 }
 
