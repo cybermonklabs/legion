@@ -18,6 +18,7 @@ import (
 
 // TestAFailedKeepDoesNotStartARole denies the listener's kept-lane write at a real NATS server.
 func TestAFailedKeepDoesNotStartARole(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	for _, denied := range []bool{true, false} {
 		name := "denied"
 		if !denied {

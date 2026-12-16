@@ -19,6 +19,7 @@ import (
 
 // TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause changes the task after the wake is queued.
 func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)
 	// The operator pause is available under Kubernetes; the rig still runs local worker processes.
 	firstMessagePauseRuntime(t, r)

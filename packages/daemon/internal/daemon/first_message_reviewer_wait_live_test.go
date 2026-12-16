@@ -32,6 +32,7 @@ import (
 )
 
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-reviewer-wait.sh", "Reviewer wait proof", nil)
 	issue := firstMessageIssue(t, r, "Reviewer wait proof", true)
 	// A second issue, whose reviewer waits for a pull request until the issue leaves the

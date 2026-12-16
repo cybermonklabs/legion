@@ -24,12 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
 		map[string]any{"repo": liveRepo}, nil)
@@ -193,7 +194,7 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 		proxy.ServeHTTP(w, req)
 	}))
 	_ = server.Listener.Close()
-	server.Listener, err = testnats.ListenLoopback()
+	server.Listener, err = testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

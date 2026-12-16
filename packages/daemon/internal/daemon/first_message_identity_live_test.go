@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // startFirstMessageRig is the rig a first-message proof runs on (scripts/e2e/first-message-*.sh):
@@ -92,7 +92,7 @@ func firstMessageIdentity(t *testing.T) (string, string) {
 	mux := http.NewServeMux()
 	server := httptest.NewUnstartedServer(mux)
 	_ = server.Listener.Close()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the proof's issuer: %v", err)
 	}
