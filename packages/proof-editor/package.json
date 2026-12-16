@@ -75,6 +75,7 @@
       "default": "./src/transport.ts"
     },
     "./block-nesting": "./src/block-nesting.ts",
+    "./creatable": "./src/creatable.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./math": "./src/math-dom.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",

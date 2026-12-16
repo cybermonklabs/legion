@@ -20,7 +20,8 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { type Processor, type Transformer, unified } from "unified";
 import { guardAttentionWriting, protectLeadingMathText } from "./attention-readback";
-import { type BlockSchema, creatable } from "./block-schema";
+import type { BlockSchema } from "./block-schema";
+import { mathCreatable } from "./creatable";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 import {
   writeAttentionUnencoded,
@@ -1372,15 +1373,7 @@ export function emptyInlineFormula(node: ProseMirrorNode): boolean {
   );
 }
 
-export function mathCreatable(schema: BlockSchema | undefined): boolean {
-  return (
-    schema !== undefined &&
-    ["math_inline", "math_block"].every((name) => {
-      const node = schema.nodes?.find((node) => node.name === name);
-      return node !== undefined && creatable(schema.version, node);
-    })
-  );
-}
+export { mathCreatable };
 
 /**
  * Omits erased inline formulas, and those whose canonical source is empty, from a Markdown write

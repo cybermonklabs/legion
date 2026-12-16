@@ -16,7 +16,7 @@ import {
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
-import { mathCreatable } from "@legion/proof-editor/display";
+import { mathCreatable } from "@legion/proof-editor/creatable";
 
 import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";

@@ -1,4 +1,4 @@
-import { mathCreatable } from "@legion/proof-editor/display";
+import { mathCreatable } from "@legion/proof-editor/creatable";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";

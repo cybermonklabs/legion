@@ -19,6 +19,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { creatable } from "./creatable.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -44,11 +45,7 @@ export type {
   BlockSchemaElement,
   BlockTypeSchema,
 };
-
-/** Whether an editor of schema version `version` may create `element`. */
-export function creatable(version: number, element: BlockElementVersions | undefined): boolean {
-  return (element?.creatable_since ?? 1) <= version;
-}
+export { creatable };
 
 /** Whether an editor of schema version `version` may write `value` into `attribute`. */
 export function creatableValue(
