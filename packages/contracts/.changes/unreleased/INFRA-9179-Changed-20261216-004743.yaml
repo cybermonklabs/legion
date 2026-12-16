@@ -6,7 +6,8 @@ body: |-
   TRANSACTION_TIMEOUT` for one stopped before its commit, which deleted nothing, and `503
   TRANSACTION_OUTCOME_UNKNOWN` for one whose bound ended while its commit ran, which may stand. The
   `/api/v2` operation lists both codes among its refusals, and the `dispatch_artifact_delete` tool
-  description names both.
+  description names both and says that sending the delete again after either is safe. The
+  constants `TRANSACTION_TIMEOUT` and `TRANSACTION_OUTCOME_UNKNOWN` name the two codes.
 time: 2026-12-16T00:47:43.779883383Z
 custom:
     Issue: INFRA-9179

@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ISSUE_CLOSED. A document a database holds marked deleted answers 204 and nothing changes. A removal " +
 			"stopped at the 5 s bound of one server transaction before its commit, behind another writer, is 503 " +
 			"TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 " +
-			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. 404 ARTIFACT_NOT_FOUND.",
+			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is " +
+			"safe. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifact,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

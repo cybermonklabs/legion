@@ -39,7 +39,8 @@ var (
 // process reaches it. At the bound pgx ends the statement in flight on the client, closes the
 // connection and sends Postgres a cancel request, which may not arrive. The route commits through
 // commitUnderBound and answers a failure through writeHandlerError, with a request that carries
-// the context, so that a preamble the route shares is answered the same way.
+// the context, so that a preamble the route shares is answered the same way. A route under it
+// makes no second change when the same write is sent again, which both its 503s tell the caller.
 func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithTimeoutCause(ctx, serverTransactionBound, errTransactionPastBound)
 	return context.WithValue(bounded, transactionBoundKey{}, struct{}{}), cancel
@@ -117,9 +118,9 @@ func stoppedBeforeCommit(ctx context.Context, err error) bool {
 
 // transactionTimeoutError is the 503 of err, a failure of r, where the bound of the
 // boundedTransaction context r carries ended it, and nil otherwise, or where there is no r: 503
-// TRANSACTION_OUTCOME_UNKNOWN for a COMMIT whose answer the bound cut off (commitUnderBound), whose
-// caller reads again to see whether it was applied; 503 TRANSACTION_TIMEOUT for a statement the
-// bound stopped before the COMMIT, which rolled back and wrote nothing.
+// TRANSACTION_OUTCOME_UNKNOWN for a COMMIT whose answer the bound cut off (commitUnderBound), which
+// may have been applied; 503 TRANSACTION_TIMEOUT for a statement the bound stopped before the
+// COMMIT, which rolled back and wrote nothing. Either may be sent again (boundedTransaction).
 func transactionTimeoutError(r *http.Request, err error) error {
 	if r == nil || !underTransactionBound(r.Context()) {
 		return nil
@@ -128,11 +129,11 @@ func transactionTimeoutError(r *http.Request, err error) error {
 	switch {
 	case errors.As(err, &commit):
 		return errorf(apicode.TransactionOutcomeUnknown,
-			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied; read again what it writes to see whether it was before you send it again",
+			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied: a read shows whether it was, and sending it again is safe, since a second send makes no second change",
 			serverTransactionBound)
 	case stoppedBeforeCommit(r.Context(), err):
 		return errorf(apicode.TransactionTimeout,
-			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written",
+			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe",
 			serverTransactionBound)
 	}
 	return nil

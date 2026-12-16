@@ -115,7 +115,8 @@ document. This Dispatch does not restore documents: a restore is refused with
 A delete that waits more than 5 seconds behind another write is stopped before it is saved and
 answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose
 5 seconds end while Dispatch saves it is answered `503 TRANSACTION_OUTCOME_UNKNOWN`: it may have
-gone through, so look at the document again before you send it again.
+gone through, and a look at the document shows whether it did. Sending it again is safe either
+way: a second delete changes nothing.
 
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch

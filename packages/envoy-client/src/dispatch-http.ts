@@ -153,6 +153,8 @@ import {
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
@@ -416,8 +418,10 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * DELETE or `sendRoute`'s write), which carries no key and is sent again only after an answer that
  * says nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
  * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
- * since Dispatch sends one when a write fails, which can be after the write committed. This is
- * deliberately no `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
+ * since Dispatch sends one when a write fails, which can be after the write committed, but for the
+ * two it answers at the bound of one server transaction, whose words say what they mean
+ * (`boundEnding`). This is deliberately no `DispatchServiceError`, which a caller reads as a
+ * refusal Dispatch decided.
  * `last` (also the `cause`) is what ended it, so a caller still reads a 5xx's code and status
  * there. `key` is the `Idempotency-Key` every attempt of the write carried, each attempt that may
  * have landed as one identity: a resend under it, as that identity, is answered from what
@@ -487,15 +491,44 @@ export class DispatchWriteUnsettledError extends Error {
         ? ": check whether it did before retrying it."
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
+    const bound =
+      last instanceof DispatchServiceError && last.fromDispatch
+        ? boundEnding(last.code, attempts, key)
+        : undefined;
     super(
-      running === undefined
-        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
-        : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
+      bound !== undefined
+        ? `${answer} (${tried}): ${bound}`
+        : running === undefined
+          ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+          : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
             `this side does, and the same request sent again under Idempotency-Key ${key} ` +
             "returns its outcome once Dispatch's run ends.",
       { cause: last }
     );
     this.answer = answer;
+  }
+}
+
+/**
+ * What a write says of its outcome where Dispatch's last answer to it was one of the two 503s of
+ * the bound of one server transaction, and undefined for any other code. `TRANSACTION_TIMEOUT`
+ * stopped that attempt before its commit, so it wrote nothing; `TRANSACTION_OUTCOME_UNKNOWN` ended
+ * while its commit ran, so it may have been applied. Either way sending the write again is safe:
+ * Dispatch answers a keyed write's key from what the key holds, and every route that answers either
+ * code makes no second change when the same write is sent again.
+ */
+function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
+  const again =
+    key === undefined
+      ? "sending it again is safe"
+      : `sending it again under Idempotency-Key ${key} is safe`;
+  switch (code) {
+    case TRANSACTION_TIMEOUT:
+      return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
+    case TRANSACTION_OUTCOME_UNKNOWN:
+      return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
+    default:
+      return undefined;
   }
 }
 
@@ -1473,13 +1506,22 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
  *  `retriesUnderKey`, whatever its status, and the keyed layer answers a text refusal with the
  *  key, as it answers every handler's answer to a keyed write. Such an answer of
  *  Dispatch's own is its verdict, after which the write stored nothing, whether or not the write
- *  carried a key: so `#send` throws it as the refusal it is, and `writeOutcomeUnknown` reads it as
- *  a write whose outcome is known, `503 CHECK_STATES_UNSETTLED` among them. */
+ *  carried a key (`storedNothing`). */
 function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   return (
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
     (status === 503 && code === CHECK_STATES_UNSETTLED)
   );
+}
+
+/** Whether an answer of Dispatch's own of this status and code is its verdict that the write
+ *  stored nothing: one its keyed layer keeps (`isStoredKeyAnswer`), and `503 TRANSACTION_TIMEOUT`,
+ *  which the bound of one server transaction answered before the write's commit and which the
+ *  keyed layer keeps under no key, so a keyed write asks again under its key after it. `#send`
+ *  throws such an answer as the refusal it is, and `writeOutcomeUnknown` reads it as a write whose
+ *  outcome is known. */
+function storedNothing(status: number, code: string | undefined): boolean {
+  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
 }
 
 /**
@@ -1943,9 +1985,10 @@ export function tokenNotChecked(error: unknown): error is DispatchServiceError {
  * whether it did: a `DispatchWriteUnsettledError`; a transport failure after an attempt that may
  * have reached Dispatch; a gateway's answer that may have come after the request reached Dispatch
  * (`mayHaveReachedDispatch`); or Dispatch's own 5xx, which can come after it committed, but for
- * its answer that it judged no token (`tokenNotChecked`) and for a 5xx its keyed layer keeps as the
- * key's verdict (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded
- * nothing). A refusal Dispatch decided, a gateway's answer that never reached it, a refusal
+ * its answer that it judged no token (`tokenNotChecked`) and for a 5xx that is its verdict that
+ * the write stored nothing (`storedNothing`: `503 CHECK_STATES_UNSETTLED`, a test handoff that
+ * recorded nothing, and `503 TRANSACTION_TIMEOUT`, a write stopped before its commit). A refusal
+ * Dispatch decided, a gateway's answer that never reached it, a refusal
  * Cipher's proxy wrote before anything of the write left it (`DispatchProxyRefusalError`, which a
  * write throws only while no attempt may have reached Dispatch, its 5xx among them), and a failure
  * before any request of the write went out (its credential, a refused connection) stored nothing.
@@ -1957,7 +2000,7 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchServiceError) {
     return (
       error.status >= 500 &&
-      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !(error.fromDispatch && storedNothing(error.status, error.code)) &&
       !tokenNotChecked(error)
     );
   }
@@ -4611,9 +4654,10 @@ export class DispatchClient {
    * it may have taken effect, are each a `DispatchWriteUnsettledError` of one attempt and no key:
    * Dispatch's own 5xx or 408 (`mayHaveReachedServer`), a 5xx being what it sends when a write
    * fails, which can come after the write committed, but for its answer that it judged no token
-   * (`tokenNotChecked`), which did nothing, and for a 5xx its keyed layer keeps as a key's verdict
-   * (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded nothing),
-   * which is thrown as the refusal it is; no answer once the request went out (`#sendOnce`),
+   * (`tokenNotChecked`), which did nothing, and for a 5xx that is its verdict that the write stored
+   * nothing (`storedNothing`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded nothing,
+   * and `503 TRANSACTION_TIMEOUT`, a write stopped before its commit), which is thrown as the
+   * refusal it is; no answer once the request went out (`#sendOnce`),
    * where its transport failed after it went out or the call's deadline ended it in flight; and an
    * answer whose body broke off after its status came, or whose body the deadline ended, since
    * `#sendOnce` reads a write's body whole and the request reached whatever answered. A send
@@ -4701,7 +4745,7 @@ export class DispatchClient {
     if (
       refusal instanceof DispatchServiceError &&
       refusal.fromDispatch &&
-      !isStoredKeyAnswer(refusal.status, refusal.code) &&
+      !storedNothing(refusal.status, refusal.code) &&
       !tokenNotChecked(refusal)
     ) {
       throw new DispatchWriteUnsettledError(refusal, 1, undefined);

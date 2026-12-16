@@ -7,6 +7,7 @@ body: |-
   and answers `503 TRANSACTION_TIMEOUT`, rather than waiting until that writer lets go while every
   later writer of the issue queues behind it. A delete whose bound ends while its commit runs answers
   `503 TRANSACTION_OUTCOME_UNKNOWN`: it may stand, and a read of the document shows whether it does.
+  Both answers say that sending the delete again is safe, since a second delete changes nothing.
 time: 2026-12-16T00:47:43.779883383Z
 custom:
     Issue: INFRA-9179

@@ -7,6 +7,8 @@ import {
   type ItemBlocks,
   type Sleep,
   sleep,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2787,6 +2789,101 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(keysOf(requests)).toEqual([undefined]);
     expect(state.waits).toEqual([]);
   });
+
+  // A document's delete that the bound of one server transaction stopped before its commit is
+  // answered 503 TRANSACTION_TIMEOUT: Dispatch's verdict, after which it wrote nothing, so the
+  // delete, which carries no key, is refused with it as it came: sent once, with no wait, and no
+  // write whose outcome is unknown, unlike the 503 DATABASE_BUSY above.
+  test("a DELETE answered 503 TRANSACTION_TIMEOUT is not sent again and ends as Dispatch's refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, TRANSACTION_TIMEOUT)]);
+    const { state, writeRetry } = fakeClock();
+
+    const error = await retryClient(fetchImpl, writeRetry)
+      .deleteArtifact("doc-1", actor)
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: TRANSACTION_TIMEOUT, status: 503, fromDispatch: true });
+    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  // What a write whose last answer was a Dispatch 5xx says of its outcome. A 503 TRANSACTION_TIMEOUT
+  // to a keyed write, which Dispatch keeps under no key, is asked again under the key like any
+  // 5xx; at the end it says that the attempt wrote nothing and that sending the write again is
+  // safe. A 503 TRANSACTION_OUTCOME_UNKNOWN, keyed or not, says that the outcome is unknown and
+  // that sending it again is safe, under the key where it carried one. Any other 5xx keeps the
+  // words that it may or may not have taken effect.
+  test.each([
+    {
+      code: TRANSACTION_TIMEOUT,
+      says: ["wrote nothing", "is safe"],
+      saysNot: ["may or may not have taken effect"],
+    },
+    {
+      code: TRANSACTION_OUTCOME_UNKNOWN,
+      says: ["outcome is unknown", "is safe"],
+      saysNot: ["may or may not have taken effect"],
+    },
+    { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
+  ])(
+    "a keyed POST whose every attempt Dispatch answered 503 $code",
+    async ({ code, says, saysNot }) => {
+      const keyed = keyedDispatch(
+        Array.from({ length: 5 }, () => (key: string) => refusal(503, code, undefined, key))
+      );
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(
+        retryClient(keyed.fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+      );
+
+      const keys = keysOf(keyed.requests);
+      expect(keys).toEqual(Array.from({ length: 5 }, () => keys[0]));
+      expect(error.key).toBe(keys[0] ?? "");
+      expect(error.attempts).toBe(5);
+      expect(error.last).toMatchObject({ code, status: 503 });
+      expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+      for (const words of says) expect(error.message).toContain(words);
+      for (const words of saysNot) expect(error.message).not.toContain(words);
+      if (code !== "DATABASE_BUSY") expect(error.message).toContain(`Idempotency-Key ${error.key}`);
+    }
+  );
+
+  // A delete answered 503 TRANSACTION_OUTCOME_UNKNOWN may have been applied, and carries no key:
+  // it is sent once and ends as a write whose outcome is unknown, saying so and that sending it
+  // again is safe, since a second delete makes no second change. Its 503 DATABASE_BUSY keeps the
+  // words that it may or may not have taken effect.
+  test.each([
+    {
+      code: TRANSACTION_OUTCOME_UNKNOWN,
+      says: ["outcome is unknown", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "Idempotency-Key"],
+    },
+    { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
+  ])(
+    "a DELETE answered 503 $code is sent once and ends unsettled",
+    async ({ code, says, saysNot }) => {
+      const { fetchImpl, requests } = fakeFetch([refusal(503, code)]);
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(
+        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+      );
+
+      expect(error.attempts).toBe(1);
+      expect(error.key).toBeUndefined();
+      expect(error.last).toMatchObject({ code, status: 503 });
+      expect(requests).toHaveLength(1);
+      expect(state.waits).toEqual([]);
+      for (const words of says) expect(error.message).toContain(words);
+      for (const words of saysNot) expect(error.message).not.toContain(words);
+    }
+  );
 
   // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
   // a 503 to that resend can come after an earlier statement of the write committed, so the write
