@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
@@ -32,7 +33,12 @@ import (
 //
 // A batch that cannot be written is tried again rereadDelay later on the bridge's clock, and the
 // journal is unwritable (journalDown) until a batch is durable again. A journal that cannot be
-// opened is unwritable too, and its open is tried again the same way.
+// opened is unwritable too, and its open is tried again the same way. The log says each outage
+// once, from the first failure to the next durable batch, whatever the retries between, so a
+// reader can count outages and their length:
+//
+//	bridge: journal outage started: <error>
+//	bridge: journal outage ended: duration_ms=<n>
 
 // journalOp is records the loop appends, and what it does once they are durable (durable) or at
 // the first failure to make them so (unwritable, which answers whether the op is tried again).
@@ -931,6 +937,10 @@ func (b *bridge) journaled(err error) {
 			b.journalDown, b.journalErr, b.outputHeldLogged = false, nil, false
 			b.log.Printf("the journal records again")
 		}
+		if !b.journalOutageSince.IsZero() {
+			b.log.Printf("bridge: journal outage ended: duration_ms=%d", time.Since(b.journalOutageSince).Milliseconds())
+			b.journalOutageSince = time.Time{}
+		}
 		b.journalDurable(append(b.unconfirmed, ops...))
 		b.unconfirmed = nil
 		b.rows.recordsAgain()
@@ -1003,6 +1013,10 @@ func (b *bridge) notifyUnwritable(ops []*journalOp, err error) []*journalOp {
 	if !b.journalDown {
 		b.journalDown = true
 		b.log.Printf("the journal cannot record: %v", err)
+	}
+	if b.journalOutageSince.IsZero() {
+		b.journalOutageSince = time.Now()
+		b.log.Printf("bridge: journal outage started: %v", err)
 	}
 	b.journalErr = err
 	var kept []*journalOp

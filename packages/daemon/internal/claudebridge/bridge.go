@@ -431,6 +431,10 @@ type bridge struct {
 	journalErr      error
 	rows            transcriptRows
 	recording       bool
+	// journalOutageSince is when the journal last stopped making the bridge's batches durable,
+	// zero while it makes them durable: unlike journalDown, a retry leaves it as it is, so the
+	// log says each outage's start and end once.
+	journalOutageSince time.Time
 	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
 	// that frame is in no queue or list until its record is durable or fails. recordingFrame is
 	// that frame, which a stop that comes before it is written withdraws (stopRecording).

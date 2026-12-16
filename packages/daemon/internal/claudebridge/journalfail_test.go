@@ -2,9 +2,48 @@ package claudebridge
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// The bridge logs each time its journal cannot record once, at the first failure, and once more at
+// the next durable batch, with the outage's length, however many retries fail between: the lines
+// that count outages no model answer went through, which the capture's lines miss.
+func TestTheBridgeLogsEachJournalOutageOnceWithItsLength(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	clock := &stopClock{}
+	r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+	failNextSync := func() {
+		files.mu.Lock()
+		defer files.mu.Unlock()
+		files.failSync, files.hold = errors.New("the disk cannot sync"), false
+	}
+	opening := heldSync(t, files, "the journal's open")
+	failNextSync()
+	opening.free()
+	r.logged("bridge: journal outage started: ")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "send", UUID: dispatchUUID, Content: sendScript})
+	inbox.noAnswer()
+	failNextSync()
+	clock.raise(rereadDelay)
+	testwait.Eventually(t, "the retried open's failure", func() bool { return strings.Count(r.log.String(), "the journal cannot be opened") >= 2 })
+	clock.raise(2 * rereadDelay)
+	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+		t.Fatalf("the frame got %+v, want ok once the journal records again", got)
+	}
+	r.stepEnds()
+	ended := regexp.MustCompile(`(?m)bridge: journal outage ended: duration_ms=\d+$`)
+	testwait.Eventually(t, "the outage's end", func() bool { return ended.MatchString(r.log.String()) })
+	text := r.log.String()
+	if started, ends := strings.Count(text, "bridge: journal outage started: "), len(ended.FindAllString(text, -1)); started != 1 || ends != 1 {
+		t.Fatalf("the log holds %d outage starts and %d ends across two failed opens, want one of each:\n%s", started, ends, text)
+	}
+}
 
 // B, the journal cannot be written: no frame with a native UUID is handed over without a durable
 // record. A marked person's Send is refused frame_unrecorded, which tells the plugin the bridge

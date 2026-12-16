@@ -1253,6 +1253,102 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	}
 }
 
+// journalLine is a record as a bridge reads it from a journal line.
+func journalLine(t *testing.T, line string) JournalRecord {
+	t.Helper()
+	var record JournalRecord
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// journalAuxiliary is the head record of the capture's answer to request, a call whose answer
+// carries no model output, as the capture writes it.
+func journalAuxiliary(t *testing.T, request uint64) JournalRecord {
+	t.Helper()
+	return journalLine(t, fmt.Sprintf(`{"kind":"response","capture_id":"capture","request":%d,"auxiliary":true}`, request))
+}
+
+// An auxiliary answer's record follows the handover and carries no model output, so ResponseSince
+// counts it for nothing, also once the journal opens again from its file.
+func TestJournalResponseSinceCountsNoAuxiliaryAnswerAlsoAfterAReopen(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("handed"), journalAuxiliary(t, 1))
+	handover := j.Records()[0].Seq
+	if forwarded, toolUse := j.ResponseSince("capture", handover); forwarded || toolUse {
+		t.Fatalf("an auxiliary answer after the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if forwarded, toolUse := j.ResponseSince("capture", handover); forwarded || toolUse {
+		t.Fatalf("an auxiliary answer after the handover, read again from the file: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
+	}
+}
+
+// A response record an older bridge wrote has no auxiliary field: it is a model answer's, so it
+// keeps the handover before it from a replay, and a rewrite keeps it.
+func TestJournalResponseSinceCountsAResponseAnOlderBridgeWroteWithoutTheMark(t *testing.T) {
+	t.Parallel()
+	holds := func(JournalAttempt) (bool, error) { return false, nil }
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: holds}
+	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	older := `{"seq":1,"kind":"capture_start","at":"2026-01-01T00:00:00Z","capture_id":"capture"}` + "\n" +
+		`{"seq":2,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","capture_id":"capture"}` + "\n" +
+		`{"seq":3,"kind":"response","at":"2026-01-01T00:00:01Z","request":1,"capture_id":"capture"}` + "\n"
+	if err := os.WriteFile(opts.Path, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := journalOpen(t, opts)
+	if forwarded, _ := j.ResponseSince("capture", 2); !forwarded {
+		t.Fatal("a response an older bridge wrote after the handover does not count as a model response")
+	}
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded, _ := j.ResponseSince("capture", 2); !forwarded {
+		t.Fatal("a rewrite dropped the response an older bridge wrote after an unsettled handover")
+	}
+}
+
+// A rewrite keeps, after an unsettled handover, the first model answer's response record, which is
+// what ResponseSince reads, whatever auxiliary answers come before it, and keeps none of theirs.
+func TestJournalRewriteKeepsTheFirstModelAnswerAfterAnAuxiliaryOne(t *testing.T) {
+	t.Parallel()
+	holds := func(JournalAttempt) (bool, error) { return false, nil }
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: holds}
+	j := journalOpen(t, opts)
+	frame := journalFrame("unsettled")
+	frame.CaptureID = "capture"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}, frame,
+		journalAuxiliary(t, 1), journalResponse(2, false), journalAuxiliary(t, 3), journalResponse(4, true))
+	handover := j.Records()[1].Seq
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	var requests []uint64
+	for _, record := range journalRead(t, opts.Path) {
+		if record.Kind == JournalResponse {
+			requests = append(requests, record.Request)
+		}
+	}
+	if !slices.Equal(requests, []uint64{2}) {
+		t.Fatalf("responses kept = %v, want the first model answer's after the unsettled handover alone", requests)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded, _ := journalOpen(t, opts).ResponseSince("capture", handover); !forwarded {
+		t.Fatal("after the rewrite and a restart no model response follows the unsettled handover")
+	}
+}
+
 // A rewrite keeps, of the responses, the first one of its capture after an unsettled handover,
 // which is all a restart reads of them (ResponseSince), and drops the others, before it and after.
 func TestJournalRewriteKeepsTheFirstResponseAfterAnUnsettledHandover(t *testing.T) {
