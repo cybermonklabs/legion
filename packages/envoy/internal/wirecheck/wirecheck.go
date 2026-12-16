@@ -64,7 +64,7 @@ var requestBuilders = map[string]bool{
 }
 
 // Check type-checks pkgs, the patterns go list resolves in dir, and returns every value their
-// party calls encode or decode whose type wirePkg, an import path, does not declare.
+// party calls encode or decode whose type no package of wirePkgs, import paths, declares.
 //
 // A party call is a function or method of pkgs (its function literals included) that sends a
 // request to the other party or reads its answer: one that calls net/http.NewRequest or
@@ -86,10 +86,10 @@ var requestBuilders = map[string]bool{
 // a helper's out any is held to the caller's static type.
 //
 // A value passes when its type, through one pointer, then one slice, then one pointer, is a named
-// type declared in wirePkg (an alias of one included). Check fails the test, rather than return,
-// when go list or a type check fails, when a transport names no function of pkgs, and, as
+// type declared in one of wirePkgs (an alias of one included). Check fails the test, rather than
+// return, when go list or a type check fails, when a transport names no function of pkgs, and, as
 // UNKNOWN, when any package of pkgs holds no party call: a check that saw nothing has not passed.
-func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
+func Check(t testing.TB, dir string, pkgs []string, wirePkgs []string, transport []string) []Finding {
 	t.Helper()
 	// The checkout's copy of dir under Bazel, whose runfiles hold no module to list (testcheckout).
 	dir, err := testcheckout.Path(dir)
@@ -122,7 +122,7 @@ func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []
 		}
 		return os.Open(file)
 	})
-	a := &analysis{wirePkg: wirePkg, transport: map[string]bool{}, helpers: map[string]map[int]bool{}}
+	a := &analysis{wirePkgs: wirePkgs, transport: map[string]bool{}, helpers: map[string]map[int]bool{}}
 	for _, name := range transport {
 		a.transport[name] = true
 	}
@@ -292,7 +292,7 @@ func (m mappedImporter) Import(path string) (*types.Package, error) {
 
 // analysis is one Check's reading of its packages.
 type analysis struct {
-	wirePkg   string
+	wirePkgs  []string
 	transport map[string]bool
 	packages  []*checkedPackage
 	// functions are the packages' functions by full name.
@@ -482,7 +482,7 @@ func (a *analysis) judge(t types.Type) (string, bool) {
 	if types.IsInterface(base) {
 		return Untyped, false
 	}
-	if named, ok := base.(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == a.wirePkg {
+	if named, ok := base.(*types.Named); ok && named.Obj().Pkg() != nil && slices.Contains(a.wirePkgs, named.Obj().Pkg().Path()) {
 		return "", true
 	}
 	return types.TypeString(base, func(p *types.Package) string { return p.Name() }), false

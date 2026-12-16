@@ -28,7 +28,9 @@ import (
 // (wirecheck.Check), the two share no state but the Go build cache, which serves two commands at
 // once, and the row takes the time of the slower load rather than the sum of the two.
 func TestListenerClientsUseListenerwire(t *testing.T) {
-	const wire = "github.com/sjawhar/envoy/listenerwire"
+	// The listener's bodies, and the envelope the send and publish answers carry, which a client may
+	// also decode bare (the envelope package's, which listenerwire imports).
+	wire := []string{"github.com/sjawhar/envoy/listenerwire", "github.com/sjawhar/envoy/envelope"}
 	for _, clients := range []struct {
 		module string
 		dir    string

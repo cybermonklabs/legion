@@ -59,7 +59,7 @@ func fixtureModule(t *testing.T, client string) string {
 // check runs wirecheck.Check over the fixture's client package.
 func check(t *testing.T, client string, transport ...string) []wirecheck.Finding {
 	t.Helper()
-	return wirecheck.Check(t, fixtureModule(t, client), []string{"./fixture"}, fixtureWire, transport)
+	return wirecheck.Check(t, fixtureModule(t, client), []string{"./fixture"}, []string{fixtureWire}, transport)
 }
 
 // failures is a testing.TB that records what Check fails with instead of failing the test, so a
@@ -486,7 +486,7 @@ func Format(r row) string {
 // nothing, so it fails as UNKNOWN, naming the package, rather than passing clean.
 func TestCheckWithNoTransportIsUnknown(t *testing.T) {
 	recorded := &failures{TB: t}
-	findings := wirecheck.Check(recorded, fixtureModule(t, noPartyFixture), []string{"./fixture"}, fixtureWire, nil)
+	findings := wirecheck.Check(recorded, fixtureModule(t, noPartyFixture), []string{"./fixture"}, []string{fixtureWire}, nil)
 	if len(findings) != 0 {
 		t.Errorf("findings = %v, want none from a check that failed", findings)
 	}
@@ -500,7 +500,7 @@ func TestCheckWithNoTransportIsUnknown(t *testing.T) {
 // so it fails the check, naming it, rather than narrowing what the check sees.
 func TestCheckRefusesATransportThatNamesNoFunction(t *testing.T) {
 	recorded := &failures{TB: t}
-	wirecheck.Check(recorded, fixtureModule(t, sendFixture), []string{"./fixture"}, fixtureWire, []string{"fixture/fixture.psot"})
+	wirecheck.Check(recorded, fixtureModule(t, sendFixture), []string{"./fixture"}, []string{fixtureWire}, []string{"fixture/fixture.psot"})
 	if !strings.Contains(strings.Join(recorded.messages, "\n"), "fixture/fixture.psot") {
 		t.Fatalf("Check failed with %q, want a failure naming the transport fixture/fixture.psot", recorded.messages)
 	}
