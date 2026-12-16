@@ -15,15 +15,22 @@ every task's id, place and line, so a move stands where the input's own task sta
 namespace Workflow
 
 open Lean Meta in
-/-- A `match` with one alternative on a pair, as the alternative of the pair's projections. -/
+/-- A `match` with one alternative on a pair, as the alternative of the pair's projections; on a pair whose second
+component is a pair, matched as `(a, b, c)`, as the alternative of the three projections. -/
 simproc_decl pairMatch (_) := fun e => do
   let some app ← matchMatcherApp? e | return .continue
   unless app.alts.size == 1 && app.discrs.size == 1 do return .continue
   let d := app.discrs[0]!
   let ty ← whnf (← inferType d)
   unless ty.isAppOfArity ``Prod 2 do return .continue
-  let alt := app.alts[0]!
-  let body := alt.beta #[.proj ``Prod 0 d, .proj ``Prod 1 d]
+  let n := app.altNumParams[0]!
+  let nested := (← whnf ty.appArg!).isAppOfArity ``Prod 2
+  let args : Array Expr :=
+    if n == 2 then #[.proj ``Prod 0 d, .proj ``Prod 1 d]
+    else if n == 3 && nested then #[.proj ``Prod 0 d, .proj ``Prod 0 (.proj ``Prod 1 d), .proj ``Prod 1 (.proj ``Prod 1 d)]
+    else #[]
+  if args.isEmpty then return .continue
+  let body := app.alts[0]!.beta args
   return .visit { expr := mkAppN body app.remaining }
 
 /-- Unfold one function and normalize its body for `ok_step`. -/

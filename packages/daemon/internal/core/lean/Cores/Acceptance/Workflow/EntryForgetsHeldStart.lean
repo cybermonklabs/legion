@@ -69,7 +69,7 @@ theorem rejected_c5 : ¬ Transport.AllC5 broken := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hkept, -, -⟩ := h
   exact not_heldStartsKept_of_empties (s := s0) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
-    (by unfold EndsStart; decide +kernel) hkept
+    (by unfold EndsStart; decide +kernel) (by unfold Rows.IdsBelow; decide +kernel) (by decide +kernel) hkept
 
 /-- The work point of `a`'s held start, after `b`'s report. -/
 def startPointA : Event := NewWorkPoint 400 "start" "L-7/a/4/reviewer/agent-wait" 1

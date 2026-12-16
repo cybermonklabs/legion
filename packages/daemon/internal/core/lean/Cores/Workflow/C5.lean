@@ -893,6 +893,32 @@ theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (fai
       cases hr
   · exact Keeps.refl _
 
+theorem keeps_setAgentWaitFresh (st : Stepping) (episode : Core.EffectID) :
+    Keeps st (setAgentWaitFresh st episode) := by
+  unfold setAgentWaitFresh
+  simp only [Id.run_bind]
+  split
+  · rename_i r hr
+    refine (forIn_inv (fun b : Option Stepping × Nat => ∀ r, b.1 = some r → Keeps st r)
+      (fun _ h => by cases h) ?_) r hr
+    intro w hwm b _
+    split
+    · intro r hr
+      cases hr
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_, ⟨rfl, rfl⟩⟩
+      rcases List.mem_or_eq_of_mem_set hx with hx | rfl
+      · exact ⟨x, hx, SameStart.refl x⟩
+      · exact ⟨w, hwm, rfl, rfl, rfl, rfl, rfl⟩
+    · intro r hr
+      cases hr
+  · exact Keeps.refl _
+
+theorem keeps_setChildrenWaitFresh (st : Stepping) (task : String) : Keeps st (setChildrenWaitFresh st task) := by
+  unfold setChildrenWaitFresh
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
+  · exact Keeps.refl _
+
 theorem Ok.forgetRunningAgent {st : Stepping} {task : String} (h : Ok s e A st) :
     Ok s e A (forgetRunningAgent st task) := h.keeps (keeps_forgetRunningAgent st task)
 
@@ -907,6 +933,27 @@ theorem Ok.removeAgentWait {st : Stepping} {i : Nat} (h : Ok s e A st) :
 
 theorem Ok.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Ok s e A st) :
     Ok s e A (setAgentWaitFailure st episode failed) := h.keeps (keeps_setAgentWaitFailure st episode failed)
+
+theorem Ok.setAgentWaitFresh {st : Stepping} {episode : Core.EffectID} (h : Ok s e A st) :
+    Ok s e A (setAgentWaitFresh st episode) := h.keeps (keeps_setAgentWaitFresh st episode)
+
+theorem Ok.setChildrenWaitFresh {st : Stepping} {task : String} (h : Ok s e A st) :
+    Ok s e A (setChildrenWaitFresh st task) := h.keeps (keeps_setChildrenWaitFresh st task)
+
+/-- A pass resets the count of runs again of the task at `ti` (design row 4): only that task's `reruns`. -/
+theorem Ok.resetReruns {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (resetReruns st ti) :=
+  ⟨h.issue, h.owner, h.applied, h.good, h.owed,
+    C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl),
+    h.pull, h.waiters, h.generation, h.settings⟩
+
+/-- A defect is recorded once (`recordDefect`): a quiet `record_defect`, where the defect is not open. -/
+theorem Ok.recordDefect {st : Stepping} {d : Defect} (h : Ok s e A st) : Ok s e A (recordDefect st d) := by
+  unfold Workflow.recordDefect
+  split
+  · exact h
+  · have h' := ok_emit' (f := { (default : Effect) with kind := EffectRecordDefect, defect := d }) h rfl
+    exact ⟨h'.issue, h'.owner, h'.applied, h'.good, h'.owed, h'.lines, h'.pull, h'.waiters, h'.generation,
+      h'.settings⟩
 
 theorem paired_moots {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind = EffectMoot) → Paired s l
   | [], _ => trivial
@@ -1366,6 +1413,14 @@ elab "ok_step2" : tactic => withMainContext do
   if x.isAppOfArity ``Workflow.Stepping.mk 3 && (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then
     evalTactic (← `(tactic| apply ok_oweFailedFrom))
     return
+  if x.isAppOfArity ``Workflow.Stepping.mk 3 then
+    let eff := (x.getArg! 1).consumeMData
+    let inner := match eff with
+      | .proj ``Prod 0 z => z
+      | _ => if eff.isAppOfArity ``Prod.fst 3 then eff.appArg! else eff
+    if inner.isAppOf ``Workflow.oweFreshFrom then
+      evalTactic (← `(tactic| apply ok_oweFreshFrom))
+      return
   evalTactic (← `(tactic| ok_step))
 
 open Lean Elab Tactic Meta in
@@ -1448,6 +1503,7 @@ macro "start_pass" : tactic => `(tactic| (
     split
     all_goals rename_i b' heq
     all_goals split at heq
+    all_goals try split at heq
     all_goals cases heq
     · refine ⟨Ok.rememberHeldRetroAgent (Ok.holdsStart ?_ hlink), ?_⟩
       · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩))
@@ -1455,7 +1511,11 @@ macro "start_pass" : tactic => `(tactic| (
       intro x hx
       rw [rememberHeldRetroAgent_agentWaiters, holdsStart_agentWaiters] at hx
       exact hXw _ _ x hx
-    · rename_i hf
+    all_goals
+      rename_i hf _
+      try
+        have : (b.1.s.agentWaiters.getD b.2 default).start.fresh = true := by assumption
+        refine startInv_fresh ?_
       have hmap : (b.1.s.tasks.set (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1
           { b.1.s.tasks.getD (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1 default with
             wait := "" }).map (·.id) = b.1.s.tasks.map (·.id) := C5Frames.map_id_set rfl
@@ -1745,7 +1805,8 @@ theorem ok_moot_waitAgent {st q : Stepping} {m : Owed → Bool} {t : Task} {step
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
   let o : Owe := { (default : Owe) with
     claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
+    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+    fresh := start.fresh }
   let held : Effect := { (default : Effect) with
     id := mid.s.lastEffect + 1, kind := EffectAwaitAgent, owe := o,
     agentWait := { generation := mid.s.generation, since := since, agent := (agentOfStep step start.claim).planned,
@@ -2044,10 +2105,11 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
 
-/-! ## The failed input an `owe_task` carries -/
+/-! ## The failed input and the fresh mark an `owe_task` carries -/
 
-/-- An effect without the failed input its `owe_task` may carry: what C5 reads of it. -/
-def strip (f : Effect) : Effect := { f with owe.failed := default }
+/-- An effect without the failed input its `owe_task` may carry, and without the mark that its start begins a new
+session (design row 4): what C5 reads of it. -/
+def strip (f : Effect) : Effect := { f with owe.failed := default, owe.fresh := false }
 
 theorem paired_strip (s : State) : ∀ l : List Effect, Paired s (l.map strip) ↔ Paired s l
   | [] => Iff.rfl
@@ -2161,9 +2223,9 @@ theorem oweFailedFrom_strip (effs : List Effect) («from» : Nat) (id : String) 
     rw [List.map_set]
     exact map_set_getD_idem strip (fun _ => rfl) effs _
 
-theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
-    Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } := by
-  have hm := (oweFailedFrom_strip x.effects «from» id why).symm
+/-- A stepping whose effects are `x`'s up to `strip` is `Ok` where `x` is. -/
+theorem ok_of_strip {x : Stepping} {l : List Effect} (h : Ok s e A x) (hm : x.effects.map strip = l.map strip) :
+    Ok s e A { x with effects := l } := by
   refine ⟨h.issue, h.owner, h.applied, ⟨?_, ?_, ?_⟩, ?_, h.lines, h.pull, fun w hw => ?_, h.generation, h.settings⟩
   · exact (paired_strip s _).mp (hm ▸ (paired_strip s _).mpr h.good.1)
   · intro f hf hk
@@ -2181,6 +2243,26 @@ theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : Fa
   · intro o ho
     exact (h.owed o ho).imp (fun x => x) (OwedBy.strip hm)
   · exact (h.waiters w hw).imp (fun x => x) fun ho => ho.imp (fun x => x) (HeldIn.strip hm)
+
+theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
+    Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } :=
+  ok_of_strip h (oweFailedFrom_strip x.effects «from» id why).symm
+
+/-- The mark that the last start of `id` begins a new session (`oweFreshFrom`, design row 4) keeps every effect
+up to `strip`. -/
+theorem oweFreshFrom_strip (effs : List Effect) («from» : Nat) (id : String) :
+    (oweFreshFrom effs «from» id).1.map strip = effs.map strip := by
+  unfold oweFreshFrom
+  simp only [Id.run_bind]
+  split
+  · rfl
+  · simp only [id_pure, id_run]
+    rw [List.map_set]
+    exact map_set_getD_idem strip (fun _ => rfl) effs _
+
+theorem ok_oweFreshFrom {x : Stepping} {«from» : Nat} {id : String} (h : Ok s e A x) :
+    Ok s e A { x with effects := (oweFreshFrom x.effects «from» id).1 } :=
+  ok_of_strip h (oweFreshFrom_strip x.effects «from» id).symm
 
 /-! ## The round cap's tells -/
 
@@ -2323,30 +2405,64 @@ theorem index_lt {l : List Task} {i : Nat} {id : String} (hti : taskIndex l id =
   have := (C5Frames.taskIndex_found (l := l) (id := id) (by rw [hti])).1
   rwa [hti] at this
 
+/-- The reset of a task's count of runs again keeps every task's id. -/
+theorem resetReruns_ids (P : Stepping) (ti : Nat) :
+    (resetReruns P ti).s.tasks.map (·.id) = P.s.tasks.map (·.id) :=
+  C5Frames.map_id_set rfl
+
+/-- The reset of a task's count of runs again keeps its place. -/
+theorem resetReruns_at (P : Stepping) (ti : Nat) :
+    ((resetReruns P ti).s.tasks.getD ti default).«at» = (P.s.tasks.getD ti default).«at» := by
+  unfold resetReruns putTask
+  by_cases hl : ti < P.s.tasks.length
+  · rw [C5Frames.getD_set_self hl]
+  · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hl)]
+
 theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
     (hmv : MovesOn s e st ti) : Ok s e A (moveOn st ti c n w) := by
   have hF := (SettleFrame.passAttested_frame st ti).1
+  have hR := (resetReruns_ids (Workflow.passAttested st ti).2 ti).trans hF.1.2.2.1
+  have hP : Ok s e A (Workflow.passAttested st ti).2 := Ok.passAttested h
+  have hRR : Ok s e A (Workflow.resetReruns (Workflow.passAttested st ti).2 ti) := Ok.resetReruns hP
   ok_unfold [Workflow.moveOn]
   repeat' ok_step2
   all_goals first
-    | exact (Ok.passAttested h).lines
-    | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.passAttested h).lines _) rfl rfl
+    | exact hP.lines
+    | exact hRR.lines
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD hRR.lines ti) rfl rfl
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD hP.lines ti) rfl rfl
     | (unfold MergeEntered
        intro hd
        obtain ⟨hti, hE⟩ := hmv hd
        dsimp only
-       rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
+       rw [SettleFrame.getD_id hR, resetReruns_at, C5Reach.passAttested_at st ti (index_lt hti)]
        exact hE)
     | (unfold StandsIn
        intro hd
        obtain ⟨hti, -⟩ := hmv hd
-       exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
+       exact ⟨ti, stands_put (index_kept hR hti) rfl⟩)
 
 theorem tells_quiet {c : Prop} [Decidable c] {s' : State} {t : Task} {pr : PullRequest} {place : Int64} {f : Effect}
     (h : f ∈ if c then (countRound s' t pr place).2 else []) : quietKind f.kind = true := by
   split at h
   · exact countRound_quiet s' t pr place f h
   · simp at h
+
+/-- The tells of a run again (`rerunTells`, design row 4) are notices: quiet. -/
+theorem rerunTells_quietKind (s' : State) (t : Task) (again : Bool) :
+    ∀ f ∈ (rerunTells s' t again).2, quietKind f.kind = true := by
+  unfold rerunTells
+  dsimp only
+  repeat' split
+  all_goals
+    intro f hf
+    first
+      | (rcases List.mem_singleton.mp hf with rfl; rfl)
+      | simp at hf
+
+theorem quiet_append {l1 l2 : List Effect} {f : Effect} (h : f ∈ l1 ++ l2)
+    (h1 : ∀ g ∈ l1, quietKind g.kind = true) (h2 : ∀ g ∈ l2, quietKind g.kind = true) : quietKind f.kind = true :=
+  (List.mem_append.mp h).elim (h1 f) (h2 f)
 
 /-- The task at the index an id finds is found by its own id, at that index. -/
 theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < l.length) :
@@ -2498,10 +2614,10 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
     -- `NoStop`: a failure no return can take back records its defect and moves on.
     split
     · rename_i hdef
-      refine Ok.moveOn (ok_emit' h (by rfl)) (fun hd => ?_)
+      refine Ok.moveOn (Ok.recordDefect h) (fun hd => ?_)
       obtain ⟨-, hidx, hent⟩ := hrt hd
-      refine ⟨by simpa only [emit_eq] using hidx, ?_⟩
-      simp only [emit_eq]
+      refine ⟨by rw [C5Reach.recordDefect_tasks]; exact hidx, ?_⟩
+      rw [C5Reach.recordDefect_tasks]
       simpa only [returnEnters, hdef, ↓reduceIte] using hent
     rename_i hnd
     try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
@@ -2513,6 +2629,13 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       | exact C5Frames.linked_countRound (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl) _ _ _
       | exact ok_emit' (by assumption) (tells_quiet (by assumption))
       | exact ok_emit' (by assumption) (countRound_quiet _ _ _ _ _ (by assumption))
+      | exact ok_emit' (by assumption) (rerunTells_quietKind _ _ _ _ (by assumption))
+      | exact ok_emit' (by assumption)
+          (quiet_append (by assumption) (fun _ hf => tells_quiet hf) (rerunTells_quietKind _ _ _))
+      | exact ok_emit' (by assumption)
+          (quiet_append (by assumption) (countRound_quiet _ _ _ _) (rerunTells_quietKind _ _ _))
+      | exact ok_emit' (by assumption)
+          (quiet_append (by assumption) (fun _ hf => by simp at hf) (rerunTells_quietKind _ _ _))
       | (unfold MergeEntered
          intro hd
          obtain ⟨-, -, hE⟩ := hrt hd
@@ -2530,10 +2653,10 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   · ok_unfold [Workflow.returnWork]
     split
     · rename_i hdef
-      refine Ok.moveOn (ok_emit' h (by rfl)) (fun hd => ?_)
+      refine Ok.moveOn (Ok.recordDefect h) (fun hd => ?_)
       obtain ⟨-, hidx, hent⟩ := hrt hd
-      refine ⟨by simpa only [emit_eq] using hidx, ?_⟩
-      simp only [emit_eq]
+      refine ⟨by rw [C5Reach.recordDefect_tasks]; exact hidx, ?_⟩
+      rw [C5Reach.recordDefect_tasks]
       simpa only [returnEnters, hdef, ↓reduceIte] using hent
     rename_i hnd
     try simp only [hra, ↓reduceIte, eq_self_iff_true, ite_true]
@@ -3141,6 +3264,19 @@ starts. -/
 def StartInv (s : State) (e : Event) (b : Stepping × Nat) : Prop :=
   Ok s e s.applied b.1 ∧ ∀ w ∈ b.1.s.agentWaiters, w ∈ s.agentWaiters
 
+/-- `Good` of the effects of either arm of an `if`. -/
+theorem good_snd_ite {c : Prop} [Decidable c] {a b : State × List Effect} (ha : Good s e a.2) (hb : Good s e b.2) :
+    Good s e (if c then a else b).2 := by
+  split
+  · exact ha
+  · exact hb
+
+/-- A held start that begins a new session (design row 4) marks the start its entry owes fresh (`oweFreshFrom`):
+the starting pass keeps its invariant. -/
+theorem startInv_fresh {X : Stepping} {k n : Nat} {id : String} (h : StartInv s e (X, k)) :
+    StartInv s e ({ X with effects := (oweFreshFrom X.effects n id).1 }, k) :=
+  ⟨ok_oweFreshFrom h.1, h.2⟩
+
 /-- `agentAvailable` moots each stale held start by its word at an agent-available fact (`hrec`), and
 closes an open held start only where its event can start it (`hpt`). -/
 theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Option WorkPoint}
@@ -3691,12 +3827,21 @@ theorem ok_moot_headFailed {st : Stepping} {task : String} (h : Ok s e A st) (hf
   · simpa only [mootOwed_eq] using h.lines
   · simpa only [mootOwed_eq] using h.pull
 
-theorem Ok.endFailedRun {st : Stepping} {run : Option StepRecord} {r : Int64} (h : Ok s e A st) :
-    Ok s e A (endFailedRun st run r) := by
-  unfold Workflow.endFailedRun
-  split
-  · exact h
-  · exact ok_emit' h rfl
+/-- Each open run of task `id` ends failed (`endOpenRuns`): quiet `end_step`s, and the open runs lose the task's. -/
+theorem Ok.endOpenRuns {st : Stepping} {id : String} {place target : Int64} (h : Ok s e A st) :
+    Ok s e A (endOpenRuns st id place target) := by
+  suffices hX : ∀ X : Stepping, Ok s e A X →
+      Ok s e A { X with s.openRuns := X.s.openRuns.filter (·.task != id) } by
+    unfold Workflow.endOpenRuns
+    simp only [Id.run_bind]
+    refine hX _ (forIn_inv (Ok s e A) h ?_)
+    intro r _ b hb
+    split
+    · exact ok_emit' hb rfl
+    · exact hb
+  intro X hX
+  exact ⟨hX.issue, hX.owner, hX.applied, hX.good, hX.owed, hX.lines, hX.pull, hX.waiters, hX.generation,
+    hX.settings⟩
 
 /-- An input's return by `returnInput` at its last implementation, which the event enters. -/
 theorem Ok.returnInput {p : Stepping} {id : String} {why : FailedInput} {counts : Bool} {carried : Handoff}
@@ -3893,9 +4038,25 @@ theorem Ok.yield {y : Stepping} (h : Ok s e A y) : OkStep s e A (ForInStep.yield
 
 theorem Ok.done {y : Stepping} (h : Ok s e A y) : OkStep s e A (ForInStep.done y) := h
 
-/-- A `head_failed`'s effects: nothing where its head is not its task's current head; else the task's owed tasks
-withdrawn, and the task returned and entered at its return place, or cancelled with its defect, or left waiting
-while the tasks it reads that may go back return, each entered by the event; then the end of the run it read. -/
+/-- A `head_failed` at the head of its task's last return makes no second return (`repeatHeadFailed`; LEGION,
+00:01Z): it writes that task's failing checks and tells the claims of the work under way, and emits nothing else. -/
+theorem good_repeatHeadFailed {at_ : Core.Time} {ti : Nat} {T : Task} {hf : HeadFailed}
+    (hpr : e.kind ≠ EventPullRequest) (hT : C5Frames.Linked s T) : Good s e (repeatHeadFailed s at_ ti T hf).2 := by
+  unfold repeatHeadFailed
+  simp only [Id.run_bind, Id.run_pure]
+  split
+  · exact good_nil
+  · refine Ok.good (A := s.applied) (ok_forIn ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho,
+      C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hT rfl rfl),
+      by simp [EventPull, hpr], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩ ?_)
+    intro _ _ y hy
+    repeat' ok_step
+
+set_option maxHeartbeats 1000000 in
+/-- A `head_failed`'s effects: nothing where its head is not its task's current head; at the head of its task's last
+return, only tells; else the task's owed tasks withdrawn, and the task returned and entered at its return place, or
+cancelled with its defect, or left waiting while the tasks it reads that may go back return, each entered by the
+event; then the end of each open run of the task. -/
 theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
     Good s e (headFailed s t e.headFailed).2 := by
   have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
@@ -3921,6 +4082,10 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
   have hhf : HeadFailedAt s e (s.tasks.getD ti default).id := by
     rw [hid]
     exact ⟨he, rfl, hcur⟩
+  have hlink : C5Frames.Linked s (s.tasks.getD ti default) := C5Frames.linked_getD (C5Frames.lines_refl s) ti
+  split
+  · -- At the head of the task's last return: no second return, only tells (`repeatHeadFailed`; LEGION, 00:01Z).
+    exact good_repeatHeadFailed hpr hlink
   have hq := Ok.forgetRunningAgent (task := (s.tasks.getD ti default).id) (ok_moot_headFailed (ok_initAt t hpr) hhf)
   have hqt : (forgetRunningAgent (mootOwed { s, effects := [], «at» := t }
       (fun o => o.task == (s.tasks.getD ti default).id) Core.EntrySuperseded) (s.tasks.getD ti default).id).s.tasks =
@@ -3929,14 +4094,20 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
       (fun o => o.task == (s.tasks.getD ti default).id) Core.EntrySuperseded) (s.tasks.getD ti default).id = q
     at hq hqt ⊢
   have hself : taskIndex q.s.tasks (q.s.tasks.getD ti default).id = (ti, true) := by rw [hqt, hid, hti]
-  have hlink : C5Frames.Linked s (s.tasks.getD ti default) := C5Frames.linked_getD (C5Frames.lines_refl s) ti
   split
   · -- The task implements: it returns where a failed step that names no step returns it, counted.
     rename_i himp
-    refine Ok.good (A := s.applied) ?_
-    repeat' ok_step2
+    -- The run again marks its start fresh or not (`rerunTells`); a fresh start is an agent wait's or not, and the
+    -- wait on open children's or not.
+    refine good_snd_ite ?_ ?_
+    split
+    all_goals try refine good_snd_ite ?_ ?_
+    all_goals refine Ok.good (A := s.applied) ?_
+    all_goals repeat' ok_step2
     all_goals first
       | exact ok_emit' (by assumption) (countRound_quiet _ _ _ _ _ (by assumption))
+      | exact ok_emit' (by assumption)
+          (quiet_append (by assumption) (countRound_quiet _ _ _ _) (rerunTells_quietKind _ _ _))
       | (rw [hqt]
          exact C5Frames.lines_putTask (C5Frames.lines_refl s)
            (C5Frames.linked_countRound (C5Frames.linked_of_fields hlink rfl rfl) _ _ _))
@@ -3954,16 +4125,16 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
     refine Ok.good (A := s.applied) ?_
     repeat' ok_step2
     all_goals first
-      | (simp only [C5Reach.emit_tasks]
+      | (simp only [C5Reach.emit_tasks, C5Reach.recordDefect_tasks]
          rw [hqt]
          exact C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hlink rfl rfl))
-      | (simp only [C5Reach.emit_tasks]; rw [hqt]; exact C5Frames.lines_refl s)
+      | (simp only [C5Reach.emit_tasks, C5Reach.recordDefect_tasks]; rw [hqt]; exact C5Frames.lines_refl s)
       | (rw [hqt]
          exact C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hlink rfl rfl))
   · -- It waits, passed, and the tasks it reads that may go back return.
     rename_i himp _
     refine Ok.good (A := s.applied)
-      (Ok.endFailedRun (Ok.returnInputs_headFailed he hcur (by rw [hti]) (by simpa using himp) (ok_update hq ?_) ?_))
+      (Ok.endOpenRuns (Ok.returnInputs_headFailed he hcur (by rw [hti]) (by simpa using himp) (ok_update hq ?_) ?_))
     · rw [hqt]
       exact C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hlink rfl rfl)
     · intro hd
@@ -3979,7 +4150,8 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
         rw [huT, himpF] at huimp
         exact absurd huimp (by decide)
       have hids' : C5Reach.ids (putTask q.s.tasks ti { (s.tasks.getD ti default) with
-          state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }) = C5Reach.ids s.tasks :=
+          state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [],
+          lastReturn := { head := e.headFailed.head, failing := e.headFailed.failing } }) = C5Reach.ids s.tasks :=
         C5Reach.ids_put (by rw [hqt]) (by rw [hqt])
       rw [taskIndex_of_ids x hids', hqt]
       simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne)]
@@ -4749,10 +4921,13 @@ def overRun : State :=
 def startingElsewhere : Event := NewSettleStart 300 "b" 9
 
 /-- Task `b`, at an auditor's step on a line with no implementing step, reading no task, owed its run (entry 1), its
-own pull request at head `h9`. -/
+own pull request at head `h9`.
+The fixture's `openRuns` is what `endOpenRuns` reads. -/
 def cancelling : State :=
   { owing auditing (owedAt 1 "auditor" "x" "b") with
-    tasks := auditing.tasks.map fun t => { t with pullHead := "h9", line := t.line.take 1 } }
+    tasks := auditing.tasks.map fun t => { t with pullHead := "h9", line := t.line.take 1 }
+    openRuns := [{ generation := 3, task := "b", place := 1, role := "auditor", claim := "x", entry := 1,
+                   retroOpen := false }] }
 
 /-- A CI check failed at `b`'s current head. -/
 def failedHead : Event := NewHeadFailed 300 { task := "b", head := "h9", kind := HeadFailedCI }
@@ -5056,8 +5231,8 @@ info: 'Workflow.start_point_refutes_old_work_point_contract' depends on axioms: 
 #guard_msgs in #print axioms start_point_refutes_old_work_point_contract
 /-- info: 'Workflow.ok_moot_headFailed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ok_moot_headFailed
-/-- info: 'Workflow.Ok.endFailedRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.endFailedRun
+/-- info: 'Workflow.Ok.endOpenRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.endOpenRuns
 /-- info: 'Workflow.Ok.returnInput' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.returnInput
 /-- info: 'Workflow.ids_inputTail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
