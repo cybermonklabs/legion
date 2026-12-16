@@ -84,7 +84,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import BUILT, row_kind, split_reference
+from ci_images import BUILT, from_image, row_kind, same_repository, split_reference
 
 
 class LineLoader(yaml.SafeLoader):
@@ -571,15 +571,15 @@ for dockerfile in dockerfiles:
                     f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)}, but {PIN_FILE} "
                     f"locks {pinned} — raise both together"
                 )
-        elif upper.startswith("FROM ") and "oven/bun" in stripped.lower():
-            image = stripped.split()[1]
+        elif upper.startswith("FROM ") and "oven/bun" in from_image(stripped).lower():
+            image = from_image(stripped)
             if BUN_ARG not in reference_parts(image)[2]:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
                     f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
                 )
-        elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
-            image = stripped.split()[1]
+        elif upper.startswith("FROM ") and same_repository(from_image(stripped), MIRROR_REGISTRY):
+            image = from_image(stripped)
             digest = reference_parts(image)[3]
             row = mirror_rows().get(digest) if digest else None
             if row is None:
