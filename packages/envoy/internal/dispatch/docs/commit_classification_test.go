@@ -2703,8 +2703,10 @@ func parkedInDocumentWrite(id uint64) bool {
 // lock (parkedInDocumentWrite), where done receives that goroutine's commit result
 // (commitAsWaitingWriter). It answers an error at once if the commit ends first - a commit that
 // takes no write lock, or one the caller's read does not hold off - and at the test's deadline
-// (testwait.Context) if neither happens. Its caller is a fork read's hook, which holds the
-// document's read lock, so it fails nothing itself and leaves the verdict to its test.
+// (testwait.Context) if neither happens. done must hold that one result without blocking (a
+// buffer of one), since it is read only by its length here. Its caller is a fork read's hook,
+// which holds the document's read lock, so it fails nothing itself and leaves the verdict to its
+// test.
 func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
 	ctx := testwait.Context(t)
 	for !parkedInDocumentWrite(id) {
@@ -2793,8 +2795,8 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			t.Fatal("forkPoint never called afterForkPointPosition for the room")
 		}
 		if parkErr != nil {
-			// Past a park error the writer's commit is not where this test needs it, and the
-			// stream wait below would last until the test's deadline.
+			// Past a park error the writer did not commit where this test needs it, so the checks
+			// below would test nothing.
 			t.Fatal(parkErr)
 		}
 		if err != nil {
