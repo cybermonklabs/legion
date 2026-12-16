@@ -35,21 +35,25 @@ func attestsNothing(s TaskScope, at phase.Phase, trigger TriggerKind, target rec
 // issue's next change carries (R22 of the amendment,
 // dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585), and moves the task on as
 // the step's pass would (passTrigger), as a report that fails only tasks that are done counts as a
-// pass of its step. The step's own record keeps its fail, returned nowhere: the move names the
-// end of the step as passed, and the fail named after it stands (nameEnd). A pass holds no review
-// decision, so the move takes none of the failed review's.
+// pass of its step. So the step's record ends passed, and the defect carries what failed. A pass
+// holds no review decision, so the move takes none of the failed review's.
 func (e *Engine) failAttestingNothing(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest,
 	reason string,
 ) error {
 	w := s.walk
 	place, _ := w.placeIn(s.at())
 	role := w.Steps[place.Position-1].Role
-	ended, named := standingStep(s)
 	failed := endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff)
+	// A defect names the head its reporter saw (the defects table's own check): the commit the
+	// failed step's end names, and the head of the task's pull request where its report names none.
+	head := failed.Commit
+	if head == "" && pr != nil {
+		head = pr.HeadSHA
+	}
 	text := fmt.Sprintf("step %d (%s) of task %s failed, and its run attests none of the tasks the task needs, so no work goes back: %s",
 		place.Position, role, w.Task, reason)
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: s.issue.Key, Generation: s.issue.Generation, Kind: record.DefectKindDefect,
-		Text: text, Role: claim.Role(role), Head: failed.Commit, ReportedAt: e.now()})
+		Text: text, Role: claim.Role(role), Head: head, ReportedAt: e.now()})
 	if err != nil {
 		return err
 	}
@@ -63,11 +67,5 @@ func (e *Engine) failAttestingNothing(ctx context.Context, tx pgx.Tx, s TaskScop
 		"issue", s.issue.Key, "task", w.Task, "step", place.Position, "defect", id)
 	passed := handoff
 	passed.Decision = nil
-	if err := e.transition(ctx, tx, s, passTrigger(w), record.TaskPlace{}, passed, pr, reason); err != nil {
-		return err
-	}
-	if !named {
-		return nil
-	}
-	return e.nameEnd(ctx, s.issue, ended, failed)
+	return e.transition(ctx, tx, s, passTrigger(w), record.TaskPlace{}, passed, pr, reason)
 }

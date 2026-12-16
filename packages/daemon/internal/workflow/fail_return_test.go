@@ -76,8 +76,8 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 		}
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(1))
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 || !strings.Contains(starts[0].Task, "the widget does not render") {
-			t.Fatalf("the tester's starts = %+v, want one whose task holds its report", starts)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 || !strings.Contains(starts[0].Task, "Tester's verdict: fail.") {
+			t.Fatalf("the tester's starts = %+v, want one whose task holds its own fail", starts)
 		}
 		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
 			t.Fatalf("the task counts %+v, want none: a rerun counts nothing", counts)
@@ -91,8 +91,8 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 // of the issue, as report_defect records one, which the issue's next change carries (R22 of the
 // amendment, dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585), and its step
 // counts as passed: task b, `tester` needing a, which is done, moves on from its tester's step to
-// its owner's retro, its tester is started nothing, and the tester's step record says failed and
-// returned nowhere.
+// its owner's retro, its tester is started nothing, and the tester's step record ends passed, with
+// the defect carrying what failed.
 //
 // The fault it catches is an attesting step's fail that leaves its task standing at that step (its
 // control: the defect's path left out of transition, under which task b stands at its tester's
@@ -102,6 +102,8 @@ func TestAFailOfAnAttestingStepWhoseRunAttestsNoTaskRecordsADefect(t *testing.T)
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
@@ -125,7 +127,7 @@ func TestAFailOfAnAttestingStepWhoseRunAttestsNoTaskRecordsADefect(t *testing.T)
 		!strings.Contains(open[0].Text, "task b") || !strings.Contains(open[0].Text, "step 1 (tester)") {
 		t.Fatalf("the open defects of %s = %+v, want one reported defect of generation %d by the tester naming task b and step 1 (tester)", root.Key, open, root.Generation)
 	}
-	if end := lastEndOfStep(t, pool, root.Key, 1); resultOf(end) != "failed" || end.ReturnedTo != nil {
-		t.Fatalf("the tester's step record = %+v (result %q), want failed and returned nowhere", end, resultOf(end))
+	if end := lastEndOfStep(t, pool, root.Key, 1); resultOf(end) != "passed" || end.ReturnedTo != nil {
+		t.Fatalf("the tester's step record = %+v (result %q), want passed and returned nowhere", end, resultOf(end))
 	}
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -71,10 +72,15 @@ func TestALaterVersionChangesARunningTasksStepsThatHaveNotStartedAndItsNextAttem
 		assertWalksAt(t, pool, engine, key, phase.Implementing, stepPlace(1))
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
+		// The tester's start of the attempt version 1 queued was never delivered, so the start of
+		// the next attempt takes its place in the queue (record.Postgres.EnqueueStart).
 		starts := roleStartsOf(t, pool, key, claim.RoleTester)
-		agent := planStandingOf(t, pool, engine, key, gen).plan.Steps["a"][1].Agent
-		if len(starts) != testerStarts+1 || agent == "" || startClaim(t, key, starts[len(starts)-1]) != agentClaim(t, key, agent) {
-			t.Fatalf("the tester's starts after the return = %+v, want one more, of the agent %q of key t2", starts, agent)
+		steps := planStandingOf(t, pool, engine, key, gen).plan.Steps["a"]
+		if len(starts) == 0 || len(steps) != 2 || steps[1].AgentKey != "t2" {
+			t.Fatalf("the tester's starts after the return = %+v on the steps %+v, want one of the step of key t2", starts, steps)
+		}
+		if last := starts[len(starts)-1]; !strings.Contains(last.Task, "2 tester:t2") {
+			t.Fatalf("the tester's start after the return = %+v, want its task to name step 2 as tester:t2", last)
 		}
 	})
 
