@@ -60,8 +60,7 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
-// cireconcile bounds its own reads of the same listing: a listing GitHub keeps reporting full
-// past it is a failed read rather than a loop.
+// cireconcile bounds its own reads of the same listing. A next link past it fails the read.
 const ciCheckRunPages = 100
 
 // ciResultRole is the role a derived result names: the producer, never a role that recorded it.
@@ -560,34 +559,31 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	return runs, err
 }
 
-// readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
-// cireconcile reads the same listing.
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
-	newest := map[string]*ciRun{}
-	for number := 1; number <= ciCheckRunPages; number++ {
-		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number)
-		if err != nil {
-			return nil, err
-		}
-		for i := range page.Runs {
-			run := &page.Runs[i]
+	newest := make(map[string]*ciRun)
+	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
+		for i := range runs {
+			run := &runs[i]
 			name := run.GetName()
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			if held, ok := newest[name]; !ok || run.GetID() > held.id {
+			if held := newest[name]; held == nil || run.GetID() > held.id {
 				newest[name] = ciRunOf(run)
 			}
 		}
-		if !page.Full {
-			return newest, nil
-		}
+	})
+	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
+		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
 	}
-	return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+	if err != nil {
+		return nil, err
+	}
+	return newest, nil
 }
 
 // ciUnreadDetail is the detail of a check whose runs at head GitHub could not be read for, err
@@ -653,14 +649,15 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-// ciRunOf keeps the parts of a check run GitHub listed that a result uses. A field GitHub left
-// null or out reads as its zero value: a run not completed carries no conclusion and no
-// completion time, and GitHub Actions fills no output for its own jobs.
-func ciRunOf(run *github.CheckRun) *ciRun {
+// ciRunOf keeps the parts of a typed GitHub check run a result uses. An
+// unfinished run may have no conclusion or completion time.
+func ciRunOf(object *github.CheckRun) *ciRun {
 	return &ciRun{
-		id: run.GetID(), name: run.GetName(), status: run.GetStatus(), conclusion: run.GetConclusion(),
-		htmlURL: run.GetHTMLURL(), completedAt: run.GetCompletedAt().Time,
-		title: run.GetOutput().GetTitle(), summary: run.GetOutput().GetSummary(), appSlug: run.GetApp().GetSlug(),
+		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
+		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
+		completedAt: object.GetCompletedAt().Time,
+		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
+		appSlug: object.App.GetSlug(),
 	}
 }
 

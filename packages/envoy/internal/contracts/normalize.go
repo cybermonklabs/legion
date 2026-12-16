@@ -343,10 +343,10 @@ func IsGithubAppID(id string) bool {
 //
 // The object is the check itself, not the webhook body that carries it, and the caller supplies
 // the pull request number: GithubCIObservations takes it from the object's pull_requests, else
-// from the suite's head branch. Dispatch's CI reconcile decodes the same check from GitHub's REST
-// listing as go-github's typed CheckRun or CheckSuite, maps each field from the field this mapping
-// reads, and ends in NormalizeCIObservation as this mapping does, so both write one observation
-// for one check.
+// from the suite's head branch. The CI reconcile maps the same check, read from GitHub's REST
+// listing, through its typed mappings into NormalizeCIObservation, and takes the number from its
+// caller too, because GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns a short
+// check_suite with no head_branch to attribute the run by.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
 	obs := CIObservation{
 		Owner:      owner,
@@ -381,12 +381,8 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	return NormalizeCIObservation(obs, run)
 }
 
-// NormalizeCIObservation checks the fields a recorded check needs and caps each text, for a check
-// a webhook carried (GithubCIObservation) and one a REST listing answered alike. run says obs is a
-// check run, which needs its id and its name; a check suite needs its suite id. The listener
-// writes an observation to its CI store with a publish, so each text is capped as an envelope's,
-// and a run's name past the cap keeps a digest of the whole name (checkName), because the store
-// keys a run by its name.
+// NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
+// A check run needs an ID and name; a check suite needs a suite ID.
 func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	if obs.SHA == "" || (run && (obs.CheckRunID == 0 || obs.CheckName == "")) || (!run && obs.SuiteID == "") {
 		return CIObservation{}, false

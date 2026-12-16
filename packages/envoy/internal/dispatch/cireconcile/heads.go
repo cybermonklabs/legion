@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// maxPages bounds one listing's pages, so a read can never go on for ever: an answer GitHub keeps
-// reporting full past this many pages is read as a failed listing. A hundred pages is ten thousand
-// objects of one listing, far past any head's check runs.
+// maxPages bounds a head's check or status listing. A next page past it fails the listing.
 const maxPages = 100
 
 // Writer is the CI record store a read writes through: the listener's bucket bound by
@@ -130,29 +129,18 @@ func (h pullHead) repository() string {
 	return h.owner + "/" + h.repo
 }
 
-// errTooManyPages ends a listing GitHub keeps reporting full (maxPages).
-var errTooManyPages = fmt.Errorf("the listing did not end within %d pages", maxPages)
+// errTooManyPages is the listing cap that the verify loop handles as a final refusal.
+const errTooManyPages = githubapp.PageLimitError(maxPages)
 
-// readList reads one listing of a head whole: page 1, and while the last page read came back full,
-// the page after it. It stops at the first page that is not full. Every read is unconditional: a
-// head is read when an event or a listener says its record may be behind GitHub, which is the one
-// thing an ETag kept from an earlier read could not say. It counts each request among the REST
-// reads of c, which the pace is left between.
-func readList[T any](ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) ([]T, bool, error)) ([]T, error) {
-	var items []T
-	for number := 1; number <= maxPages; number++ {
+// paced is what a listing of a head runs before each of its requests: the pace left between two
+// requests, and the request counted among the REST reads of c. Every read is unconditional: a head
+// is read when an event or a listener says its record may be behind GitHub, which is the one thing
+// an ETag kept from an earlier read could not say.
+func (r *Reconciler) paced(ctx context.Context, c *counts) func() {
+	return func() {
 		r.pace(ctx, c)
 		c.restRequests++
-		page, full, err := read(ctx, number)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, page...)
-		if !full {
-			return items, nil
-		}
 	}
-	return nil, errTooManyPages
 }
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
@@ -206,11 +194,9 @@ func (r *Reconciler) readWhole(ctx context.Context, writer Writer, head pullHead
 			ordered = true
 		}
 	}
+	before := r.paced(ctx, c)
 	var err error
-	answer.runs, err = readList(ctx, r, c, func(ctx context.Context, page int) ([]github.CheckRun, bool, error) {
-		listed, err := r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, page)
-		return listed.Runs, listed.Full, err
-	})
+	answer.runs, err = r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		return headAnswer{}, err
 	}
@@ -220,10 +206,7 @@ func (r *Reconciler) readWhole(ctx context.Context, writer Writer, head pullHead
 			return headAnswer{}, fmt.Errorf("the check runs of %s at %s: run %d is missing head_sha", head.repository(), head.sha, answer.runs[i].GetID())
 		}
 	}
-	answer.suites, err = readList(ctx, r, c, func(ctx context.Context, page int) ([]github.CheckSuite, bool, error) {
-		listed, err := r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, page)
-		return listed.Suites, listed.Full, err
-	})
+	answer.suites, err = r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		return headAnswer{}, err
 	}
@@ -234,10 +217,7 @@ func (r *Reconciler) readWhole(ctx context.Context, writer Writer, head pullHead
 		answer.statusesUnread = true
 		return answer, nil
 	}
-	listed, err := readList(ctx, r, c, func(ctx context.Context, page int) ([]github.RepoStatus, bool, error) {
-		listed, err := r.GitHub.CommitStatusList(ctx, head.token, head.owner, head.repo, head.sha, page)
-		return listed.Statuses, listed.Full, err
-	})
+	listed, err := r.GitHub.CommitStatusList(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
 		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return headAnswer{}, err
@@ -266,10 +246,7 @@ func (r *Reconciler) readWhole(ctx context.Context, writer Writer, head pullHead
 // WARN; the read fails either way, and the head is read again.
 func (r *Reconciler) statusesWithdrawn(ctx context.Context, writer Writer, head pullHead, c *counts) {
 	owner, repo := head.owner, head.repo
-	suites, err := readList(ctx, r, c, func(ctx context.Context, page int) ([]github.CheckSuite, bool, error) {
-		listed, err := r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, page)
-		return listed.Suites, listed.Full, err
-	})
+	suites, err := r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, maxPages, r.paced(ctx, c))
 	if named, name, ok := suitesRepository(suites); err == nil && ok {
 		owner, repo = named, name
 	} else {
@@ -318,10 +295,7 @@ func (r *Reconciler) readSuiteEvents(ctx context.Context, head pullHead, held he
 	if len(unlearned) == 0 {
 		return nil
 	}
-	runs, err := readList(ctx, r, c, func(ctx context.Context, page int) ([]githubapp.HeadWorkflowRun, bool, error) {
-		listed, err := r.GitHub.HeadWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, page)
-		return listed.Runs, listed.Full, err
-	})
+	runs, err := r.GitHub.HeadWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, maxPages, r.paced(ctx, c))
 	if err != nil {
 		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return err
@@ -488,25 +462,21 @@ func (r *Reconciler) recordSuiteEvents(ctx context.Context, writer Writer, head 
 	return changed, true
 }
 
-// newestStatuses maps each status GitHub listed through contracts.NormalizeStatusObservation and
-// keeps, of each context as the record keys it, the one GitHub created last, in the order GitHub
-// listed the kept ones. GitHub lists a commit's statuses newest first, so of two created at one
-// moment the one listed first is kept: the record takes the later write of two created at one
-// moment (cistore's statusMayReplace), so writing both would leave the older. A status the mapping
-// refuses, in a state the record does not keep, makes the listing one the read cannot take whole,
-// which it answers as an error: it could be its context's newest.
+// newestStatuses maps each status GitHub listed (githubRepoStatusObservation) and keeps, of each
+// context as the record keys it, the one GitHub created last, in the order GitHub listed the kept
+// ones. GitHub lists a commit's statuses newest first, so of two created at one moment the one
+// listed first is kept: the record takes the later write of two created at one moment (cistore's
+// statusMayReplace), so writing both would leave the older. A status the mapping refuses, in a
+// state the record does not keep, makes the listing one the read cannot take whole, which it
+// answers as an error: it could be its context's newest.
 func newestStatuses(head pullHead, listed []github.RepoStatus) ([]contracts.StatusObservation, error) {
 	var kept []contracts.StatusObservation
 	var created []time.Time
 	at := map[string]int{}
-	for _, status := range listed {
+	for i := range listed {
+		status := &listed[i]
 		createdAt := status.GetCreatedAt().Time
-		observation, mapped := contracts.NormalizeStatusObservation(contracts.StatusObservation{
-			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
-			Context: status.GetContext(), State: status.GetState(), CreatedAt: createdAt.UTC().Format(time.RFC3339),
-			URL: status.GetTargetURL(), Description: status.GetDescription(),
-			CreatorLogin: status.GetCreator().GetLogin(), CreatorID: status.GetCreator().GetID(),
-		})
+		observation, mapped := githubRepoStatusObservation(status, head.owner, head.repo, head.number, head.sha)
 		if !mapped {
 			return nil, fmt.Errorf("the statuses of %s at %s: status %q in state %q is no status the record keeps",
 				head.repository(), head.sha, status.GetContext(), status.GetState())
@@ -622,4 +592,45 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 // answers no change and no error, since no reader decides from an Overflowed record.
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
+}
+
+func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
+		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
+		CheckRunID: uint64(run.GetID()), SuiteID: restGitHubID(run.GetCheckSuite().GetID()), URL: run.GetHTMLURL(),
+		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+	}, true)
+}
+
+func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (contracts.CIObservation, bool) {
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
+		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
+		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
+		ObservedAt:              restGitHubTime(suite.UpdatedAt),
+	}, false)
+}
+
+func githubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (contracts.StatusObservation, bool) {
+	return contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		Context: status.GetContext(), State: status.GetState(),
+		CreatedAt: restGitHubTime(status.CreatedAt), URL: status.GetTargetURL(), Description: status.GetDescription(),
+		CreatorLogin: status.GetCreator().GetLogin(), CreatorID: status.GetCreator().GetID(),
+	})
+}
+
+func restGitHubID(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
+}
+
+func restGitHubTime(at *github.Timestamp) string {
+	if at == nil {
+		return ""
+	}
+	return at.Format(time.RFC3339Nano)
 }
