@@ -293,6 +293,45 @@ var runEventRows = []traceCase{
 		r.requirePosts(world.a.ID, world.c.ID)
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
 	}},
+	{"an-earlier-run-re-run-during-the-listings-stays-the-asking-run", func(t *testing.T, r *rig) {
+		// As the row before, but GitHub re-runs f while d's pass makes its tenth listing of the
+		// unfinished runs: f was completed when the merge_group listings of each unfinished status
+		// were answered, and is in progress from then on. A lookup of d's branch and head that names
+		// no status names f whatever its status, so f stays the asking run and e, created after it,
+		// is kept. A listing of the completed runs made after the re-run leaves f out.
+		world := r.twoPullRequests(4000)
+		early := groupRun(4014, 8, 3, 4013, t0.Add(2*time.Second))
+		early.ListedFrom, early.Status = early.CreatedAt, "completed"
+		r.gh.add(early)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		listed := 0
+		r.gh.change(func(f *fakeGitHub) {
+			f.fault = func(req request, _ int) int {
+				if req.Kind == "list" && req.Query.Has("status") && !req.Query.Has("branch") {
+					r.gh.change(func(*fakeGitHub) {
+						if listed++; listed == 10 {
+							early.Status = "in_progress"
+						}
+					})
+				}
+				return 0
+			}
+		})
+		r.clock.Set(t0.Add(10 * time.Second))
+		id := r.record(startedOf("guid-d", world.d))
+		r.drain(w)
+		var made int
+		r.gh.change(func(*fakeGitHub) { made = listed })
+		if made < 10 {
+			t.Fatalf("d's pass made %d listings of the unfinished runs, want ten before f is re-run", made)
+		}
+		if verdicts := r.verdicts("guid-d"); verdicts[world.e.ID] == "cancel" {
+			t.Fatalf("d's verdicts are %v, want e kept: f, the earliest run of d's branch and head, was created before e and re-run during d's listings", verdicts)
+		}
+		r.requirePosts(world.a.ID, world.c.ID)
+		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}},
 }
 
 // requireNoHintRead fails the row unless guid's event made no read of a hinted run.
