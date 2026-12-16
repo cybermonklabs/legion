@@ -38,6 +38,13 @@ fixture() {
     "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control" "$dir/testtmp" \
     "$dir/runfiles/_main/bazel/sh" "$dir/runfiles/_main/bazel/tools" \
     "$dir/runfiles/declared/bun" "$dir/runfiles/declared/postgresql"
+  mkdir -p "$dir/repo/packages/dispatch/e2e"
+  : > "$dir/repo/packages/dispatch/e2e/first.stub.e2e.ts"
+  : > "$dir/repo/packages/dispatch/e2e/second stub.e2e.ts"
+  : > "$dir/repo/packages/dispatch/e2e/first.e2e.ts"
+  : > "$dir/repo/packages/dispatch/e2e/broker-approval.e2e.ts"
+  printf 'print("21001 21002 21003 21004 21005 21006 21007 21008 21009")\n' \
+    > "$dir/repo/packages/dispatch/e2e/dispatch-browser-ports.py"
   cp "$script_dir/dispatch-browser-shard-suite.sh" \
     "$script_dir/dispatch-browser-shard-record.sh" \
     "$script_dir/dispatch-browser-wait-for-store.sh" \
@@ -88,7 +95,9 @@ case "$1" in
       echo 'F0000 S3 API Server listener on 127.0.0.1:18333 error: listen tcp 127.0.0.1:18333: bind: address already in use'
       exit 1
     fi
-    echo 'I0000 Start Seaweed S3 API Server 30GB 3.97 at http port 18333'
+    port=18333
+    for arg in "$@"; do case "$arg" in -s3.port=*) port=${arg#*=} ;; esac; done
+    echo "I0000 Start Seaweed S3 API Server 30GB 3.97 at http port $port"
     child=
     # A graceful stop that waits, as SeaweedFS 3.97's does on a connection that carries no
     # request: the target must never ask for one.
@@ -188,16 +197,26 @@ printf '%s\n' "$(command -v bun)|$(command -v psql)|$PGBIN" > "$CONTROL/browser.
 printf '%s\n' "$PWD|$PWTEST_CACHE_DIR" > "$CONTROL/browser.checkout"
 printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
   > "$CONTROL/browser.identity"
-printf '%s\n' "$DISPATCH_E2E_FILE_STORE_BUCKET" > "$CONTROL/bucket"
+printf '%s\n' "${DISPATCH_E2E_FILE_STORE_BUCKET-unset}" > "$CONTROL/bucket"
+printf '%s\n' "${DISPATCH_E2E_WEB_DIST-unset}" > "$CONTROL/web-dist"
+printf '%s\n' "${DISPATCH_E2E_STUB_PORT-unset}" > "$CONTROL/stub-port"
+printf '%s\n' "${DISPATCH_E2E_GROUP_BROKER-unset}" > "$CONTROL/group-broker"
+printf '%s\n' "$@" > "$CONTROL/browser.argv"
 echo "$$" > "$CONTROL/browser.pid"
 mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR" "$RUNNER_TEMP/test-results" \
   "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log"
 echo blob > "$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME"
-echo selection > "$DISPATCH_E2E_LEG_ROWS_DIR/shard-1.selection.jsonl"
-echo ran > "$DISPATCH_E2E_LEG_ROWS_DIR/shard-1.ran.jsonl"
+# The row lists carry the leg's name, as e2e/shard-reporter.ts names them.
+if [ "$MODE" = no-tests ]; then
+  : > "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.selection.jsonl"
+  : > "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.ran.jsonl"
+else
+  printf '%s\n' '["stub","first.stub.e2e.ts","row"]' '["chromium","first.e2e.ts","row"]' > "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.selection.jsonl"
+  cp "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.selection.jsonl" "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.ran.jsonl"
+fi
 echo trace > "$RUNNER_TEMP/test-results/trace.zip"
 echo 'worker diagnostic' > "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log/dispatch.log"
-echo 'Running 4 tests using 4 workers'
+[ "$MODE" = no-tests ] || echo 'Running 4 tests using 4 workers'
 case "$MODE" in
   growth | failed-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
   store-dies) kill -TERM "$(cat "$CONTROL/store.pid")"; while kill -0 "$(cat "$CONTROL/store.pid")" 2>/dev/null; do sleep 0.1; done ;;
@@ -268,7 +287,7 @@ start_suite() {
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
-      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh 1 "$LANE" 6'
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh --target 1 "$LANE" real -- e2e/first.e2e.ts'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
 }
@@ -318,8 +337,10 @@ for lane in full pull-request; do
   check 'records the owned store PID and start ticks' \
     "$([ "$store_pid" = "$(cat "$dir/control/store.pid")" ] && [[ $store_start =~ ^[0-9]+$ ]] && echo true || echo false)"
   check 'keeps worker diagnostics' "$(is "$(cat "$dir/outputs/dispatch-e2e-record/workers/worker-0/dispatch.log")" 'worker diagnostic')"
-  check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-shard-1.zip" ] && echo true || echo false)"
-  check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/shard-1.txt")" 4)"
+  check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-$lane-shard-1.zip" ] && echo true || echo false)"
+  check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/$lane-shard-1.txt")" 4)"
+  check 'keeps the whole seconds the runner took' \
+    "$(grep -qxE '[0-9]+' "$dir/outputs/leg-report/rows/$lane-shard-1.seconds" && echo true || echo false)"
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
   bucket=dispatch-e2e-files
@@ -328,12 +349,188 @@ for lane in full pull-request; do
   check 'keeps the actual final check status' \
     "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstatus=0')")"
   check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
-  check 'probes that same bucket' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:18333/$bucket/readiness")"
+  check 'probes that same bucket on its own S3 port' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:21007/$bucket/readiness")"
   check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
-  check 'retains four workers and six shards' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/6 --workers 4')"
+  check 'runs four workers over the whole group' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/1 --workers 4')"
   check 'retains the volume and Raft settings' "$(contains "$(cat "$dir/control/store.args")" '-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 -master.raftHashicorp -master.raftBootstrap')"
   check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
+  if [ "$lane" = full ]; then
+    # The nightly collector (dispatch-browser-shard-outputs.sh) over every file this run wrote,
+    # listed from its outputs rather than by name: a new output the collector does not take fails
+    # here, not first in a nightly leg.
+    collect="$dir/collect"
+    mkdir -p "$collect/restored"
+    echo //packages/dispatch:e2e_full_shard_1 > "$collect/targets.txt"
+    (cd "$dir/outputs" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) > "$collect/files.txt"
+    jq -cRn --arg root "$dir/outputs" '[inputs] as $names |
+      {id: {testResult: {label: "//packages/dispatch:e2e_full_shard_1", run: 1, shard: 1, attempt: 1}},
+       testResult: {status: "PASSED", testActionOutput:
+         ($names | map({name: ("test.outputs/" + .), uri: ("file://" + $root + "/" + .)}))}}' \
+      < "$collect/files.txt" > "$collect/bep.json"
+    set +e
+    collected=$(RUNNER_TEMP="$collect/restored" "$script_dir/dispatch-browser-shard-outputs.sh" 1 full "$collect/bep.json" 2>&1)
+    collect_status=$?
+    set -e
+    [ "$collect_status" -eq 0 ] || printf '%s\n' "$collected" >&2
+    check "the nightly collector restores this run's outputs, all $(grep -c '^leg-report/' "$collect/files.txt") report files among them" \
+      "$(is "$collect_status" 0)"
+    check 'which hold the blob, the count, the seconds and both row lists' \
+      "$(is "$(grep -c '^leg-report/' "$collect/files.txt")" 5)"
+    restored_all=true
+    while IFS= read -r file; do
+      case "$file" in
+        leg-report/*) cmp -s "$dir/outputs/$file" "$collect/restored/$file" || restored_all=false ;;
+      esac
+    done < "$collect/files.txt"
+    check 'and each report file byte for byte' "$restored_all"
+  fi
 done
+
+# run_target <dir> <mode> <argument>...: the runner in target mode, as a group target runs it;
+# NO_RUNNER_TEMP=1 runs it as a ci.yaml leg's Bazel does, with no RUNNER_TEMP in its environment.
+run_target() {
+  local dir=$1 mode=$2
+  local stack_env=() temp_env=(RUNNER_TEMP="$dir/temp")
+  [ "$mode" != suite-failure ] || stack_env=(DISPATCH_E2E_PG_CONNECTIONS=100)
+  [ "${NO_RUNNER_TEMP:-0}" != 1 ] || temp_env=()
+  shift 2
+  set +e
+  out=$(cd "$dir/repo/packages/dispatch" &&
+    env -u DISPATCH_E2E_PG_CONNECTIONS -u DISPATCH_E2E_LEGACY_WEB_DIST -u RUNNER_TEMP \
+      PATH="$dir/runfiles/declared/bun:$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" \
+      TEST_SRCDIR="$dir/runfiles" "${temp_env[@]}" GITHUB_WORKSPACE="$dir/repo" \
+      TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" PGBIN="$dir/runfiles/declared/postgresql" \
+      PWTEST_CACHE_DIR="$dir/testtmp/playwright-transform-cache" "${stack_env[@]}" \
+      REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
+      "$dir/repo/.github/scripts/dispatch-browser-shard-suite.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+echo 'case: stub target runs only the named files without the real stack'
+dir=$(fixture target-stub)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 101 pull-request stub --web-dist declared/web -- \
+  e2e/first.stub.e2e.ts 'e2e/second stub.e2e.ts'
+check 'succeeds without Postgres or binaries' "$(is "$status" 0)"
+check 'resolves the declared web build' "$(is "$(cat "$dir/control/web-dist")" "$dir/runfiles/declared/web")"
+check 'does not start a file store' "$([ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
+check 'passes the allocated stub port to Playwright' "$(is "$(cat "$dir/control/stub-port")" 21009)"
+check 'names the stub projects and no real project' \
+  "$([ "$(grep -c '^--project=stub' "$dir/control/browser.argv")" = 3 ] &&
+    ! grep -q '^--project=chromium$' "$dir/control/browser.argv" && echo true || echo false)"
+check 'passes both file filters as anchored literal paths' \
+  "$(grep -Fqx '(^|/)e2e/first\.stub\.e2e\.ts$' "$dir/control/browser.argv" &&
+    grep -Fqx '(^|/)e2e/second stub\.e2e\.ts$' "$dir/control/browser.argv" && echo true || echo false)"
+check 'keeps this target blob and its row lists' \
+  "$([ -s "$dir/outputs/leg-report/blob-report/report-pull-request-shard-101.zip" ] &&
+    [ -s "$dir/outputs/leg-report/rows/pull-request-shard-101.selection.jsonl" ] &&
+    [ -s "$dir/outputs/leg-report/rows/pull-request-shard-101.ran.jsonl" ] && echo true || echo false)"
+
+echo 'case: full stub needs no historical build, database, or file store'
+dir=$(fixture target-full-stub)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 102 full stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'succeeds without real-stack inputs' "$(is "$status" 0)"
+check 'starts no store' "$([ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
+check 'does not permit an empty full selection' \
+  "$(! grep -qx -- '--pass-with-no-tests' "$dir/control/browser.argv" && echo true || echo false)"
+
+echo 'case: a full group refuses a file with no selected row even if another matched'
+dir=$(fixture target-full-unmatched)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 103 full stub --web-dist declared/web -- \
+  e2e/first.stub.e2e.ts 'e2e/second stub.e2e.ts'
+check 'names the unmatched file' "$([ "$status" -ne 0 ] && [[ "$out" == *'second stub.e2e.ts selected no full-lane rows'* ]] && echo true || echo false)"
+
+echo 'case: real target reports a browser failure and keeps its blob'
+dir=$(fixture target-failure)
+run_target "$dir" suite-failure --target 5 pull-request real -- e2e/first.e2e.ts
+check 'returns the browser failure' "$(is "$status" 42)"
+check 'retains the failing target blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-pull-request-shard-5.zip" ] && echo true || echo false)"
+check 'selects real projects without stub projects' \
+  "$(grep -q '^--project=chromium$' "$dir/control/browser.argv" &&
+    ! grep -q '^--project=stub' "$dir/control/browser.argv" && echo true || echo false)"
+check 'runs the file store on the allocated ports' \
+  "$(contains "$(cat "$dir/control/store.args")" '-master.port=21001')"
+check 'real PR applies the anchored @pr filter' \
+  "$(grep -Fqx -- '--grep=(^|\s)@pr(\s|$)' "$dir/control/browser.argv" && echo true || echo false)"
+check 'an unrelated group does not start the real broker' "$(is "$(cat "$dir/control/group-broker")" 0)"
+
+echo 'case: a group containing the broker spec requests its broker'
+dir=$(fixture target-broker)
+run_target "$dir" suite-failure --target 6 pull-request real -- e2e/broker-approval.e2e.ts
+check 'requests the real broker from its declared spec' "$(is "$(cat "$dir/control/group-broker")" 1)"
+
+echo 'case: a full target with no selected rows fails despite Playwright sharding'
+dir=$(fixture target-full-no-tests)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" no-tests --target 104 full stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'rejects an empty full selection' "$([ "$status" -ne 0 ] && [[ "$out" == *'selected no rows'* ]] && echo true || echo false)"
+
+echo 'case: a PR target with no selected rows records an explicit zero'
+dir=$(fixture target-no-tests)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" no-tests --target 105 pull-request stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'allows an empty PR selection' "$(is "$status" 0)"
+check 'records zero with empty row lists' \
+  "$([ "$(cat "$dir/outputs/leg-report/rows/pull-request-shard-105.txt")" = 0 ] &&
+    [ -f "$dir/outputs/leg-report/rows/pull-request-shard-105.selection.jsonl" ] &&
+    [ ! -s "$dir/outputs/leg-report/rows/pull-request-shard-105.ran.jsonl" ] && echo true || echo false)"
+check 'passes no-tests allowance only in the PR target' \
+  "$(grep -qx -- '--pass-with-no-tests' "$dir/control/browser.argv" && echo true || echo false)"
+
+echo 'case: a whole group is one shard of one'
+dir=$(fixture target-whole)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 101 pull-request stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'passes --shard=1/1 and no other shard' \
+  "$([ "$(grep -c '^--shard=' "$dir/control/browser.argv")" = 1 ] && grep -qx -- '--shard=1/1' "$dir/control/browser.argv" && echo true || echo false)"
+
+echo 'case: a split group runs its part and names its report by its group number'
+dir=$(fixture target-split)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 302 pull-request stub --web-dist declared/web --split 2/3 -- e2e/first.stub.e2e.ts
+check 'succeeds' "$(is "$status" 0)"
+check 'runs its part of the group' \
+  "$([ "$(grep -c '^--shard=' "$dir/control/browser.argv")" = 1 ] && grep -qx -- '--shard=2/3' "$dir/control/browser.argv" && echo true || echo false)"
+check 'names its report and lists for its group number' \
+  "$([ -s "$dir/outputs/leg-report/blob-report/report-pull-request-shard-302.zip" ] &&
+    [ -s "$dir/outputs/leg-report/rows/pull-request-shard-302.ran.jsonl" ] && echo true || echo false)"
+
+echo 'case: a split beyond its count, or a group named other than by number, is refused'
+dir=$(fixture target-bad-split)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target 302 pull-request stub --web-dist declared/web --split 4/3 -- e2e/first.stub.e2e.ts
+check 'refuses split 4/3' "$([ "$status" -ne 0 ] && [ ! -e "$dir/control/browser.pid" ] && echo true || echo false)"
+dir=$(fixture target-named)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target stub-a pull-request stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'refuses a group name' "$([ "$status" -ne 0 ] && [ ! -e "$dir/control/browser.pid" ] && echo true || echo false)"
+
+echo 'case: in a ci.yaml leg, with no RUNNER_TEMP, the outputs carry the lane, as ci-ok reads them'
+dir=$(fixture target-ci-leg)
+mkdir -p "$dir/runfiles/declared/web"
+NO_RUNNER_TEMP=1 run_target "$dir" success --target 21 pull-request stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'succeeds' "$(is "$status" 0)"
+check 'writes the blob, count and lists the reader owes, at the top of its outputs' \
+  "$([ -s "$dir/outputs/blob-report/report-pull-request-shard-21.zip" ] &&
+    [ "$(cat "$dir/outputs/rows/pull-request-shard-21.txt")" = 4 ] &&
+    [ -s "$dir/outputs/rows/pull-request-shard-21.selection.jsonl" ] &&
+    [ -s "$dir/outputs/rows/pull-request-shard-21.ran.jsonl" ] && echo true || echo false)"
+
+echo 'case: missing stub web runfile fails before starting a browser'
+dir=$(fixture target-missing-web)
+run_target "$dir" success --target stub-b full stub --web-dist declared/missing -- e2e/first.stub.e2e.ts
+check 'reports missing runfile' "$([ "$status" -ne 0 ] && [[ "$out" == *'declared/missing'* ]] && echo true || echo false)"
+check 'starts no browser' "$([ ! -e "$dir/control/browser.pid" ] && echo true || echo false)"
+
+echo 'case: target mode refuses the removed lane before starting a browser'
+dir=$(fixture target-removed-lane)
+mkdir -p "$dir/runfiles/declared/web"
+run_target "$dir" success --target removed references stub --web-dist declared/web -- e2e/first.stub.e2e.ts
+check 'rejects the removed lane' "$([ "$status" -ne 0 ] && [[ "$out" == *'pull-request|full'* ]] && echo true || echo false)"
+check 'starts no browser or store' "$([ ! -e "$dir/control/browser.pid" ] && [ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
 
 echo 'case: a missing wrapped executable fails before starting the store or rows'
 dir=$(fixture missing-wrapped-test)

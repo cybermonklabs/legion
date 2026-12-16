@@ -22,6 +22,7 @@ import (
 // adoption's working copy; the daemon's own rule is held by
 // internal/daemon's TestReviewProcessesProtectTheSharedCheckout.
 func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
+	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
 	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
