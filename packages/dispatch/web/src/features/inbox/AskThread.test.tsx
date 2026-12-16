@@ -733,53 +733,65 @@ for (const [input, fire] of [
   });
 }
 
-// A wheel heard actively would hold a compositor scroll until the draw of every reply ends; heard
-// passively, the scroll runs at once and the draw comes in the same task.
-test("a first wheel before the rest of a long thread is drawn is heard passively, draws every reply and ends the staging's listening", () => {
+// A wheel or touch heard passively lets the browser scroll first, onto the place of the replies
+// still to draw, for as long as their draw runs; on the window a blocking listener would hold
+// every scroll of the page.
+test("a long thread in a scroller holds a wheel's scroll there until every reply is drawn, then stops listening", () => {
   const staged = ["pointerdown", "touchstart", "wheel"];
-  const heard: { type: string; passive: boolean | undefined }[] = [];
-  const listening = new Map<EventListenerOrEventListenerObject, string>();
-  const add = window.addEventListener.bind(window);
-  const remove = window.removeEventListener.bind(window);
-  const listen = spyOn(window, "addEventListener").mockImplementation(
-    (
-      type: string,
-      listener: EventListenerOrEventListenerObject,
-      options?: boolean | AddEventListenerOptions
-    ) => {
-      if (typeof options === "object" && options.capture === true && staged.includes(type)) {
-        heard.push({ passive: options.passive, type });
-        listening.set(listener, type);
+  const heard: { on: string; type: string; passive: boolean | undefined }[] = [];
+  const listening = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  const scroller = document.createElement("div");
+  scroller.setAttribute("data-inbox-pane-scroller", "");
+  document.body.append(scroller);
+  const record = (target: EventTarget, on: string) => {
+    const own = ["addEventListener", "removeEventListener"].map(
+      (name) => [name, Object.getOwnPropertyDescriptor(target, name)] as const
+    );
+    const add = target.addEventListener.bind(target);
+    const remove = target.removeEventListener.bind(target);
+    target.addEventListener = (type, listener, options) => {
+      const capturing = typeof options === "object" && options.capture === true;
+      if (listener !== null && capturing && staged.includes(type)) {
+        heard.push({ on, passive: options.passive, type });
+        listening.set(type, (listening.get(type) ?? new Set()).add(listener));
       }
       add(type, listener, options);
-    }
-  );
-  const unlisten = spyOn(window, "removeEventListener").mockImplementation(
-    (
-      type: string,
-      listener: EventListenerOrEventListenerObject,
-      options?: boolean | EventListenerOptions
-    ) => {
-      listening.delete(listener);
+    };
+    target.removeEventListener = (type, listener, options) => {
+      if (listener !== null) listening.get(type)?.delete(listener);
       remove(type, listener, options);
-    }
-  );
-  const view = render(drawLong(longThread(200)));
+    };
+    return () => {
+      for (const [name, descriptor] of own) {
+        if (descriptor === undefined) Reflect.deleteProperty(target, name);
+        else Object.defineProperty(target, name, descriptor);
+      }
+    };
+  };
+  const restore = [record(window, "window"), record(scroller, "scroller")];
+  const view = render(drawLong(longThread(200)), { container: scroller });
   try {
-    expect(drawnReplies(view.container)).toBe(40);
-    expect(new Set(heard.map(({ type }) => type))).toEqual(new Set(staged));
-    expect(heard.every(({ passive }) => passive === true)).toBe(true);
-    const wheel = new WheelEvent("wheel", { cancelable: true, deltaY: 100 });
-    act(() => window.dispatchEvent(wheel));
-    expect(drawnReplies(view.container)).toBe(200);
+    expect(drawnReplies(scroller)).toBe(40);
+    expect(heard.filter(({ on }) => on === "window")).toEqual([]);
+    expect(Object.fromEntries(heard.map(({ type, passive }) => [type, passive]))).toEqual({
+      pointerdown: true,
+      touchstart: false,
+      wheel: false,
+    });
+    const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 });
+    act(() => {
+      scroller.dispatchEvent(wheel);
+    });
+    expect(drawnReplies(scroller)).toBe(200);
     expect(wheel.defaultPrevented).toBe(false);
-    expect([...listening.values()], "the staging still listens with every reply drawn").toEqual(
-      []
-    );
+    const still = [...listening]
+      .filter(([, listeners]) => listeners.size > 0)
+      .map(([type]) => type);
+    expect(still, "the staging still listens with every reply drawn").toEqual([]);
   } finally {
     view.unmount();
-    listen.mockRestore();
-    unlisten.mockRestore();
+    for (const undo of restore) undo();
+    scroller.remove();
   }
 });
 

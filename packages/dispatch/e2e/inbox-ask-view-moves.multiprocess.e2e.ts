@@ -296,9 +296,10 @@ function instrument({
 
   if (!control) return;
   // Staging registers capture listeners for a press, a touch and a wheel on the scroller in this
-  // order, then one for keys on the window, then a scroll listener on the scroller. The opening
-  // hold takes the same options for a press, a wheel, a touch and a key, in another order, so a
-  // run is held back until its order shows whose it is, and given back when it is not staging's.
+  // order, the touch and wheel blocking unless on the window, then one for keys on the window,
+  // then a scroll listener on the scroller. The opening hold takes passive capture listeners for a
+  // press, a wheel, a touch and a key, in another order, so a run is held back until its order
+  // and options show whose it is, and given back when it is not staging's.
   const stagingRun = ["pointerdown", "touchstart", "wheel"];
   let pending: { target: EventTarget; args: Parameters<EventTarget["addEventListener"]> }[] = [];
   let awaiting: "run" | "keydown" | "scroll" = "run";
@@ -320,9 +321,11 @@ function instrument({
     const given: AddEventListenerOptions =
       typeof options === "object" && options !== null ? options : {};
     const taking = given.capture === true && given.passive === true;
+    const staging =
+      given.capture === true && given.passive === (type === "pointerdown" || this === window);
     if (
       scroller &&
-      taking &&
+      staging &&
       type === stagingRun[pending.length] &&
       (pending.length === 0 || pending[0].target === this)
     ) {

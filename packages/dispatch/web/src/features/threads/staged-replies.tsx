@@ -65,12 +65,14 @@ function firstDrawnEnd(shown: readonly { readonly body: string }[], from: number
  * before the paint until that place is below the view. It paints its first screen, and draws the
  * rest `LATER_REPLIES_PER_FRAME` a frame after, below every reply already drawn, so nothing the
  * reader sees moves. `later` holds the place of the replies still to draw (`LaterReplies`). Until
- * all are drawn, every one is drawn at once, in the same task, by: a press, a wheel or a touch in
- * the scroller that holds that place, heard passively so the scroll never waits for the draw and
- * a compositor scroll can show the place's laid-out stand-in for a frame first; a key of
- * `VIEW_KEYS`, before the browser acts on it; a scroll that brings that place within two screens;
- * and `finish`. New data of the thread (`dataAt`) is drawn whole at once too, so no update waits
- * on the staging.
+ * all are drawn, every one is drawn at once, in the same task and before the browser acts on it,
+ * by: a press, a wheel or a touch in the scroller that holds that place, whose wheel and touch
+ * listeners block its scroll until the draw ends so the reader never scrolls onto the stand-in; a
+ * key of `VIEW_KEYS`; a scroll that brings that place within two screens; and `finish`. A thread
+ * with no scroller of its own scrolls with the page, whose every scroll a blocking listener on
+ * the window would hold, so there the wheel and touch are heard passively and the scroll can show
+ * the stand-in until the draw ends. New data of the thread (`dataAt`) is drawn whole at once too,
+ * so no update waits on the staging.
  */
 export function useStagedReplies<Reply extends { readonly id: string; readonly body: string }>(
   shown: readonly Reply[],
@@ -126,11 +128,12 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
       const place = later.current?.getBoundingClientRect();
       if (place !== undefined && place.top < 2 * window.innerHeight) drawAll();
     };
-    const taking = { capture: true, passive: true } as const;
+    const heard = (type: "pointerdown" | "touchstart" | "wheel") =>
+      ({ capture: true, passive: type === "pointerdown" || scroller === window }) as const;
     for (const type of ["pointerdown", "touchstart", "wheel"] as const) {
-      scroller.addEventListener(type, pressed, taking);
+      scroller.addEventListener(type, pressed, heard(type));
     }
-    window.addEventListener("keydown", keyed, taking);
+    window.addEventListener("keydown", keyed, { capture: true, passive: true });
     scroller.addEventListener("scroll", scrolled, { passive: true });
     const frame = requestAnimationFrame(() =>
       startTransition(() =>
@@ -141,9 +144,9 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
     );
     return () => {
       for (const type of ["pointerdown", "touchstart", "wheel"] as const) {
-        scroller.removeEventListener(type, pressed, taking);
+        scroller.removeEventListener(type, pressed, heard(type));
       }
-      window.removeEventListener("keydown", keyed, taking);
+      window.removeEventListener("keydown", keyed, { capture: true });
       scroller.removeEventListener("scroll", scrolled);
       cancelAnimationFrame(frame);
     };
