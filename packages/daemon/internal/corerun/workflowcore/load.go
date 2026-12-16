@@ -81,8 +81,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: timeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
-		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
-		RoundCap: int64(c.flow.ReviewRoundCap())}
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = timeOf(*issue.ChildrenWaitedAt)
 	}
@@ -199,7 +198,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
+		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds)}
 	if !l.planned {
 		return t, nil
 	}

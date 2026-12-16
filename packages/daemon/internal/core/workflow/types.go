@@ -93,7 +93,6 @@ type State struct {
 	OpenChildren     []OpenChild
 	Beneath          []string
 	Resting          []RestingRoot
-	RoundCap         int64
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -164,7 +163,6 @@ type Task struct {
 
 	Rounds         int64
 	ConflictRounds int64
-	CapTold        int64
 
 	AgentHeldByChildren bool
 }
@@ -544,7 +542,6 @@ const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
-	NoticePullRequestBlocked = "pr-blocked"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,

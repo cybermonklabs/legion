@@ -489,13 +489,10 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
 		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
-	switch {
-	case n.Kind == workflow.NoticePullRequestBlocked:
-		told.Role = claim.RoleArchitect
-	case told.Role == "":
+	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
 	}
-	if told.Phase == "" && n.Kind != workflow.NoticePullRequestBlocked && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
+	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
 	return c.flow.Enqueue(ctx, tx, subject, told)

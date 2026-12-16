@@ -94,30 +94,6 @@ func againAt1End(id core.EffectID, role, claim string) Effect {
 	return stepEnd(id, StepRecord{Task: "b", Place: 1, Role: role, Claim: claim, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Commit: "h2"})
 }
 
-// capTells is what a counted return of task b that reaches review_round_cap=1 posts and tells from
-// effect id: the cap's message, the owner told pr-blocked, and role's agent on claim prompted, the
-// prompt naming who revises the plan (remedy).
-func capTells(id core.EffectID, role, claim, remedy string) []Effect {
-	message := "Issue reached review_round_cap=1: 1 rounds counted, 0 conflict rounds not counted. " +
-		"Legion prompted the " + role + " of task b to revise the plan and finish it together on Envoy, in place of another review round."
-	return []Effect{
-		{ID: id, Kind: EffectPost, Message: Message{Body: message + " Task: b."}},
-		{ID: id + 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "b", Place: 1,
-			Why: "task b: " + message + " " + stalledWorkWords}},
-		{ID: id + 2, Kind: EffectTell, Tell: Tell{Claim: claim, Role: role, Task: "b",
-			Why: "Task b of LEG-7 reached review_round_cap=1 with 1 counted review rounds. Legion prompts each agent of the task's planning, implementation, testing and review steps: " +
-				"the " + role + " at `notifications.role." + claim + "`. " + remedy + " This prompt moves no phase and holds no step."}},
-	}
-}
-
-// noPlannerPrompt is the remedy a cap's prompt names for a task with no planning step, whose one
-// prompted agent is role.
-func noPlannerPrompt(role string) string {
-	return "The task has no planner step, so the architect, who writes its plan, takes the planner's part. " +
-		"The architect writes a revised plan that applies its choice of remedy and answers every finding. " +
-		"Then the " + role + " finishes it on Envoy, in place of another review round."
-}
-
 // refixing is task b with two fixes before its implementer: the coder at step 1 passed, and the
 // fixer, a second step of the type implementation, runs step 2.
 func refixing() State {
@@ -170,8 +146,6 @@ func reviewingFirst() State {
 func noDeadEndSequences() []sequence {
 	fixFails := failsAt1("coder-fail", "coder", cCoder, "fix fails")
 	planFails := failsAt1("outliner-fail", "outliner", cOutliner, "plan fails")
-	fixCapped := with(fixing(), func(s *State) { s.RoundCap = 1 })
-	planCapped := with(planning(), func(s *State) { s.RoundCap = 1 })
 	fixerFails := Report{Key: "fixer-fail", Claim: cFixer, Role: "fixer", Task: "b", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: VerdictFail, Summary: "fix fails"}
 	unattestedFail := cReport(cFail)
@@ -191,29 +165,11 @@ func noDeadEndSequences() []sequence {
 				append(againAt1Owed("outliner", cOutliner, "plan fails", 1), againAt1End(4, "outliner", cOutliner))}},
 		},
 		{
-			name:    "a failed first step's run again that reaches the round cap tells the owner, as the other counted returns do",
-			control: "the run again counts no round, so the cap never tells the owner",
-			start:   planCapped,
-			steps: []step{{NewReport(200, planFails), with(againAt1(planCapped, "outliner-fail", "outliner", cOutliner, 1, 7), func(s *State) { s.Tasks[0].CapTold = 1 }),
-				append(append(againAt1Owed("outliner", cOutliner, "plan fails", 1), capTells(4, "outliner", cOutliner,
-					"The architect gives its choice of remedy to the outliner. With it, the outliner writes a revised plan that answers every finding. "+
-						"Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.")...),
-					againAt1End(7, "outliner", cOutliner))}},
-		},
-		{
 			name:    "a failed fix that names no step, with no step of the type implementation before it, returns to itself, a counted return",
 			control: "a fix's failure looks for a step before it and stops its task; or the return is not counted",
 			start:   fixing(),
 			steps: []step{{NewReport(200, fixFails), againAt1(fixing(), "coder-fail", "coder", cCoder, 1, 4),
 				append(againAt1Owed("coder", cCoder, "fix fails", 1), againAt1End(4, "coder", cCoder))}},
-		},
-		{
-			name:    "a failed fix's return to itself that reaches the round cap tells the owner, as the other counted returns do",
-			control: "a fix's return to itself counts no round, so the cap never tells the owner",
-			start:   fixCapped,
-			steps: []step{{NewReport(200, fixFails), with(againAt1(fixCapped, "coder-fail", "coder", cCoder, 1, 7), func(s *State) { s.Tasks[0].CapTold = 1 }),
-				append(append(againAt1Owed("coder", cCoder, "fix fails", 1), capTells(4, "coder", cCoder, noPlannerPrompt("coder"))...),
-					againAt1End(7, "coder", cCoder))}},
 		},
 		{
 			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts no round",

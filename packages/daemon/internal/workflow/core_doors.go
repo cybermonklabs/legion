@@ -331,9 +331,6 @@ func (e *Engine) ReadMergeStateOnCommit(ctx context.Context, repo string, number
 	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 }
 
-// ReviewRoundCap is the deployment's review round cap (Config.ReviewRoundCap).
-func (e *Engine) ReviewRoundCap() int { return e.cfg.ReviewRoundCap }
-
 // LinkedPullRequests is each open linked pull request issue's roles work beside own, its own pull
 // request (nil for none), as the review round reads them (issuePullRequests).
 func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error) {

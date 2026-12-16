@@ -118,7 +118,6 @@
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
 //   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
-//   - RoundCap: review_round_cap (the engine's Config.ReviewRoundCap); 0 is no cap.
 //   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
 //     other than the own pull request of the task the event names, in the order of the links
 //     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
@@ -140,8 +139,8 @@
 //     run GitHub reported on the head (workflow's headChecks), "" for none; and, for a linked pull
 //     request, Decision, the round's decision it holds of its own. Times are the runner's
 //     milliseconds since the Unix epoch.
-//   - Each task's Rounds, ConflictRounds and CapTold (record.Store.ReturnCounts: its plan_tasks
-//     row, or the implementer's phases row for a run with no plan rows).
+//   - Each task's Rounds and ConflictRounds (record.Store.ReturnCounts: its plan_tasks row, or the
+//     implementer's phases row for a run with no plan rows).
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
 //     whether the owner works the step.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
@@ -748,13 +747,9 @@
 //
 // To count a review round of T, ended at place p: Rounds rises; with an open, unwithdrawn merge
 // forward of the head of T's own pull request (PullRequest; for an input a return of the inputs
-// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises and nothing is
-// told. Else, with counted = Rounds - ConflictRounds, at or above RoundCap: where CapTold is not
-// RoundCap, CapTold becomes RoundCap and the cap's message is posted on the issue, naming the agents
-// it prompts; notice (pr-blocked, p) to Owner at every such round; and where CapTold changed, tell
-// of the cap's prompt to each agent of T's steps of the type planning, implementation, testing or
-// review the owner does not work, by the claim of the step's run of the highest entry, else its
-// step's, one agent per claim.
+// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises instead. The
+// count tells nothing and moves nothing: the round cap is the engine's (its recordRound), and the
+// prompts carry what a task that keeps coming back needs (Main's decision of 2026-12-16).
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for

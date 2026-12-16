@@ -83,8 +83,8 @@ func (g *codecGen) state() workflow.State {
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
-		Resting: codecList(g, (*codecGen).restingRoot), RoundCap: g.num(),
-		Linked: codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
+		Resting: codecList(g, (*codecGen).restingRoot),
+		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
@@ -163,7 +163,7 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num(),
+		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(),
 		AgentHeldByChildren: g.flag()}
 }
 

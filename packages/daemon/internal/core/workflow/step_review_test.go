@@ -222,21 +222,11 @@ func reviewSequences() []sequence {
 	})
 	capped := func(rounds, told int64) State {
 		return with(reviewing(ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}, pull(nil)), func(s *State) {
-			s.RoundCap = 2
 			s.Tasks[0].Line = typedLine()
-			s.Tasks[0].Rounds, s.Tasks[0].CapTold = rounds, told
+			s.Tasks[0].Rounds = rounds
 		})
 	}
-	capPrompt := "Task a of LEG-7 reached review_round_cap=2 with 2 counted review rounds. Legion prompts each agent of the task's planning, implementation, testing and review steps: " +
-		"the planner at `notifications.role.LEG-7/planner`, the implementer at `notifications.role.LEG-7/implementer`, the tester at `notifications.role.LEG-7/tester` and the reviewer at `notifications.role.LEG-7/reviewer`. " +
-		"The architect gives its choice of remedy to the planner and the tester. With it, the planner and the tester agree on Envoy a revised plan that answers every finding. " +
-		"Then the implementer, the tester and the reviewer finish it together on Envoy, in place of another review round. This prompt moves no phase and holds no step."
-	capMessage := "Issue reached review_round_cap=2: 2 rounds counted, 0 conflict rounds not counted. Legion prompted the planner, the implementer, the tester and the reviewer of task a to revise the plan and finish it together on Envoy, in place of another review round."
-	prompt := func(id core.EffectID, claim, role string) Effect {
-		return Effect{ID: id, Kind: EffectTell, Tell: Tell{Claim: claim, Role: role, Task: "a", Why: capPrompt}}
-	}
 	conflictRound := with(capped(0, 0), func(s *State) {
-		s.RoundCap = 1
 		s.PullRequest.MergeForward = MergeForward{Head: "h2", Base: "main"}
 	})
 	reviewFail := reviewStepTask(2)
@@ -519,31 +509,6 @@ func reviewSequences() []sequence {
 			start:   alreadyStuck,
 			steps: []step{
 				{NewReport(200, reviewerReport()), completed(alreadyStuck, "reviewer", 200), nil},
-			},
-		},
-		{
-			name:    "the round that reaches the cap posts on the issue, tells the owner and prompts the task's agents",
-			control: "a round at the cap is not capped (the cap is read as a bound to pass)",
-			start:   capped(1, 0),
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(returned(capped(1, 0), "reviewer"), func(s *State) { s.Tasks[0].CapTold = 2; s.LastEffect = 10 }),
-					append(implementerOwed("fix it"),
-						Effect{ID: 4, Kind: EffectPost, Message: Message{Body: capMessage + " Task: a."}},
-						Effect{ID: 5, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "a", Place: 4,
-							Why: "task a: " + capMessage + " " + stalledWorkWords}},
-						prompt(6, cPlanner, Planner), prompt(7, cImplementer, Implementer), prompt(8, cTester, Tester), prompt(9, cReviewer, Reviewer),
-						reviewerEnd(10, ResultFailed, 2))},
-			},
-		},
-		{
-			name:    "a counted round past the value of the cap already told tells the owner alone",
-			control: "the cap posts and prompts at every counted round past it",
-			start:   capped(2, 2),
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(returned(capped(2, 2), "reviewer"), func(s *State) { s.LastEffect = 5 }),
-					append(implementerOwed("fix it"), Effect{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "a", Place: 4,
-						Why: "task a: Issue reached review_round_cap=2: 3 rounds counted, 0 conflict rounds not counted. " + stalledWorkWords}},
-						reviewerEnd(5, ResultFailed, 2))},
 			},
 		},
 		{

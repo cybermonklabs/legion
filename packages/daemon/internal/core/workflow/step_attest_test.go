@@ -287,16 +287,6 @@ func attestSequences() []sequence {
 	aMergeForward := func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead, s.Tasks[0].PullMergeForward = PullRequestOpen, "a1", MergeForward{Head: "a1", Base: "main"}
 	}
-	aCapped := func(s *State) {
-		s.RoundCap = 1
-		s.Tasks[0].Line[0].Type = TypeImplementation
-	}
-	aCapMessage := "Issue reached review_round_cap=1: 1 rounds counted, 0 conflict rounds not counted. " +
-		"Legion prompted the implementer of task a to revise the plan and finish it together on Envoy, in place of another review round."
-	aCapPrompt := "Task a of LEG-7 reached review_round_cap=1 with 1 counted review rounds. Legion prompts each agent of the task's planning, implementation, testing and review steps: " +
-		"the implementer at `notifications.role.LEG-7/impl-a`. The task has no planner step, so the architect, who writes its plan, takes the planner's part. " +
-		"The architect writes a revised plan that applies its choice of remedy and answers every finding. " +
-		"Then the implementer finishes it on Envoy, in place of another review round. This prompt moves no phase and holds no step."
 
 	defaultWords := "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
 		"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, " +
@@ -539,20 +529,6 @@ func attestSequences() []sequence {
 			control: "a review round on a returned input reads no merge forward of its own pull request",
 			start:   with(criticizing, aMergeForward),
 			steps:   []step{{NewReport(200, criticFails), criticReturned(with(criticizing, aMergeForward), 1, 1), criticOwesA}},
-		},
-		{
-			name:    "a review round an attester of the type review counts on an input it fails tells the input's cap, after the input's task is owed",
-			control: "the cap of a round counted on a returned input is told before the input's task is owed, or of the attesting task",
-			start:   with(criticizing, aCapped),
-			steps: []step{{NewReport(200, criticFails), with(criticReturned(with(criticizing, aCapped), 1, 0), func(s *State) {
-				s.Tasks[0].CapTold = 1
-				s.LastEffect = 6
-			}), append(slices.Clone(criticOwesA[:2]),
-				Effect{ID: 3, Kind: EffectPost, Message: Message{Body: aCapMessage + " Task: a."}},
-				Effect{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "a", Place: 1,
-					Why: "task a: " + aCapMessage + " " + stalledWorkWords}},
-				Effect{ID: 5, Kind: EffectTell, Tell: Tell{Claim: cImplA, Role: Implementer, Task: "a", Why: aCapPrompt}},
-				stepEnd(6, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}))}},
 		},
 		{
 			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers, writes its record on the reviewer's run and moves nothing",

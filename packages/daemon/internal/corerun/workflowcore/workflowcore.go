@@ -65,8 +65,6 @@ type Engine interface {
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
 	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
-	// ReviewRoundCap is the deployment's review round cap.
-	ReviewRoundCap() int
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.

@@ -799,7 +799,6 @@ func (g *stepGen) start() workflow.State {
 			g.s.PlanRoles = append(g.s.PlanRoles, role)
 		}
 	}
-	g.s.RoundCap = []int64{0, 0, 1, 2, 3}[r.IntN(5)]
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1121,7 +1120,6 @@ func (g *stepGen) reviewRound() {
 		}
 	}
 	g.s.OutOfWorkflow = r.IntN(2) == 0
-	g.s.RoundCap = []int64{1, 1, 2, 3}[r.IntN(4)]
 }
 
 // reviewDecisions gives the reviewer's row of a task at reviewing a decision of the pull request's
@@ -1336,9 +1334,6 @@ func (g *stepGen) history(t *workflow.Task) {
 		}
 	}
 	climb(t.At)
-	if g.s.RoundCap > 0 && r.IntN(4) == 0 {
-		t.CapTold = g.s.RoundCap
-	}
 	switch t.State {
 	case workflow.TaskDone, workflow.TaskPassed:
 		g.complete(t, t.At, false)
@@ -2908,7 +2903,6 @@ func stepCases() []stepCase {
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
 	capped := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Body: "fix it"}, reviewPull, true)
-	capped.RoundCap = 2
 	capped.Tasks[0].Rounds = 1
 
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
@@ -3094,20 +3088,6 @@ func stepCases() []stepCase {
 					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
 					t.Fatalf("the rejected round owed %+v, ended %+v and counted %d rounds; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, one round",
 						owed, ended, s.Tasks[0].Rounds)
-				}
-			},
-		},
-		{
-			name:   "review_cap_posts_and_prompts",
-			start:  capped,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round that reaches the cap", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice,
-					workflow.EffectPost, workflow.EffectNotice, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell,
-					workflow.EffectEndStep)
-				if s := states[0]; s.Tasks[0].CapTold != 2 || s.Tasks[0].Rounds != 2 || effects[0][4].Notice.Kind != workflow.NoticePullRequestBlocked {
-					t.Fatalf("the capped round left CapTold %d, Rounds %d and told %q; want 2, 2 and pr-blocked",
-						s.Tasks[0].CapTold, s.Tasks[0].Rounds, effects[0][4].Notice.Kind)
 				}
 			},
 		},
