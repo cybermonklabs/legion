@@ -414,8 +414,8 @@ jobs:
   # selection needs (at most 12, at least one). Step conditions read the part, through
   # `ci-leg.sh restores`, this job's own step: a leg whose part is empty (empty=true, a class
   # that selected nothing) skips every restore, install and setup and runs only the leg's
-  # validate and verdict; the go-envoy-infra restore (about 1.2 GB) runs only in a leg whose part
-  # holds a test of the infra module. Where a leg's part needs nothing else a step provides, the
+  # validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds one of
+  # that entry's two host-go readers. Where a leg's part needs nothing else a step provides, the
   # script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
@@ -486,10 +486,10 @@ jobs:
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test, legion-carry_test,
-      # and the envoy module's tag vets (go_vet_cipher_no_github and its siblings), e2e_local's and
-      # callout_check_stack_test's stack builds, and core_natslive_test's and gcp_natslive_test's
-      # Dispatch and listener builds: restored before setup-bazel and any module download, and
-      # passed at one fixed path (GOCACHE in the leg's runtime.bazelrc).
+      # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
+      # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
+      # Dispatch server. Restored before setup-bazel and any module download, and passed at one
+      # fixed path (GOCACHE in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -518,10 +518,11 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # go-envoy-race, last: the race builds that the forced-order tests and
       # session_stale_bound_ten_runs_then_package_test make with the host go's `go test -race` in
-      # these legs, which ci-caches.yaml's envoy-race fill builds on each push to main. Without it
-      # each compiled its race build from nothing, beside the leg's other actions. The same chmod
-      # comes first, for the modules the earlier entries left read-only.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # these legs, and the connection sizing program pg-connection-ceiling.sh runs with `go run`,
+      # which ci-caches.yaml's envoy-race fill builds on each push to main. Without it each
+      # compiled its race build from nothing, beside the leg's other actions. The same chmod comes
+      # first, for the modules the earlier entries left read-only.
+      # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
@@ -539,8 +540,8 @@ jobs:
       # fill builds that vet on arm64 and the module's test binaries on x86_64. Without the entry a
       # host-go build of the same provider (plugin_schema's, which Bazel builds now) compiled the
       # SDKs from nothing and passed its 900 s timeout in run 49317923722. The key is the fill's and
-      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds a
-      # test of the infra module restores it.
+      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds one
+      # of those two tests restores it (ci-leg.sh restores).
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore

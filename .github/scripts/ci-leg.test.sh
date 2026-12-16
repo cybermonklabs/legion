@@ -1439,23 +1439,28 @@ check "a failed case exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
-new_case "restores names go-envoy-infra for a part that holds a test of the infra module"
+new_case "restores names go-envoy-infra for a part that holds one of the entry's two host-go readers"
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-infra=true for a test in a package under it, the provider build's reader" \
+check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
 select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
-check "  and for a test of the module's own package, the darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
+check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
-new_case "restores writes go-envoy-infra=false for a part with no test of the infra module"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test"]'
+# Every other test of the infra module reads nothing of the entry: a Bazel go_test, a test on the
+# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
+# the envoy module's commands, which go-envoy-test serves (core_natslive_test).
+new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "writes go-envoy-infra=false, for other infra tests and near names alike" \
+  "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "writes no go-envoy-infra=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-infra=true")" false)"
 
 new_case "restores writes empty=true and go-envoy-infra=false for a validated empty part"
 select_leg test-arm64 1 '[]'
@@ -1474,7 +1479,7 @@ select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
-check "writes go-envoy-infra=false, as the vet is no test of the infra module" \
+check "writes go-envoy-infra=false, as the vet reads no go-envoy-infra" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
 check "runs no Bazel command" "$(is "$calls" "")"

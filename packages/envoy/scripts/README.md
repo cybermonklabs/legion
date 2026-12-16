@@ -981,7 +981,7 @@ The v2.10.29 target runs hooktest and `./consumernames/` alone: the session cons
 `forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
-`.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
+`.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes

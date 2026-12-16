@@ -34,9 +34,11 @@
 #             class that selected nothing (targets.py gives such a class one leg, since GitHub
 #             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
 #             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
-#             where it holds a test of the infra module (a label under //packages/envoy/infra), else
-#             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
-#             it; go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
+#             where it holds one of that entry's two host-go readers,
+#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
+#             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
+#             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
+#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
 #             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
 #             fact. A leg number the manifest does not hold fails here, first, as validate says. It
@@ -855,7 +857,7 @@ cmd_restores() {
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
       //packages/envoy:go_vet_darwin) darwin_vet=true ;;
     esac
   done
