@@ -40,8 +40,10 @@ import (
 // and a resume follows Claude Code's own branch. Where the row Claude Code showed before a turn is
 // in no source, a row of a turn with no hand-over whose write failed, the turn's first row rests on
 // the transcript's own chain end, the newest row nothing rests on (ownChainEnd), and that turn is
-// reported as lost. Where a chain forks or a line on it cannot be read, the start writes nothing
-// and leaves the repair owed for the next start. A lost row Claude Code never showed leaves nothing
+// reported as lost. A line Claude Code showed for one block of a message of several blocks, which
+// the transcript holds as one row, stands for that row (blockRow). Where a chain forks, a line on
+// it cannot be read, or two rows share a block line's prefix, the start writes nothing and leaves
+// the repair owed for the next start. A lost row Claude Code never showed leaves nothing
 // to rebuild it from. A fold, whose own uuid no line carries, gets a uuid of Legion's own, derived
 // from its delivery. An answer whose line names no message id gets a stable display identity in
 // its label, never a made-up message id. Each written row keeps
@@ -377,37 +379,40 @@ func orderedKeys(set map[string]bool) []string {
 }
 
 // lostRows is what a repair knows of the transcript and the observed rows: where each row lies, by
-// uuid; the fold each delivery's uuid names; the answer that holds each tool call, the calls of
-// each observed answer, and the calls a transcript row or an observed row answers; the turn of
-// each observed row and the turns a result sealed; the rows Claude Code showed (observed); the
-// rows it plans to write; and the rows it could not place.
+// uuid, and the rows of each block line's prefix (blockRow); the fold each delivery's uuid names;
+// the answer that holds each tool call, the calls of each observed answer line and of each block
+// line's prefix, and the calls a transcript row or an observed row answers; the turn of each
+// observed row and the turns a result sealed; the rows Claude Code showed (observed); the rows it
+// plans to write; and the rows it could not place.
 type lostRows struct {
-	files    []transcriptFileRows
-	present  map[string]int
-	prefixes map[string]bool
-	rowOf    map[string]repairRow
-	folds    map[string]string
-	answers  map[string]string
-	calls    map[string][]string
-	results  map[string]bool
-	turnOf   map[string][]JournalAttempt
-	sealed   map[JournalAttempt]bool
-	observed map[string]bool
-	written  map[string]lostRowTarget
-	placed   map[string]int
-	unplaced map[string]bool
+	files      []transcriptFileRows
+	present    map[string]int
+	byPrefix   map[string][]string
+	rowOf      map[string]repairRow
+	folds      map[string]string
+	answers    map[string]string
+	calls      map[string][]string
+	blockCalls map[string][]string
+	results    map[string]bool
+	turnOf     map[string][]JournalAttempt
+	sealed     map[JournalAttempt]bool
+	observed   map[string]bool
+	written    map[string]lostRowTarget
+	placed     map[string]int
+	unplaced   map[string]bool
 }
 
 func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows {
-	l := &lostRows{files: files, present: make(map[string]int), prefixes: make(map[string]bool), rowOf: make(map[string]repairRow), folds: make(map[string]string),
-		answers: make(map[string]string), calls: make(map[string][]string), results: make(map[string]bool), turnOf: make(map[string][]JournalAttempt),
-		observed: make(map[string]bool), written: make(map[string]lostRowTarget), placed: make(map[string]int), unplaced: make(map[string]bool)}
+	l := &lostRows{files: files, present: make(map[string]int), byPrefix: make(map[string][]string), rowOf: make(map[string]repairRow), folds: make(map[string]string),
+		answers: make(map[string]string), calls: make(map[string][]string), blockCalls: make(map[string][]string), results: make(map[string]bool),
+		turnOf: make(map[string][]JournalAttempt), observed: make(map[string]bool), written: make(map[string]lostRowTarget), placed: make(map[string]int),
+		unplaced: make(map[string]bool)}
 	for i, f := range files {
 		for _, r := range f.rows {
-			l.present[r.UUID], l.rowOf[r.UUID] = i, r
-			if len(r.UUID) == 36 {
-				l.prefixes[r.UUID[:24]] = true
+			if _, seen := l.present[r.UUID]; !seen && len(r.UUID) == 36 {
+				l.byPrefix[r.UUID[:24]] = append(l.byPrefix[r.UUID[:24]], r.UUID)
 			}
+			l.present[r.UUID], l.rowOf[r.UUID] = i, r
 			if r.Type == "attachment" && r.Attachment.Type == "queued_command" && r.Attachment.SourceUUID != "" {
 				l.folds[r.Attachment.SourceUUID] = r.UUID
 			}
@@ -429,6 +434,9 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 				l.answers[block.ID] = o.RowUUID
 				if !slices.Contains(l.calls[o.RowUUID], block.ID) {
 					l.calls[o.RowUUID] = append(l.calls[o.RowUUID], block.ID)
+					if prefix, line := blockLinePrefix(o.RowUUID); line {
+						l.blockCalls[prefix] = append(l.blockCalls[prefix], block.ID)
+					}
 				}
 			case o.Reason == observedToolResult && block.Type == "tool_result" && block.ToolUseID != "":
 				l.results[block.ToolUseID] = true
@@ -453,7 +461,8 @@ func resultSealed(records []JournalRecord) map[JournalAttempt]bool {
 }
 
 // resolve is the uuid of the transcript row an observed row's uuid stands for, and its file: the
-// row of that uuid, the fold that names it as its source, or the row the repair plans for it.
+// row of that uuid, the fold that names it as its source, the row the repair plans for it, or the
+// one row a block line stands for (blockRow).
 func (l *lostRows) resolve(observed string) (string, int, bool) {
 	if observed == "" {
 		return "", 0, false
@@ -467,26 +476,71 @@ func (l *lostRows) resolve(observed string) (string, int, bool) {
 	if t, ok := l.written[observed]; ok {
 		return t.uuid, l.placed[observed], true
 	}
-	return "", 0, false
+	row, file, ok, _ := l.blockRow(observed)
+	return row, file, ok
 }
 
-// missing is whether the transcript lacks o's row.
+// blockLinePrefix is the first 24 characters of line where line is the uuid Claude Code gives one
+// block of a message of several blocks, an answer or a user row: the row's uuid cut to those
+// characters, then the block's index in hex, padded with zeros to 12 characters. The attempts of
+// one Dispatch message share those characters too, differing in their low 31 bits (familyOf), so
+// the index's form tells a block line from them.
+func blockLinePrefix(line string) (string, bool) {
+	if len(line) != 36 || line[24:32] != "00000000" {
+		return "", false
+	}
+	for _, c := range line[32:] {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return "", false
+		}
+	}
+	return line[:24], true
+}
+
+// blockRow is the transcript row a block line stands for, and its file. Claude Code shows each
+// block of a message of several blocks on a line of its own (blockLinePrefix); such a message is
+// one row, as on the non-streaming fallback, which answers with the whole response at once. So a
+// block line no row of its own carries stands for the one row whose uuid shares its first 24
+// characters. why names the rows where more than one does, which leaves the line's row unknown.
+func (l *lostRows) blockRow(line string) (row string, file int, ok bool, why string) {
+	prefix, block := blockLinePrefix(line)
+	if !block {
+		return "", 0, false, ""
+	}
+	if _, own := l.present[line]; own {
+		return "", 0, false, ""
+	}
+	switch rows := l.byPrefix[prefix]; len(rows) {
+	case 0:
+		return "", 0, false, ""
+	case 1:
+		return rows[0], l.present[rows[0]], true, ""
+	default:
+		return "", l.present[rows[0]], false, fmt.Sprintf("rows %s of the transcript share the first 24 characters of row %s, which Claude Code showed as a block of one of them", strings.Join(rows, ", "), line)
+	}
+}
+
+// missing is whether the transcript lacks o's row: a block line's row holds it (blockRow), where a
+// row shares its prefix. An echo is a replay of a frame, one line under the frame's uuid.
 func (l *lostRows) missing(o JournalRecord) bool {
-	if o.Reason == observedFold {
+	switch o.Reason {
+	case observedFold:
 		_, ok := l.folds[o.RowUUID]
+		return !ok
+	case observedEcho:
+		_, ok := l.present[o.RowUUID]
 		return !ok
 	}
 	if _, ok := l.present[o.RowUUID]; ok {
 		return false
 	}
-	// Claude Code shows each block of an answer of several blocks on a line of its own, under the
-	// row's uuid cut to its first 24 characters and the block's index: that row holds it.
-	return o.Reason != observedAssistant || len(o.RowUUID) != 36 || !l.prefixes[o.RowUUID[:24]]
+	prefix, block := blockLinePrefix(o.RowUUID)
+	return !block || len(l.byPrefix[prefix]) == 0
 }
 
 // shown is whether Claude Code showed the transcript row of uuid on its stdout, by the journal's
-// observed rows: the row of an observed uuid, a fold of an observed delivery, or a block of an
-// observed answer of several blocks (missing).
+// observed rows: the row of an observed uuid, a fold of an observed delivery, or a row an observed
+// block line may stand for (blockRow).
 func (l *lostRows) shown(uuid string) bool {
 	if l.observed[uuid] {
 		return true
@@ -495,7 +549,7 @@ func (l *lostRows) shown(uuid string) bool {
 		return true
 	}
 	for o := range l.observed {
-		if len(o) == 36 && len(uuid) == 36 && o[:24] == uuid[:24] {
+		if prefix, block := blockLinePrefix(o); block && len(uuid) == 36 && uuid[:24] == prefix {
 			return true
 		}
 	}
@@ -661,6 +715,11 @@ func (l *lostRows) parentOf(o JournalRecord, row stdoutRow) (parent, source stri
 		}
 	}
 	parent, file, ok = l.resolve(o.Row)
+	if !ok {
+		if _, at, _, why := l.blockRow(o.Row); why != "" {
+			return "", "observed", at, false, why
+		}
+	}
 	if _, planned := l.written[o.Row]; !ok || planned {
 		return parent, "observed", file, ok, ""
 	}
@@ -768,8 +827,15 @@ func (l *lostRows) closeCalls(b *bridge, answer, parent string, file int) []lost
 	if err != nil {
 		return nil
 	}
+	// A block line's answer is one row whose calls Claude Code showed across its block lines.
+	calls := l.calls[answer]
+	if _, planned := l.written[answer]; !planned {
+		if row, _, block, _ := l.blockRow(answer); block && row == answerRow {
+			calls = l.blockCalls[answer[:24]]
+		}
+	}
 	var cut []lostRowTarget
-	for _, call := range l.calls[answer] {
+	for _, call := range calls {
 		if l.results[call] {
 			continue
 		}

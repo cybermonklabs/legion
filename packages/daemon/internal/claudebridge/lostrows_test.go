@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -627,10 +628,11 @@ func TestAStartEndsATurnAKillCutDuringACallWithTheCallsResultRowThenTheInterrupt
 }
 
 // pluginAnswer is the last row of a turn with no hand-over, a plugin's prompt or the agent's own,
-// which the bridge does not record, and pluginPrompt its first.
+// which the bridge does not record, and pluginPrompt its first. Their first 24 characters differ,
+// so neither stands for the other as a block line would (blockRow).
 const (
 	pluginAnswer = "e1000000-0000-4000-8000-000000000001"
-	pluginPrompt = "e1000000-0000-4000-8000-000000000002"
+	pluginPrompt = "e2000000-0000-4000-8000-000000000002"
 )
 
 // afterUnrecordedTurn is lines with the Send's echo shown after pluginAnswer, which no source
@@ -732,6 +734,162 @@ func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannot
 				t.Fatalf("the journal holds done repairs %+v, want one", done)
 			}
 		})
+	}
+}
+
+// fallbackAnswer is a row Claude Code writes on the non-streaming fallback, which answers with the
+// whole response at once: one row holding a text block and a tool call. Claude Code shows each of
+// its blocks on a line of its own, under the row's uuid cut to its first 24 characters and the
+// block's index (fallbackText, fallbackCall). fallbackOther is another row of that prefix.
+const (
+	fallbackAnswer = "d4000000-0000-4000-8000-5c3a9e1f0b27"
+	fallbackText   = "d4000000-0000-4000-8000-000000000000"
+	fallbackCall   = "d4000000-0000-4000-8000-000000000001"
+	fallbackOther  = "d4000000-0000-4000-8000-77e1c2a9d6f4"
+)
+
+// A fallback answer that calls a tool, shown as two block lines, then a kill during the call, then
+// the next Send lost in a failed write. The block lines stand for the answer's row, the one row
+// sharing their first 24 characters: the next start writes the call's result row on that row,
+// naming it as the call's answer, and the Send's rows after it. Where two rows share that prefix,
+// which row the lines stand for cannot be told: the start writes nothing and the repair stays owed.
+func TestAStartPlacesTheRowsAfterAFallbackAnswerShownAsBlockLinesOnItsRow(t *testing.T) {
+	message := func(blocks string) string {
+		return `{"id":"msg_fallback","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[` + blocks + `]}`
+	}
+	text := `{"type":"text","text":"a fallback answer"}`
+	call := `{"type":"tool_use","id":"toolu_fallback","name":"Bash","input":{"command":"sleep 20"}}`
+	line := func(uuid, block string) []byte {
+		return []byte(`{"type":"assistant","message":` + message(block) + `,"parent_tool_use_id":null,"session_id":"s","uuid":"` + uuid + `","timestamp":"2026-12-16T09:30:00.000Z"}`)
+	}
+	row := `{"parentUuid":"` + repairParent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":` + message(text+","+call) + `,"uuid":"` + fallbackAnswer + `","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n"
+	killed := []JournalAttempt{{ID: "killed", UUID: "attempt-killed"}}
+	cutRow := cutCallRowOf("toolu_fallback")
+	for _, c := range []struct {
+		name, restored string
+		ambiguous      bool
+	}{
+		{name: "one row of the block lines' prefix", restored: claudeRow(repairParent, "") + row},
+		{name: "two rows of that prefix", restored: claudeRow(repairParent, "") + row + neverShownRow("system", fallbackOther, fallbackAnswer, "2026-12-16T09:30:01.000Z"), ambiguous: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := observedSeed(t)
+			for _, l := range lines {
+				if l["kind"] == observedRowKind && l["row_uuid"] == dispatchUUID {
+					l["row"] = fallbackCall
+				}
+			}
+			lines = append([]rawRecord{lines[0],
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackText, "row": repairParent, "line": line(fallbackText, text), "reason": "assistant"},
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackCall, "row": fallbackText, "line": line(fallbackCall, call), "reason": "assistant"}}, lines[1:]...)
+			r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), c.restored) })
+			started := startedOn(r)
+			if c.ambiguous {
+				for _, want := range []string{"rows " + fallbackAnswer + ", " + fallbackOther + " of the transcript share the first 24 characters of row " + fallbackCall,
+					"the repair stays owed, and the next start tries again"} {
+					if !strings.Contains(r.log.String(), want) {
+						t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+					}
+				}
+				for _, got := range lostRowsAt(t, rigTranscript(r)) {
+					if got.Legion != nil {
+						t.Fatalf("the start wrote %+v where two rows share the block lines' prefix", got)
+					}
+				}
+				if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); len(owed) != 1 || len(done) != 0 {
+					t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want one owed and none done", owed, done)
+				}
+				return
+			}
+			want := append([]string{repairParent + " - -", fallbackAnswer + " " + repairParent + " -", cutRow + " " + fallbackAnswer + " interrupted_tool",
+				dispatchUUID + " " + cutRow + " echo"}, startedOnTurn[1:]...)
+			if !slices.Equal(started, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+			}
+			requireCutCallRow(t, lostRowsAt(t, rigTranscript(r)), "toolu_fallback", fallbackAnswer, fallbackAnswer, "tool_use", r.log.String())
+			if strings.Contains(r.log.String(), "is in no source") {
+				t.Fatalf("the start reported a row whose place the block lines show:\n%s", r.log)
+			}
+			if done := r.journalOf(repairDoneKind); len(done) != 1 {
+				t.Fatalf("the journal holds done repairs %+v, want one", done)
+			}
+		})
+	}
+}
+
+// A user row of several blocks, a tool result with a text block beside it, is one row of the
+// transcript, which Claude Code shows as one line per block under the row's uuid cut to its first
+// 24 characters and the block's index (userResult, userText).
+const (
+	userRow    = "c5000000-0000-4000-8000-3e9b1d7a2c64"
+	userResult = "c5000000-0000-4000-8000-000000000000"
+	userText   = "c5000000-0000-4000-8000-000000000001"
+	userBlocks = `{"type":"tool_result","tool_use_id":"toolu_observed_1","content":"ok","is_error":false},{"type":"text","text":"beside the result"}`
+)
+
+// A start whose transcript holds a user row of several blocks writes nothing for its block lines:
+// each block line's row is there.
+func TestAStartWritesNothingForAUserRowOfSeveralBlocksTheTranscriptHolds(t *testing.T) {
+	blockLine := func(uuid, block string) []byte {
+		return []byte(`{"type":"user","message":{"role":"user","content":[` + block + `]},"parent_tool_use_id":null,"session_id":"s","uuid":"` + uuid + `","timestamp":"2026-12-16T10:00:02.000Z"}`)
+	}
+	blocks := strings.SplitN(userBlocks, "},{", 2)
+	lines := observedSeed(t)
+	turn := lines[5]["handovers"]
+	lines[5] = rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userResult, "row": observedCall, "line": blockLine(userResult, blocks[0]+"}"), "reason": "tool_result"}
+	lines[6]["row"] = userText
+	lines = slices.Insert(lines, 6, rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userText, "row": userResult, "line": blockLine(userText, "{"+blocks[1]), "reason": "user"})
+	echo, _, _, _ := observedLines(t)
+	transcript := claudeRow(repairParent, "") + claudeUserRow(dispatchUUID, repairParent, frameMessage(t, echo)) + claudeRow(observedCall, dispatchUUID) +
+		claudeUserRow(userRow, observedCall, json.RawMessage(`{"role":"user","content":[`+userBlocks+`]}`)) + claudeRow(observedAnswer, userRow)
+	r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), transcript) })
+	startedOn(r)
+	for _, got := range lostRowsAt(t, rigTranscript(r)) {
+		if got.Legion != nil {
+			t.Fatalf("the start wrote %+v, a block of a row the transcript holds; the bridge logged:\n%s", got, r.log)
+		}
+	}
+	if owed := r.journalOf(repairOwedKind); len(owed) != 0 || strings.Contains(r.log.String(), "lost rows into") {
+		t.Fatalf("the journal holds owed repairs %+v; the bridge logged:\n%s", owed, r.log)
+	}
+}
+
+// A rewrite of the journal drops an observed row's record once a read found its row and a sync
+// covered it, and a block line's record once that holds for the one row sharing its first 24
+// characters. The record of a line no read found a row for stays, and so does that of a uuid of
+// another form sharing those characters, as the attempts of one Dispatch message do.
+func TestAnObservedBlockLinesRecordLeavesTheJournalOnceItsRowIsSynced(t *testing.T) {
+	t.Parallel()
+	const unfound, attempt = "c6000000-0000-4000-8000-000000000000", "c5000000-0000-4000-8000-3e9b1d7a2c65"
+	cfg := nativeFixture(t, `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[`+userBlocks+`]},"uuid":"`+userRow+
+		`","timestamp":"2026-12-16T10:00:02.000Z"}`+"\n")
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
+	var rows transcriptRows
+	rows.opened(j)
+	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
+	for _, uuid := range []string{userResult, userText, attempt, unfound} {
+		journalAppend(t, j, JournalRecord{Kind: JournalObservedRow, Handovers: turn, RowUUID: uuid, Line: []byte(`{"type":"user"}`), Reason: observedUser})
+	}
+	var scan rowScan
+	scan.read(cfg, &rows)
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+		held, err := rows.holds(JournalAttempt{UUID: userText})
+		return err == nil && held
+	}) {
+		t.Fatalf("the rewrite's query of block line %s does not hold 10s after its row %s was found: want the row's sync to count for the line", userText, userRow)
+	}
+	if err := j.Rewrite(rows.holds); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range j.Records() {
+		if r.Kind == JournalObservedRow {
+			kept = append(kept, r.RowUUID)
+		}
+	}
+	if !slices.Equal(kept, []string{attempt, unfound}) {
+		t.Fatalf("the rewrite kept observed rows %q, want %s, which is no block line, and %s, whose row no read found", kept, attempt, unfound)
 	}
 }
 

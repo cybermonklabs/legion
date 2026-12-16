@@ -635,6 +635,9 @@ func isInode(info os.FileInfo, inode transcriptInode) bool {
 
 var errNoTranscriptRead = errors.New("no read of the native transcript has succeeded yet")
 
+// holds answers the journal's rewrites (JournalHolds). A query of a delivery's attempt asks for
+// its row; one of an observed row's uuid alone (no delivery id) asks for the row the line stands
+// for, which for a block line is the one row found sharing its first 24 characters (blockRow).
 func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -642,7 +645,48 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 		return false, errNoTranscriptRead
 	}
 	_, held := t.rows[a.UUID]
+	if !held && a.ID == "" {
+		_, held = t.rows[t.blockRow(a.UUID)]
+	}
 	return held && t.pinned[a.UUID] == 0, nil
+}
+
+// blockRow is the row found that a block line stands for (blockLinePrefix): the one row found,
+// synced, waiting for a sync or lost, whose uuid shares the line's first 24 characters. It is ""
+// for a uuid of another form, where the line's own row was found or lost, and where no row or more
+// than one shares them.
+func (t *transcriptRows) blockRow(line string) string {
+	prefix, block := blockLinePrefix(line)
+	if !block {
+		return ""
+	}
+	if _, found := t.pending[line]; found {
+		return ""
+	}
+	if _, lost := t.lost[line]; lost {
+		return ""
+	}
+	var row string
+	ambiguous := false
+	match := func(id string) {
+		if len(id) == 36 && id[:24] == prefix && id != row {
+			ambiguous = ambiguous || row != ""
+			row = id
+		}
+	}
+	for id := range t.rows {
+		match(id)
+	}
+	for id := range t.pending {
+		match(id)
+	}
+	for id := range t.lost {
+		match(id)
+	}
+	if ambiguous {
+		return ""
+	}
+	return row
 }
 
 // pin keeps the take of uuid from settling in a rewrite (holds) until unpin: the owed mark that
