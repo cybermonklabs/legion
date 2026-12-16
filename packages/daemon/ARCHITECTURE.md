@@ -154,6 +154,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A line without the mark goes again with no announcement, since its client never acknowledges one: claude-envoy 7.3.0 and 9.0.x mark no line and need no line's uuid, and the current claude-envoy marks every person's Send.
   The hand-over record of a line handed over under a row id names that id, so every reader of a uuid Claude Code reports maps the row to its attempt, and a restart takes the message by that row rather than hand it over a third time; a person's Send's take answer and settled line name it too, and an agent's message's answers name the message's own uuid alone.
   The answer that a line was not taken names Claude Code's lasting drop of it (`drop`), so the plugin can post the Send's error reply; a client that predates that member reads the answer as before.
+  claude-envoy 7.3.0 and 9.0.x post no error reply of their own, so the bridge counts the lasting drops of a person's Send, its line and that client's cards of it together as one frame: at the third it hands nothing of the Send over again, also after a restart, and posts that drop's error reply as the session on the one attempt it accepted that nothing settled, which settles that attempt failed and ends its hold.
+  A Stop's cancel counts toward no give-up, and a Send never accepted keeps its sent line.
 
 ### Credentials, the controller and prompts
 
