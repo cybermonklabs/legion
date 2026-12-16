@@ -1,9 +1,10 @@
 import { captureCommand } from "./commands.ts";
 import type { GhGet } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
-import type { GraphEntry, Role } from "./entry.ts";
+import type { GraphEntry } from "./entry.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
 import { asObject, field, listField, stringField, stringsField } from "./json.ts";
+import { namesOf, ownsIt, waitsOnIt } from "./roles.ts";
 import { ctxErrorText, type DispatchGet, envelopeData, Unreadable } from "./source.ts";
 
 export type Outcome = "close" | "link" | "hand_on" | "ask";
@@ -54,12 +55,34 @@ export interface OutcomeEvent {
   evidence: string[];
 }
 
+/**
+ * An outcome a record's history shows whose source gives no time, so no span can be cut for it:
+ * something happened to the record, and when is not known.
+ */
+export interface UndatedOutcome {
+  path: string;
+  /** When the record became the owner's open item, where the span of a dated outcome would begin. */
+  from: string;
+  /** The time and commit of the version that shows the outcome. */
+  at: string;
+  commit: string;
+  evidence: string[];
+}
+
+/** What a record's history shows happened to it: the dated outcomes and those with no date. */
+export interface RecordOutcomes {
+  events: OutcomeEvent[];
+  undated: UndatedOutcome[];
+}
+
 export interface OutcomeReading {
   agreed: number;
   total: number;
   byVerdict: Record<Outcome, { agreed: number; total: number }>;
   /** Verdicts with no outcome within 7 days. */
   none: number;
+  /** Verdicts with no dated outcome but an outcome with no date within 7 days: any act may be it. */
+  undated: number;
   /** Verdicts whose record's history or sources could not be read. */
   unreadable: number;
 }
@@ -75,8 +98,7 @@ const GIT_TIMEOUT_MS = 60_000;
 const PAGE = 100;
 
 const SESSION_LINE = /^Session:[ \t]*(\S+)[ \t]*$/m;
-const HEADER =
-  /^\[(\d{4}-\d{2}-\d{2}T[^\]\s]+)\] (.+?)(?: \[(?:reply in thread [^\]]*|top-level)\])?$/m;
+const HEADER = /^\[(\d{4}-\d{2}-\d{2}T[^\]\s]+)\] (.+?) \[(?:reply in thread [^\]]*|top-level)\]$/m;
 const DISPATCH_ISSUE = /^(?:dispatch:\/\/|https?:\/\/[^/]+\/issues\/)([A-Z][A-Z0-9]*-\d+)\/?$/;
 const GITHUB_ITEM = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)\/?$/;
 const ASK_ID = /\/asks?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/;
@@ -86,7 +108,11 @@ export function rfc3339(time: number): string {
   return new Date(time).toISOString().replace(/\.000Z$/, "Z");
 }
 
-/** A render header of a ctx message: `[<ts>] <author>`, with an optional thread suffix. */
+/**
+ * A render header of a ctx message: `[<ts>] <author> [top-level]` or `[<ts>] <author> [reply in
+ * thread <ts>]`. ctx writes the suffix on every header, so a body line that only starts with a
+ * bracketed time, as a quoted log line does, is no header.
+ */
 export function renderHeader(line: string): { ts: string; author: string } | null {
   const match = HEADER.exec(line);
   if (match === null || Number.isNaN(Date.parse(match[1] as string))) return null;
@@ -219,10 +245,16 @@ function issueKey(url: string): string | null {
 }
 
 /**
- * The body of a read that answered 200, or null when it answered 404: the item does not exist, so
- * it holds no date. A read that failed or answered anything else is unreadable, never dateless.
+ * The body of a read that answered 200, or null when Dispatch answered 404: Dispatch answers 404
+ * only for an item that does not exist, which holds no date. GitHub answers 404 also for a private
+ * repository the token cannot see, so a GitHub 404 is unreadable, as is a read that failed or
+ * answered anything else: never dateless.
  */
-async function bodyOrMissing(read: GhGet | DispatchGet, path: string): Promise<unknown | null> {
+async function bodyOrMissing(
+  read: GhGet | DispatchGet,
+  path: string,
+  from: "dispatch" | "github"
+): Promise<unknown | null> {
   let r: { status: number; body: unknown };
   try {
     r = await read(path);
@@ -231,16 +263,22 @@ async function bodyOrMissing(read: GhGet | DispatchGet, path: string): Promise<u
       `${path} failed: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-  if (r.status === 404) return null;
+  if (r.status === 404 && from === "dispatch") return null;
+  if (r.status === 404) {
+    throw new Unreadable(
+      `${path} answered 404, which GitHub also answers for a private repository the token cannot see`
+    );
+  }
   if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
   return r.body;
 }
 
 /**
- * Each fact is null only when its source answered and holds no date: a pointer ctx answers with
- * an error of its own or a text with no render header, an item that answers 404, an ask with no
- * answer, an item not closed. A read that fails, or an answer of an unexpected form, throws
- * Unreadable, so the record's outcome is not known rather than undated.
+ * Each fact is null only when its source answered and holds no date: a pointer ctx answers it
+ * cannot find or whose text has no render header, a Dispatch item that answers 404, an ask with no
+ * answer, an item not closed. A read that fails, a pointer ctx cannot parse or whose source failed,
+ * a GitHub 404, or an answer of an unexpected form throws Unreadable, so the record's outcome is not
+ * known rather than undated.
  */
 export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts {
   return {
@@ -248,13 +286,18 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const name = `ctx resolve ${pointer}`;
       const r = await run(["--json", "resolve", pointer], { timeoutMs: CTX_READ_TIMEOUT_MS });
       if (r.timedOut) throw new Unreadable(`${name} ran past its limit`);
+      // ctx prints its envelope and exits 1 whenever a result holds an error: a pointer it cannot
+      // find, one it cannot parse, or a source that failed. Only the first holds no date.
+      const result = listField(envelopeData(r.stdout, "resolve"), "results")[0];
+      const error = field(result, "error");
+      if (typeof error === "string") {
+        if (error.trim() === "not found") return null;
+        throw new Unreadable(`${name}: ${error}`);
+      }
       if (r.code !== 0) {
         throw new Unreadable(`${name} exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`);
       }
-      const result = listField(envelopeData(r.stdout, "resolve"), "results")[0];
       if (result === undefined) throw new Unreadable(`${name} printed no result`);
-      const error = field(result, "error");
-      if (error !== null && error !== undefined) return null;
       const text = field(result, "text");
       if (typeof text !== "string") throw new Unreadable(`${name} gave a result with no text`);
       for (const line of text.split("\n")) {
@@ -267,7 +310,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const key = issueKey(url);
       if (key === null) return null;
       const path = `/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`;
-      const body = await bodyOrMissing(get, path);
+      const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
       const status = field(body, "status");
       const created = field(body, "created_at");
@@ -280,7 +323,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const id = ASK_ID.exec(ref)?.[1];
       if (id === undefined) return null;
       const path = `/api/v1/asks/${id}`;
-      const body = await bodyOrMissing(get, path);
+      const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
       const ask = field(body, "ask");
       if (asObject(ask) === null) throw new Unreadable(`${path} answered no ask`);
@@ -297,7 +340,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const github = GITHUB_ITEM.exec(url);
       if (github !== null) {
         const path = `repos/${github[1]}/${github[2]}/issues/${github[3]}`;
-        const body = await bodyOrMissing(gh, path);
+        const body = await bodyOrMissing(gh, path, "github");
         if (body === null) return null;
         const merged = field(field(body, "pull_request"), "merged_at");
         if (typeof merged === "string") return rfc3339(Date.parse(merged));
@@ -310,7 +353,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const key = issueKey(url);
       if (key === null) return null;
       const path = `/api/v1/issues/${key}`;
-      const body = await bodyOrMissing(get, path);
+      const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
       const status = field(body, "status");
       const closed = field(body, "closed_at");
@@ -320,19 +363,6 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       return rfc3339(Date.parse(closed));
     },
   };
-}
-
-/** `person` in any case, or a `[[…]]` link whose last path part is the person's slug. */
-function namesPerson(value: string, person: string): boolean {
-  if (value.trim().toLowerCase() === person.toLowerCase()) return true;
-  const link = /^\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(value.trim());
-  const slug = person.toLowerCase().replace(/ /g, "-");
-  return link !== null && (link[1] as string).split("/").at(-1) === slug;
-}
-
-function namesOf(front: Record<string, unknown>, key: string): string[] {
-  const value = front[key];
-  return typeof value === "string" ? [value] : stringsField(front, key);
 }
 
 interface Read {
@@ -364,22 +394,6 @@ function isOpen(front: Record<string, unknown>): boolean {
   return OPEN_STATUSES.includes(stringField(front, "status"));
 }
 
-function ownsIt(front: Record<string, unknown>, person: string): boolean {
-  return namesOf(front, "owner").some((name) => namesPerson(name, person));
-}
-
-function waitsOnIt(front: Record<string, unknown>, person: string): boolean {
-  return namesOf(front, "waiting_on").some((name) => namesPerson(name, person));
-}
-
-/** The roles in which a record version names the person: its owner, and who it waits on. */
-export function rolesOf(front: Record<string, unknown>, person: string): Role[] {
-  return [
-    ...(ownsIt(front, person) ? (["owner"] as const) : []),
-    ...(waitsOnIt(front, person) ? (["waiting_on"] as const) : []),
-  ];
-}
-
 function isOwner(author: string, who: OwnerNames): boolean {
   const name = author.trim().toLowerCase();
   return [who.person, who.github, who.email].some((n) => n !== "" && n.toLowerCase() === name);
@@ -388,15 +402,18 @@ function isOwner(author: string, who: OwnerNames): boolean {
 /**
  * What later happened to a record, from its versions oldest first. A span is clamped to the time
  * the record became the owner's open item, and a span that ends before it begins is no outcome.
+ * No span ends after the version before the one that shows the outcome: ctx can date a source
+ * after the commit that cites it (a document's last edit, an event's start), and a later cut would
+ * pick a version of the record that already shows the outcome.
  */
 export async function outcomeEvents(
   path: string,
   versions: readonly RecordVersion[],
   who: OwnerNames,
   facts: DatedFacts
-): Promise<{ events: OutcomeEvent[]; undated: number }> {
+): Promise<RecordOutcomes> {
   const events: OutcomeEvent[] = [];
-  let undated = 0;
+  const undated: UndatedOutcome[] = [];
   const reads = versions.map(readVersion).filter((r): r is Read => r !== null);
   let start: number | null = null;
   for (let i = 0; i + 1 < reads.length; i += 1) {
@@ -415,15 +432,25 @@ export async function outcomeEvents(
     const add = (outcome: Outcome, from: number, cut: number, evidence: string): void => {
       happened = true;
       const clamped = Math.max(from, begin);
-      if (clamped > cut) return;
+      const capped = Math.min(cut, end);
+      if (clamped > capped) return;
       events.push({
         path,
         outcome,
         from: rfc3339(clamped),
-        cut: rfc3339(cut),
+        cut: rfc3339(capped),
         at: w.version.at,
         commit: w.version.commit,
         evidence: [evidence],
+      });
+    };
+    const noDate = (evidence: string[]): void => {
+      undated.push({
+        path,
+        from: rfc3339(begin),
+        at: w.version.at,
+        commit: w.version.commit,
+        evidence,
       });
     };
     const added = w.sources.filter((source) => !v.sources.includes(source));
@@ -433,7 +460,7 @@ export async function outcomeEvents(
         if (ASK_ID.test(source)) {
           const answer = await facts.answer(source);
           if (answer === null) {
-            undated += 1;
+            noDate([source]);
             continue;
           }
           const at = Date.parse(answer.at);
@@ -446,12 +473,12 @@ export async function outcomeEvents(
           add("close", at, end, source);
         } else if (/^(?:https?|dispatch):\/\//.test(source)) {
           const done = await facts.doneAt(source);
-          if (done === null) undated += 1;
+          if (done === null) noDate([source]);
           else add("close", Date.parse(done), end, source);
         } else {
           const message = await facts.message(source);
           if (message === null) {
-            undated += 1;
+            noDate([source]);
             continue;
           }
           const at = Date.parse(message.ts);
@@ -465,7 +492,7 @@ export async function outcomeEvents(
     for (const url of stringsField(w.front, "tracked_by")) {
       if (tracked.includes(url) || issueKey(url) === null) continue;
       const issue = await facts.issueAt(url, rfc3339(end));
-      if (issue === null) undated += 1;
+      if (issue === null) noDate([url]);
       else if (issue.open) add("link", Date.parse(issue.created_at), end, url);
     }
 
@@ -490,7 +517,7 @@ export async function outcomeEvents(
         dated = true;
         break;
       }
-      if (!dated) undated += 1;
+      if (!dated) noDate(added);
     }
 
     if (happened) start = null;
@@ -531,31 +558,66 @@ export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): O
   return holding[0] ?? null;
 }
 
-/** A shadow verdict and its outcome, or why its record's outcome cannot be read. */
+/**
+ * An outcome with no date that may be the verdict's: one shown within 7 days after the verdict,
+ * whose record was the owner's open item at the verdict, the earliest shown first. It stands only
+ * where no dated event holds the verdict: a dated outcome is scored, one with no date is not known.
+ */
+export function undatedOf(
+  entry: GraphEntry,
+  undated: readonly UndatedOutcome[]
+): UndatedOutcome | null {
+  const at = Date.parse(entry.at);
+  const holding = undated
+    .filter(
+      (u) =>
+        Date.parse(u.from) <= at &&
+        Date.parse(u.at) >= at &&
+        Date.parse(u.at) - at <= OUTCOME_WINDOW_MS
+    )
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return holding[0] ?? null;
+}
+
+/**
+ * A shadow verdict and its outcome; else the outcome with no date that may be its; else why its
+ * record's outcome cannot be read.
+ */
 export interface VerdictOutcome {
   entry: GraphEntry;
   event: OutcomeEvent | null;
+  undated: UndatedOutcome | null;
   unreadable: string | null;
 }
 
 export async function verdictOutcomes(
   entries: readonly GraphEntry[],
-  eventsOf: (path: string) => Promise<OutcomeEvent[]>,
+  outcomesOf: (path: string) => Promise<RecordOutcomes>,
   window: { from: string; to: string }
 ): Promise<VerdictOutcome[]> {
   const rows: VerdictOutcome[] = [];
   for (const entry of shadowVerdicts(entries, window)) {
     try {
-      rows.push({ entry, event: outcomeOf(entry, await eventsOf(entry.item)), unreadable: null });
+      const { events, undated } = await outcomesOf(entry.item);
+      const event = outcomeOf(entry, events);
+      rows.push({
+        entry,
+        event,
+        undated: event === null ? undatedOf(entry, undated) : null,
+        unreadable: null,
+      });
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
-      rows.push({ entry, event: null, unreadable: error.message });
+      rows.push({ entry, event: null, undated: null, unreadable: error.message });
     }
   }
   return rows;
 }
 
-/** Agreed of total by verdict; a record that cannot be read counts apart from one with no outcome. */
+/**
+ * Agreed of total by verdict; a record that cannot be read, and an outcome with no date, each count
+ * apart from a verdict with no outcome.
+ */
 export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
   const reading: OutcomeReading = {
     agreed: 0,
@@ -567,11 +629,16 @@ export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
       ask: { agreed: 0, total: 0 },
     },
     none: 0,
+    undated: 0,
     unreadable: 0,
   };
-  for (const { entry, event, unreadable } of rows) {
+  for (const { entry, event, undated, unreadable } of rows) {
     if (unreadable !== null) {
       reading.unreadable += 1;
+      continue;
+    }
+    if (event === null && undated !== null) {
+      reading.undated += 1;
       continue;
     }
     if (event === null || entry.verdict === null) {
@@ -589,8 +656,8 @@ export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
 
 export async function outcomeAgreement(
   entries: readonly GraphEntry[],
-  eventsOf: (path: string) => Promise<OutcomeEvent[]>,
+  outcomesOf: (path: string) => Promise<RecordOutcomes>,
   window: { from: string; to: string }
 ): Promise<OutcomeReading> {
-  return agreementOf(await verdictOutcomes(entries, eventsOf, window));
+  return agreementOf(await verdictOutcomes(entries, outcomesOf, window));
 }

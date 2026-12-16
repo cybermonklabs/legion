@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { graphAskLine } from "../../owner-proxy/graph/ask-marker.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { CtxResult, RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
@@ -16,12 +17,14 @@ import {
   caseJudgeRequest,
   clopperPearsonLower,
   DEFAULT_CONFIDENCE,
+  distinctPackets,
   drawCases,
   type JudgeAnswer,
   judgeAnswerOf,
   main,
   type PacketDeps,
   packetViolations,
+  refusalOf,
   scoreBacktest,
 } from "../graph-agreement.ts";
 
@@ -114,8 +117,23 @@ const ctxStub: RunCtx = async (args) => {
       "[2026-11-11T00:00:00+00:00] Grace Hopper [top-level]\nMerged it myself, done."
     );
   }
+  // ctx prints its envelope and exits 1 for a pointer it cannot find.
+  if (pointer === "slack:C1/9") return notFound(pointer);
   return { code: 1, stdout: "", stderr: `no such pointer ${pointer}`, timedOut: false };
 };
+
+function notFound(pointer: string): CtxResult {
+  return {
+    code: 1,
+    stdout: JSON.stringify({
+      version: 1,
+      command: "resolve",
+      data: { results: [{ input: pointer, pointer, text: null, error: "not found" }] },
+    }),
+    stderr: "",
+    timedOut: false,
+  };
+}
 
 const dispatchGetStub: DispatchGet = async (path) => {
   if (path === "/api/v1/projects") {
@@ -159,8 +177,10 @@ function packetDeps(over: Partial<PacketDeps> = {}): PacketDeps {
         : { ok: false, text: "not found" },
     gh: ghTimeline,
     recordsProject: "ACME",
-    person: "Ada Lovelace",
+    owner: { person: "Ada Lovelace", email: "ada@example.org", github: "ada" },
+    alwaysAsk: ["a change of a permission boundary"],
     projects: new Set(["ACME"]),
+    repoProjects: new Map(),
     ...over,
   };
 }
@@ -283,16 +303,196 @@ test("the packet status has the live packet's shape: what was skipped and what i
     cut: true,
   });
 
-  expect(JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"))).toEqual({
-    skipped: [],
-    cut: ["cited threads: 13 named, the first 12 read"],
+  const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
+  expect(Object.keys(status).sort()).toEqual(["cut", "skipped"]);
+  // The title names acme/graph#4, whose coverage and ARCHITECTURE.md the backtest does not read.
+  expect(status.skipped.map((s: string) => s.slice(0, s.indexOf(":")))).toEqual([
+    "coverage of acme/graph#4",
+    "ARCHITECTURE.md of acme/graph",
+  ]);
+  expect(status.cut).toEqual(["cited threads: 13 named, the first 12 read"]);
+});
+
+test("the work item names the owner, the owner's always_ask list and the item's project", async () => {
+  const packet = await buildPacket(
+    EVENT,
+    [OPEN_V1, CLOSED_V2],
+    packetDeps({
+      projects: new Set(["ACME", "GRAPH"]),
+      repoProjects: new Map([["acme/graph", "GRAPH"]]),
+    }),
+    { root: directories("packets"), cut: true }
+  );
+  expect(JSON.parse(readFileSync(join(packet.dir, "work-item.json"), "utf8"))).toMatchObject({
+    item: "questions/a.md",
+    records_project: "ACME",
+    owner: { person: "Ada Lovelace", email: "ada@example.org", github: "ada" },
+    item_project: "GRAPH",
+    always_ask: ["a change of a permission boundary"],
   });
 });
 
-test("the draw never takes two events of one record with the same outcome and span", () => {
+test("the open asks are those that wait on the owner, in each project the item touches, as of the cut", async () => {
+  const asked: URLSearchParams[] = [];
+  const dispatchGet: DispatchGet = async (path) => {
+    if (!path.startsWith("/api/v1/asks/open?")) return dispatchGetStub(path);
+    const query = new URLSearchParams(path.split("?")[1]);
+    asked.push(query);
+    const project = query.get("project");
+    const ask = (who: string, email: string) => ({
+      id: `${project}-${who}`,
+      owner: { issue: { key: `${project}-1` } },
+      waiting_on_person: email,
+      question: `Does ${who} renew the acme contract?`,
+      created_at: T0,
+    });
+    return {
+      status: 200,
+      body: {
+        as_of: query.get("as_of"),
+        asks: [ask("ada", "ada@example.org"), ask("grace", "grace@example.org")],
+      },
+    };
+  };
+  const packet = await buildPacket(
+    EVENT,
+    [OPEN_V1, CLOSED_V2],
+    packetDeps({
+      dispatchGet,
+      projects: new Set(["ACME", "GRAPH"]),
+      repoProjects: new Map([["acme/graph", "GRAPH"]]),
+    }),
+    { root: directories("packets"), cut: true }
+  );
+  const open = JSON.parse(readFileSync(join(packet.dir, "asks-open.json"), "utf8"));
+  expect(open.asks.map((a: { ref: string }) => a.ref)).toEqual([
+    "dispatch://ACME-1/ask/ACME-ada",
+    "dispatch://GRAPH-1/ask/GRAPH-ada",
+  ]);
+  expect(asked.map((q) => [q.get("project"), q.get("as_of")])).toEqual([
+    ["ACME", CUT],
+    ["GRAPH", CUT],
+  ]);
+  expect(await packetViolations(packet.dir, CUT)).toEqual([]);
+});
+
+test("the packet status names each part the backtest cannot hold to the cut", async () => {
+  const ASK_ID = "0193aaaa-0000-7000-8000-000000000001";
+  const citing: RecordVersion = {
+    ...OPEN_V1,
+    text: recordText({
+      status: "open",
+      sources: ["slack:C1/1"],
+      tracked_by: ["https://github.com/acme/graph/pull/4"],
+      body: `Asked in dispatch://ACME-3/ask/${ASK_ID}.`,
+    }),
+  };
+  const packet = await buildPacket(EVENT, [citing], packetDeps(), {
+    root: directories("packets"),
+    cut: true,
+  });
+  const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
+  expect(status.skipped.map((s: string) => s.slice(0, s.indexOf(":")))).toEqual([
+    `ask ${ASK_ID}`,
+    "coverage of acme/graph#4",
+    "ARCHITECTURE.md of acme/graph",
+  ]);
+});
+
+test("a cited thread with no message at or before the cut is named in the packet status", async () => {
+  const later: RunCtx = async (args, options) =>
+    args.includes("--thread") && args.at(-1) === "slack:C1/1"
+      ? resolved("[2026-11-11T00:00:00+00:00] Grace Hopper [top-level]\nMerged it myself, done.")
+      : ctxStub(args, options);
+  const cutOf = async (ctx: RunCtx) => {
+    const packet = await buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps({ ctx }), {
+      root: directories("packets"),
+      cut: true,
+    });
+    return JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8")).cut;
+  };
+  expect(await cutOf(later)).toEqual([
+    "thread-0.md (slack:C1/1): no message is dated at or before the cut",
+  ]);
+  // Control: the thread with messages before the cut is not named.
+  expect(await cutOf(ctxStub)).toEqual([]);
+});
+
+test("the draw never takes two events that build the same packet: one path and cut is one case", () => {
   const twin: OutcomeEvent = { ...EVENT, evidence: ["slack:C1/3"] };
   expect(drawCases([EVENT, twin], 50, 7)).toHaveLength(1);
   expect(drawCases([EVENT, { ...twin, cut: "2026-11-10T22:00:00Z" }], 50, 7)).toHaveLength(2);
+  // Another outcome and another `from` at the same path and cut build the same packet.
+  const close: OutcomeEvent = { ...EVENT, outcome: "close", from: "2026-11-10T12:00:00Z" };
+  expect(drawCases([EVENT, close], 50, 7)).toEqual([close]);
+});
+
+test("of the events that build one packet, the first act in the procedure's order is kept, then the earliest from", () => {
+  const close: OutcomeEvent = { ...EVENT, outcome: "close", from: "2026-11-10T12:00:00Z" };
+  const earlier: OutcomeEvent = { ...close, from: "2026-11-10T06:00:00Z" };
+  const link: OutcomeEvent = { ...EVENT, outcome: "link" };
+  const other: OutcomeEvent = { ...EVENT, path: "questions/b.md" };
+  expect(distinctPackets([EVENT, link, close, earlier, other])).toEqual({
+    kept: [earlier, other],
+    dropped: 3,
+  });
+});
+
+const ITEM = "questions/a.md";
+const CLOSE_ANSWER = {
+  verdict: "close",
+  act: {
+    type: "close",
+    status: "answered",
+    evidence: { source: "slack:C1/2", quote: "Merged it myself, done.", tier: 1 },
+  },
+  evidence: ["slack:C1/2"],
+  reason: "Grace merged it.",
+};
+
+function askAnswer(question: string) {
+  return {
+    verdict: "ask",
+    act: {
+      type: "ask",
+      ask_id: null,
+      project: "ACME",
+      reused: false,
+      tracked_by: null,
+      question,
+      options: [{ label: "Done", description: "Ada reviews it." }],
+      drafts: [],
+    },
+    evidence: ["slack:C1/1"],
+    reason: "Only Ada can review it.",
+  };
+}
+
+function judgedAs(json: Record<string, unknown>): JudgeAnswer {
+  const verdict =
+    typeof json.verdict === "string" ? (json.verdict as JudgeAnswer["verdict"]) : null;
+  const text = `Done.\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
+  return { verdict, text, excluded: null, models: ["acme-model-1"] };
+}
+
+test("an answer the runner would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs", () => {
+  const refused = [
+    { ...CLOSE_ANSWER, act: undefined },
+    { ...CLOSE_ANSWER, act: { ...CLOSE_ANSWER.act, status: "finished" } },
+    { ...CLOSE_ANSWER, act: { type: "link", urls: ["https://dispatch.example/issues/ACME-3"] } },
+    askAnswer(""),
+    askAnswer(`\n${graphAskLine(ITEM)}\n`),
+    { ...CLOSE_ANSWER, needs: { search: ["acme renewal"], issues: [] } },
+  ];
+  for (const json of refused) expect(refusalOf(judgedAs(json), ITEM, "ACME")).not.toBeNull();
+  // Controls: the runner takes each of these.
+  const taken = [
+    CLOSE_ANSWER,
+    askAnswer(`Does Ada review acme/graph#4?\n\n${graphAskLine(ITEM)}`),
+    { verdict: null, act: null, reason: "Nothing settles it yet." },
+    { ...CLOSE_ANSWER, needs: { search: [], issues: [] } },
+  ];
+  for (const json of taken) expect(refusalOf(judgedAs(json), ITEM, "ACME")).toBeNull();
 });
 
 test("the judge runs with its own HOME and the judge profile", async () => {
@@ -362,8 +562,27 @@ test("a judge run with a model call that carried no price is left out as unprice
   expect(score.overall.total).toBe(0);
 });
 
+/** A judge's answer of `verdict` with an act the runner takes, as the judge writes it. */
 function answer(verdict: JudgeAnswer["verdict"], over: Partial<JudgeAnswer> = {}): JudgeAnswer {
-  return { verdict, text: "", excluded: null, ...over };
+  const acts = {
+    close: CLOSE_ANSWER,
+    link: {
+      verdict: "link",
+      act: { type: "link", urls: ["https://dispatch.example/issues/ACME-3"] },
+      evidence: ["https://dispatch.example/issues/ACME-3"],
+      reason: "ACME-3 tracks it.",
+    },
+    hand_on: {
+      verdict: "hand_on",
+      act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
+      evidence: ["slack:C1/1"],
+      reason: "An agent can do it.",
+    },
+    ask: askAnswer(`Does Ada review acme/graph#4?\n\n${graphAskLine(ITEM)}`),
+  };
+  const json =
+    verdict === null ? { verdict: null, act: null, reason: "Not settled." } : acts[verdict];
+  return { ...judgedAs(json), ...over };
 }
 
 /** The exact binomial tail P(X >= s) for n trials at rate p, the bound's definition. */
@@ -455,14 +674,20 @@ interface Run {
 async function backtest(
   extra: string[],
   judge: (dir: string) => JudgeAnswer = () => answer("hand_on"),
-  more: FixtureCommit[] = []
+  more: FixtureCommit[] = [],
+  over: Partial<AgreementDeps> = {}
 ): Promise<Run & { report: string }> {
   const clone = directories("clone");
-  fixtureClone(clone, directories("home"), [
-    { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
-    { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
-    ...more,
-  ]);
+  // One fast-import stream, in commit-time order whatever the order `more` lists its commits in.
+  fixtureClone(
+    clone,
+    directories("home"),
+    [
+      { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
+      { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
+      ...more,
+    ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  );
   const work = directories("work");
   const reference = join(work, "graph-items.md");
   writeFileSync(reference, "# Judging a graph item\n");
@@ -479,6 +704,7 @@ async function backtest(
     },
     now: () => new Date("2026-12-01T00:00:00Z"),
     out: (line) => run.out.push(line),
+    ...over,
   };
   run.code = await main(
     [
@@ -578,9 +804,80 @@ test("the backtest counts a record whose sources cannot be read apart from undat
 
   expect(run.code).toBe(0);
   expect(run.judged).toHaveLength(2);
-  expect(report).toContain("undated outcomes 0");
+  expect(report).toContain("undated outcomes 0;");
   expect(report).toContain("unreadable records 1");
   expect(report).toContain("- `questions/c.md`: ");
+}, 30_000);
+
+test("no case directory names the record or the outcome its judge is scored against", async () => {
+  const run = await backtest([]);
+
+  expect(run.judged).toHaveLength(2);
+  for (const { dir } of run.judged) {
+    const name = basename(dir);
+    expect(name).toMatch(/^case-[A-Za-z0-9]{6}$/);
+    for (const leak of ["questions", "hand_on", "close", "link"]) expect(name).not.toContain(leak);
+  }
+  // The report keeps each directory's case, in the runner's own record.
+  const report = readFileSync(run.report, "utf8");
+  for (const { dir } of run.judged) expect(report).toContain(dir);
+}, 30_000);
+
+test("the backtest leaves out an answer the runner would refuse, and counts it apart", async () => {
+  const run = await backtest([], () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }));
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.code).toBe(2);
+  expect(report).toContain("whose answer the runner would refuse 2");
+}, 30_000);
+
+test("the report names the model that answered beside the one asked for", async () => {
+  const run = await backtest([], () => answer("hand_on", { models: ["acme-model-1-20261201"] }));
+  const report = readFileSync(run.report, "utf8");
+
+  expect(report).toContain("acme-model-1-20261201");
+}, 30_000);
+
+test("the backtest counts only the undated outcomes shown within its window", async () => {
+  // questions/d.md closed on 2026-10-05 on a source ctx cannot find, before the window, and changed
+  // again inside it.
+  const run = await backtest([], undefined, [
+    {
+      at: "2026-10-01T00:00:00Z",
+      message: "open d",
+      files: { "questions/d.md": recordText({ status: "open", sources: ["slack:C1/1"] }) },
+    },
+    {
+      at: "2026-10-05T00:00:00Z",
+      message: "close d",
+      files: {
+        "questions/d.md": recordText({ status: "answered", sources: ["slack:C1/1", "slack:C1/9"] }),
+      },
+    },
+    {
+      at: "2026-11-15T00:00:00Z",
+      message: "reopen d",
+      files: {
+        "questions/d.md": recordText({ status: "open", sources: ["slack:C1/1", "slack:C1/9"] }),
+      },
+    },
+  ]);
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.code).toBe(0);
+  expect(report).toContain("undated outcomes 0;");
+}, 30_000);
+
+test("the --no-cut control prints each unreadable packet and calls no run of only unreadable packets clean", async () => {
+  const run = await backtest(["--no-cut"], undefined, [], {
+    dispatchRead: async () => ({ ok: false, text: "dispatch is down" }),
+  });
+  const said = run.out.join("\n");
+
+  expect(run.code).toBe(2);
+  expect(run.out.filter((line) => line.includes("dispatch is down"))).toHaveLength(2);
+  expect(said).toContain("UNKNOWN");
+  expect(said).not.toContain("none of");
 }, 30_000);
 
 test("the command with no arguments prints its usage and exits 2", () => {
@@ -609,6 +906,15 @@ const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {
     { sha: "c4", at: T2, text: TEXT_CLOSED },
   ],
   "questions/b.md": [{ sha: "d1", at: T0, text: TEXT_A }],
+  // Closed on a source ctx cannot find, so its outcome has no date.
+  "questions/d.md": [
+    { sha: "f1", at: T0, text: TEXT_A },
+    {
+      sha: "f2",
+      at: T2,
+      text: recordText({ status: "answered", sources: ["slack:C1/0", "slack:C1/9"] }),
+    },
+  ],
 };
 
 const githubOf: GhGet = async (path) => {
@@ -638,10 +944,14 @@ const githubOf: GhGet = async (path) => {
       };
 };
 
-const messageCtx: RunCtx = async (args) =>
-  args.at(-1) === "slack:C1/2"
-    ? resolved("[2026-11-11T12:00:00+00:00] Grace Hopper [top-level]\nDone.")
-    : { code: 1, stdout: "", stderr: "no such pointer", timedOut: false };
+const messageCtx: RunCtx = async (args) => {
+  const pointer = args.at(-1) ?? "";
+  if (pointer === "slack:C1/2") {
+    return resolved("[2026-11-11T12:00:00+00:00] Grace Hopper [top-level]\nDone.");
+  }
+  if (pointer === "slack:C1/9") return notFound(pointer);
+  return { code: 1, stdout: "", stderr: "no such pointer", timedOut: false };
+};
 
 function entry(id: string, item: string, at: string, over: Partial<GraphEntry> = {}): GraphEntry {
   const verdict: GraphVerdict = "close";
@@ -837,4 +1147,29 @@ test("outcome counts a record whose history cannot be read as unreadable, never 
   expect(r.out[0]).toContain("0 of 1 agreed");
   expect(r.out[0]).toContain("0 with no outcome");
   expect(r.out[0]).toContain("1 unreadable");
+});
+
+test("outcome counts a verdict whose outcome has no date apart from one with no outcome, and prints it", async () => {
+  const r = await readState(
+    "outcome",
+    [entry("e1", "questions/a.md", ENTRY_AT), entry("e8", "questions/d.md", ENTRY_AT)],
+    () => ["--since", "2026-11-01T00:00:00Z", "--until", "2026-11-24T00:00:00Z"]
+  );
+  expect(r.code).toBe(0);
+  expect(r.out[0]).toContain("0 of 1 agreed");
+  expect(r.out[0]).toContain("0 with no outcome");
+  expect(r.out[0]).toContain("1 with an outcome that has no date");
+  expect(r.out.filter((line) => line.includes("e8 questions/d.md"))).toHaveLength(1);
+});
+
+test("labels writes no row for a verdict whose outcome has no date, and names it", async () => {
+  const r = await labelRows([
+    entry("e1", "questions/a.md", ENTRY_AT),
+    entry("e8", "questions/d.md", ENTRY_AT),
+  ]);
+  expect(r.code).toBe(0);
+  expect(r.rows.map((row: { entry: string }) => row.entry)).toEqual(["e1"]);
+  const said = r.out.join("\n");
+  expect(said).toContain("1 with an outcome that has no date");
+  expect(r.out.filter((line) => line.includes("e8 questions/d.md"))).toHaveLength(1);
 });

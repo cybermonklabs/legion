@@ -51,17 +51,22 @@ function answerOf(answer: Answer | undefined): CtxResult {
 function run(stubs: {
   owner?: Answer;
   waiting_on?: Answer;
-  show?: Record<string, string | null>;
+  /** Each record's status, or its whole frontmatter; by default the record names Ada in both roles. */
+  show?: Record<string, string | Record<string, unknown> | null>;
 }): RunCtx {
   return async (args) => {
     if (args[1] === "open" && args[2] === "--owner") return answerOf(stubs.owner);
     if (args[1] === "open" && args[2] === "--waiting-on") return answerOf(stubs.waiting_on);
     if (args[1] === "record" && args[2] === "show") {
-      const status = stubs.show?.[args[3] as string];
-      if (status === undefined || status === null) {
+      const shown = stubs.show?.[args[3] as string];
+      if (shown === undefined || shown === null) {
         return { code: 1, stdout: "", stderr: "no such record", timedOut: false };
       }
-      const data = { path: args[3], sha256: "b".repeat(64), text: "", frontmatter: { status } };
+      const frontmatter =
+        typeof shown === "string"
+          ? { status: shown, owner: "Ada Lovelace", waiting_on: ["Ada Lovelace"] }
+          : shown;
+      const data = { path: args[3], sha256: "b".repeat(64), text: "", frontmatter };
       return {
         code: 0,
         stdout: JSON.stringify({ version: 1, command: "record show", data }),
@@ -165,6 +170,32 @@ test("zero after nonzero is readable when each previous path is closed", async (
       { owner: [], waiting_on: ["questions/b.md"] }
     )
   ).toMatchObject({ ok: true, items: [] });
+});
+
+test("zero after nonzero is readable when each previous record was handed on to someone else", async () => {
+  const handedOn = { status: "open", owner: "unassigned", waiting_on: ["Grace Hopper"] };
+  expect(
+    await readGraphItems(
+      cfg,
+      run({ owner: [], waiting_on: [], show: { "questions/b.md": handedOn } }),
+      {
+        owner: [],
+        waiting_on: ["questions/b.md"],
+      }
+    )
+  ).toMatchObject({ ok: true, items: [] });
+  // Control: the same open record still waiting on Ada keeps the read unreadable.
+  const stillAda = { ...handedOn, waiting_on: ["[[people/ada-lovelace]]"] };
+  expect(
+    await readGraphItems(
+      cfg,
+      run({ owner: [], waiting_on: [], show: { "questions/b.md": stillAda } }),
+      {
+        owner: [],
+        waiting_on: ["questions/b.md"],
+      }
+    )
+  ).toMatchObject({ ok: false });
 });
 
 test("zero after nonzero is unreadable when a previous record cannot be read", async () => {

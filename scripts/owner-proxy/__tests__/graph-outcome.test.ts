@@ -15,6 +15,8 @@ import {
   outcomeAgreement,
   outcomeEvents,
   type RecordVersion,
+  renderHeader,
+  type UndatedOutcome,
 } from "../graph/outcome.ts";
 import { Unreadable } from "../graph/source.ts";
 
@@ -185,7 +187,7 @@ test("a version the proxy wrote is not an outcome", async () =>
     ).events
   ).toEqual([]));
 
-test("an undatable settling source gives no event and is counted", async () =>
+test("an undatable settling source gives no event and is counted with the version that shows it", async () =>
   expect(
     await outcomeEvents(
       "q/a.md",
@@ -193,12 +195,67 @@ test("an undatable settling source gives no event and is counted", async () =>
       WHO,
       facts({})
     )
-  ).toEqual({ events: [], undated: 1 }));
+  ).toEqual({
+    events: [],
+    undated: [
+      expect.objectContaining({ path: "q/a.md", from: T0, at: T2, evidence: ["slack:C1/9"] }),
+    ],
+  }));
+
+test("an ask or hand_on cut is never after the version that shows the outcome", async () => {
+  // ctx dates the source after the commit that cites it, as a calendar event's start can be.
+  const r = await outcomeEvents(
+    "q/a.md",
+    [open("q/a.md", T0), closedCiting(T2, "slack:C1/1")],
+    WHO,
+    facts({ "slack:C1/1": { ts: T3, author: "Grace Hopper" } })
+  );
+  expect(r.events.map((e) => [e.outcome, e.from, e.cut])).toEqual([
+    ["hand_on", T0, "2026-11-11T23:59:59Z"],
+  ]);
+});
+
+test("a render header needs the thread suffix ctx always writes, so a quoted log line is no header", () => {
+  expect(renderHeader("[2026-11-09T12:00:00Z] deploy failed")).toBeNull();
+  expect(renderHeader("[2026-11-10T01:00:00+00:00] Grace Hopper [top-level]")).toEqual({
+    ts: "2026-11-10T01:00:00+00:00",
+    author: "Grace Hopper",
+  });
+  expect(
+    renderHeader("[2026-11-10T02:00:00+00:00] Ada Lovelace [reply in thread 1700000000.000100]")
+  ).toEqual({ ts: "2026-11-10T02:00:00+00:00", author: "Ada Lovelace" });
+});
+
+test("a verdict whose record had an outcome with no date within 7 days counts as undated, never as no outcome", async () => {
+  const undated: UndatedOutcome = {
+    path: "q/a.md",
+    from: T0,
+    at: T2,
+    commit: "c",
+    evidence: ["slack:C1/9"],
+  };
+  const reading = await outcomeAgreement(
+    [shadowFinal("q/a.md", "close", T1plus)],
+    async () => ({ events: [], undated: [undated] }),
+    { from: T0, to: T3 }
+  );
+  expect(reading).toMatchObject({ total: 0, none: 0, undated: 1 });
+  // Control: the same outcome shown more than 7 days after the verdict is no outcome within 7 days.
+  const late = await outcomeAgreement(
+    [shadowFinal("q/a.md", "close", T1plus)],
+    async () => ({ events: [], undated: [{ ...undated, at: "2026-11-20T00:00:00Z" }] }),
+    { from: T0, to: T3 }
+  );
+  expect(late).toMatchObject({ total: 0, none: 1, undated: 0 });
+});
 
 test("outcomeAgreement scores the event whose span holds the verdict, and counts none apart", async () => {
   const reading = await outcomeAgreement(
     [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
-    async (p) => (p === "q/a.md" ? [ev("hand_on", T0, T1), ev("close", T1, T2)] : []),
+    async (p) => ({
+      events: p === "q/a.md" ? [ev("hand_on", T0, T1), ev("close", T1, T2)] : [],
+      undated: [],
+    }),
     { from: T0, to: T3 }
   );
   expect(reading).toMatchObject({ agreed: 1, total: 1, none: 1 });
@@ -236,7 +293,7 @@ test("outcomeAgreement counts a record whose events cannot be read as unreadable
     [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
     async (p) => {
       if (p === "q/b.md") throw new Unreadable("the history of q/b.md cannot be read");
-      return [ev("close", T1, T2)];
+      return { events: [ev("close", T1, T2)], undated: [] };
     },
     { from: T0, to: T3 }
   );
@@ -412,16 +469,20 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
     stderr: "error: the server did not answer",
     timedOut: false,
   });
+  // ctx prints its resolve envelope either way, and exits 1 when any result holds an error: a
+  // pointer it cannot find, a pointer it cannot parse, or a source that failed.
   const resolvedAs =
     (text: string | null, error: string | null): RunCtx =>
-    async () =>
-      ok(
-        JSON.stringify({
-          version: 1,
-          command: "resolve",
-          data: { results: [{ pointer: "slack:C1/1", text, error }] },
-        })
-      );
+    async () => ({
+      code: error === null ? 0 : 1,
+      stdout: JSON.stringify({
+        version: 1,
+        command: "resolve",
+        data: { results: [{ input: "slack:C1/1", pointer: "slack:C1/1", text, error }] },
+      }),
+      stderr: "",
+      timedOut: false,
+    });
   const answering =
     (status: number, body: unknown = {}) =>
     async () => ({ status, body });
@@ -438,8 +499,16 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
     await expect(datedFacts(run, none, none).message("slack:C1/1")).rejects.toEqual(unreadable);
   }
   expect(
-    await datedFacts(resolvedAs(null, "no such message"), none, none).message("slack:C1/1")
+    await datedFacts(resolvedAs(null, "not found"), none, none).message("slack:C1/1")
   ).toBeNull();
+  for (const error of [
+    "invalid or unregistered pointer",
+    "source slack resolve failed: the server answered 502",
+  ]) {
+    await expect(
+      datedFacts(resolvedAs(null, error), none, none).message("slack:C1/1")
+    ).rejects.toEqual(new Unreadable(`ctx resolve slack:C1/1: ${error}`));
+  }
   expect(
     await datedFacts(resolvedAs("no header here", null), none, none).message("slack:C1/1")
   ).toBeNull();
@@ -455,7 +524,13 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
   expect(await datedFacts(failed, unanswered, none).answer(ASK)).toBeNull();
 
   await expect(datedFacts(failed, none, answering(403)).doneAt(PR)).rejects.toEqual(unreadable);
-  expect(await datedFacts(failed, none, none).doneAt(PR)).toBeNull();
+  // GitHub answers 404 for a private repository the token cannot see, as for an item that does not
+  // exist, so its 404 is unreadable; Dispatch answers 404 only for an item that does not exist.
+  await expect(datedFacts(failed, none, none).doneAt(PR)).rejects.toEqual(
+    new Unreadable(
+      "repos/acme/graph/issues/4 answered 404, which GitHub also answers for a private repository the token cannot see"
+    )
+  );
   expect(
     await datedFacts(failed, none, answering(200, { state: "open", closed_at: null })).doneAt(PR)
   ).toBeNull();

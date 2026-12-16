@@ -9,7 +9,12 @@ import {
   monitoringGet,
   monitoringToken,
 } from "../graph/cost.ts";
-import type { OutcomeEvent, RecordVersion } from "../graph/outcome.ts";
+import type {
+  OutcomeEvent,
+  RecordOutcomes,
+  RecordVersion,
+  UndatedOutcome,
+} from "../graph/outcome.ts";
 import { Unreadable } from "../graph/source.ts";
 
 const DAY = "2026-12-09";
@@ -49,13 +54,21 @@ function metrics(points: MetricPoint[]): { get: MetricsGet; asked: string[][] } 
   };
 }
 
-function never(): Promise<readonly OutcomeEvent[]> {
+function never(): Promise<RecordOutcomes> {
   throw new Error("the items acted on were read although the cost is not known");
+}
+
+function dated(events: OutcomeEvent[]): () => Promise<RecordOutcomes> {
+  return async () => ({ events, undated: [] });
+}
+
+function noDate(path: string, at: string): UndatedOutcome {
+  return { path, from: at, at, commit: "c0ffee", evidence: ["slack:C1/9"] };
 }
 
 test("the cost line divides the day's cost by the items acted on", async () => {
   const m = metrics(POINTS);
-  expect(await costLine(PROJECT, DAY, m.get, async () => EVENTS)).toBe(
+  expect(await costLine(PROJECT, DAY, m.get, dated(EVENTS))).toBe(
     "graph_items cost per acted-on item: $4.00 (8.00 over 2 items, 2026-12-09)"
   );
   expect(m.asked).toEqual([
@@ -67,7 +80,7 @@ test("the cost line divides the day's cost by the items acted on", async () => {
     ],
   ]);
   // Control: the day before has its own points and its own item, so another figure.
-  expect(await costLine(PROJECT, "2026-12-08", m.get, async () => EVENTS)).toBe(
+  expect(await costLine(PROJECT, "2026-12-08", m.get, dated(EVENTS))).toBe(
     "graph_items cost per acted-on item: $7.00 (7.00 over 1 items, 2026-12-08)"
   );
 });
@@ -87,8 +100,38 @@ test("a point that cost nothing is a point, so its day costs $0.00 and is not UN
 
 test("a day with no item acted on reads n/a", async () => {
   expect(
-    await costLine(PROJECT, DAY, metrics(POINTS).get, async () => [EVENTS[3] as OutcomeEvent])
+    await costLine(PROJECT, DAY, metrics(POINTS).get, dated([EVENTS[3] as OutcomeEvent]))
   ).toBe("graph_items cost per acted-on item: n/a (0 items acted on, $8.00, 2026-12-09)");
+});
+
+test("an outcome with no date on the day makes the count a floor and the figure a ceiling", async () => {
+  const events = async (): Promise<RecordOutcomes> => ({
+    events: EVENTS,
+    // questions/a.md is counted already; questions/e.md is one more record; the 8th is another day.
+    undated: [
+      noDate("questions/a.md", "2026-12-09T05:00:00Z"),
+      noDate("questions/e.md", "2026-12-09T07:00:00Z"),
+      noDate("questions/f.md", "2026-12-08T07:00:00Z"),
+    ],
+  });
+  expect(await costLine(PROJECT, DAY, metrics(POINTS).get, events)).toBe(
+    "graph_items cost per acted-on item: at most $4.00 (8.00 over at least 2 items, 2026-12-09; 1 more record had an outcome that day with no date)"
+  );
+  const only = async (): Promise<RecordOutcomes> => ({
+    events: [],
+    undated: [noDate("questions/e.md", "2026-12-09T07:00:00Z")],
+  });
+  expect(await costLine(PROJECT, DAY, metrics(POINTS).get, only)).toBe(
+    "graph_items cost per acted-on item: UNKNOWN (0 dated items acted on, but 1 record had an outcome that day with no date; $8.00, 2026-12-09)"
+  );
+  // Control: an outcome with no date on another day leaves the line as it was.
+  const other = async (): Promise<RecordOutcomes> => ({
+    events: EVENTS,
+    undated: [noDate("questions/f.md", "2026-12-08T07:00:00Z")],
+  });
+  expect(await costLine(PROJECT, DAY, metrics(POINTS).get, other)).toBe(
+    "graph_items cost per acted-on item: $4.00 (8.00 over 2 items, 2026-12-09)"
+  );
 });
 
 test("an unreadable series reads UNKNOWN", async () => {
@@ -101,7 +144,7 @@ test("an unreadable series reads UNKNOWN", async () => {
 });
 
 test("items acted on that cannot be read make the line UNKNOWN, never n/a", async () => {
-  const unreadable = async (): Promise<readonly OutcomeEvent[]> => {
+  const unreadable = async (): Promise<RecordOutcomes> => {
     throw new Unreadable("the history of questions/a.md cannot be read");
   };
   expect(await costLine(PROJECT, DAY, metrics(POINTS).get, unreadable)).toBe(
@@ -142,17 +185,23 @@ test("the items acted on read the whole history only of a record changed since t
     return all.filter((x) => x.at >= since);
   };
   const classified: string[] = [];
-  const events = await dayOutcomes(
+  const found = await dayOutcomes(
     ["questions/a.md", "questions/b.md"],
     DAY,
     until,
     history,
     async (path, versions) => {
       classified.push(`${path} ${versions.map((x) => x.commit).join(",")}`);
-      return [event(path, "2026-12-09T08:00:00Z")];
+      return {
+        events: [event(path, "2026-12-09T08:00:00Z")],
+        undated: [noDate(path, "2026-12-09T09:00:00Z")],
+      };
     }
   );
-  expect(events).toEqual([event("questions/a.md", "2026-12-09T08:00:00Z")]);
+  expect(found).toEqual({
+    events: [event("questions/a.md", "2026-12-09T08:00:00Z")],
+    undated: [noDate("questions/a.md", "2026-12-09T09:00:00Z")],
+  });
   expect(classified).toEqual(["questions/a.md a1,a2"]);
   expect(asked.sort()).toEqual([
     `questions/a.md 1970-01-01T00:00:00.000Z ${until}`,

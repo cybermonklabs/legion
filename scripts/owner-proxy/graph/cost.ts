@@ -1,6 +1,12 @@
 import type { CommandResult } from "./commands.ts";
 import { asObject, field, listField, stringField } from "./json.ts";
-import type { OutcomeEvent, RecordHistory, RecordVersion } from "./outcome.ts";
+import type {
+  OutcomeEvent,
+  RecordHistory,
+  RecordOutcomes,
+  RecordVersion,
+  UndatedOutcome,
+} from "./outcome.ts";
 import { Unreadable } from "./source.ts";
 
 /** One point of a distribution series: the values logged in `(start, end]`. */
@@ -32,29 +38,31 @@ const GCLOUD_TIMEOUT_MS = 30_000;
 const MONITORING_TIMEOUT_MS = 60_000;
 
 /**
- * The outcome events of the records in `paths` that changed since `day` began. An event is never
- * dated after the version that records it, so a record with no version since then has no event
- * that day and needs no whole-history read. `until` reaches past the day, because the graph
- * records an act some time after it happened.
+ * The outcomes, dated and with no date, of the records in `paths` that changed since `day` began.
+ * An outcome is never shown after the version that records it, so a record with no version since
+ * then has no outcome that day and needs no whole-history read. `until` reaches past the day,
+ * because the graph records an act some time after it happened.
  */
 export async function dayOutcomes(
   paths: readonly string[],
   day: string,
   until: string,
   history: RecordHistory,
-  classify: (path: string, versions: readonly RecordVersion[]) => Promise<readonly OutcomeEvent[]>
-): Promise<OutcomeEvent[]> {
+  classify: (path: string, versions: readonly RecordVersion[]) => Promise<RecordOutcomes>
+): Promise<RecordOutcomes> {
   const since = new Date(`${day}T00:00:00Z`).toISOString();
   const queue = [...paths];
-  const events: OutcomeEvent[] = [];
+  const found: RecordOutcomes = { events: [], undated: [] };
   const reader = async () => {
     for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
       if ((await history(path, since, until)).length === 0) continue;
-      events.push(...(await classify(path, await history(path, EPOCH, until))));
+      const { events, undated } = await classify(path, await history(path, EPOCH, until));
+      found.events.push(...events);
+      found.undated.push(...undated);
     }
   };
   await Promise.all(Array.from({ length: Math.min(HISTORY_READS, queue.length) }, reader));
-  return events;
+  return found;
 }
 
 /**
@@ -82,22 +90,36 @@ export async function dayCost(
   return points.length === 0 ? null : points.reduce((sum, p) => sum + p.mean * p.count, 0);
 }
 
+function onDay(at: string, day: string): boolean {
+  return new Date(at).toISOString().slice(0, 10) === day;
+}
+
 /** The distinct record paths with an outcome event dated that UTC day: the items acted on. */
 export function actedOn(events: readonly OutcomeEvent[], day: string): number {
-  return new Set(
-    events.filter((e) => new Date(e.at).toISOString().slice(0, 10) === day).map((e) => e.path)
-  ).size;
+  return new Set(events.filter((e) => onDay(e.at, day)).map((e) => e.path)).size;
+}
+
+/** The distinct records, none of them among `events`' that day, with an outcome that day with no date. */
+function undatedOn(
+  undated: readonly UndatedOutcome[],
+  events: readonly OutcomeEvent[],
+  day: string
+): number {
+  const counted = new Set(events.filter((e) => onDay(e.at, day)).map((e) => e.path));
+  return new Set(undated.filter((u) => onDay(u.at, day) && !counted.has(u.path)).map((u) => u.path))
+    .size;
 }
 
 /**
  * The report's cost line. The items acted on are read only once the day's cost is known, since
- * reading them costs a history read per record.
+ * reading them costs a history read per record. A record with an outcome that day that has no date
+ * may be one more item acted on, so with one the count is a floor and the figure a ceiling.
  */
 export async function costLine(
   project: string,
   day: string,
   get: MetricsGet,
-  events: () => Promise<readonly OutcomeEvent[]>
+  outcomes: () => Promise<RecordOutcomes>
 ): Promise<string> {
   if (project === "") return `${COST_LINE} off (graph.metrics_project not set)`;
   let cost: number | null;
@@ -109,13 +131,23 @@ export async function costLine(
   }
   if (cost === null) return `${COST_LINE} UNKNOWN (no ${COST_METRIC} point for ${day})`;
   let n: number;
+  let more: number;
   try {
-    n = actedOn(await events(), day);
+    const { events, undated } = await outcomes();
+    n = actedOn(events, day);
+    more = undatedOn(undated, events, day);
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     return `${COST_LINE} UNKNOWN (the items acted on ${day} cannot be read: ${error.message})`;
   }
+  const records = more === 1 ? "record" : "records";
+  if (n === 0 && more > 0) {
+    return `${COST_LINE} UNKNOWN (0 dated items acted on, but ${more} ${records} had an outcome that day with no date; $${cost.toFixed(2)}, ${day})`;
+  }
   if (n === 0) return `${COST_LINE} n/a (0 items acted on, $${cost.toFixed(2)}, ${day})`;
+  if (more > 0) {
+    return `${COST_LINE} at most $${(cost / n).toFixed(2)} (${cost.toFixed(2)} over at least ${n} items, ${day}; ${more} more ${records} had an outcome that day with no date)`;
+  }
   return `${COST_LINE} $${(cost / n).toFixed(2)} (${cost.toFixed(2)} over ${n} items, ${day})`;
 }
 

@@ -8,7 +8,7 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { graphAskLine } from "../owner-proxy/graph/ask-marker.ts";
+import { graphAskLine, shadowAskAct } from "../owner-proxy/graph/ask-marker.ts";
 import {
   captureCommand,
   captureText,
@@ -17,13 +17,14 @@ import {
 } from "../owner-proxy/graph/commands.ts";
 import { askRef, type GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
+import { type GraphEntry, GraphEntryError, parseGraphEntry } from "../owner-proxy/graph/entry.ts";
 import {
   type RecordFacts,
   RecordTextError,
   recordFacts,
   sha256Hex,
 } from "../owner-proxy/graph/frontmatter.ts";
-import { field, listField, stringField } from "../owner-proxy/graph/json.ts";
+import { asObject, field, listField, stringField } from "../owner-proxy/graph/json.ts";
 import {
   answerOf,
   checkJudge,
@@ -47,14 +48,17 @@ import {
   type OutcomeEvent,
   outcomeEvents,
   outcomeOf,
+  type RecordOutcomes,
   type RecordVersion,
   renderHeader,
   rfc3339,
-  rolesOf,
   shadowVerdicts,
+  type UndatedOutcome,
+  undatedOf,
   verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { knownIssueKeys, packetText } from "../owner-proxy/graph/packet.ts";
+import { rolesOf } from "../owner-proxy/graph/roles.ts";
 import { flag, readStateEntries } from "../owner-proxy/graph/shadow.ts";
 import { type DispatchGet, envelopeData, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 
@@ -182,10 +186,14 @@ export interface PacketDeps {
   dispatchRead: DispatchReadAt;
   gh: GhGet;
   recordsProject: string;
-  /** The owner's name as the graph writes it, which gives the work item its roles. */
-  person: string;
+  /** The owner the item belongs to, as the graph, Dispatch and GitHub name them. */
+  owner: { person: string; email: string; github: string };
+  /** The kinds of change the owner always decides, as the live config's `always_ask` lists them. */
+  alwaysAsk: readonly string[];
   /** The keys of Dispatch's projects: a key-shaped word of any other prefix is not an issue. */
   projects: ReadonlySet<string>;
+  /** Each repository's project, from the projects' `default_repo`. */
+  repoProjects: ReadonlyMap<string, string>;
 }
 
 /** At most this many cited threads, named issues and GitHub items go in one packet. */
@@ -244,11 +252,15 @@ function replay(timeline: readonly unknown[], cut: number | null): Replayed {
 }
 
 /**
- * The evidence one backtest judge reads, under `<root>/<case>/`: the cut, the record as the
+ * The evidence one backtest judge reads, under `<root>/case-XXXXXX/`: the cut, the record as the
  * latest version at or before the cut has it, each thread it cites, each Dispatch issue it names
- * read as of the cut, each GitHub item it names replayed to the cut, and the records project's
- * asks open at the cut. With `cut: false` every source is read as it stands now, which only the
- * dating control does. A part that cannot be read sets `excluded`.
+ * read as of the cut, each GitHub item it names replayed to the cut, and the asks open at the cut
+ * that wait on the owner in each project the item touches. The directory's name holds neither the
+ * record nor the outcome: the judge's harness tells the judge its working directory, so only the
+ * runner's own record maps a directory to its case. A part the live packet holds that the backtest
+ * cannot hold to the cut (a cited ask, a pull request's coverage, an `ARCHITECTURE.md`) is named
+ * in `skipped`, so the judge knows it lacks it. With `cut: false` every source is read as it stands
+ * now, which only the dating control does. A part that cannot be read sets `excluded`.
  */
 export async function buildPacket(
   event: OutcomeEvent,
@@ -257,8 +269,7 @@ export async function buildPacket(
   options: { root: string; cut: boolean }
 ): Promise<{ dir: string; excluded: string | null }> {
   await mkdir(options.root, { recursive: true });
-  const slug = `${event.path.replace(/\.md$/, "").replace(/[^A-Za-z0-9]+/g, "-")}-${event.outcome}`;
-  const dir = await mkdtemp(join(options.root, `${slug}-`));
+  const dir = await mkdtemp(join(options.root, "case-"));
   const cut = Date.parse(event.cut);
   const asOf = options.cut ? event.cut : null;
   const version = versions.filter((v) => Date.parse(v.at) <= cut).at(-1);
@@ -272,6 +283,7 @@ export async function buildPacket(
     if (!(error instanceof RecordTextError)) throw error;
     return { dir, excluded: `${event.path} at ${version.commit}: ${error.message}` };
   }
+  const skipped: string[] = [];
   const heldInPart: string[] = [];
   const cap = (what: string, list: readonly string[], max: number): string[] => {
     if (list.length > max) heldInPart.push(`${what}: ${list.length} named, the first ${max} read`);
@@ -279,20 +291,27 @@ export async function buildPacket(
   };
   const json = (name: string, value: unknown) =>
     writeFile(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
+  const pointers = cap("cited threads", facts.pointers, MAX_THREADS);
+  const githubRefs = cap("GitHub items", facts.github, MAX_GITHUB);
+  // The live packet's rule: the project of the first GitHub item's repository, else the records'.
+  const firstRepo = /^([^/]+\/[^#]+)#/.exec(githubRefs[0] ?? "")?.[1]?.toLowerCase();
+  const itemProject = (firstRepo && deps.repoProjects.get(firstRepo)) || deps.recordsProject;
 
   await writeFile(join(dir, "cut.txt"), `${event.cut}\n`);
   await writeFile(join(dir, "record.md"), version.text);
   await json("record.json", { path: event.path, commit: version.commit, at: version.at });
   await json("work-item.json", {
     item: event.path,
-    roles: rolesOf(facts.front, deps.person),
+    roles: rolesOf(facts.front, deps.owner.person),
     mode: "shadow",
     records_project: deps.recordsProject,
-    item_project: deps.recordsProject,
+    owner: deps.owner,
+    item_project: itemProject,
+    always_ask: deps.alwaysAsk,
     ask_line: graphAskLine(event.path),
   });
 
-  for (const [i, pointer] of cap("cited threads", facts.pointers, MAX_THREADS).entries()) {
+  for (const [i, pointer] of pointers.entries()) {
     const r = await deps.ctx(["--json", "resolve", "--thread", pointer], {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     });
@@ -306,24 +325,46 @@ export async function buildPacket(
     }
     const kept: string[] = [];
     let keep = true;
+    let messages = 0;
     for (const line of (texts as string[]).join("\n\n").split("\n")) {
       const header = renderHeader(line);
-      if (header !== null) keep = asOf === null || Date.parse(header.ts) <= cut;
+      if (header !== null) {
+        keep = asOf === null || Date.parse(header.ts) <= cut;
+        if (keep) messages += 1;
+      }
       if (keep) kept.push(line);
     }
-    await writeFile(join(dir, `thread-${i}.md`), `# ${pointer}\n\n${kept.join("\n")}\n`);
+    const name = `thread-${i}.md`;
+    if (messages === 0)
+      heldInPart.push(`${name} (${pointer}): no message is dated at or before the cut`);
+    await writeFile(join(dir, name), `# ${pointer}\n\n${kept.join("\n")}\n`);
   }
 
-  for (const key of knownIssueKeys(facts.dispatch, deps.projects, MAX_ISSUES)) {
+  const keys = knownIssueKeys(facts.dispatch, deps.projects, MAX_ISSUES);
+  for (const key of keys) {
     const read = await deps.dispatchRead(key, asOf);
     if (!read.ok) return { dir, excluded: `dispatch read --issue ${key}: ${read.text.trim()}` };
     await writeFile(join(dir, `dispatch-${key}.md`), read.text);
   }
 
-  for (const ref of cap("GitHub items", facts.github, MAX_GITHUB)) {
+  for (const id of facts.asks) {
+    skipped.push(
+      `ask ${id}: not read, since Dispatch cannot read an ask's state and answer as of the cut`
+    );
+  }
+
+  const projects = new Set([
+    deps.recordsProject,
+    ...keys.map((key) => key.split("-")[0] as string),
+  ]);
+  const repos = new Set<string>();
+  for (const ref of githubRefs) {
     const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
     if (match === null) continue;
     const [, owner, repo, number] = match;
+    const project = deps.repoProjects.get(`${owner}/${repo}`.toLowerCase());
+    if (project !== undefined) projects.add(project);
+    repos.add(`${owner}/${repo}`);
     const timeline: unknown[] = [];
     for (let page = 1; ; page += 1) {
       const route = `repos/${owner}/${repo}/issues/${number}/timeline?per_page=${PAGE}&page=${page}`;
@@ -338,26 +379,45 @@ export async function buildPacket(
       `github-${owner}-${repo}-${number}.json`,
       replay(timeline, asOf === null ? null : cut)
     );
+    skipped.push(
+      `coverage of ${ref}: not read, since whether the code-owner review kind covered a review request of it cannot be read as of the cut`
+    );
+  }
+  for (const repo of repos) {
+    skipped.push(
+      `ARCHITECTURE.md of ${repo}: not read, since the backtest does not read it as of the cut`
+    );
   }
 
-  const query = new URLSearchParams({ project: deps.recordsProject });
-  if (asOf !== null) query.set("as_of", asOf);
-  const asks = await deps.dispatchGet(`/api/v1/asks/open?${query}`);
-  const rows = field(asks.body, "asks");
-  if (asks.status !== 200 || !Array.isArray(rows)) {
-    return { dir, excluded: `/api/v1/asks/open?${query} answered ${asks.status}` };
+  const open: { ref: string | null; question: string; created_at: unknown }[] = [];
+  const readTimes: string[] = [];
+  let readOfNoTime = false;
+  for (const project of projects) {
+    const query = new URLSearchParams({ project });
+    if (asOf !== null) query.set("as_of", asOf);
+    const asks = await deps.dispatchGet(`/api/v1/asks/open?${query}`);
+    const rows = field(asks.body, "asks");
+    if (asks.status !== 200 || !Array.isArray(rows)) {
+      return { dir, excluded: `/api/v1/asks/open?${query} answered ${asks.status}` };
+    }
+    const readAt = stringField(asks.body, "as_of");
+    if (readAt === "") readOfNoTime = true;
+    else readTimes.push(readAt);
+    for (const row of rows) {
+      if (stringField(row, "waiting_on_person") !== deps.owner.email) continue;
+      open.push({
+        ref: askRef(row, stringField(row, "id")),
+        question: stringField(row, "question"),
+        created_at: field(row, "created_at") ?? null,
+      });
+    }
   }
-  await json("asks-open.json", {
-    as_of: stringField(asks.body, "as_of") || null,
-    asks: rows.map((row) => ({
-      ref: askRef(row, stringField(row, "id")),
-      waiting_on_person: field(row, "waiting_on_person") ?? null,
-      question: stringField(row, "question"),
-      created_at: field(row, "created_at") ?? null,
-    })),
-  });
-  // The live packet's shape: a part that cannot be read excludes the whole case, so none is skipped.
-  await json("packet-status.json", { skipped: [], cut: heldInPart });
+  // The latest time a read was made as of; a read of no time read the asks open now.
+  const asksAsOf = readOfNoTime
+    ? null
+    : (readTimes.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null);
+  await json("asks-open.json", { as_of: asksAsOf, asks: open });
+  await json("packet-status.json", { skipped, cut: heldInPart });
   return { dir, excluded: null };
 }
 
@@ -427,13 +487,15 @@ export async function packetViolations(dir: string, cut: string): Promise<string
 }
 
 /** Why a judge's answer is left out of the score. */
-export type Exclusion = "contaminated" | "toolsUnknown" | "unpriced" | "failed";
+export type Exclusion = "contaminated" | "toolsUnknown" | "unpriced" | "failed" | "refused";
 
 /** What one backtest judge answered, and why its answer is not scored when it is not. */
 export interface JudgeAnswer {
   verdict: Outcome | null;
   text: string;
   excluded: { as: Exclusion; why: string } | null;
+  /** Each model that answered, as the judge's stream names it. */
+  models: string[];
 }
 
 /**
@@ -457,7 +519,65 @@ export function judgeAnswerOf(run: JudgeRun): JudgeAnswer {
     verdict: OUTCOMES.find((outcome) => outcome === verdict) ?? null,
     text: run.text,
     excluded,
+    models: run.models,
   };
+}
+
+/**
+ * Why the shadow runner would refuse a judge's verdict and enter a retry instead of a final entry,
+ * or null when it would take it (graph/shadow.ts, `judgeListed`): a verdict given with needs, or a
+ * verdict whose final entry `parseGraphEntry` refuses: no act, an act malformed or of another type,
+ * an ask whose question is empty or only the ask line. A null verdict chooses no act, which the
+ * backtest scores as `none`. As the runner does, an ask's `ask_id`, `project`, `reused` and
+ * `tracked_by` are filled in before the check; the entry's other fields are the runner's, not the
+ * judge's, so fixed values stand for them.
+ */
+export function refusalOf(
+  answer: JudgeAnswer,
+  item: string,
+  recordsProject: string
+): string | null {
+  const parsed = answerOf(answer.text);
+  const verdict = parsed === null ? answer.verdict : (parsed.verdict ?? null);
+  if (verdict === null) return null;
+  if (parsed === null) return "the answer holds no JSON object, so no act";
+  const needs = parsed.needs;
+  const asks = (key: string) => {
+    const value = field(needs, key);
+    return !(value === undefined || value === null || (Array.isArray(value) && value.length === 0));
+  };
+  if (
+    needs !== undefined &&
+    needs !== null &&
+    (asObject(needs) === null || asks("search") || asks("issues"))
+  ) {
+    return "the answer gives a verdict with needs";
+  }
+  const act = verdict === "ask" ? shadowAskAct(parsed.act, item, recordsProject) : parsed.act;
+  try {
+    parseGraphEntry({
+      kind: "graph_items",
+      id: "backtest",
+      at: "1970-01-01T00:00:00.000Z",
+      session: "backtest",
+      item,
+      revision: "0".repeat(64),
+      roles: ["owner"],
+      mode: "shadow",
+      state: "final",
+      verdict,
+      act,
+      evidence: parsed.evidence ?? [],
+      reason: parsed.reason ?? "",
+      sha_after: null,
+      sha_expected: null,
+      reverse: null,
+    });
+  } catch (error) {
+    if (!(error instanceof GraphEntryError)) throw error;
+    return `the runner would refuse it: ${error.message}`;
+  }
+  return null;
 }
 
 /** One case's judge: a new home under `homes`, holding only the models file and the overlay. */
@@ -482,6 +602,7 @@ export async function askPacketJudge(request: JudgeRequest, prompt: string): Pro
       verdict: null,
       text: "",
       excluded: { as: "failed", why: `the judge is not isolated: ${settings}` },
+      models: [],
     };
   }
   return judgeAnswerOf(await runJudge(request, prompt, GRAPH_JUDGE_LIMIT_MS));
@@ -529,7 +650,7 @@ export function scoreBacktest(
   const overall = { agreed: 0, total: 0 };
   const alwaysAsk = { agreed: 0, total: 0 };
   const confusion = confusionTable();
-  const excluded = { contaminated: 0, toolsUnknown: 0, unpriced: 0, failed: 0 };
+  const excluded = { contaminated: 0, toolsUnknown: 0, unpriced: 0, failed: 0, refused: 0 };
   for (const { expected, answer } of rows) {
     if (answer.excluded !== null) {
       excluded[answer.excluded.as] += 1;
@@ -575,7 +696,7 @@ export interface AgreementDeps {
 }
 
 const USAGE = `usage:
-  graph-agreement backtest --clone <dir> --server <ctx server> --person <name> --github <login> --email <addr> --records-project <P> --since <t> --until <t> --seed <n> --model <id> --reference <graph-items.md> --out <report.md> [--per-class <n>] [--work <dir>] [--no-cut] [--omp <binary>]
+  graph-agreement backtest --clone <dir> --server <ctx server> --person <name> --github <login> --email <addr> --records-project <P> --since <t> --until <t> --seed <n> --model <id> --reference <graph-items.md> --out <report.md> [--always-ask <kind of change>]... [--per-class <n>] [--work <dir>] [--no-cut] [--omp <binary>]
   graph-agreement outcome --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --until <t>
   graph-agreement labels --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --out <labels.json>`;
 
@@ -613,9 +734,39 @@ function seeded(seed: number): () => number {
   };
 }
 
+/** The procedure's order of acts (graph-items.md, "Choose one act, in this order"). */
+const ACT_ORDER: readonly Outcome[] = ["close", "link", "hand_on", "ask"];
+
 /**
- * At most `perClass` cases of each outcome and 2 of each record, in a seeded order. Two events of
- * one record with the same outcome and span are one case, whatever evidence each names.
+ * One event for each packet. A packet is built from a record's path and a cut alone, so the events
+ * of one path and cut are one case whatever their outcome, `from` or evidence: scoring each would
+ * judge one packet twice, or against two answers. The one kept is the act first in the procedure's
+ * order, which the judge is told to choose first, then the earliest `from`; the rest are dropped
+ * and counted.
+ */
+export function distinctPackets(events: readonly OutcomeEvent[]): {
+  kept: OutcomeEvent[];
+  dropped: number;
+} {
+  const kept = new Map<string, OutcomeEvent>();
+  for (const event of events) {
+    const key = `${event.path}\0${event.cut}`;
+    const known = kept.get(key);
+    const rank = ACT_ORDER.indexOf(event.outcome);
+    if (
+      known === undefined ||
+      rank < ACT_ORDER.indexOf(known.outcome) ||
+      (rank === ACT_ORDER.indexOf(known.outcome) && Date.parse(event.from) < Date.parse(known.from))
+    ) {
+      kept.set(key, event);
+    }
+  }
+  return { kept: [...kept.values()], dropped: events.length - kept.size };
+}
+
+/**
+ * At most `perClass` cases of each outcome and 2 of each record, in a seeded order, of the events
+ * `distinctPackets` keeps: one case for each packet.
  */
 export function drawCases(
   events: readonly OutcomeEvent[],
@@ -623,20 +774,20 @@ export function drawCases(
   seed: number
 ): OutcomeEvent[] {
   const random = seeded(seed);
-  const key = (e: OutcomeEvent) => `${e.path}\0${e.outcome}\0${e.from}\0${e.cut}`;
-  const order = [...events].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  const key = (e: OutcomeEvent) => `${e.path}\0${e.cut}`;
+  const order = distinctPackets(events).kept.sort((a, b) =>
+    key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0
+  );
   for (let i = order.length - 1; i > 0; i -= 1) {
     const j = Math.floor(random() * (i + 1));
     [order[i], order[j]] = [order[j] as OutcomeEvent, order[i] as OutcomeEvent];
   }
   const ofClass = { close: 0, link: 0, hand_on: 0, ask: 0 };
   const ofRecord = new Map<string, number>();
-  const seen = new Set<string>();
   const drawn: OutcomeEvent[] = [];
   for (const event of order) {
     const taken = ofRecord.get(event.path) ?? 0;
-    if (seen.has(key(event)) || ofClass[event.outcome] >= perClass || taken >= 2) continue;
-    seen.add(key(event));
+    if (ofClass[event.outcome] >= perClass || taken >= 2) continue;
     ofClass[event.outcome] += 1;
     ofRecord.set(event.path, taken + 1);
     drawn.push(event);
@@ -686,7 +837,15 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   );
   const perClass = Number(flag(argv, "--per-class") ?? "50");
   const seed = Number(o?.seed);
-  if (o === null || !Number.isInteger(perClass) || perClass < 1 || !Number.isInteger(seed)) {
+  // The live config's `always_ask`, one kind of change per flag.
+  const alwaysAsk = argv.flatMap((arg, i) => (arg === "--always-ask" ? [argv[i + 1] ?? ""] : []));
+  if (
+    o === null ||
+    !Number.isInteger(perClass) ||
+    perClass < 1 ||
+    !Number.isInteger(seed) ||
+    alwaysAsk.some((kind) => kind === "" || kind.startsWith("--"))
+  ) {
     deps.out(USAGE);
     return 2;
   }
@@ -728,7 +887,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   const facts = datedFacts(deps.ctx(o.server), deps.dispatchGet, deps.gh);
   const versionsOf = new Map<string, RecordVersion[]>();
   const events: OutcomeEvent[] = [];
-  let undated = 0;
+  const undated: UndatedOutcome[] = [];
   /** Each record whose history or a source it cites could not be read, with why. */
   const unreadableRecords: string[] = [];
   const [since, until] = [Date.parse(o.since), Date.parse(o.until)];
@@ -737,7 +896,11 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       const versions = await history(path, EPOCH, o.until);
       const found = await outcomeEvents(path, versions, who, facts);
       versionsOf.set(path, versions);
-      undated += found.undated;
+      // An outcome counts in the window when its cut does; one with no date has no cut, so the
+      // version that shows it stands in for one.
+      undated.push(
+        ...found.undated.filter((u) => Date.parse(u.at) >= since && Date.parse(u.at) <= until)
+      );
       events.push(
         ...found.events.filter((e) => Date.parse(e.cut) >= since && Date.parse(e.cut) <= until)
       );
@@ -746,19 +909,26 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       unreadableRecords.push(`- \`${path}\`: ${error.message}`);
     }
   }
-  const cases = drawCases(events, perClass, seed);
+  const distinct = distinctPackets(events);
+  const cases = drawCases(distinct.kept, perClass, seed);
   if (cases.length === 0) {
     return unknown(
-      `no dated outcome of ${paths.length} records changed from ${o.since} to ${o.until} (${undated} undated, ${unreadableRecords.length} unreadable)`
+      `no dated outcome of ${paths.length} records changed from ${o.since} to ${o.until} (${undated.length} undated, ${unreadableRecords.length} unreadable)`
     );
   }
 
   let projects: Set<string>;
+  const repoProjects = new Map<string, string>();
   try {
     const body = await getOk(deps.dispatchGet, "/api/v1/projects");
     const rows = Array.isArray(body) ? body : field(body, "projects");
     if (!Array.isArray(rows)) throw new Unreadable("/api/v1/projects answered no project list");
     projects = new Set(rows.map((row) => stringField(row, "key")).filter((key) => key !== ""));
+    // The live runner's map: each repository's first project by its `default_repo`.
+    for (const row of rows) {
+      const repo = stringField(row, "default_repo").toLowerCase();
+      if (repo !== "" && !repoProjects.has(repo)) repoProjects.set(repo, stringField(row, "key"));
+    }
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     return unknown(error.message);
@@ -770,8 +940,10 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     dispatchRead: deps.dispatchRead,
     gh: deps.gh,
     recordsProject: o["records-project"],
-    person: o.person,
+    owner: who,
+    alwaysAsk,
     projects,
+    repoProjects,
   };
 
   const results: CaseResult[] = [];
@@ -787,6 +959,11 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       results.push({ event, dir: packet.dir, outcome });
     if (packet.excluded !== null) {
       result({ skipped: `unreadable: ${packet.excluded}` });
+      if (noCut) {
+        deps.out(
+          `dating control: ${event.path} at ${event.cut} (${event.outcome}): unreadable: ${packet.excluded}`
+        );
+      }
       continue;
     }
     const violations = await packetViolations(packet.dir, event.cut);
@@ -814,27 +991,38 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       "",
       await packetText(packet.dir),
     ].join("\n");
+    const answer = await deps.judge({
+      dir: packet.dir,
+      homes: join(work, "homes"),
+      prompt,
+      model: o.model,
+    });
+    const refusal =
+      answer.excluded === null ? refusalOf(answer, event.path, o["records-project"]) : null;
     result({
-      answer: await deps.judge({
-        dir: packet.dir,
-        homes: join(work, "homes"),
-        prompt,
-        model: o.model,
-      }),
+      answer: refusal === null ? answer : { ...answer, excluded: { as: "refused", why: refusal } },
     });
   }
 
   if (noCut) {
-    if (named === 0) {
+    // Only an unreadable packet gets a result here, so the rest were checked.
+    const checked = cases.length - results.length;
+    if (named > 0) {
       deps.out(
-        `dating control: none of ${cases.length} packets built without the cut holds evidence from after it; the packets cannot show the dating works`
+        `dating control: ${named} of ${checked} readable packets built without the cut hold evidence from after it; ${results.length} unreadable (${work})`
       );
-      return 0;
+      return 1;
+    }
+    if (checked === 0) {
+      deps.out(
+        `dating control: UNKNOWN: each of ${cases.length} packets built without the cut was unreadable, so none was checked`
+      );
+      return 2;
     }
     deps.out(
-      `dating control: ${named} of ${cases.length} packets built without the cut hold evidence from after it (${work})`
+      `dating control: no readable packet of ${checked} built without the cut holds evidence from after it (${results.length} unreadable); the packets cannot show the dating works`
     );
-    return 1;
+    return 0;
   }
 
   const judged = results.flatMap((r) =>
@@ -849,14 +1037,22 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   const refused = results.filter(
     (r) => "skipped" in r.outcome && r.outcome.skipped.startsWith("refused")
   ).length;
+  const answeredBy = new Map<string, number>();
+  let answeredByNone = 0;
+  for (const { answer } of judged) {
+    if (answer.models.length === 0) answeredByNone += 1;
+    for (const model of answer.models) answeredBy.set(model, (answeredBy.get(model) ?? 0) + 1);
+  }
+  const answered =
+    [...answeredBy].map(([model, runs]) => `${model} (${runs} runs)`).join(", ") || "none";
   const row = (name: string, s: ClassScore) =>
     `| ${name} | ${s.agreed} | ${s.total} | ${lowerText(s)} |`;
   const report = [
     "# graph_items backtest",
     "",
-    `Window ${o.since} to ${o.until}; ${cases.length} cases drawn (at most ${perClass} per outcome and 2 per record, seed ${seed}); judge model ${o.model}.`,
-    `Left out before judging: undated outcomes ${undated}; unreadable records ${unreadableRecords.length}; unreadable packets ${unreadable}; packets with evidence from after their cut ${refused}.`,
-    `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}.`,
+    `Window ${o.since} to ${o.until}; ${cases.length} cases drawn (at most ${perClass} per outcome and 2 per record, seed ${seed}); judge model asked for ${o.model}; models that answered: ${answered}; runs that named no model ${answeredByNone}.`,
+    `Left out before judging: undated outcomes ${undated.length}; unreadable records ${unreadableRecords.length}; outcomes that build the same packet as another ${distinct.dropped}; unreadable packets ${unreadable}; packets with evidence from after their cut ${refused}.`,
+    `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}; whose answer the runner would refuse ${score.excluded.refused}.`,
     "",
     `| Outcome | Agreed | Total | ${PERCENT} lower bound |`,
     "| --- | --- | --- | --- |",
@@ -892,20 +1088,20 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   return 0;
 }
 
-/** The outcome events of each path, read once per path over its whole GitHub history. */
-function eventsReader(
+/** What happened to each path, read once per path over its whole GitHub history. */
+function outcomesReader(
   o: Record<"repository" | "server" | "person" | "github" | "email", string>,
   deps: AgreementDeps
 ): {
   history: (path: string) => Promise<RecordVersion[]>;
-  events: (path: string) => Promise<OutcomeEvent[]>;
+  outcomes: (path: string) => Promise<RecordOutcomes>;
 } {
   const now = rfc3339(deps.now().getTime());
   const read = githubHistory(o.repository, deps.gh);
   const facts = datedFacts(deps.ctx(o.server), deps.dispatchGet, deps.gh);
   const who = { person: o.person, github: o.github, email: o.email };
   const histories = new Map<string, Promise<RecordVersion[]>>();
-  const events = new Map<string, Promise<OutcomeEvent[]>>();
+  const outcomes = new Map<string, Promise<RecordOutcomes>>();
   const history = (path: string) => {
     let known = histories.get(path);
     if (known === undefined) {
@@ -916,17 +1112,20 @@ function eventsReader(
   };
   return {
     history,
-    events: (path) => {
-      let known = events.get(path);
+    outcomes: (path) => {
+      let known = outcomes.get(path);
       if (known === undefined) {
-        known = history(path).then(async (versions) => {
-          return (await outcomeEvents(path, versions, who, facts)).events;
-        });
-        events.set(path, known);
+        known = history(path).then((versions) => outcomeEvents(path, versions, who, facts));
+        outcomes.set(path, known);
       }
       return known;
     },
   };
+}
+
+/** The line that names a verdict whose outcome has no date, and the outcome. */
+function undatedLine(entry: GraphEntry, undated: UndatedOutcome): string {
+  return `undated: ${entry.id} ${entry.item}: the outcome ${undated.commit} shows at ${undated.at} has no date (${undated.evidence.join(", ") || "no source added"})`;
 }
 
 async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
@@ -940,29 +1139,31 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
     return 2;
   }
   const entries = await readStateEntries(o.state);
-  const reader = eventsReader(o, deps);
-  const rows = await verdictOutcomes(entries, reader.events, { from: o.since, to: o.until });
+  const reader = outcomesReader(o, deps);
+  const rows = await verdictOutcomes(entries, reader.outcomes, { from: o.since, to: o.until });
   const reading = agreementOf(rows);
   const head = `graph_items shadow, outcome within 7 days, ${o.since} to ${o.until}`;
-  const unreadable = rows.flatMap(({ entry, unreadable: why }) =>
-    why === null ? [] : [`unreadable: ${entry.id} ${entry.item}: ${why}`]
-  );
+  const named = rows.flatMap(({ entry, undated, unreadable: why }) => [
+    ...(undated === null ? [] : [undatedLine(entry, undated)]),
+    ...(why === null ? [] : [`unreadable: ${entry.id} ${entry.item}: ${why}`]),
+  ]);
+  const apart = `${reading.none} with no outcome; ${reading.undated} with an outcome that has no date; ${reading.unreadable} unreadable`;
   if (reading.total === 0) {
     deps.out(
-      `${head}: UNKNOWN: no shadow verdict of ${entries.length} entries read has an outcome within 7 days (${reading.none} with no outcome, ${reading.unreadable} unreadable)`
+      `${head}: UNKNOWN: no shadow verdict of ${entries.length} entries read has a dated outcome within 7 days (${apart})`
     );
-    for (const line of unreadable) deps.out(line);
+    for (const line of named) deps.out(line);
     return 2;
   }
   const confusion = confusionTable();
-  for (const { entry, event, unreadable: why } of rows) {
-    if (why === null && entry.verdict !== null) {
+  for (const { entry, event, undated, unreadable: why } of rows) {
+    if (why === null && undated === null && entry.verdict !== null) {
       confusion[entry.verdict][event?.outcome ?? "none"] += 1;
     }
   }
   const overall = bounded(reading);
   deps.out(
-    `${head}: ${reading.agreed} of ${reading.total} agreed (${PERCENT} lower bound ${lowerText(overall)}); ${reading.none} with no outcome; ${reading.unreadable} unreadable`
+    `${head}: ${reading.agreed} of ${reading.total} agreed (${PERCENT} lower bound ${lowerText(overall)}); ${apart}`
   );
   for (const verdict of OUTCOMES) {
     const s = bounded(reading.byVerdict[verdict]);
@@ -974,7 +1175,7 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
     const c = confusion[verdict];
     deps.out(`${verdict} | ${c.close} | ${c.link} | ${c.hand_on} | ${c.ask} | ${c.none}`);
   }
-  for (const line of unreadable) deps.out(line);
+  for (const line of named) deps.out(line);
   return 0;
 }
 
@@ -993,7 +1194,8 @@ interface Label {
  * One label per final shadow entry made since `--since`. `judged_at` is the newest commit at or
  * before the entry whose text hashes to the entry's revision, and null when no version does: an
  * entry holds the hash of the text it judged and no commit, so a commit is never guessed. An entry
- * whose record's history or sources cannot be read gets no row, since neither field is known.
+ * whose record's history or sources cannot be read gets no row, since neither field is known; nor
+ * does one whose outcome within 7 days has no date, since its outcome is not known.
  */
 async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
   const o = options(
@@ -1011,8 +1213,9 @@ async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
     return 2;
   }
   const now = deps.now().getTime();
-  const reader = eventsReader(o, deps);
+  const reader = outcomesReader(o, deps);
   const rows: Label[] = [];
+  const undated: string[] = [];
   const unreadable: string[] = [];
   for (const entry of shadowVerdicts(entries, { from: o.since, to: rfc3339(now) })) {
     const at = Date.parse(entry.at);
@@ -1021,8 +1224,16 @@ async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
         .filter((v) => Date.parse(v.at) <= at && sha256Hex(v.text) === entry.revision)
         .at(-1);
       // Until 7 days have passed, an outcome can still come.
-      const event =
-        now - at < OUTCOME_WINDOW_MS ? null : outcomeOf(entry, await reader.events(entry.item));
+      let event: OutcomeEvent | null = null;
+      if (now - at >= OUTCOME_WINDOW_MS) {
+        const found = await reader.outcomes(entry.item);
+        event = outcomeOf(entry, found.events);
+        const noDate = event === null ? undatedOf(entry, found.undated) : null;
+        if (noDate !== null) {
+          undated.push(undatedLine(entry, noDate));
+          continue;
+        }
+      }
       rows.push({
         source: "owner-proxy graph_items shadow",
         labeller: "outcome within 7 days (prx-g14)",
@@ -1037,18 +1248,18 @@ async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
       unreadable.push(`unreadable: ${entry.id} ${entry.item}: ${error.message}`);
     }
   }
-  if (rows.length === 0 && unreadable.length > 0) {
+  if (rows.length === 0 && undated.length + unreadable.length > 0) {
     deps.out(
-      `graph_items labels: UNKNOWN: the record of each of ${unreadable.length} shadow verdicts cannot be read; nothing written`
+      `graph_items labels: UNKNOWN: of ${undated.length + unreadable.length} shadow verdicts, ${unreadable.length} have a record that cannot be read and ${undated.length} an outcome that has no date; nothing written`
     );
-    for (const line of unreadable) deps.out(line);
+    for (const line of [...undated, ...unreadable]) deps.out(line);
     return 2;
   }
   await writeFile(o.out, `${JSON.stringify(rows, null, 2)}\n`);
   deps.out(
-    `graph_items labels: ${rows.length} rows from ${entries.length} entries read, to ${o.out}; ${rows.filter((r) => r.outcome === null).length} with no outcome, ${rows.filter((r) => r.judged_at === null).length} with no judged_at, ${unreadable.length} unreadable`
+    `graph_items labels: ${rows.length} rows from ${entries.length} entries read, to ${o.out}; ${rows.filter((r) => r.outcome === null).length} with no outcome, ${rows.filter((r) => r.judged_at === null).length} with no judged_at, ${undated.length} with an outcome that has no date, ${unreadable.length} unreadable`
   );
-  for (const line of unreadable) deps.out(line);
+  for (const line of [...undated, ...unreadable]) deps.out(line);
   return 0;
 }
 
@@ -1094,7 +1305,12 @@ if (import.meta.main) {
       try {
         found = await judgeSetup;
       } catch (error) {
-        return { verdict: null, text: "", excluded: { as: "failed", why: String(error) } };
+        return {
+          verdict: null,
+          text: "",
+          excluded: { as: "failed", why: String(error) },
+          models: [],
+        };
       }
       return askPacketJudge(await caseJudgeRequest({ ...found, dir, homes, model }), prompt);
     },
