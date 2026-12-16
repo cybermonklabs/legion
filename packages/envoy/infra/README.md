@@ -1028,21 +1028,24 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
-Four inputs change what the first four rows register:
+Five inputs change what the first four rows register:
 
 - With `existingCluster`, the component registers no Autopilot cluster.
 - With `existingDatabaseInstance`, it registers no Cloud SQL instance, database or user. It keeps
   the generated passwords.
+- With `existingNetwork`, which only `existingCluster` and `existingDatabaseInstance` together
+  allow, it registers no VPC, subnetwork, router, Cloud NAT, private services access range or
+  connection.
 - With `regionalNetwork: false`, which only `existingCluster` allows, it registers no subnetwork,
   router or Cloud NAT.
 - With `callerOwnsNetworkAdmissionAndSeedIam`, it registers no router, Cloud NAT or private
   services connection ([Network admission and the NATS seed's IAM that another program
   owns](#network-admission-and-the-nats-seeds-iam-that-another-program-owns)).
 
-The VPC is registered in every mode. The private services access range is registered in every
-mode but `clusterOnly`, which never had it, and so is its connection, but with
-`callerOwnsNetworkAdmissionAndSeedIam`. So the network stays when the component's own cluster
-goes, and the Cloud SQL instance keeps its private IP.
+The VPC is registered in every mode but `existingNetwork`. The private services access range is
+registered in every mode but `clusterOnly`, which never had it, and `existingNetwork`, and so is
+its connection, but with `callerOwnsNetworkAdmissionAndSeedIam`. So the network stays when the
+component's own cluster goes, and the Cloud SQL instance keeps its private IP.
 
 The ordering among them is the component's own. The Tailscale Service and the front door's
 Deployment are registered after the Cloud SQL instance the component makes, since switching
@@ -1081,16 +1084,16 @@ a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret a
 ### A cluster and a database instance the component does not make
 
 Two inputs let the component run in a GKE cluster and on a Cloud SQL instance that another
-program makes. A third, `regionalNetwork`, removes the regional part of the component's network
-once nothing uses it. With the three unset, the component registers what it registered before
-they existed.
+program makes, and a third, `existingNetwork`, on the VPC network both of them run on. A fourth,
+`regionalNetwork`, removes the regional part of the component's network once nothing uses it.
+With the four unset, the component registers what it registered before they existed.
 
 `existingCluster` names a GKE cluster by its name and its location, a region or a zone:
 `existingCluster: {name: example-cluster, location: us-central1}`. With it, the component
 registers no Cluster and creates every Kubernetes object in the named cluster. It still registers
 the Network `<hostname>-network`, the GlobalAddress and Connection `<hostname>-services`, and,
-while `regionalNetwork` is true, the Subnetwork, Router and RouterNat `<hostname>`. Unset, the
-component makes the Autopilot cluster `<hostname>`.
+while `regionalNetwork` is true, the Subnetwork, Router and RouterNat `<hostname>`, unless
+`existingNetwork` is set. Unset, the component makes the Autopilot cluster `<hostname>`.
 
 `existingDatabaseInstance` is the connection name, `<project>:<region>:<instance>`, of a Cloud SQL
 instance. That is the form of the `databaseInstance` output, so a consumer can pass the
@@ -1100,29 +1103,41 @@ still registers the network, every RandomPassword under the name it always had, 
 Secret Manager grants and every Kubernetes object. Unset, the component makes the Cloud SQL
 instance `<hostname>`.
 
+`existingNetwork` is a VPC network that another program makes and owns, the one the cluster
+`existingCluster` names runs on: its name (`example-network`), or its self link
+(`projects/<project>/global/networks/<name>`, which `https://www.googleapis.com/compute/v1/` may
+start). With it, the component registers no Network, Subnetwork, Router, RouterNat, GlobalAddress
+or Connection. A Connection of the component's on that network would replace the peering ranges
+of the network's own private services connection. The component takes it only beside both
+`existingCluster` and `existingDatabaseInstance`: its own cluster takes a subnetwork of the
+network the component makes, and its own Cloud SQL instance takes its private IP through that
+network's Connection. Unset, the component makes the Network `<hostname>-network`.
+
 `regionalNetwork`, `true` when unset, controls the regional part of the network: the Subnetwork,
 Router and RouterNat `<hostname>` in `region`. The component's own cluster takes its addresses
 from that subnetwork, and its private nodes reach the internet through that router and Cloud NAT.
 `false` registers none of the three. The Network, the GlobalAddress and the Connection stay as
 they are, so the Cloud SQL instance keeps its private IP. Set it to `false`, beside
-`existingCluster`, once nothing uses the subnetwork.
+`existingCluster`, once nothing uses the subnetwork. Beside `existingNetwork` the component makes
+no network, and refuses `regionalNetwork` set at all.
 
 `existingCluster` and `existingDatabaseInstance` are independent: a stack can set one of them,
-both or neither.
+both or neither. `existingNetwork` needs both.
 
 `existingCluster` is a plain object, because the component reads it before it registers anything
 (below). The schema cannot mark an object input plain: pulumi-go-provider v1.7.0 serves an object
 reference with no plain flag. So a generated SDK shows `name` and `location` as inputs. Pass both
 as strings that the program knows. Construct refuses another resource's output there, naming
-`existingCluster`, as it does for every plain input. `existingDatabaseInstance` is a Pulumi
-input, since a consumer takes it from another resource or stack.
+`existingCluster`, as it does for every plain input. `existingNetwork` is a plain string for the
+same reason. `existingDatabaseInstance` is a Pulumi input, since a consumer takes it from another
+resource or stack.
 
 **The lookup.** After its providers check and before it registers anything, the component looks
 the named cluster up. It calls `getCluster` as a plain invoke, through the consumer's `gcp`
 provider, with the name and the location. It renders the kubeconfig from the endpoint and the CA
 certificate that the lookup reports. It builds the issuer from the project, the location that the
 lookup reports and the name. These are plain values, so the kubeconfig is known in each preview
-of a stack whose Network exists.
+of a stack whose Network exists, and in every preview with `existingNetwork`.
 
 **The grant.** Every identity that previews or applies the stack needs `container.clusters.get`
 on the named cluster, since the lookup runs in each preview and each update.
@@ -1152,15 +1167,22 @@ refusal is a `core.InputError` naming `existingCluster`, after the prefix
   `ADVANCED_DATAPATH`) nor network policy on: `existingCluster: cluster <name> in <location>
   enforces no NetworkPolicy: its datapathProvider is "<provider>", not ADVANCED_DATAPATH, and its
   network policy is off; the component's NetworkPolicies are its only fence`.
+- With `existingNetwork`, a cluster on another network: `existingCluster: cluster <name> in
+  <location> runs on network <network>, not on the network existingNetwork names, <network>: the
+  Cloud SQL proxy reaches the instance's private address on that network`. A name is compared with
+  the last element of the cluster's `network` path, and a self link with the whole relative path,
+  so a network of that name in another project is refused too.
 
-**The network check.** The cluster must run on the component's own Network, the VPC that the
-component registers as `<hostname>-network`. The proxy sidecar runs with `--private-ip`, and it
-reaches the instance's private address on that network. Once the Network's name resolves, the
-component compares it with the last element of the cluster's `network` path. A cluster on another
-network fails the preview or the update with `existingCluster: cluster <name> in <location> runs
-on network <network>, not on the component's own network <network>: the Cloud SQL proxy reaches
-the instance's private address on the component's network`. Pulumi names the Network with a
-random suffix when it creates it, so only a stack whose Network exists can name a cluster on it.
+**The network check.** Without `existingNetwork`, the cluster must run on the component's own
+Network, the VPC that the component registers as `<hostname>-network`. The proxy sidecar runs with
+`--private-ip`, and it reaches the instance's private address on that network. Once the Network's
+name resolves, the component compares it with the last element of the cluster's `network` path. A
+cluster on another network fails the preview or the update with `existingCluster: cluster <name>
+in <location> runs on network <network>, not on the component's own network <network>: the Cloud
+SQL proxy reaches the instance's private address on the component's network`. Pulumi names the
+Network with a random suffix when it creates it, so only a stack whose Network exists can name a
+cluster on it. With `existingNetwork`, the lookup makes this check before anything registers
+(above).
 
 **The Kubernetes provider.** With `existingCluster`, the component's Kubernetes provider carries
 `clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.35.0 then replaces the
@@ -1180,11 +1202,14 @@ holds the Kubernetes objects that the new cluster does not have. An update does 
 objects again while the state holds them.
 
 **The database.** The component makes neither the database nor the login on an instance that
-`existingDatabaseInstance` names. That instance must hold the database `dispatch` and the login
-`dispatch`, whose password is the component's generated one. The RandomPassword
-`<hostname>-password` keeps that password whatever `existingDatabaseInstance` says, and
-`DATABASE_URL` carries it. No output carries the password. A promoted replica of the component's
-own instance holds both, with that password.
+`existingDatabaseInstance` names. That instance must hold the database `databaseName` and the
+login `databaseUser`, each `dispatch` when unset, whose password is `databasePassword`, or the
+component's generated one when `databasePassword` is unset. The RandomPassword
+`<hostname>-password` keeps the generated password whatever `existingDatabaseInstance` says, and
+`DATABASE_URL` carries it unless `databasePassword` is set. No output carries either password. A
+promoted replica of the component's own instance holds the database and the login with the
+generated password. A second Dispatch on an instance that another program owns gets a database
+and a login of its own from that program, and names them with the three inputs.
 
 That instance must also offer the extension `pg_textsearch` and load it in
 `shared_preload_libraries`. Dispatch's migrations create the extension, and on a server that does
@@ -1202,9 +1227,12 @@ transformations](#providers-and-transformations)).
 
 The proxy sidecar runs with `--private-ip`, so the instance must have a private IP that the
 cluster's pods reach. The instance must take its private IP through the private services
-Connection of the component's own network. A promoted replica of the component's own instance
-does. Cloud SQL gives an instance its private IP through private services access, which is a VPC
-Network Peering. VPC Network Peering is not transitive. So a peering with another network does
+Connection of the network the cluster runs on: the component's own network, or the one
+`existingNetwork` names. A promoted replica of the component's own instance does, and so does an
+instance that takes its private IP through the private services access of the network
+`existingNetwork` names. Cloud SQL gives an instance its private IP through private services
+access, which is a VPC Network Peering. VPC Network Peering is not transitive. So a peering with
+another network does
 not let the pods reach an instance that takes its private IP through that network's private
 services access
 ([About private services access](https://docs.cloud.google.com/sql/docs/postgres/about-private-services-access)).
@@ -1221,15 +1249,33 @@ anything:
 - `rbacSecurityGroup` beside `existingCluster`, as `rbacSecurityGroup configures the cluster the
   component makes, which existingCluster replaces with a cluster the component does not make: set
   the security group in the program that makes that cluster, or unset rbacSecurityGroup`.
-- `existingCluster` and `existingDatabaseInstance` under `clusterOnly`, which also refuses
-  `regionalNetwork: false` ([Inputs](#inputs-1)).
+- `existingNetwork` without `existingCluster`, as `existingNetwork is the network the cluster
+  existingCluster names runs on, and the component's own cluster runs on the network the component
+  makes: set existingCluster, or unset existingNetwork`.
+- `existingNetwork` without `existingDatabaseInstance`, as `existingNetwork leaves the component's
+  own Cloud SQL instance no private services Connection of the component's to take its private
+  address through: set existingDatabaseInstance, or unset existingNetwork`.
+- `regionalNetwork` beside `existingNetwork`, `true` or `false`, as `regionalNetwork shapes the
+  network the component makes, which existingNetwork replaces with a network the component does
+  not make: unset regionalNetwork, or unset existingNetwork`.
+- An `existingNetwork` that is neither a VPC network's name nor its self link, as
+  `existingNetwork "<value>" must be a VPC network's name, or its self link,
+  projects/<project>/global/networks/<name>, which https://www.googleapis.com/compute/v1/ may start:
+  a name is a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or
+  digit, at most 63 characters`.
+- `databasePassword` without `existingDatabaseInstance`, as `databasePassword is the password of
+  the login on the instance existingDatabaseInstance names, and the login on the instance the
+  component makes holds the component's generated password: set existingDatabaseInstance, or unset
+  databasePassword`.
+- `existingCluster`, `existingDatabaseInstance` and `existingNetwork` under `clusterOnly`, which
+  also refuses `regionalNetwork: false` ([Inputs](#inputs-1)).
 - An `existingCluster.name` that is not a GKE cluster name, as `existingCluster.name "<name>" must
   be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in
   a letter or digit, at most 40 characters`.
 - An `existingCluster.location` that is not a region or a zone, as `existingCluster.location
   "<location>" must be a region or a zone, such as us-central1 or us-central1-a`.
-- An nkey seed in `existingCluster.name` or `existingCluster.location`, as in every plain string
-  input.
+- An nkey seed in `existingCluster.name`, `existingCluster.location` or `existingNetwork`, as in
+  every plain string input.
 
 Once `existingDatabaseInstance` resolves, the component refuses a seed in it. Then it refuses a
 value that is not a connection name, as `existingDatabaseInstance must be a Cloud SQL instance's
@@ -1239,7 +1285,7 @@ echoed)`. Neither refusal quotes the value, which can come from another stack as
 
 **Where the pods run.** The lookup checks each cluster feature that the component relies on:
 Workload Identity, the Secret Manager add-on where a pod mounts a secret through it, NetworkPolicy
-enforcement and the component's own network. It does not check where the pods can run. A
+enforcement and the network the cluster runs on. It does not check where the pods can run. A
 Standard cluster with node auto-provisioning off needs a node pool or a compute class that fits
 the pods. A namespace's
 `cloud.google.com/default-compute-class` label gives the pods a compute class, with no input here.
@@ -1347,9 +1393,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor` and `existingDatabaseInstance` are Pulumi inputs and may come
-from another resource or stack.
-`signInClientSecret` is a secret. The tailnet group's two credential inputs are:
+`iapAudience`, `databaseWaitsFor`, `databasePassword` and `existingDatabaseInstance` are Pulumi
+inputs and may come from another resource or stack.
+`signInClientSecret` and `databasePassword` are secrets. The tailnet group's two credential inputs
+are:
 
 | Input | Default | What it is |
 | --- | --- | --- |
@@ -1453,17 +1500,19 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
-`existingCluster` and `existingDatabaseInstance` run the component in a cluster and on a Cloud SQL
-instance that another program makes, and `regionalNetwork` controls the regional part of its
-network ([A cluster and a database instance the component does not
-make](#a-cluster-and-a-database-instance-the-component-does-not-make)). `existingCluster`, unset
-by default, is a plain object, `{name, location}`. `existingDatabaseInstance`, unset by default,
-is a Pulumi input and may come from another resource or stack. `regionalNetwork`, `true` by
-default, is a plain boolean. Beside `existingDatabaseInstance` the component refuses
-`databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`, each by
-name, since each configures the instance the component no longer makes. Without `existingCluster`
-it refuses `regionalNetwork: false`, since the component's own cluster takes its addresses from
-that subnetwork.
+`existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
+on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
+controls the regional part of its network ([A cluster and a database instance the component does
+not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). `existingCluster`,
+unset by default, is a plain object, `{name, location}`. `existingDatabaseInstance`, unset by
+default, is a Pulumi input and may come from another resource or stack. `existingNetwork`, unset
+by default, is a plain string, the network's name or self link, taken only beside both of the
+other two. `regionalNetwork`, `true` by default, is a plain boolean. Beside
+`existingDatabaseInstance` the component refuses `databaseVersion`, `databaseTier`,
+`databaseAvailabilityType` and `databaseWaitsFor`, each by name, since each configures the
+instance the component no longer makes. Without `existingCluster` it refuses
+`regionalNetwork: false`, since the component's own cluster takes its addresses from that
+subnetwork, and beside `existingNetwork` it refuses `regionalNetwork` set at all.
 
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
@@ -1498,10 +1547,11 @@ both modes build, but this mode always makes its own cluster on the subnetwork. 
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
 configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly`.
-`existingCluster` and `existingDatabaseInstance` are among them, since this mode always makes its
-own cluster and uses no database. It also refuses `tailnetAuthKey` and `tailnetIdentity` by their
-own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not build:
-unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
+`existingCluster`, `existingDatabaseInstance` and `existingNetwork` are among them, since this
+mode always makes its own cluster on its own network and uses no database. So are `databaseName`,
+`databaseUser` and `databasePassword`. It also refuses `tailnetAuthKey` and `tailnetIdentity` by
+their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
+build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
 `serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
 string, which is the same value in a preview and in an update. A stack already running Dispatch
@@ -1835,6 +1885,25 @@ component does not reach the component's children, measured rather than read off
 (`gcp/dispatch_construct_test.go`, `TestConstructComponentDependsOnDoesNotReachTheChildren`: the
 instance's recorded dependencies never hold the URN the consumer's option named). Unset, the
 instance waits for nothing of the consumer's.
+
+`databaseName` and `databaseUser`, `dispatch` by default, are the database and the login that
+`DATABASE_URL` names. Each is a plain string and a Postgres identifier: a lowercase letter, then
+lowercase letters, digits and underscores, at most 63 characters, which `DATABASE_URL` carries as
+written. The component refuses any other value by name before it registers a resource, as
+`<input> "<value>" must be a Postgres identifier: a lowercase letter, then lowercase letters, digits
+and underscores, at most 63 characters`. On the Cloud SQL instance the component makes, the
+Database and the User `<hostname>` take these names. Changing either on a running stack replaces
+that Database or User, and `deletionProtection` refuses the Database's delete. On an instance that
+`existingDatabaseInstance` names, the component registers neither: the program that owns the
+instance makes the database and the login, and these two inputs name them.
+
+`databasePassword`, unset by default, is a secret Pulumi input: the password of `databaseUser` on
+the instance `existingDatabaseInstance` names, which `DATABASE_URL` then carries in place of the
+generated one. `DATABASE_URL` escapes it as a URL's userinfo, so any character is safe. The
+component refuses it without `existingDatabaseInstance`, since the login on the instance the
+component makes holds the generated password. Once it resolves, the component refuses a blank
+value and one that holds an nkey seed, naming the input and never echoing the value. `clusterOnly`
+refuses all three inputs by name.
 
 `replicas`, `frontDoorReplicas` and `listenerReplicas` are the pod counts of the app, the front
 door and the listener: 1, 2 and 1 by default, each refused by name below 1 before the component
@@ -2369,12 +2438,13 @@ The component refuses it as `tailnetDnsName "" must match
 unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
-`tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `azureEmbedEndpoint`,
-`azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId`,
-`azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
+`tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
+`azureClientId`, `azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
 `existingDatabaseInstance`; a blank or
-whitespace-only `tailnetAuthKey` or `signInClientSecret`, neither of which can work blank (the
-front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot) — each a
+whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
+blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
+no login takes a blank password) — each a
 refusal naming the input and never echoing it; and a `natsUrl` that holds a seed, is local
 (without `natsInCluster` the pods reach NATS only through the front door's SOCKS5 proxy, and
 with it they dial the URL themselves, so a loopback address would have them dial themselves), is
@@ -2387,8 +2457,8 @@ plugin for one.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,
-`existingDatabaseInstance` and `regionalNetwork`, and the reason for each, are under [A cluster
-and a database instance the component does not
+`existingDatabaseInstance`, `existingNetwork` and `regionalNetwork`, and the reason for each, are
+under [A cluster and a database instance the component does not
 make](#a-cluster-and-a-database-instance-the-component-does-not-make).
 
 The generated `principal` output is the Kubernetes service account's Workload Identity principal,

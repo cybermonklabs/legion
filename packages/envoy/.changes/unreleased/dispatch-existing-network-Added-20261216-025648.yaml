@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `envoy-infra:gcp:Dispatch` takes `existingNetwork`, the name or self link of a VPC network another program owns, which the cluster `existingCluster` names runs on. With it the component registers no Network, Subnetwork, Router, RouterNat, GlobalAddress or private services Connection, and the lookup refuses a cluster on another network before anything registers. It is taken only beside both `existingCluster` and `existingDatabaseInstance`; `regionalNetwork` and `clusterOnly` refuse it.
+    It also takes `databaseName` and `databaseUser`, `dispatch` by default, the database and the login `DATABASE_URL` names and the names of the Database and the User on the component's own instance, each a Postgres identifier; and `databasePassword`, a secret, the login's password on the instance `existingDatabaseInstance` names, which `DATABASE_URL` carries escaped in place of the generated one. On that instance the component registers no Database or User. `databasePassword` is refused without `existingDatabaseInstance`, and `clusterOnly` refuses all four inputs. With the four unset the component registers what it did before.
+time: 2026-12-16T02:56:48Z
+custom:
+    Issue: dispatch-existing-network
