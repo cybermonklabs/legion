@@ -46,7 +46,7 @@ export interface SessionContext {
   readonly taskDepth?: number;
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
    * `sub`. `id` is the host's agent registry id for that runner (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:643-660` at the pinned tag). */
+   * `extensibility/extensions/types.ts:641-658` at the pinned tag). */
   readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
   readonly sessionManager: {
     readonly getSessionId: () => string;
@@ -145,7 +145,7 @@ export interface SessionContext {
   ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
-   * `extensibility/extensions/types.ts:586-604` at the pinned tag). */
+   * `extensibility/extensions/types.ts:585-603` at the pinned tag). */
   readonly models?: {
     readonly list: () => readonly HostModel[];
     /** On the host of Oh My Pi's router (LINUX-2309's member), the route serving the session:
@@ -269,7 +269,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261215-002434, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261215-204018, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -357,7 +357,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1595-1596` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261215-002434`). The host copies it
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261215-204018`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
@@ -370,9 +370,9 @@ export interface AgentEndMessage {
 /**
  * One assistant reply the provider's stream ended, a reply that ended in an `error` stop
  * included, before it reaches the agent's context, the transcript or `message_end`
- * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1343-1362` at the pinned
+ * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1339-1358` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3376-3414`, `sdk.ts:5499-5513`,
+ * (`packages/agent/src/agent-loop.ts:3376-3414`, `sdk.ts:5498-5512`,
  * `extensibility/extensions/runner.ts:2368-2409` at that tag), and a run keeps one route from its
  * start to its end (`agent-loop.ts:1687-1691`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
@@ -507,7 +507,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261215-002434`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261215-204018`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *

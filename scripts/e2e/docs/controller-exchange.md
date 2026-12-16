@@ -14,7 +14,6 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=contro
 
 Its registry row sets `dispatch_only: true` and `head_worker_image: true`.
 The workflow builds or reuses the worker image of that branch's exact head before the proof starts.
-Do not use a PR label's merge-commit run as evidence for the branch head.
 Record the resulting run's full `head_sha` with its result.
 
 To run on an execution host instead:
