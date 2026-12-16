@@ -12,43 +12,53 @@ repository's copy of that reader's version 23 (tools/bazelci/cmd/ci-test-results
 ci-reading-v23.py), refuses it unless its sha256 is the one ci-test-results pins it at (R1_SHA256),
 and reads GitHub through that copy's own GitHub class, jobs_of, job_minutes, read_prs and job_log.
 So a run's jobs, its runner-minutes, its queue events and its logs are read as the window reading
-reads them, with its cache layout: --cache-dir keeps each REST answer as <sha1(path)>.json, each
-GraphQL answer as <sha1(query)>.json and each job log as logs/<job id>.log.gz, and a second reading
-reads the cache and makes no call. The default cache is $XDG_CACHE_HOME/legion-ci-run-reading
-(~/.cache when XDG_CACHE_HOME is unset). It stops, exit 3, when the core budget an answer's
-X-RateLimit-Remaining reports falls below --floor (default 5,000, the calls kept for every other
-reader of the same budget); it never asks `gh api rate_limit`, which can read another counter than
-the one its calls spend.
+reads them, with its cache layout: --cache-dir keeps each REST answer as <sha1(path)>.json and each
+job log as logs/<job id>.log.gz. The default cache is $XDG_CACHE_HOME/legion-ci-run-reading
+(~/.cache when XDG_CACHE_HOME is unset). What can still change is not kept: the run itself is read
+anew each time (a completed run can be re-run), and the pages of its jobs are dropped when its
+attempt, state or update time moved; a pull request's timeline is never kept; and a log GitHub did
+not serve is asked for again. A second reading of an unchanged run makes one call. It stops, exit
+3, when the core budget an answer's X-RateLimit-Remaining reports falls below --floor (default
+5,000, the calls kept for every other reader of the same budget), and reads no log before an answer
+has given that budget; it never asks `gh api rate_limit`, which can read another counter than the
+one its calls spend.
 
 Each run, in the order given:
-- The run (`actions/runs/<id>`), read anew unless the cache holds it completed. A run not completed
-  is read no further and its numbers are UNKNOWN: its jobs and logs still change, and the cache keeps
-  every answer.
+- The run (`actions/runs/<id>`). A run not completed is read no further and its numbers are
+  UNKNOWN: its jobs and logs still change.
 - Its head and that commit's tree (`git/commits/<sha>`).
-- Queue entry: for a `merge_group` run, the last AddedToMergeQueueEvent at or before the run's
-  creation of the pull request its branch names (gh-readonly-queue/main/pr-<n>-<sha>). Any other run
-  has no entry in GitHub's merge queue, so its time starts at its creation.
+- Queue entry: for a run on a gh-readonly-queue/main/pr-<n>-<sha> branch (a `merge_group` run, or a
+  replacement run dispatched there), the last AddedToMergeQueueEvent at or before the run's creation
+  of the pull request that branch names. A merge-train group run's entry is a line on the train's
+  issue, which this reading does not read; it prints "not read". Any other run is no merge-queue
+  run. Either way its time from creation is printed.
 - `ci-ok`: the verdict job, `ci-ok` or `ci-ok (<suffix>)` (ci.yaml names it `ci-ok (dispatch)` in a
   dispatch on a branch other than main). Its latest successful completion, as the window reading
   takes `ci-ok`'s; with none, its first failed completion, named as such.
 - Jobs started: the jobs that got a runner. Runner-minutes: each job's seconds rounded up to a whole
-  minute, re-run copies dropped (job_minutes and jobs_of).
+  minute, re-run copies dropped (job_minutes and jobs_of). UNKNOWN when GitHub's pages of the jobs
+  hold fewer than the total it counts.
 - Bazel test targets: from the log of every job that got a runner, each line of Bazel's test
-  summary (`<label>  [(cached) ]<STATUS>[ in <seconds>s]`), in every `bazel test` the job ran: a
-  leg's ordinary run, the image tests its prepare step runs, and a scheduled run's fresh run.
-  Executed: a result not `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a
-  test Bazel ran more than once (shards, attempts) the `Stats over N runs` line's avg times N, the
-  sum of its runs. A target is counted once a run, and its test-minutes sum every execution of it in
-  the run. Cached: a target whose every result in the run is `(cached)`. No result: a target with
-  neither (NO STATUS, FAILED TO BUILD). Longest executed test: the largest `in Ns`, which for a test
-  run more than once is its longest run.
+  summary (`<label>[ (<configuration>)]  [(cached) ]<STATUS>[ in <seconds>s]`), in every
+  `bazel test` the job ran: a leg's ordinary run, the image tests its prepare step runs, and a
+  scheduled run's fresh run. Lines inside a failed test's own log (between `==================== Test
+  output for` and the rule after it) are the test's text and are not read. Executed: a result not
+  `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a test Bazel ran more
+  than once (shards, attempts) the `Stats over N runs` line's avg times N, the sum of its runs. A
+  target is counted once a run, and its test-minutes sum every execution of it in the run. Cached: a
+  target whose every result in the run is `(cached)`. No result: a target with neither (NO STATUS,
+  FAILED TO BUILD). Longest executed test: the largest `in Ns`, which for a test run more than once
+  is its longest run.
   These are UNKNOWN for a run when the log of a job that got a runner cannot be read (GitHub has
-  none, or refuses it), when a summary has no `Executed N out of M tests` line after it (a cut log),
-  when a leg's `ci-leg: ... runs N target(s)` has no `the ordinary run exited` after it, or when a
-  summary's lines disagree with Bazel's own `Executed N out of M tests` (N executed, M in all).
-  UNKNOWN is never printed as 0.
+  none, or refuses it); when a summary has no `Executed N out of M tests` line after it (a cut log),
+  or its lines disagree with that line (N executed, M in all; after Bazel's `(Skipping other failed
+  to build tests)` only N is held); when a test leg's step does not hold the summary of each
+  `bazel test` it ran (its ordinary run, each image test of its prepare step, its fresh run), or has
+  no end in the log; when a leg's part is not empty and the log holds no ordinary run of it; and
+  when a test had some of its runs served from the cache (`(k/n cached)`), for which Bazel's summary
+  gives no executed seconds. UNKNOWN is never printed as 0.
 - Control: each leg's own `actual executed test work N s` line (ci-leg.sh's reading of its BEP),
-  against this reading of the same ordinary run, the summary before its `the ordinary run exited`.
+  against this reading of the summary of the same ordinary run.
 
 Two runs: their trees, and the targets both executed with the test-minutes of each run. Only runs
 of one tree make those reruns of an unchanged tree; for two trees the report refuses that name and
@@ -68,7 +78,8 @@ UNKNOWN.
 
 Exit status: 0 when every number printed; 1 when an item is UNKNOWN (each is named in the report);
 2 for a wrong usage or a pinned copy that is not the pinned one; 3 when the budget stopped the
-reading. Standard library only. Its tests are in ci_run_reading_test.py.
+reading; 4 for a fault of this script (its traceback on stderr). --external-runner gets
+RUNNER_SECONDS to end. Standard library only. Its tests are in ci_run_reading_test.py.
 """
 import argparse
 import collections
@@ -80,6 +91,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
@@ -88,23 +100,38 @@ R1_COPY = os.path.normpath(os.path.join(HERE, "..", "..", "tools", "bazelci", "c
                                         "ci-reading-v23.py"))
 R1_SHA256 = "296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6"   # ci-test-results' readingPins
 GQL_FLOOR = 1000
+RUNNER_SECONDS = 7200   # an external runner's Job: its queue wait and its run, each bounded by the Job's own limits
 EXTERNAL_TAGS = ("external", "requires-network", "no-sandbox")
 INNER_TAGS = ("ci-inner", "ci-service-inner")
 BLOCK_BEGIN = "ci-run-reading external-query begin"
 BLOCK_END = "ci-run-reading external-query end"
 BLOCK_FAILED = "ci-run-reading external-query failed"
 
-# Bazel's test summary: `//pkg:t      (cached) PASSED in 0.6s`, `FLAKY, failed in 1 out of 2 in 4.5s`, and for a
-# test run more than once the line under it, `  Stats over 4 runs: max = 146.3s, min = 101.8s, avg = 126.6s, ...`.
-SUMMARY = re.compile(r"^(?P<label>(?:@@?[^/\s]*)?//\S+)\s+(?P<cached>\(cached\) )?"
+# Bazel's test summary: `//pkg:t      (cached) PASSED in 0.6s`, `FLAKY, failed in 1 out of 2 in 4.5s`, a test some of
+# whose shards the cache served, `(3/4 cached) PASSED in 9.0s`, a label tested in two configurations,
+# `//pkg:t (k8-fastbuild)  PASSED in 1.0s`, and for a test run more than once the line under it,
+# `  Stats over 4 runs: max = 146.3s, min = 101.8s, avg = 126.6s, ...`.
+SUMMARY = re.compile(r"^(?P<label>(?:@@?[^/\s]*)?//\S+)(?: \((?P<config>(?!cached\)|\d+/\d+ cached\))[^)\s]+)\))?\s+"
+                     r"(?:(?P<cached>\(cached\) )|\((?P<part>\d+)/(?P<of>\d+) cached\) )?"
                      r"(?P<status>PASSED|FAILED TO BUILD|FAILED|FLAKY|TIMEOUT|NO STATUS|INCOMPLETE|SKIPPED|"
                      r"REMOTE FAILURE|BUILD FAILED)\b(?P<rest>.*)$")
 TIME = re.compile(r" in (\d+(?:\.\d+)?)s\s*$")
 STATS = re.compile(r"^\s+Stats over (\d+) runs: max = [\d.]+s, min = [\d.]+s, avg = (\d+(?:\.\d+)?)s")
 EXECUTED = re.compile(r"^Executed (\d+) out of (\d+) tests?:")
-# ci-leg.sh's lines: a leg's part, the end of its ordinary run, and its reading of that run's BEP.
+SKIPPING = "(Skipping other failed to build tests)"   # Bazel lists five tests that failed to build, then this
+# A failed test's log, which --test_output=errors prints between these two lines: its text is the test's, not Bazel's.
+TEST_OUTPUT = re.compile(r"^={20} Test output for ")
+RULE = re.compile(r"^={40,}\s*$")
+# The steps of a test leg (ci.yaml's legs run ci-leg.sh once a step) and ci-leg.sh's own lines: the leg's part, each
+# image its prepare step tests, the end of its ordinary run and of a scheduled run's fresh run, and its reading of
+# the ordinary run's BEP.
+STEP = re.compile(r"^##\[group\]Run (?:bash )?\.github/scripts/ci-leg\.sh (\w+) ")
+OTHER_STEP = re.compile(r"^##\[group\]Run ")
 LEG_RUNS = re.compile(r"^ci-leg: (\S+) leg (\S+) runs (\d+) target\(s\):")
+LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")
 LEG_END = re.compile(r"^ci-leg: (\S+) leg (\S+): the ordinary run exited")
+FRESH_END = re.compile(r"^ci-leg: \S+ leg \S+: the fresh run exited")
+NO_FRESH = re.compile(r"^ci-leg: \S+ leg \S+: the part holds no daily-compare target")
 LEG_WORK = re.compile(r"^ci-leg: (\S+) leg (\S+): predicted test work .*?; actual executed test work "
                       r"(?P<work>\d+(?:\.\d+)?|unknown)(?P<partial> \(partial BEP\))? s;")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -132,10 +159,38 @@ def load_r1():
 
 def github(r1, cache_dir, floor):
     class GitHub(r1.GitHub):
+        """The pinned copy's GitHub access, changed where this reading needs it: the budget comes only from the
+        answers' headers, and neither a pull request's timeline nor a gone job log is kept, since both can change."""
+
         def rate_limit(self):
             """The core budget the last answer's X-RateLimit-Remaining gave: `gh api rate_limit` can read another
             counter than the one the calls spend, so it is never asked."""
             return self.remaining
+
+        def graphql(self, query, cache=True, **variables):
+            # This reading's one query is a pull request's timeline, which each later enqueue changes.
+            return super().graphql(query, cache=False, **variables)
+
+        def job_log(self, log_dir, job_id):
+            # The copy keeps a 404 or 410 as <id>.err and never asks again; a log GitHub has not served yet just
+            # after its run ended would then stay UNKNOWN, so the next reading asks again.
+            raw = super().job_log(log_dir, job_id)
+            gone = os.path.join(log_dir, f"{job_id}.err") if log_dir else None
+            if raw is None and gone and os.path.exists(gone):
+                os.remove(gone)
+            return raw
+
+        def kept(self, path):
+            """path's answer as the cache holds it, or None."""
+            return self._load(self._file(path))
+
+        def forget(self, path):
+            """Drop path's answer from the cache; whether it held one."""
+            f = self._file(path)
+            if f and os.path.exists(f):
+                os.remove(f)
+                return True
+            return False
     return GitHub(cache_dir, floor, GQL_FLOOR)
 
 
@@ -153,19 +208,57 @@ def is_verdict(name):
 
 # ---------------------------------------------------------------------------------------------- a job's log
 def parse_log(raw):
-    """What one job's log says of the Bazel tests it ran: each summary's results and Bazel's own count of them, and
-    each leg's ordinary run beside the leg's own reading of its BEP."""
-    results, summaries, legs, problems = [], [], [], []
-    summary, last, after_result = [], None, False
-    started, open_leg = {}, None
+    """What one job's log says of the Bazel tests it ran: each summary's results, checked against Bazel's own count of
+    them; each step of a test leg, checked to hold the summary of each `bazel test` it ran; and each leg's ordinary
+    run beside the leg's own reading of its BEP. Problems name what keeps the log's numbers from being whole."""
+    results, legs, problems = [], [], []
+    summaries, summary, skipped_ftb, after_result, in_output = 0, [], False, False, False
+    step, part, open_leg, leg = None, None, None, "the leg"
+
+    def close(step, summary):
+        """The problems of a step that ended, and of a summary it left open."""
+        out = []
+        if summary:
+            out.append(f"{len(summary)} test summary lines with no `Executed N out of M tests` line after them (the "
+                       "log is cut)")
+        if step is None or step["empty"]:
+            return out
+        name, closed = step["name"], step["closed"]
+        if name == "ordinary" and not step["end"]:
+            out.append(f"`{leg}`'s ordinary run has no end in the log (the log is cut)")
+        elif name == "ordinary" and not closed:
+            out.append(f"`{leg}`'s ordinary run ended with no test summary (Bazel stopped before printing one)")
+        elif name == "daily" and step["fresh_end"] and not closed:
+            out.append(f"`{leg}`'s fresh run ended with no test summary (Bazel stopped before printing one)")
+        elif name == "daily" and not step["fresh_end"] and not step["no_fresh"]:
+            out.append(f"`{leg}`'s daily step has no end in the log (the log is cut)")
+        elif name == "prepare" and len(closed) < step["images"]:
+            out.append(f"`{leg}`'s prepare step tested {step['images']} images and printed {len(closed)} test "
+                       "summaries")
+        return out
+
     for line in raw:
         text = STAMP.sub("", ANSI.sub("", line.rstrip("\r\n")))
+        if in_output:   # a failed test's own log: none of its lines is Bazel's or ci-leg.sh's
+            in_output = not RULE.match(text)
+            continue
+        if TEST_OUTPUT.match(text):
+            in_output, after_result = True, False
+            continue
+        g = STEP.match(text)
+        if g or OTHER_STEP.match(text):
+            problems += close(step, summary)
+            summary, skipped_ftb, after_result = [], False, False
+            step = {"name": g[1], "closed": [], "images": 0, "end": False, "fresh_end": False, "no_fresh": False,
+                    "empty": False} if g else None
+            continue
         m = SUMMARY.match(text)
         if m:
             t = TIME.search(m["rest"])
             seconds = float(t[1]) if t else None
-            summary.append({"label": m["label"], "cached": bool(m["cached"]), "status": m["status"],
-                            "seconds": seconds, "longest": seconds, "runs": 1})
+            summary.append({"label": m["label"] + (f" ({m['config']})" if m["config"] else ""),
+                            "cached": bool(m["cached"]), "partial": f"{m['part']} of its {m['of']}" if m["part"] else None,
+                            "status": m["status"], "seconds": seconds, "longest": seconds, "runs": 1})
             after_result = True
             continue
         s = STATS.match(text) if after_result else None
@@ -175,52 +268,99 @@ def parse_log(raw):
             if summary[-1]["seconds"] is not None:
                 summary[-1]["seconds"] = int(s[1]) * float(s[2])
             continue
+        if text.strip() == SKIPPING:
+            skipped_ftb = True
+            continue
         e = EXECUTED.match(text)
         if e:
             executed = sum(1 for r in summary if not r["cached"] and r["seconds"] is not None)
-            if (executed, len(summary)) != (int(e[1]), int(e[2])):
+            listed = len(summary) == int(e[2]) or (skipped_ftb and len(summary) < int(e[2]))
+            if executed != int(e[1]) or not listed:
                 problems.append(f"a summary of {len(summary)} results, {executed} executed, where Bazel's own line "
                                 f"says `Executed {e[1]} out of {e[2]}`")
-            summaries.append(summary)
+            problems += [f"`{r['label']}` had {r['partial']} runs served from the cache, and Bazel's summary gives no "
+                         "seconds for the runs it executed" for r in summary if r["partial"]]
+            summaries += 1
             results += summary
-            last, summary = summary, []
+            if step is not None:
+                step["closed"].append(summary)
+            summary, skipped_ftb = [], False
             continue
         g = LEG_RUNS.match(text)
         if g:
-            if int(g[3]) > 0:
-                started[f"{g[1]} leg {g[2]}"] = True
-            last = None
+            leg = f"{g[1]} leg {g[2]}"
+            part = leg if int(g[3]) > 0 else None
+            continue
+        if step is not None and text.startswith(f"ci-leg: {leg}: a validated empty part, so "):
+            step["empty"] = True
+            continue
+        if step is not None and LEG_IMAGE.match(text):
+            step["images"] += 1
             continue
         g = LEG_END.match(text)
         if g:
-            leg = f"{g[1]} leg {g[2]}"
-            started[leg] = False
-            ran = [r for r in last or [] if not r["cached"] and r["seconds"] is not None]
-            open_leg = {"leg": leg, "runs": sum(r["runs"] for r in ran), "reported": None,
-                        "parsed": sum(r["seconds"] for r in ran) if last is not None else None}
+            if step is None or step["name"] != "ordinary":
+                problems.append(f"`{g[1]} leg {g[2]}`'s ordinary run ended outside its ordinary step: the log's layout "
+                                "is not the one this reading knows")
+                continue
+            step["end"] = True
+            ran = [r for s in step["closed"] for r in s if not r["cached"] and r["seconds"] is not None]
+            open_leg = {"leg": f"{g[1]} leg {g[2]}", "runs": sum(r["runs"] for r in ran), "reported": None,
+                        "parsed": sum(r["seconds"] for r in ran) if step["closed"] else None}
             legs.append(open_leg)
+            part = None
+            continue
+        if step is not None and FRESH_END.match(text):
+            step["fresh_end"] = True
+            continue
+        if step is not None and NO_FRESH.match(text):
+            step["no_fresh"] = True
             continue
         g = LEG_WORK.match(text)
         if g and open_leg is not None and open_leg["leg"] == f"{g[1]} leg {g[2]}":
             open_leg["reported"] = None if g["work"] == "unknown" or g["partial"] else float(g["work"])
             open_leg = None
-    if summary:
-        problems.append(f"{len(summary)} test summary lines with no `Executed N out of M tests` line after them "
-                        "(the log is cut)")
-    problems += [f"`{leg}` ran its part, and its ordinary run has no end in the log" for leg, open_ in started.items()
-                 if open_]
-    return {"results": results, "summaries": len(summaries), "legs": legs, "problems": problems}
+    problems += close(step, summary)
+    if part is not None:
+        problems.append(f"`{part}` ran its part, and the log holds no ordinary run of it (its step did not run, or "
+                        "the log is cut)")
+    return {"results": results, "summaries": summaries, "legs": legs, "problems": problems}
 
 
 # ---------------------------------------------------------------------------------------------- one run
+def jobs_page(r1, run_id, filt, per, n):
+    return f"{r1.R}/runs/{run_id}/jobs?filter={filt}&per_page={per}&page={n}"
+
+
 def read_run(r1, gh, run_id):
-    """The run, read anew unless the cache holds it completed (an unfinished run's answer would be kept stale)."""
+    """The run, read anew each time: a completed run can be re-run, which changes its attempt and its jobs. When its
+    attempt, state or update time differs from the answer the cache held, the kept pages of its jobs are dropped."""
     path = f"{r1.R}/runs/{run_id}"
-    f = gh._file(path)
-    d = gh._load(f)
-    if d is not None and d.get("status") != "completed":
-        os.remove(f)
-    return r1.slim_run(gh.rest(path))
+    before = gh.kept(path)
+    gh.forget(path)
+    d = gh.rest(path)
+    key = ("run_attempt", "status", "updated_at")
+    if before is None or [before.get(k) for k in key] != [d.get(k) for k in key]:
+        for filt in ("latest", "all"):
+            for per in (100, 30):
+                n = 1
+                while gh.forget(jobs_page(r1, run_id, filt, per, n)):
+                    n += 1
+    return r1.slim_run(d)
+
+
+def listed_whole(r1, gh, run):
+    """None when the pages jobs_of read hold every job GitHub counts for the run, else what they lack: jobs_of stops
+    at an empty page, so a page GitHub cut short would read as a run with fewer jobs."""
+    filt = "all" if run.attempt > 1 else "latest"
+    per = 30 if gh.kept(jobs_page(r1, run.id, filt, 30, 1)) is not None else 100   # as jobs_of chooses
+    pages, n = [], 1
+    while (page := gh.kept(jobs_page(r1, run.id, filt, per, n))) is not None:
+        pages.append(page)
+        n += 1
+    listed = sum(len(p.get("jobs") or []) for p in pages)
+    total = pages[0].get("total_count") if pages else None
+    return None if pages and listed == total else f"GitHub's pages of its jobs hold {listed} of the {total} it counts"
 
 
 def tree_of(r1, gh, sha):
@@ -228,13 +368,18 @@ def tree_of(r1, gh, sha):
 
 
 def queue_entry(r1, gh, run, unknown):
-    """(time, text) of the queue entry of a merge_group run, or (None, why there is none)."""
-    if run.event != "merge_group":
-        return None, f"none: a `{run.event}` run has no entry in GitHub's merge queue"
+    """(time, text, state) of the run's queue entry. state: "known"; "none" for a run that is no merge-queue run;
+    "train" for a merge-train group run, whose entry is a line on the train's issue, which this reading does not read;
+    "unknown"."""
+    if r1.train_group(run):
+        return None, ("not read: a merge-train group run's entry is a line on the train's issue, which this reading "
+                      "does not read"), "train"
+    if not run.head_branch.startswith("gh-readonly-queue/"):
+        return None, f"none: a `{run.event}` run on `{run.head_branch}` is no merge-queue run", "none"
     n = r1.queue_pr(run)
     if n is None:
         unknown.append((f"run {run.id}", f"its branch {run.head_branch} names no pull request"))
-        return None, f"UNKNOWN: the branch `{run.head_branch}` names no pull request"
+        return None, f"UNKNOWN: the branch `{run.head_branch}` names no pull request", "unknown"
     missing = []
     try:
         prs = r1.read_prs(gh, {n}, missing)
@@ -242,16 +387,19 @@ def queue_entry(r1, gh, run, unknown):
         prs, missing = {}, [str(e)]
     if n not in prs:
         unknown.append((f"run {run.id}", f"pull request #{n}'s timeline could not be read ({missing})"))
-        return None, f"UNKNOWN: #{n}'s timeline could not be read"
+        return None, f"UNKNOWN: #{n}'s timeline could not be read", "unknown"
     entries = [e[0] for e in prs[n]["events"] if e[1] == "AddedToMergeQueueEvent" and e[0] <= run.created]
     if not entries:
         unknown.append((f"run {run.id}", f"#{n} has no AddedToMergeQueueEvent before the run's creation"))
-        return None, f"UNKNOWN: #{n} has no enqueue before the run's creation"
-    return max(entries), f"#{n} entered GitHub's merge queue at {iso(max(entries))}"
+        return None, f"UNKNOWN: #{n} has no enqueue before the run's creation", "unknown"
+    return max(entries), f"#{n} entered GitHub's merge queue at {iso(max(entries))}", "known"
 
 
 def read_logs(r1, gh, jobs, log_dir):
     """Each started job's parsed log, or why it could not be read."""
+    if gh.remaining is None:   # job_log reads no header, so the floor needs an answer that gave one
+        raise r1.Budget("no answer has given the core budget, so its floor cannot be held")
+
     def one(j):
         try:
             raw = gh.job_log(log_dir, j.id)
@@ -286,12 +434,15 @@ def reading_of_run(r1, gh, run_id, log_dir, unknown):
         return out + [f"- UNKNOWN: the run is {run.status}; read it once it has completed.", ""], \
             {"tree": tree, "executed": None}
 
-    entry, entry_text = queue_entry(r1, gh, run, unknown)
+    entry, entry_text, entry_state = queue_entry(r1, gh, run, unknown)
     try:
         jobs = r1.jobs_of(gh, run)
+        short = listed_whole(r1, gh, run)
     except r1.ApiError as e:
-        unknown.append((f"run {run_id}", f"its jobs could not be read ({e})"))
-        return out + [f"- Queue entry: {entry_text}.", f"- UNKNOWN: its jobs could not be read ({e}).", ""], \
+        jobs, short = None, f"they could not be read ({e})"
+    if short:
+        unknown.append((f"run {run_id}", f"its jobs: {short}"))
+        return out + [f"- Queue entry: {entry_text}.", f"- UNKNOWN: its jobs: {short}.", ""], \
             {"tree": tree, "executed": None}
     verdicts = [j for j in jobs if is_verdict(j.name) and j.completed and j.conclusion in ("success", "failure")]
     ok = [j for j in verdicts if j.conclusion == "success"]
@@ -300,7 +451,8 @@ def reading_of_run(r1, gh, run_id, log_dir, unknown):
         j = max(ok, key=lambda j: j.completed)
         t = j.completed
         out.append(f"- `{j.name}` succeeded at {iso(t)}: run created -> `ci-ok` **{minutes(t - run.created)} min**; "
-                   "queue entry -> `ci-ok` " + (f"**{minutes(t - entry)} min**." if entry is not None else "n/a."))
+                   "queue entry -> `ci-ok` " + {"known": f"**{minutes(t - (entry or 0))} min**.", "none": "n/a.",
+                                                "train": "not read.", "unknown": "UNKNOWN."}[entry_state])
     elif verdicts:
         j = min(verdicts, key=lambda j: j.completed)
         out.append(f"- `{j.name}` failed at {iso(j.completed)}, run created -> that failure "
@@ -452,8 +604,8 @@ def read_block(text):
     if not ends:
         raise Refused("the block has no end line: the output is cut")
     body, end = body[:ends[0]], body[ends[0]]
-    head = dict(line.split(" ", 1) for line in body[:4] if " " in line)
-    if [line.split(" ", 1)[0] for line in body[:4]] != ["commit", "tree", "bazel", "tests"]:
+    head = dict(line.partition(" ")[::2] for line in body[:4])
+    if list(head) != ["commit", "tree", "bazel", "tests"] or len(body) < 4:
         raise Refused("the block does not begin with its commit, tree, bazel and tests lines")
     if not re.fullmatch(r"[0-9a-f]{40}", head["commit"]) or not re.fullmatch(r"[0-9a-f]{40}", head["tree"]):
         raise Refused(f"the block names no full commit and tree ({head['commit']}, {head['tree']})")
@@ -557,8 +709,11 @@ def main(argv=None):
                 with open(a.external_log, encoding="utf-8", errors="replace") as fh:
                     text, source = fh.read(), f"the log `{a.external_log}`"
             else:
-                p = subprocess.run([a.external_runner, a.commit], stdout=subprocess.PIPE, text=True, errors="replace")
+                p = subprocess.run([a.external_runner, a.commit], stdout=subprocess.PIPE, text=True, errors="replace",
+                                   timeout=RUNNER_SECONDS)
                 text, source = p.stdout, f"the runner `{a.external_runner}` (exit {p.returncode})"
+        except subprocess.TimeoutExpired:
+            text, source = "", f"the runner `{a.external_runner}`, which had not ended after {RUNNER_SECONDS} s"
         except OSError as e:
             text, source = "", f"{a.external_log or a.external_runner}, which could not be read or run ({e})"
         out += external_section(a.commit, text, source, unknown)
@@ -582,4 +737,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:   # a fault of this script, never a number: its own exit status
+        traceback.print_exc()
+        sys.exit(4)

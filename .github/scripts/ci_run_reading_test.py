@@ -100,45 +100,52 @@ def stamp(lines):
     return "".join(f"2026-12-16T03:01:{i % 60:02d}.0000000Z {line}\n" for i, line in enumerate(lines))
 
 
-def leg_log(lines):
-    """A test leg's log: its part, a prepare-step image test, the ordinary run and the leg's own work line."""
-    return stamp(lines)
+def step(name):
+    return f'##[group]Run bash .github/scripts/ci-leg.sh {name} "$GITHUB_JOB" "1"'
 
 
-A_LEG = [
-    "ci-leg: test-x86_64 leg 1 runs 3 target(s):",
-    "//pkg:image                                           PASSED in 10.0s",
-    "Executed 1 out of 1 test: 1 test passes.",
-    "INFO: Build completed successfully, 12 total actions",
+def leg_lines(image_seconds, ordinary, work, daily=None):
+    """A test leg's log, step by step: its part, the prepare step's image test, the ordinary run, a scheduled run's
+    daily step when given, and the verdict step's work line."""
+    lines = [step("restores"), "ci-leg: test-x86_64 leg 1: empty=false go-envoy-infra=false",
+             step("validate"), "ci-leg: test-x86_64 leg 1 runs 3 target(s):",
+             step("prepare"),
+             "ci-leg: test-x86_64 leg 1: building the image ENVOY_SMOKE_IMAGE=smoke:1 (//pkg:image), for:",
+             f"//pkg:image                                           PASSED in {image_seconds}s",
+             "Executed 1 out of 1 test: 1 test passes.",
+             step("service"),
+             step("ordinary"), "INFO: Build completed successfully, 12 total actions", *ordinary,
+             "ci-leg: test-x86_64 leg 1: the ordinary run exited 0; the verdict step judges its BEP",
+             step("evidence")]
+    if daily is not None:
+        lines += [step("daily"), *daily]
+    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work "
+                                     f"{work} s; ordinary wall 130 s (test work is uncached execution summed across tests)"]
+
+
+A_ORDINARY = [
     "//pkg:a_test                                 (cached) PASSED in 0.6s",
     "//pkg:b_test                                 \x1b[0m\x1b[32mPASSED\x1b[0m in 60.0s",
     "//pkg:sharded_test                                    PASSED in 30.0s",
     "  Stats over 3 runs: max = 30.0s, min = 10.0s, avg = 20.0s, dev = 8.2s",
     "Executed 2 out of 3 tests: 3 tests pass.",
-    "ci-leg: test-x86_64 leg 1: the ordinary run exited 0; the verdict step judges its BEP",
-    "ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work 120.0 s; ordinary wall 130 s "
-    "(test work is uncached execution summed across tests)",
 ]
-B_LEG = [
-    "ci-leg: test-x86_64 leg 1 runs 3 target(s):",
-    "//pkg:image                                           PASSED in 12.0s",
-    "Executed 1 out of 1 test: 1 test passes.",
+B_ORDINARY = [
     "//pkg:a_test                                 (cached) PASSED in 0.6s",
     "//pkg:b_test                                          PASSED in 30.0s",
     "//pkg:sharded_test                           (cached) PASSED in 30.0s",
     "  Stats over 3 runs: max = 30.0s, min = 10.0s, avg = 20.0s, dev = 8.2s",
     "Executed 1 out of 3 tests: 3 tests pass.",
-    "ci-leg: test-x86_64 leg 1: the ordinary run exited 0; the verdict step judges its BEP",
-    "ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work 30.0 s; ordinary wall 40 s "
-    "(test work is uncached execution summed across tests)",
 ]
+A_LEG = leg_lines("10.0", A_ORDINARY, "120.0")
+B_LEG = leg_lines("12.0", B_ORDINARY, "30.0")
 
 
 def run_json(run_id, head, event="workflow_dispatch", branch="main", status="completed", conclusion="success",
-             created="2026-12-16T02:00:00Z"):
+             created="2026-12-16T02:00:00Z", attempt=1, updated="2026-12-16T03:10:00Z"):
     return {"id": run_id, "path": ".github/workflows/ci.yaml", "event": event, "status": status,
-            "conclusion": conclusion, "created_at": created, "updated_at": "2026-12-16T03:10:00Z",
-            "run_started_at": created, "run_attempt": 1, "head_sha": head, "head_branch": branch,
+            "conclusion": conclusion, "created_at": created, "updated_at": updated,
+            "run_started_at": created, "run_attempt": attempt, "head_sha": head, "head_branch": branch,
             "display_title": "CI"}
 
 
@@ -147,27 +154,40 @@ def job(job_id, name, started, completed, conclusion="success", runner="GitHub A
             "completed_at": completed, "runner_name": runner, "steps": [], "run_attempt": 1}
 
 
-def jobs_of(base):
+def jobs_of(base, ci_ok="success"):
     """The four jobs of a run: the targets job, one leg, ci-ok, and a skipped job that got no runner."""
     return {"total_count": 4, "jobs": [
         job(base + 1, "targets", "2026-12-16T02:01:00Z", "2026-12-16T02:02:30Z"),
         job(base + 2, "test-x86_64 (1)", "2026-12-16T02:03:00Z", "2026-12-16T03:04:00Z"),
-        job(base + 3, "ci-ok", "2026-12-16T03:05:30Z", "2026-12-16T03:06:00Z"),
+        job(base + 3, "ci-ok", "2026-12-16T03:05:30Z", "2026-12-16T03:06:00Z", conclusion=ci_ok),
         job(base + 4, "pr-title", "2026-12-16T02:00:05Z", "2026-12-16T02:00:04Z", conclusion="skipped", runner=None),
     ]}
 
 
+def add_run(fx, run_id, head, base, leg, tree="t" * 40, **run):
+    fx["rest"][f"{RUNS}/{run_id}"] = run_json(run_id, head, **run)
+    fx["rest"][f"{RUNS}/{run_id}/jobs?filter=latest&per_page=100&page=1"] = jobs_of(base)
+    fx["rest"][f"{COMMITS}/{head}"] = {"tree": {"sha": tree}}
+    fx["logs"][str(base + 1)] = stamp(["##[group]Run python3 .github/scripts/ci-targets/targets.py select",
+                                       "targets: selected 3 tests"])
+    fx["logs"][str(base + 2)] = stamp(leg)
+    fx["logs"][str(base + 3)] = stamp(["ci-ok: every job passed"])
+
+
 def fixture(tree_b="t" * 40):
     fx = {"rest": {}, "logs": {}, "graphql": {}, "remaining": 9000}
-    for run_id, head, base, leg in ((1, "a" * 40, 100, A_LEG), (2, "b" * 40, 200, B_LEG)):
-        fx["rest"][f"{RUNS}/{run_id}"] = run_json(run_id, head)
-        fx["rest"][f"{RUNS}/{run_id}/jobs?filter=latest&per_page=100&page=1"] = jobs_of(base)
-        fx["logs"][str(base + 1)] = stamp(["targets: selected 3 tests"])
-        fx["logs"][str(base + 2)] = leg_log(leg)
-        fx["logs"][str(base + 3)] = stamp(["ci-ok: every job passed"])
-    fx["rest"][f"{COMMITS}/{'a' * 40}"] = {"tree": {"sha": "t" * 40}}
-    fx["rest"][f"{COMMITS}/{'b' * 40}"] = {"tree": {"sha": tree_b}}
+    add_run(fx, 1, "a" * 40, 100, A_LEG)
+    add_run(fx, 2, "b" * 40, 200, B_LEG, tree=tree_b)
     return fx
+
+
+def timeline(number, *entered):
+    pr = {"number": number, "state": "MERGED", "mergedAt": "2026-12-16T03:07:00Z", "baseRefName": "main",
+          "headRefName": "fix/x", "reviews": {"nodes": []}, "commits": {"nodes": []},
+          "timelineItems": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [{"__typename": "AddedToMergeQueueEvent", "createdAt": t} for t in entered]}}
+    return {f"p{number}:pullRequest(number:{number})": {"data": {"repository": {f"p{number}": pr},
+                                                                 "rateLimit": {"remaining": 4000, "cost": 1}}}}
 
 
 class Reading(unittest.TestCase):
@@ -223,10 +243,10 @@ class Reading(unittest.TestCase):
         self.assertIn("- UNKNOWN: 0.", out)
         self.assertNotIn(["api", "rate_limit"], calls)
         self.assertFalse(any(c[-1].endswith("/104/logs") for c in calls), "the skipped job's log was asked for")
-        # A second reading answers everything from the cache: a completed run's answers never change.
+        # A second reading of unchanged runs reads each run anew (a run can be re-run) and nothing else.
         again, calls = self.read(fixture(), 1, 2)
         self.assertEqual(again.stdout.split("\n")[4:], out.split("\n")[4:])
-        self.assertEqual(calls, [])
+        self.assertEqual(calls, [["api", "-i", f"{RUNS}/1"], ["api", "-i", f"{RUNS}/2"]])
 
     def test_two_trees_are_refused_as_unchanged(self):
         p, _ = self.read(fixture(tree_b="u" * 40), 1, 2)
@@ -251,6 +271,11 @@ class Reading(unittest.TestCase):
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "`test-x86_64 (1)` (202): GitHub holds no log of it (404 or 410)")
         self.assertIn("**executed 3**", p.stdout)   # run 1 is still read whole
+        # The gone log is asked for again by the next reading, which reads it once GitHub serves it.
+        p, calls = self.read(fixture(), 1, 2)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertTrue(any(c[-1].endswith("/jobs/202/logs") for c in calls), calls)
+        self.assertIn("Reruns of an unchanged tree: **2 targets**", p.stdout)
 
     def test_a_refused_log_is_unknown(self):
         fx = fixture()
@@ -260,16 +285,90 @@ class Reading(unittest.TestCase):
 
     def test_a_cut_log_is_unknown(self):
         fx = fixture()
-        fx["logs"]["202"] = leg_log(B_LEG[:6])   # cut inside the ordinary run's summary
+        cut = B_LEG[:B_LEG.index(B_ORDINARY[2])]   # inside the ordinary run's summary
+        fx["logs"]["202"] = stamp(cut)
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "with no `Executed N out of M tests` line after them (the log is cut)")
-        self.assertIn("`test-x86_64 leg 1` ran its part, and its ordinary run has no end in the log", p.stdout)
+        self.assertIn("`test-x86_64 leg 1`'s ordinary run has no end in the log (the log is cut)", p.stdout)
 
     def test_a_summary_bazel_counts_otherwise_is_unknown(self):
         fx = fixture()
-        fx["logs"]["202"] = leg_log([line.replace("Executed 1 out of 3", "Executed 2 out of 3") for line in B_LEG])
+        fx["logs"]["202"] = stamp([line.replace("Executed 1 out of 3", "Executed 2 out of 3") for line in B_LEG])
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "a summary of 3 results, 1 executed, where Bazel's own line says `Executed 2 out of 3`")
+
+    def test_an_ordinary_run_bazel_stopped_in_is_unknown_never_zero(self):
+        fx = fixture()
+        fx["logs"]["202"] = stamp(leg_lines("12.0", ["Server terminated abruptly (error code: 14)"],
+                                            "25.0 (partial BEP)"))
+        p, _ = self.read(fx, 1, 2)
+        self.assert_unknown(p, "`test-x86_64 leg 1`'s ordinary run ended with no test summary")
+
+    def test_a_leg_whose_ordinary_step_did_not_run_is_unknown(self):
+        fx = fixture()
+        fx["logs"]["202"] = stamp(B_LEG[:B_LEG.index(step("service"))])
+        p, _ = self.read(fx, 1, 2)
+        self.assert_unknown(p, "`test-x86_64 leg 1` ran its part, and the log holds no ordinary run of it")
+
+    def test_a_fresh_run_counts_and_a_cut_one_is_unknown(self):
+        fx = fixture()
+        fresh = ["//pkg:b_test                                          PASSED in 31.0s",
+                 "Executed 1 out of 1 test: 1 test passes.",
+                 "ci-leg: test-x86_64 leg 1: the fresh run exited 0 and the comparator 0; the verdict step judges both"]
+        fx["logs"]["102"] = stamp(leg_lines("10.0", A_ORDINARY, "120.0", daily=fresh))
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("**executed 3** (4 executions), **2.7 test-minutes**", p.stdout)
+        # A job's log never changes once its run has ended, so each variant below is read from an empty cache.
+        shutil.rmtree(self.cache)
+        fx["logs"]["102"] = stamp(leg_lines("10.0", A_ORDINARY, "120.0", daily=["[12 / 20] Testing //pkg:b_test",
+                                                                                 "##[error]The operation was canceled."]))
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("`test-x86_64 leg 1`'s daily step has no end in the log (the log is cut)", p.stdout)
+        shutil.rmtree(self.cache)
+        fx["logs"]["102"] = stamp(leg_lines("10.0", A_ORDINARY, "120.0", daily=[
+            "ci-leg: test-x86_64 leg 1: the part holds no daily-compare target, so no fresh run and no comparison"]))
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("**executed 3**, **2.2 test-minutes**", p.stdout)
+
+    def test_a_rerun_of_a_read_run_is_read(self):
+        fx = fixture()
+        p, _ = self.read(fx, 1)
+        self.assertIn("attempt 1, completed success", p.stdout)
+        fx["rest"][f"{RUNS}/1"] = run_json(1, "a" * 40, attempt=2, conclusion="failure", updated="2026-12-16T04:00:00Z")
+        rerun = jobs_of(100, ci_ok="failure")
+        rerun["jobs"] = rerun["jobs"][:2] + [job(110, "ci-ok", "2026-12-16T03:50:00Z", "2026-12-16T03:51:00Z",
+                                                 conclusion="failure")]
+        rerun["total_count"] = 3
+        fx["rest"][f"{RUNS}/1/jobs?filter=all&per_page=100&page=1"] = rerun
+        fx["logs"]["110"] = stamp(["ci-ok: a job failed"])
+        p, calls = self.read(fx, 1)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("attempt 2, completed failure", p.stdout)
+        self.assertIn("- `ci-ok` failed at 2026-12-16T03:51:00Z, run created -> that failure 111.0 min; no `ci-ok` "
+                      "success.", p.stdout)
+        self.assertIn(["api", "-i", f"{RUNS}/1/jobs?filter=all&per_page=100&page=1"], calls)
+        # A third reading of the unchanged re-run keeps its jobs' pages.
+        p, calls = self.read(fx, 1)
+        self.assertEqual(calls, [["api", "-i", f"{RUNS}/1"]])
+
+    def test_a_run_with_no_ci_ok_result_is_unknown(self):
+        fx = fixture()
+        fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"] = jobs_of(100, ci_ok="skipped")
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure.", p.stdout)
+
+    def test_jobs_pages_short_of_their_count_are_unknown(self):
+        fx = fixture()
+        fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"]["total_count"] = 5
+        fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=2"] = {"total_count": 5, "jobs": []}
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("- UNKNOWN: its jobs: GitHub's pages of its jobs hold 4 of the 5 it counts.", p.stdout)
+        self.assertNotIn("runner-minutes", p.stdout)
 
     def test_an_unfinished_run_is_unknown_and_read_again_later(self):
         fx = fixture()
@@ -309,21 +408,52 @@ class Reading(unittest.TestCase):
         self.assertEqual(calls, [])
 
     # ------------------------------------------------------------------------------------------ the queue
-    def test_a_merge_group_runs_queue_entry_is_its_last_enqueue_before_it(self):
+    def test_a_merge_queue_runs_entry_is_its_last_enqueue_before_it(self):
         fx = fixture()
         fx["rest"][f"{RUNS}/1"] = run_json(1, "a" * 40, event="merge_group",
                                            branch="gh-readonly-queue/main/pr-12-" + "c" * 40)
-        events = [{"__typename": "AddedToMergeQueueEvent", "createdAt": t}
-                  for t in ("2026-12-16T01:00:00Z", "2026-12-16T01:50:00Z", "2026-12-16T02:30:00Z")]
-        pr = {"number": 12, "state": "MERGED", "mergedAt": "2026-12-16T03:07:00Z", "baseRefName": "main",
-              "headRefName": "fix/x", "reviews": {"nodes": []}, "commits": {"nodes": []},
-              "timelineItems": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": events}}
-        fx["graphql"]["p12:pullRequest(number:12)"] = {"data": {"repository": {"p12": pr},
-                                                                "rateLimit": {"remaining": 4000, "cost": 1}}}
+        fx["graphql"] = timeline(12, "2026-12-16T01:00:00Z", "2026-12-16T01:50:00Z", "2026-12-16T02:30:00Z")
         p, _ = self.read(fx, 1)
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertIn("- Queue entry: #12 entered GitHub's merge queue at 2026-12-16T01:50:00Z.", p.stdout)
         self.assertIn("run created -> `ci-ok` **66.0 min**; queue entry -> `ci-ok` **76.0 min**.", p.stdout)
+        # A replacement run dispatched on the queue's branch is the same entry's.
+        fx["rest"][f"{RUNS}/1"]["event"] = "workflow_dispatch"
+        p, _ = self.read(fx, 1)
+        self.assertIn("queue entry -> `ci-ok` **76.0 min**.", p.stdout)
+
+    def test_a_timeline_is_read_anew_for_each_run(self):
+        fx = fixture()
+        branch = "gh-readonly-queue/main/pr-12-" + "c" * 40
+        fx["rest"][f"{RUNS}/1"] = run_json(1, "a" * 40, event="merge_group", branch=branch)
+        fx["graphql"] = timeline(12, "2026-12-16T01:00:00Z")
+        p, _ = self.read(fx, 1)
+        self.assertIn("queue entry -> `ci-ok` **126.0 min**.", p.stdout)
+        # #12 was removed and entered again at 01:55; the run of its new group was created at 02:00.
+        add_run(fx, 3, "d" * 40, 300, B_LEG, event="merge_group", branch=branch)
+        fx["graphql"] = timeline(12, "2026-12-16T01:00:00Z", "2026-12-16T01:55:00Z")
+        p, _ = self.read(fx, 3)
+        self.assertIn("- Queue entry: #12 entered GitHub's merge queue at 2026-12-16T01:55:00Z.", p.stdout)
+        self.assertIn("queue entry -> `ci-ok` **71.0 min**.", p.stdout)
+
+    def test_a_queue_entry_that_cannot_be_found_is_unknown(self):
+        fx = fixture()
+        fx["rest"][f"{RUNS}/1"] = run_json(1, "a" * 40, event="merge_group",
+                                           branch="gh-readonly-queue/main/pr-12-" + "c" * 40)
+        fx["graphql"] = timeline(12, "2026-12-16T02:30:00Z")   # only after the run's creation
+        p, _ = self.read(fx, 1)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("- Queue entry: UNKNOWN: #12 has no enqueue before the run's creation.", p.stdout)
+        self.assertIn("queue entry -> `ci-ok` UNKNOWN.", p.stdout)
+
+    def test_a_merge_train_runs_entry_is_not_read(self):
+        fx = fixture()
+        fx["rest"][f"{RUNS}/1"] = run_json(1, "a" * 40, branch="force-march/gM1")
+        p, calls = self.read(fx, 1)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("- Queue entry: not read: a merge-train group run's entry is a line on the train's issue", p.stdout)
+        self.assertIn("run created -> `ci-ok` **66.0 min**; queue entry -> `ci-ok` not read.", p.stdout)
+        self.assertFalse(any(c[:2] == ["api", "graphql"] for c in calls))
 
     # ------------------------------------------------------------------------------------------ external tests
     def external_log(self, env=None):
@@ -440,6 +570,43 @@ class ParseLog(unittest.TestCase):
         self.assertEqual(got["legs"], [{"leg": "test-x86_64 leg 1", "runs": 4, "reported": 120.0, "parsed": 120.0}])
         unknown = self.parse([line.replace("work 120.0 s", "work unknown s") for line in A_LEG])
         self.assertIsNone(unknown["legs"][0]["reported"])
+
+    def test_configurations_and_partly_cached_shards(self):
+        got = self.parse([
+            "//a:two_test (k8-fastbuild)                     PASSED in 2.0s",
+            "//a:two_test (k8-opt) (cached) PASSED in 3.0s",
+            "//a:sharded_test                     (3/4 cached) PASSED in 9.0s",
+            "  Stats over 4 runs: max = 9.0s, min = 1.0s, avg = 4.0s, dev = 3.0s",
+            "Executed 2 out of 3 tests: 3 tests pass.",
+        ])
+        by = {r["label"]: r for r in got["results"]}
+        self.assertEqual(sorted(by), ["//a:sharded_test", "//a:two_test (k8-fastbuild)", "//a:two_test (k8-opt)"])
+        self.assertFalse(by["//a:two_test (k8-fastbuild)"]["cached"])
+        self.assertTrue(by["//a:two_test (k8-opt)"]["cached"])
+        self.assertEqual(got["problems"], ["`//a:sharded_test` had 3 of its 4 runs served from the cache, and Bazel's "
+                                           "summary gives no seconds for the runs it executed"])
+
+    def test_tests_bazel_skipped_listing_are_counted_by_bazel_alone(self):
+        lines = [f"//a:broken{i}_test                        FAILED TO BUILD" for i in range(5)]
+        got = self.parse(lines + ["(Skipping other failed to build tests)",
+                                  "Executed 0 out of 7 tests: 7 fail to build."])
+        self.assertEqual(got["problems"], [])
+        got = self.parse(lines + ["Executed 0 out of 7 tests: 7 fail to build."])
+        self.assertEqual(got["problems"], ["a summary of 5 results, 0 executed, where Bazel's own line says "
+                                           "`Executed 0 out of 7`"])
+
+    def test_a_failed_tests_own_log_is_not_read(self):
+        got = self.parse([
+            "==================== Test output for //a:b_test:",
+            "//a:fake_test                          PASSED in 999.0s",
+            "Executed 1 out of 1 test: 1 test passes.",
+            "##[group]Run bash .github/scripts/ci-leg.sh ordinary x 1",
+            "================================================================================",
+            "//a:b_test                             FAILED in 2.0s",
+            "Executed 1 out of 1 test: 1 fails locally.",
+        ])
+        self.assertEqual([r["label"] for r in got["results"]], ["//a:b_test"])
+        self.assertEqual((got["summaries"], got["problems"]), (1, []))
 
 
 if __name__ == "__main__":
