@@ -57,20 +57,29 @@ export type Sequence = (typeof SEQUENCES)[number];
  * Where the result of a press of `id` stands in the reading column, for the seed's rows, the
  * probes' reads and the snapshots. It is the selector the application's watcher reads the result
  * by (`inboxOpenResultSelector`, whose module pulls the product, so its text stands here and a
- * unit test holds the two equal), with, for an ask, its decision block (`pressBlockClause`).
- * An ID is a UUID, with a prefix or none, so it needs no escape inside quotes.
+ * unit test holds the two equal), with, for an ask, its decision block (`pressBlockClause`), by
+ * the block's id `block` where the seed knows it. An ID is a UUID or a seed's block id, with a
+ * prefix or none, so it needs no escape inside quotes.
  */
-export function pressResultSelector(id: string, target: "thread" | "ask"): string {
+export function pressResultSelector(id: string, target: "thread" | "ask", block?: string): string {
   if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
   const approval = `[data-inbox-approval-question="${id}"]`;
-  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id)}`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}`;
 }
 
-/** The decision block that holds the card of the ask `id`. `main` marks that block with nothing,
- *  and its question stands there beside the card, in the block's own content; on the candidate
- *  the block is one `data-inbox-decision` names already. */
-export function pressBlockClause(id: string): string {
-  return `#inbox-pane [data-proof-block-type="ask"]:has([data-ask-card="${id}"], [data-ask-record="${id}"])`;
+/**
+ * The decision block of the ask `id`, where `main` draws its question, in the block's own
+ * content beside the card, and marks the block with nothing of the Inbox's. By its id `block`,
+ * which `main`'s node view stamps on the block (`data-dispatch-ask-block`) before the block is put
+ * in, so the question is part of the result from its insertion; with no id, the block that holds
+ * the card, which is part of it only once the card comes. While the pane holds the candidate's
+ * own result (`data-inbox-decision`, its early form or its placed block), the block by its id is
+ * not, so the candidate's result is the application's.
+ */
+export function pressBlockClause(id: string, block?: string): string {
+  return block === undefined
+    ? `#inbox-pane [data-proof-block-type="ask"]:has([data-ask-card="${id}"], [data-ask-record="${id}"])`
+    : `#inbox-pane:not(:has([data-inbox-decision="${id}"])) [data-dispatch-ask-block="${block}"]`;
 }
 
 /** The pane's head, which an approval's result takes in, and the one part of it the application
@@ -657,7 +666,8 @@ function installInsertionProbe(
       // When each element the list names was put in since the press, inside the result or not,
       // and the pieces of the result already read: those standing at the press, and each read
       // since. A block can become a piece of the result after its words were put in, as `main`'s
-      // decision block does once its card comes.
+      // decision block does once its card comes, where the result names the block by its card
+      // alone (`pressBlockClause` with no block id).
       const addedAt = new WeakMap<Element, number>();
       const read = new WeakSet<Element>(page.document.querySelectorAll(target));
       const note = (

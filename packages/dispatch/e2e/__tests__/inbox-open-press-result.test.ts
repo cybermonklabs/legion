@@ -35,7 +35,7 @@ async function onPage(html: string, check: (page: Window) => void): Promise<void
 const ids = (page: Window, selector: string) =>
   [...page.document.querySelectorAll(selector)].map((element) => element.id);
 
-test("a press's result is the application's, with the decision block around an ask's card", async () => {
+test("a press's result is the application's, with the decision block around an ask's card or by its own id", async () => {
   await onPage("", (page) => {
     // The application escapes the ID; an ID that starts with a letter escapes to itself.
     for (const id of ["thread-1", "ask-1", "a1b2c3d4-0000-4000-8000-000000000001"]) {
@@ -43,6 +43,9 @@ test("a press's result is the application's, with the decision block around an a
       expect(pressResultSelector(id, "thread")).toBe(inboxOpenResultSelector(id, "thread"));
       expect(pressResultSelector(id, "ask")).toBe(
         `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}`
+      );
+      expect(pressResultSelector(id, "ask", "press-first")).toBe(
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id, "press-first")}`
       );
     }
   });
@@ -84,13 +87,13 @@ test("on main's markup an approval's result holds its question and the pane's he
   );
 });
 
-test("on main's markup a decision's result is the block whose footer holds its card, the question beside it included, and no other block", async () => {
+test("on main's markup a decision's result is its block, the question beside the card included, and no other block: by the card it holds, or by its own id before the card comes", async () => {
   // `renderAskBlockShell`: the header and footer slots the card portals into, and the content
-  // that holds the question.
-  const block = (name: string, ask: string) =>
-    `<section data-proof-block-type="ask" data-dispatch-ask-block="${name}" id="${name}"><div data-dispatch-ask-header=""></div><div data-proof-block-content=""><p id="${name}-question">Which reading ships?</p></div><div data-dispatch-ask-footer=""><article data-ask-card="${ask}" id="${name}-card"></article></div></section>`;
+  // that holds the question; the node view stamps the block's id (`data-dispatch-ask-block`).
+  const block = (name: string, card: string) =>
+    `<section data-proof-block-type="ask" data-dispatch-ask-block="${name}" id="${name}"><div data-dispatch-ask-header=""></div><div data-proof-block-content=""><p id="${name}-question">Which reading ships?</p></div><div data-dispatch-ask-footer="">${card}</div></section>`;
   await onPage(
-    `<section id="inbox-pane"><section data-inbox-pane-scroller="">${block("b1", "ask-1")}${block("b2", "ask-2")}</section></section>`,
+    `<section id="inbox-pane"><section data-inbox-pane-scroller="">${block("b1", `<article data-ask-card="ask-1" id="b1-card"></article>`)}${block("b2", `<article data-ask-card="ask-2" id="b2-card"></article>`)}</section></section>`,
     (page) => {
       const result = pressResultSelector("ask-1", "ask");
       expect(ids(page, result)).toEqual(["b1", "b1-card"]);
@@ -98,17 +101,34 @@ test("on main's markup a decision's result is the block whose footer holds its c
       expect(page.document.querySelector("#b2-question")?.closest(result)).toBeNull();
     }
   );
-});
-
-test("on the candidate's markup the decision block adds nothing to what the application's result names", async () => {
-  // The candidate marks the placed block itself (`data-inbox-decision`), and its early form.
   await onPage(
-    `<section id="inbox-pane"><header id="head"></header><section data-inbox-pane-scroller=""><div data-inbox-pane-early=""><section data-inbox-decision="ask-1" id="early"><div data-ask-question=""><p>Which reading ships?</p></div></section></div><section data-proof-block-type="ask" data-inbox-decision="ask-1" id="placed"><div data-dispatch-ask-header=""></div><div data-proof-block-content="" hidden=""><p>Which reading ships?</p></div><div data-dispatch-ask-footer=""><article data-ask-card="ask-1" id="card"></article></div></section></section></section>`,
+    `<section id="inbox-pane"><section data-inbox-pane-scroller="">${block("b1", "")}${block("b2", "")}</section></section>`,
     (page) => {
-      expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual(
-        ids(page, inboxOpenResultSelector("ask-1", "ask"))
-      );
-      expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual(["early", "placed", "card"]);
+      const result = pressResultSelector("ask-1", "ask", "b1");
+      expect(ids(page, result)).toEqual(["b1"]);
+      expect(page.document.querySelector("#b1-question")?.closest(result)?.id).toBe("b1");
+      expect(page.document.querySelector("#b2-question")?.closest(result)).toBeNull();
+      expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual([]);
     }
   );
+});
+
+test("on the candidate's markup the decision block, by its card or its own id, adds nothing to what the application's result names", async () => {
+  // The candidate marks the placed block itself (`data-inbox-decision`) and its early form; while
+  // the early form stands, the document's block of the same id is no part of the result.
+  const pages = {
+    early: `<section id="inbox-pane"><header id="head"></header><section data-inbox-pane-scroller=""><div data-inbox-pane-early=""><section data-inbox-decision="ask-1" id="early"><div data-ask-question=""><p>Which reading ships?</p></div></section></div><section data-proof-block-type="ask" data-dispatch-ask-block="press-first" id="document"><div data-dispatch-ask-header=""></div><div data-proof-block-content=""><p>Which reading ships?</p></div><div data-dispatch-ask-footer=""></div></section></section></section>`,
+    placed: `<section id="inbox-pane"><header id="head"></header><section data-inbox-pane-scroller=""><div data-inbox-pane-early=""><section data-inbox-decision="ask-1" id="early"><div data-ask-question=""><p>Which reading ships?</p></div></section></div><section data-proof-block-type="ask" data-dispatch-ask-block="press-first" data-inbox-decision="ask-1" id="placed"><div data-dispatch-ask-header=""></div><div data-proof-block-content="" hidden=""><p>Which reading ships?</p></div><div data-dispatch-ask-footer=""><article data-ask-card="ask-1" id="card"></article></div></section></section></section>`,
+  };
+  const expected = { early: ["early"], placed: ["early", "placed", "card"] };
+  for (const [form, html] of Object.entries(pages) as [keyof typeof pages, string][]) {
+    await onPage(html, (page) => {
+      const application = ids(page, inboxOpenResultSelector("ask-1", "ask"));
+      expect(application, form).toEqual(expected[form]);
+      expect(ids(page, pressResultSelector("ask-1", "ask")), form).toEqual(application);
+      expect(ids(page, pressResultSelector("ask-1", "ask", "press-first")), form).toEqual(
+        application
+      );
+    });
+  }
 });

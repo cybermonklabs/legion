@@ -709,6 +709,13 @@ export async function seedInboxOpenPress(
     name: "press-retired-questions.md",
   });
   const retiredDecisionAsks = await awaitDecisionAsks(retiredDecisions);
+  // Each decision's result by its own block, so the base's question is part of it from the
+  // block's insertion, before the card portals in.
+  const blockOf = new Map([
+    ...decisionAsks.map((ask, index) => [ask, nth(decisions, index)] as const),
+    ...retiredDecisionAsks.map((ask, index) => [ask, nth(retiredDecisions, index)] as const),
+  ]);
+  const decisionDrawn = (id: string) => pressResultSelector(id, "ask", blockOf.get(id));
   const conversionRoute = "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert";
   const conversion: Body<typeof conversionRoute, "post"> = {
     prevented_by: [
@@ -774,13 +781,13 @@ export async function seedInboxOpenPress(
     decision: pair(
       decisionAsks.slice(0, 2).map((id) => [id]),
       own,
-      askDrawn,
+      decisionDrawn,
       false
     ),
     "decision-reply": pair(
       answeredDecisions.map((id) => [id]),
       replyRowId,
-      askDrawn,
+      decisionDrawn,
       false
     ),
     "document-comment": pair(documentThreads, replyRowId, threadDrawn, true),
@@ -795,7 +802,7 @@ export async function seedInboxOpenPress(
     "retired-decision": pair(
       retiredDecisionAsks.map((id) => [id]),
       own,
-      askDrawn,
+      decisionDrawn,
       false
     ),
     "spec-comment": pair(specThreads, replyRowId, threadDrawn, true),

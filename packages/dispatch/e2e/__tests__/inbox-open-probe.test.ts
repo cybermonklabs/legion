@@ -462,17 +462,23 @@ interface DecisionSeen {
   readonly tagOf: (selector: string) => string | null;
 }
 
-/** The demanded elements in view at a mark of the decision `ask-1`'s press, by their tags, once
- *  `draw` has drawn the page with the probe armed, letting the page's observers run between its
- *  steps by `settle`, and every element of it is in the window. */
+/** The demanded elements in view at a mark of the decision `ask-1`'s press, read by `target`, by
+ *  their tags, once `draw` has drawn the page with the probe armed, letting the page's observers
+ *  run between its steps by `settle` and reading the page's clock by `now`, and every element of
+ *  it is in the window. */
 async function decisionInView(
-  draw: (get: (selector: string) => PageElement, settle: () => Promise<void>) => unknown,
-  html = `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`
+  draw: (
+    get: (selector: string) => PageElement,
+    settle: () => Promise<void>,
+    now: () => number
+  ) => unknown,
+  html = `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`,
+  target = DECISION_RESULT
 ): Promise<DecisionSeen> {
   const { get, page, probe, settle } = probedPage(html);
   try {
-    probe.arm(DECISION_RESULT, PREFIX);
-    await draw(get, settle);
+    probe.arm(target, PREFIX);
+    await draw(get, settle, () => page.performance.now());
     await settle();
     for (const [index, element] of [...page.document.querySelectorAll("*")].entries()) {
       placeAt(element, index * 2);
@@ -571,24 +577,27 @@ test("on the base's markup a decision's card that comes after its block was draw
 });
 
 test("a decision block that already held its card when the press was armed is not read again, so a repeated press's kept question stays untagged", async () => {
-  const seen = await decisionInView(
-    (get) => {
-      get('[data-ask-card="ask-1"] fieldset').insertAdjacentHTML(
-        "beforeend",
-        `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" id="added" style="display: block"><span class="font-medium">Other</span></span></label>`
-      );
-    },
-    `<section id="inbox-pane"><div data-inbox-pane-scroller="">${baseShell(
-      "b1",
-      "Which reading ships first?"
-    ).replace(
-      '<div class="not-prose" contenteditable="false" data-dispatch-ask-footer=""></div>',
-      `<div class="not-prose" contenteditable="false" data-dispatch-ask-footer="">${baseCard("ask-1", "The list")}</div>`
-    )}</div></section>`
-  );
+  for (const target of [DECISION_RESULT, pressResultSelector("ask-1", "ask", "b1")]) {
+    const seen = await decisionInView(
+      (get) => {
+        get('[data-ask-card="ask-1"] fieldset').insertAdjacentHTML(
+          "beforeend",
+          `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" id="added" style="display: block"><span class="font-medium">Other</span></span></label>`
+        );
+      },
+      `<section id="inbox-pane"><div data-inbox-pane-scroller="">${baseShell(
+        "b1",
+        "Which reading ships first?"
+      ).replace(
+        '<div class="not-prose" contenteditable="false" data-dispatch-ask-footer=""></div>',
+        `<div class="not-prose" contenteditable="false" data-dispatch-ask-footer="">${baseCard("ask-1", "The list")}</div>`
+      )}</div></section>`,
+      target
+    );
 
-  expect(seen.tagOf("#b1-question")).toBeNull();
-  expect(seen.tagOf("#added") ?? "").toStartWith(PREFIX);
+    expect(seen.tagOf("#b1-question"), target).toBeNull();
+    expect(seen.tagOf("#added") ?? "", target).toStartWith(PREFIX);
+  }
 });
 
 /** The pane's head with an approval's two lists and its Approve, as `approve` draws it. */
@@ -632,5 +641,81 @@ test("in the pane's head the probe tags Approve alone, on the base's markup and 
       ),
       build
     ).toEqual([]);
+  }
+});
+
+test("on the base's markup a decision's block named by its own id holds its question in the press from the block's insertion, before the card comes", async () => {
+  const beforeCard = { at: 0, tag: null as string | null };
+  const seen = await decisionInView(
+    async (get, settle, now) => {
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML(
+        "beforeend",
+        baseShell("b1", "Which reading ships first?") +
+          baseShell("b2", "Which reading ships second?")
+      );
+      // `main`'s node view stamps the block's id before the block is put in; its card portals in
+      // only after the editor has registered the block, in an observer callback of its own.
+      await settle();
+      beforeCard.tag = get("#b1-question").getAttribute("elementtiming");
+      beforeCard.at = now();
+      get('[data-dispatch-ask-block="b1"] > [data-dispatch-ask-footer]').insertAdjacentHTML(
+        "beforeend",
+        baseCard("ask-1", "The list")
+      );
+      await settle();
+      get('[data-dispatch-ask-block="b2"] > [data-dispatch-ask-footer]').insertAdjacentHTML(
+        "beforeend",
+        baseCard("ask-2", "The thread")
+      );
+    },
+    undefined,
+    pressResultSelector("ask-1", "ask", "b1")
+  );
+
+  // Tagged at its own insertion, so Chromium's first paint of it carries the tag.
+  expect(beforeCard.tag ?? "").toStartWith(PREFIX);
+  expect(seen.tagOf("#b1-question")).toBe(beforeCard.tag);
+  expect(seen.identifiers).toContain(beforeCard.tag ?? "");
+  const element = seen.record?.decision?.inView.find(
+    ({ identifier }) => identifier === beforeCard.tag
+  )?.element;
+  const inserted = (seen.record?.insertions ?? [])
+    .filter((insertion) => insertion.element === element)
+    .map(({ at }) => at);
+  expect(inserted.length).toBeGreaterThan(0);
+  expect(inserted.every((at) => at < beforeCard.at)).toBe(true);
+  expect(seen.tagOf("#b2-question")).toBeNull();
+  expect(seen.identifiers).toHaveLength(2);
+});
+
+test("in the pane's head a request document that comes after the question has settled stays untagged, and Approve keeps its tag", async () => {
+  const builds = {
+    base: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button">Approve</button>`,
+    candidate: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button"><span class="block" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:approve" id="approve-words">Approve</span></button>`,
+  };
+  for (const [build, approve] of Object.entries(builds)) {
+    const seen = await decisionInView(async (get, settle) => {
+      get("#inbox-pane").insertAdjacentHTML(
+        "afterbegin",
+        `<header><ul data-request-documents="" id="documents"></ul>${approve}</header>`
+      );
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML(
+        "beforeend",
+        `<div data-inbox-approval-question="ask-1"><div class="dispatch-markdown"><p id="question">Approve spec.md?</p></div></div>`
+      );
+      await settle();
+      // `ApprovalRequestReview`'s request documents can come after the question, once the head
+      // is a piece of the result.
+      get("#documents").insertAdjacentHTML(
+        "beforeend",
+        `<li data-request-document="doc-1" id="late-document"><span class="font-medium" id="late-name">spec.md</span> <span>v2</span></li>`
+      );
+    });
+
+    expect(seen.tagOf("#late-document"), build).toBeNull();
+    expect(seen.tagOf("#late-name"), build).toBeNull();
+    expect(seen.tagOf("#question") ?? "", build).toStartWith(PREFIX);
+    if (build === "base") expect(seen.tagOf("#approve") ?? "", build).toStartWith(PREFIX);
+    else expect(seen.tagOf("#approve-words"), build).toBe("inbox-open:4:ask-1:approve");
   }
 });
