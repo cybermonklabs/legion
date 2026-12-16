@@ -17,13 +17,14 @@ import (
 // whichever task's reviewer entered last, nor the phase the issue stands in, which is the phase of
 // whichever running task comes first in today's order. On roundKey's plan (roundIssue), b's
 // reviewer-2 handed off at the conflicting head at entry 1, and a's reviewer at another head at
-// entry 2. With both tasks at their reviewer's step, b's pull request needs the whole answer and
-// a's does not. With a back at its tester's step, the issue stands in testing, and b's pull
-// request still needs it, while a's is of a round that stands in no review. A plan of one task
-// reads its running step's own row too (taskReviewer, record.RoleRowAt): here a's step at place 3,
-// whose reviewer reviewed another head, not the reviewer's row now, which is the row of a step a
-// later version took off a's line and holds the conflicting head. A run with no plan rows weighs
-// the reviewer's row now at the issue's phase, as before.
+// entry 2. Each pull request is on the branch its task's start gave it. With both tasks at their
+// reviewer's step, b's pull request needs the whole answer and a's does not. With a back at its
+// tester's step, the issue stands in testing, and b's pull request still needs it, while a's is of
+// a round that stands in no review. A plan of one task reads its running step's own row too
+// (taskReviewer, record.RoleRowAt): here a's step at place 3, whose reviewer reviewed another head,
+// not the reviewer's row now, which is the row of a step a later version took off a's line and
+// holds the conflicting head. A run with no plan rows weighs the reviewer's row now at the issue's
+// phase, as before.
 //
 // The fault it catches is the head weighed against another task's or removed step's report.
 // The control is taskReviewer selecting the reviewer row with the highest Entry in rows instead
@@ -64,7 +65,12 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			reviewing, needed := weigh(t, taskRecordsAt(t, issue, stored, rows), pull("legion/"+roundKey+"."+tc.task))
+			records := taskRecordsAt(t, issue, stored, rows)
+			task, found := records.plan.TaskOf(tc.task)
+			if !found {
+				t.Fatalf("%s's plan holds no task %s", roundKey, tc.task)
+			}
+			reviewing, needed := weigh(t, records, pull(task.BranchOf(roundKey)))
 			if reviewing != tc.reviewing || needed != tc.needed {
 				t.Errorf("%s standing in %s: the round of task %s's pull request reviews %t and needs the whole answer %t, want %t and %t",
 					roundKey, issue.Phase, tc.task, reviewing, needed, tc.reviewing, tc.needed)

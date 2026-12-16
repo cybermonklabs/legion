@@ -104,16 +104,17 @@ func roundSteps(task string, n int) []record.PlanStep {
 }
 
 // roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
-// first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
-// at the step at place bAt, each on a branch of its own, and c, which needs both and waits.
+// first agent's, running at the step at place aAt on the issue's branch, which the first task to
+// start takes, b, whose steps are each role's second agent's, at the step at place bAt on a branch
+// of its own, and c, which needs both and waits.
 // The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's and b's steps as
 // its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{
 		Tasks: []record.PlanTask{
-			{Task: "a", State: record.TaskRunning, Place: stepPlace(aAt), Branch: "legion/" + roundKey + ".a"},
-			{Task: "b", State: record.TaskRunning, Place: stepPlace(bAt), Branch: "legion/" + roundKey + ".b"},
+			{Task: "a", State: record.TaskRunning, Place: stepPlace(aAt)},
+			{Task: "b", State: record.TaskRunning, Place: stepPlace(bAt)},
 			{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting},
 		},
 		Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1), "b": roundSteps("b", 2), "c": roundSteps("c", 3)},

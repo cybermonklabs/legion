@@ -35,19 +35,19 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for i, task := range []string{"a", "b", "c"} {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+		row := record.PlanTask{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}}
+		if task == "c" {
+			row.State, row.StoppedReason = record.TaskStopped, "the owner stopped it"
+		}
+		tasks = append(tasks, row)
 		for position, role := range []string{"implementer", "reviewer", "tester"} {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: position + 1, Role: role,
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		if err := recordtest.PutPlan(t.Context(), tx, store, v, tasks, steps); err != nil {
-			return err
-		}
-		return store.StopTask(t.Context(), tx, storedTaskID(t, tx, store, key, generation, "c"), "the owner stopped it")
+		return recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, tasks, steps)
 	})
 	standAsRows(t, pool, key)
 	read := issueRecord(t, pool, key)
