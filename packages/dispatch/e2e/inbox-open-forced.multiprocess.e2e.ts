@@ -1000,15 +1000,29 @@ function forcedProblems(
       problems.push("got no paint of the picture made in view");
     }
     const clipped = noted("clipped");
-    if (
-      sequence === "visible-image-scroll-back" &&
-      (clipped === undefined ||
+    if (sequence === "visible-image-scroll-back") {
+      if (
+        clipped === undefined ||
         mark === null ||
         clipped.at >= mark.at ||
         placed("clipped")?.picture?.shown !== false ||
-        placed("unclipped")?.picture?.shown !== true)
-    ) {
-      problems.push("did not scroll the picture out of the pane and back while the open waited");
+        placed("unclipped")?.picture?.shown !== true
+      ) {
+        problems.push("did not scroll the picture out of the pane and back while the open waited");
+      }
+      if (clipped?.delivered !== false) {
+        problems.push("had the picture's paint delivered before it scrolled the picture out");
+      }
+      if (
+        clipped === undefined ||
+        !seen.entries.some(
+          (entry) => entry.role === "picture" && entry.inView && entry.renderTime < clipped.at
+        )
+      ) {
+        problems.push(
+          "got no paint of the picture made in view before it scrolled the picture out"
+        );
+      }
     }
     return problems;
   }

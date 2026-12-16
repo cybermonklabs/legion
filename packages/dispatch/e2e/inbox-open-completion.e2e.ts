@@ -13,6 +13,7 @@
 import { writeFile } from "node:fs/promises";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { INBOX_OPEN_INCOMPLETE, type InboxOpenMissedPaint } from "../web/src/lib/timing-contract";
 import { createAsk, createComment, createIssueArtifact, editComment, getInbox } from "./api";
 import { nextFrames } from "./frames";
@@ -29,6 +30,7 @@ import {
   expectCounted,
   expectElementEnd,
   expectEndedOn,
+  expectEndNoEarlierThan,
   expectTagsWrittenAtBuild,
   expectWholeHolders,
   holdExternalPicture,
@@ -138,29 +140,36 @@ function insertedAt(page: Page, selector: string): Promise<number> {
 /** Waits until an element `selector` matches has an Element Timing entry painted in view after its
  *  latest insertion, and answers when that paint was. */
 async function paintedAfterInsertion(page: Page, selector: string): Promise<number> {
-  const handle = await page.waitForFunction(
-    (selector) => {
-      const state = window.__completion;
-      if (state === undefined) return null;
-      state.flush();
-      for (const element of document.querySelectorAll(selector)) {
-        const number = state.idOf(element);
-        const inserted = state.latestOf(element) ?? Number.NEGATIVE_INFINITY;
-        const paint = state.entries.find(
-          (entry) =>
-            entry.element === number &&
-            entry.renderTime > inserted &&
-            entry.rect !== null &&
-            entry.rect.width > 0 &&
-            entry.rect.height > 0
-        );
-        if (paint !== undefined) return paint.renderTime;
-      }
-      return null;
-    },
-    selector,
-    { timeout: 15_000 }
-  );
+  const handle = await page
+    .waitForFunction(
+      (selector) => {
+        const state = window.__completion;
+        if (state === undefined) return null;
+        state.flush();
+        for (const element of document.querySelectorAll(selector)) {
+          const number = state.idOf(element);
+          const inserted = state.latestOf(element) ?? Number.NEGATIVE_INFINITY;
+          const paint = state.entries.find(
+            (entry) =>
+              entry.element === number &&
+              entry.renderTime > inserted &&
+              entry.rect !== null &&
+              entry.rect.width > 0 &&
+              entry.rect.height > 0
+          );
+          if (paint !== undefined) return paint.renderTime;
+        }
+        return null;
+      },
+      selector,
+      { timeout: 15_000 }
+    )
+    .catch((error: unknown) => {
+      if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+      throw new Error(`${selector} got no entry painted in view after its latest insertion`, {
+        cause: error,
+      });
+    });
   return (await handle.jsonValue()) as number;
 }
 
@@ -821,11 +830,14 @@ test("a picture-only body ends at its picture's paint", async ({ page }) => {
   await awaitListed([thread.root, other.root]);
   await readyPage(page);
   await openInbox(page);
-  const opened = await openRow(
-    page,
-    threadTarget(thread.root, { kinds: { picture: `${turnOf(thread.root)} img` } })
-  );
+  const image = `${turnOf(thread.root)} img`;
+  const opened = await openRow(page, threadTarget(thread.root, { kinds: { picture: image } }));
   const judged = expectElementEnd(opened, "the picture-only body");
+  expectEndNoEarlierThan(
+    judged,
+    await paintedAfterInsertion(page, image),
+    "the picture-only body, against its picture's first paint in view"
+  );
   expectEndedOn(judged, "picture", "the picture-only body");
 });
 
@@ -883,8 +895,32 @@ test("a picture from another website at the top of a body, answered after the bo
   const loading = await inboxPane(page)
     .locator(image)
     .evaluate((element: HTMLImageElement) => {
-      const { height, width } = element.getBoundingClientRect();
-      return { complete: element.complete, height, width };
+      const box = element.getBoundingClientRect();
+      const column = element.closest("[data-inbox-pane-scroller]");
+      const outer = column?.getBoundingClientRect();
+      const port =
+        column === null || outer === undefined
+          ? null
+          : {
+              bottom: outer.top + column.clientTop + column.clientHeight,
+              left: outer.left + column.clientLeft,
+              right: outer.left + column.clientLeft + column.clientWidth,
+              top: outer.top + column.clientTop,
+            };
+      return {
+        complete: element.complete,
+        height: box.height,
+        inside:
+          port !== null &&
+          box.left >= port.left &&
+          box.left < port.right &&
+          box.top >= port.top &&
+          box.top < port.bottom,
+        left: box.left,
+        port,
+        top: box.top,
+        width: box.width,
+      };
     });
   expect(
     picture.seen(),
@@ -894,6 +930,14 @@ test("a picture from another website at the top of a body, answered after the bo
     loading.complete,
     "cannot decide: the picture had loaded before the body's words painted"
   ).toBe(false);
+  expect(
+    loading.width * loading.height,
+    `cannot decide: while it loads, the picture lays out at ${loading.width} x ${loading.height} px, not at no size`
+  ).toBe(0);
+  expect(
+    loading.inside,
+    `cannot decide: the loading picture's top-left (${loading.left}, ${loading.top}) stands outside the pane's view ${JSON.stringify(loading.port)}, so its box is out of view whatever its size`
+  ).toBe(true);
   const released = await page.evaluate(() => performance.now());
   picture.release();
   const opened = await awaitMark(page, from, target);
@@ -903,6 +947,11 @@ test("a picture from another website at the top of a body, answered after the bo
     opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
     `the open ended after the driver answered the picture, not before: ${why}`
   ).toBeGreaterThan(released);
+  expectEndNoEarlierThan(
+    judged,
+    await paintedAfterInsertion(page, image),
+    "the open of the external picture, against the picture's first paint in view"
+  );
   expect(
     shownOf(judged, "picture").length,
     `the picture at the body's top is in view and demanded at the mark: ${why}`
@@ -934,6 +983,21 @@ function standing(page: Page, body: string, moved: string) {
     },
     { body, moved }
   );
+}
+
+/** Holds the element `moved`, which a shorter body above it moved up into view, to a first paint
+ *  made in view: its earliest entry has a non-empty intersection. A native end could otherwise
+ *  come from a later paint of it, which the end rule took after skipping the one Chromium made
+ *  while the body above held it out of view. */
+function expectFirstPaintInView(evidence: OpenEvidence, moved: number, what: string): void {
+  const [first] = evidence.entries
+    .filter((entry) => entry.element === moved)
+    .sort((one, other) => one.renderTime - other.renderTime);
+  expect(first, `${what}: an entry of the reply moved up`).toBeDefined();
+  expect(
+    first?.rect != null && first.rect.width > 0 && first.rect.height > 0,
+    `${what}: the reply moved up first painted at ${first?.renderTime} with an empty intersection (${JSON.stringify(first?.rect)}), so a native end came from a later paint of it after the rule skipped that one`
+  ).toBe(true);
 }
 
 // SLOW(>=2s): a thread whose first reply, over 2,000 characters with no stored tree, formats only once the parse worker's chunk is let through.
@@ -1010,6 +1074,7 @@ test("a long reply with no stored tree at the column's top, formatted after its 
   expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
   expectElementEnd(opened, "the open of the long reply");
   expectCounted(judged, "moved", "the open of the long reply");
+  expectFirstPaintInView(opened, before.element, "the open of the long reply");
 });
 
 // SLOW(>=2s): a thread standing alone whose first reply is a Mermaid block, drawn only once its worker is let through while that reply's byline holds the open.
@@ -1094,6 +1159,7 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
   expectElementEnd(opened, "the open of the diagram's thread");
   expectCounted(judged, "moved", "the open of the diagram's thread");
+  expectFirstPaintInView(opened, before.element, "the open of the diagram's thread");
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.
@@ -1902,6 +1968,252 @@ function expectReaderScroll(evidence: OpenEvidence): void {
     "painted_out_of_view",
   ]);
 }
+
+/** Where the element `selector` matches stands against the reading column's view: its top and
+ *  bottom in px under the view's top, the view's height, and how far the column can still scroll
+ *  down. */
+function placeInColumn(page: Page, selector: string) {
+  return page.evaluate((selector) => {
+    const column = document.querySelector("[data-inbox-pane-scroller]");
+    const element = document.querySelector(selector);
+    if (column === null || element === null) {
+      throw new Error(`${selector} is not drawn in the column`);
+    }
+    const top = column.getBoundingClientRect().top + column.clientTop;
+    const box = element.getBoundingClientRect();
+    return {
+      bottom: box.bottom - top,
+      height: column.clientHeight,
+      room: column.scrollHeight - column.clientHeight - column.scrollTop,
+      top: box.top - top,
+    };
+  }, selector);
+}
+
+/** Of the elements `selector` matches, how many there are, how many have no entry painted after
+ *  their latest insertion, and how many first painted so with an empty intersection. */
+function firstPaints(page: Page, selector: string) {
+  return page.evaluate((selector) => {
+    const state = window.__completion;
+    if (state === undefined) throw new Error("the completion record is not on this page");
+    state.flush();
+    const firsts = [...document.querySelectorAll(selector)].map((element) => {
+      const number = state.idOf(element);
+      const inserted = state.latestOf(element) ?? Number.NEGATIVE_INFINITY;
+      return state.entries.find((entry) => entry.element === number && entry.renderTime > inserted);
+    });
+    return {
+      elements: firsts.length,
+      outOfView: firsts.filter(
+        (entry) =>
+          entry !== undefined &&
+          (entry.rect === null || entry.rect.width <= 0 || entry.rect.height <= 0)
+      ).length,
+      unpainted: firsts.filter((entry) => entry === undefined).length,
+    };
+  }, selector);
+}
+
+/** Whether a byline inside `scope` whose session the registry has not settled stands in view,
+ *  which holds an open of `scope` from completing. */
+function namingInView(page: Page, scope: string): Promise<boolean> {
+  return page.evaluate(
+    (scope) =>
+      [...document.querySelectorAll(`${scope} [data-inbox-open-naming]`)].some(
+        (byline) => window.__completion?.inView(byline) === true
+      ),
+    scope
+  );
+}
+
+// SLOW(>=2s): an open question with two replies under its answer form, opened while the registry holds its session's name, its menu opened, the column wheeled past the split button and the menu closed by Escape before the open completes.
+test("Escape from a question's More actions menu, its split button wheeled out of the reading column while the open waits, lands the focus on the chevron wholly in view, by a scroll the open's mark never names as the reader's", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const ask = await createAsk(
+    issue,
+    {
+      options: [{ label: "Ship the list" }, { label: "Hold the thread" }],
+      question: "Which reading ships this week?",
+    },
+    asSession(OTHER_SESSION)
+  );
+  const older = await createComment(
+    issue,
+    { ask_id: ask.id, body: filler(20, "The older reply") },
+    asSession(OTHER_SESSION)
+  );
+  const newer = await createComment(
+    issue,
+    { ask_id: ask.id, body: "The newer reply, which stands right under the answer form." },
+    asSession(OTHER_SESSION)
+  );
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await awaitListed([other.root]);
+  // Newest first stands the answer form, and the split button in it, above the ask's thread,
+  // whose replies give the column room to scroll the split button out above its view.
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, "newest"),
+    userPreferenceStorageKey("alice", "inbox.thread-order")
+  );
+  await readyPage(page);
+  // Every byline of the session stays unsettled, so the newer reply's, in view from the press
+  // through Escape, holds the open until the registry answers.
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const target = askTarget(ask.id);
+  const card = `[data-testid="inbox-pane"] [data-testid="ask-${ask.id}"]`;
+  const split = `${card} [data-control="split-button"]`;
+  const chevron = inboxPane(page).getByTestId(`ask-${ask.id}`).locator("[data-ask-menu-button]");
+  const focusedItem = page.locator('[data-ask-menu] [role="menuitem"]:focus');
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  await expect(chevron, "cannot decide: the question's card drew no split button").toBeVisible();
+  await expect(
+    page.locator(`${card} [data-inbox-open-naming]`).first(),
+    "cannot decide: no byline of the session stood unsettled, holding the open"
+  ).toBeAttached();
+  await expect(
+    page.locator(`${card} [data-inbox-ask-reply="${newer.id}"]`),
+    "cannot decide: the question's card drew no thread"
+  ).toBeAttached();
+  await expect(
+    page.locator(`${card} [data-inbox-ask-reply="${older.id}"]`),
+    "cannot decide: the question's card folded its older reply away"
+  ).toBeAttached();
+  const drawn = await settledValue(
+    "where the split button and the newer reply stand",
+    async () => ({
+      reply: await placeInColumn(page, `${card} [data-inbox-ask-reply="${newer.id}"]`),
+      split: await placeInColumn(page, split),
+    })
+  );
+  expect(
+    drawn.split.top >= 0 && drawn.split.bottom <= drawn.split.height,
+    `cannot decide: the split button is not wholly in the column's view as the open draws (${JSON.stringify(drawn.split)})`
+  ).toBe(true);
+  expect(
+    drawn.reply.top,
+    "cannot decide: the ask's thread does not stand under its answer form, so it is not newest first"
+  ).toBeGreaterThan(drawn.split.bottom);
+  // Every timed holder of the older reply's body has its entry before the wheel, so those painted
+  // below the fold, which stand in view once the chevron is back, have no valid entry: the open is
+  // a missing observation, whose record names the reader's latest scroll that brought them into
+  // view.
+  const olderHolders = `${card} [data-inbox-ask-reply="${older.id}"] .dispatch-markdown [elementtiming]`;
+  await expect
+    .poll(() => firstPaints(page, olderHolders), {
+      message: "cannot decide: the older reply's holders never all painted before the wheel",
+      timeout: 15_000,
+    })
+    .toMatchObject({ unpainted: 0 });
+  const painted = await firstPaints(page, olderHolders);
+  expect(
+    painted.outOfView,
+    `cannot decide: no holder of the older reply was painted out of view (${JSON.stringify(painted)})`
+  ).toBeGreaterThan(0);
+  await chevron.click();
+  await expect(
+    focusedItem,
+    "cannot decide: the menu never opened with the focus on one of its items"
+  ).toHaveCount(1);
+  const shown = await placeInColumn(page, split);
+  const delta = Math.ceil(shown.bottom) + 24;
+  expect(
+    shown.room,
+    `cannot decide: the column cannot scroll the split button ${delta} px up, out of its view`
+  ).toBeGreaterThanOrEqual(delta);
+  // The wheel turns in the column's bottom right corner, off its scrollbar and away from the menu,
+  // which hangs under the split button.
+  const wheelAt = await page.evaluate(() => {
+    const column = document.querySelector("[data-inbox-pane-scroller]");
+    if (column === null) throw new Error("the column is not drawn");
+    const outer = column.getBoundingClientRect();
+    const x = outer.left + column.clientLeft + column.clientWidth - 16;
+    const y = outer.top + column.clientTop + column.clientHeight - 16;
+    const under = document.elementFromPoint(x, y);
+    return { inColumn: under !== null && column.contains(under), x, y };
+  });
+  expect(
+    wheelAt.inColumn,
+    `cannot decide: the column's corner at (${wheelAt.x}, ${wheelAt.y}) is covered, so a wheel there would not turn the column`
+  ).toBe(true);
+  await page.mouse.move(wheelAt.x, wheelAt.y);
+  await page.mouse.wheel(0, delta);
+  await settledValue("the column's scroll after the wheel", () =>
+    paneScroller(page).evaluate((column) => column.scrollTop)
+  );
+  const away = await placeInColumn(page, split);
+  expect(
+    away.bottom,
+    `cannot decide: the wheel left the split button in the column's view (${JSON.stringify(away)})`
+  ).toBeLessThanOrEqual(0);
+  await expect(
+    focusedItem,
+    "cannot decide: the menu closed, or the focus left it, as the wheel turned"
+  ).toHaveCount(1);
+  expect(
+    await namingInView(page, card),
+    "cannot decide: no unsettled byline stands in view after the wheel, so nothing holds the open"
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      ({ marks, row }) =>
+        window.__completion?.marks.slice(marks).filter((mark) => mark.item === row).length ?? -1,
+      { marks: from.marks, row: target.row }
+    ),
+    "cannot decide: the open was marked before Escape"
+  ).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-ask-menu]"), "Escape closes the menu").toHaveCount(0);
+  await expect(chevron, "the chevron takes the focus back from the menu").toBeFocused();
+  const back = await settledValue("where the chevron stands after Escape", () =>
+    placeInColumn(page, `${card} [data-ask-menu-button]`)
+  );
+  expect(
+    back.top,
+    `the chevron's top against the column's view after Escape (${JSON.stringify(back)})`
+  ).toBeGreaterThanOrEqual(-1);
+  expect(
+    back.bottom,
+    `the chevron's bottom against the column's view after Escape (${JSON.stringify(back)})`
+  ).toBeLessThanOrEqual(back.height + 1);
+  registry.release();
+  const opened = await awaitMark(page, from, target);
+  const escaped = opened.inputs.filter((input) => input.type === "keydown").at(-1);
+  const wheel = opened.inputs.find((input) => input.type === "wheel");
+  expect(escaped, "cannot decide: Escape never reached the page").toBeDefined();
+  expect(wheel, "cannot decide: the wheel never reached the page").toBeDefined();
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    "cannot decide: the open was marked before Escape"
+  ).toBeGreaterThan(escaped?.at ?? Number.POSITIVE_INFINITY);
+  const judged = judge(opened);
+  expect(
+    judged.renderSource,
+    "cannot decide: the open ended at an element's paint, so its mark holds no missed-paint record that could name the scroll that brought the chevron back"
+  ).toBe("frame_bound");
+  // The mark's context is the app's own, which carries `missed_paint` in this shape on a frame
+  // estimate where Element Timing is supported.
+  const missed = judged.missedPaint as InboxOpenMissedPaint | null;
+  const press = judged.press ?? Number.NaN;
+  const wheelMs = (wheel?.at ?? Number.NaN) - press;
+  const escapeMs = (escaped?.at ?? Number.NaN) - press;
+  expect(
+    missed?.reader_scroll?.at_ms ?? Number.NaN,
+    `the reader's scroll the mark names, against the wheel at ${wheelMs} ms from the press, which brought into view what stands there at the mark, painted out of view (${JSON.stringify(missed)})`
+  ).toBeGreaterThanOrEqual(wheelMs - 1);
+  expect(
+    missed?.reader_scroll?.at_ms ?? Number.NaN,
+    `the reader's scroll the mark names, against Escape at ${escapeMs} ms from the press: the scroll that brought the chevron back is the page's own (landWhole), which the mark must not name as the reader's`
+  ).toBeLessThan(escapeMs);
+  expect(
+    missed?.ambiguous_scroll?.at_ms ?? Number.NEGATIVE_INFINITY,
+    `a scroll the mark could not tell from the page's, against Escape at ${escapeMs} ms from the press`
+  ).toBeLessThan(escapeMs);
+});
 
 /** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that
  *  overflows the column at 1280 px, a body drawn in slices, a code block, a Mermaid diagram and a

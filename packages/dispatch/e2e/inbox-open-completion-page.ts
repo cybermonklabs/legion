@@ -774,6 +774,15 @@ export function expectEndedOn(judged: Judgement, kind: string, what: string): vo
   ).toBe(true);
 }
 
+/** Holds the mark's end, its press and `duration_ms`, to no earlier than `paint`: the
+ *  `renderTime` of a paint the row read from the page's own entries, not through the end rule. */
+export function expectEndNoEarlierThan(judged: Judgement, paint: number, what: string): void {
+  expect(
+    judged.markEnd ?? Number.NaN,
+    `${what}: the mark's end (its press and duration_ms) against that paint, at ${paint}`
+  ).toBeGreaterThanOrEqual(paint - END_TOLERANCE_MS);
+}
+
 /** The application writes each `elementtiming` value as it builds the element, off the page: no
  *  write reaches an element that is in the page. */
 export function expectTagsWrittenAtBuild(evidence: OpenEvidence, what: string): void {
