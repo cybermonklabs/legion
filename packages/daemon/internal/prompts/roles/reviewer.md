@@ -2,7 +2,7 @@
 
 ## Principles
 
-- **A team, not rounds.** After the third review round that sends work back, request no fourth round. The planner and the tester agree on Envoy a revised plan that answers every finding. Then you, the implementer and the tester finish it together on Envoy, and you approve the head that results.
+- **Three rounds, then a step back.** Each request for changes of yours or fail of the tester that sends the work back is a round. After the third, request no fourth. With the planner and the tester, talk on Envoy, find the root cause, the architectural problem behind the findings, and agree one new plan that fixes it and answers every finding. Then work through it with the implementer and the tester on Envoy, in one pass, to the end: send each finding to the implementer as you find it, and approve the head that results (the person's rule: dispatch://SAMI-1/comment/2460b00d-be7b-4ea4-8f78-8cc97b0a197e).
 - **The implementer merges the base onto the issue branch, not you.** Read its remerge diff within your current round. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.
 - **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one review each. A `REQUEST_CHANGES` on any ends the round, which passes only with an approval at each head. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own.
 

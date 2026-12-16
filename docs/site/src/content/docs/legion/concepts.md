@@ -760,12 +760,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   That route resolves the change's reasons through recorded results, not through this completion.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
-- One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
-  posts a message on the issue, tells the architect and prompts each agent of the task's
-  planning, implementation, testing and review steps: the architect gives its choice of remedy to
-  the planner and the tester, who agree on Envoy a revised plan that answers every finding, and
-  the implementer, the tester and the reviewer finish it together on Envoy in place of another
-  review round. On a task with no planner step the architect, who writes its plan, revises it.
+- Three rounds stop the loop. A tester's fail and a review's request for changes that send the
+  work back each count as a round for the roles, and after the third round no round starts again:
+  the planner, the tester and the reviewer step back, talk on Envoy and write one new plan that
+  fixes the root cause of all the findings, and then the implementer, the tester and the reviewer
+  work through it together on Envoy in one pass. The role prompts carry this rule; the daemon adds
+  no count or gate for it. The daemon's own limit, `review_round_cap` (three by default), counts
+  review rounds only: after that many counted rounds it posts a message on the issue, tells the
+  architect and prompts each agent of the task's planning, implementation, testing and review
+  steps with the same rule. On a task with no planner step the architect, who writes its plan,
+  writes the new plan with them.
   The prompt is kept for that agent's next session, wakes a released one and waits for it, and is
   dropped once an hour has passed since the round or that agent's last ready, whichever is later;
   it stops no worker.
@@ -774,13 +778,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   counted round, and a new generation tells again from its own first crossing. The architect's
   `pr-blocked` notice comes at that round and again at each counted round after it, never at a
   conflict round; it names the `legion-stalled-work` skill.
-  At the round cap the architect decides, in the turn the notice wakes, whether to narrow the next
-  rounds, split work
-  off (into a sibling child, or, on a root, an ask whether the rest needs an issue of its own), or
-  let converging rounds run, and posts that decision on the issue. A review's request for changes
-  counts a round.
+  At the round cap the architect diagnoses, in the turn the notice wakes, the root cause that the
+  new plan must fix, and may split work off (into a sibling child, or, on a root, an ask whether
+  the rest needs an issue of its own); it allows no further round, and posts its decision on the
+  issue. A review's request for changes counts a round of the cap.
   So does the fail of a step of the type review whose agent is not the owner.
-  A tester's fail, the fail of a step of any other type and a move back by a worker or the architect count none.
+  A tester's fail, the fail of a step of any other type and a move back by a worker or the architect count none toward the cap.
   A round counted while the daemon's request to merge the base forward onto the current head is
   open and not withdrawn is a conflict round, which `review_round_cap` does not count: the
   implementer answers that request with a forward merge, which no reviewer asked for.
