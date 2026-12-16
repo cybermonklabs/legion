@@ -1,6 +1,9 @@
 package workflow
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // Main's ruling of 2026-12-16 (INFRA-3570), under the owner's rule that no run reaches a dead end:
 // a tester's or reviewer's failure that names inputs, every one of them done, does not wait for
@@ -67,21 +70,7 @@ func taskIn(t *testing.T, s State, id string) Task {
 // return passes over a step that does not implement.
 func TestAFailureOfDoneInputsGoesBackToTheImplementationStep(t *testing.T) {
 	t.Parallel()
-	start := State{
-		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "b1", Number: 12, Task: "b"},
-		MovedAt:     100,
-		Tasks: []Task{doneInput("a", cImplA, "a1"),
-			{ID: "b", Line: []LineStep{
-				{Phase: Planning, Role: Planner, Claim: cPlanner, Type: TypePlanning},
-				{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting},
-			}, At: 2, State: TaskRunning, Needs: []string{"a"}, JoinedHead: "b0",
-				JoinedInputs: []Input{{Key: "a", Head: "a0"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "b1"}},
-		Runs: []Run{
-			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
-			{Task: "b", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true},
-		},
-	}
+	start := plannerThenTester()
 	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
 	got, effects := Step(start, NewReport(200, report))
 	b := taskIn(t, got, "b")
@@ -131,6 +120,103 @@ func TestAFailureOfAPassedInputStillWaitsForAttestation(t *testing.T) {
 	}
 	if a := taskIn(t, got, "a"); a.State != TaskDone {
 		t.Errorf("input a is %s, want it left done: no return takes a done input's work back", a.State)
+	}
+}
+
+// Main's ruling of 2026-12-16 11:25Z (INFRA-3570): a failure of a task that implements nothing, at
+// a step that attests inputs, where no failed input of the run's entry and join attempt is on
+// record, claims nothing either, and falls to returnPlace as a failure of done inputs does: the
+// step the report names, else the failing step itself, which runs again. The fixtures are CHECK's
+// kernel-checked witnesses Witnesses/NoFailedInputs (INFRA-6532): the evidence of each named input
+// comes from attempt 2 of the attester's join, later than the failing run's, so putAttestation
+// keeps it and the failure records no failed input.
+//
+// Before the rule (Faults/EmptyFailedStays) returnAttested claimed such a failure and returned
+// nothing: the failed run ended returning nowhere, no start was owed, and no later Settle,
+// SettleStart or Restart moved the task again. Both tests below are red there.
+
+// laterPass is the pass of input by attester at position, from attempt 2 of the attester's join,
+// read at readHead.
+func laterPass(input, attester string, position int64, head, readHead string) Attestation {
+	return Attestation{Task: input, Attester: attester, Position: position, Entry: 1, Attempt: 2,
+		Verdict: VerdictPass, SourceHead: head, ReadHead: readHead}
+}
+
+// own_step_runs_again: the integration task t, whose one step is its tester, fails naming a and c,
+// both done, with no failed input on record. Its step runs again: a start is owed at place 1, the
+// failed run ends returning there, and t's pass rises to 1.
+func TestAnIntegrationTasksFailureWithNoFailedInputRunsItsStepAgain(t *testing.T) {
+	t.Parallel()
+	start := integrationOverDone(TaskDone)
+	start.Evidence = []Attestation{laterPass("a", "t", 1, "a1", "t1"), laterPass("c", "t", 1, "c1", "t1")}
+	report := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a", "c"})
+	got, effects := Step(start, NewReport(200, report))
+	task := taskIn(t, got, "t")
+	if task.At != 1 || task.State != TaskRunning || task.Wait != "" || task.Pass != 1 {
+		t.Errorf("task t stands at place %d, %s, waiting for %q, pass %d; want its tester, running, with no wait, pass 1",
+			task.At, task.State, task.Wait, task.Pass)
+	}
+	if owed, ended := owedAt(effects, "t", 1); !owed || !ended {
+		t.Errorf("the failure owes t's tester %t and ends its run returning there %t; want both", owed, ended)
+	}
+	want := []EffectKind{EffectOweTask, EffectOpen, EffectNotice, EffectEndStep}
+	if got := effectKinds(effects); !slices.Equal(got, want) {
+		t.Fatalf("the failure's effects are %v, want %v", got, want)
+	}
+	if effects[3].Step.Result != ResultFailed {
+		t.Errorf("the failed run ends %q, want %q", effects[3].Step.Result, ResultFailed)
+	}
+}
+
+// named_step_entered: task b, a planner then a tester, fails at its tester naming a and the
+// planner's step 1 as the place to return to, with no failed input on record. b is entered at
+// place 1, its planner owed, and the failed run ends returning there.
+func TestAFailureWithNoFailedInputEntersTheStepItsReportNames(t *testing.T) {
+	t.Parallel()
+	start := plannerThenTester()
+	start.Evidence = []Attestation{laterPass("a", "b", 2, "a1", "b1")}
+	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
+	report.ReturnTo = 1
+	got, effects := Step(start, NewReport(200, report))
+	b := taskIn(t, got, "b")
+	if b.At != 1 || b.State != TaskRunning || b.Pass != 1 {
+		t.Errorf("task b stands at place %d, %s, pass %d; want its planner, running, pass 1", b.At, b.State, b.Pass)
+	}
+	if owed, ended := owedAt(effects, "b", 1); !owed || !ended {
+		t.Errorf("the failure owes b's planner %t and ends its run returning there %t; want both", owed, ended)
+	}
+	i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask })
+	if i < 0 || effects[i].Owe.Role != Planner {
+		t.Errorf("the failure's first owed task is at index %d of %+v, want the planner's", i, effects)
+	}
+}
+
+// effectKinds is the kind of each effect, in order.
+func effectKinds(effects []Effect) []EffectKind {
+	kinds := make([]EffectKind, 0, len(effects))
+	for _, f := range effects {
+		kinds = append(kinds, f.Kind)
+	}
+	return kinds
+}
+
+// plannerThenTester is W1's state: a is done; b, a planner then a tester that attests, stands at its
+// tester and reads a.
+func plannerThenTester() State {
+	return State{
+		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "b1", Number: 12, Task: "b"},
+		MovedAt:     100,
+		Tasks: []Task{doneInput("a", cImplA, "a1"),
+			{ID: "b", Line: []LineStep{
+				{Phase: Planning, Role: Planner, Claim: cPlanner, Type: TypePlanning},
+				{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting},
+			}, At: 2, State: TaskRunning, Needs: []string{"a"}, JoinedHead: "b0",
+				JoinedInputs: []Input{{Key: "a", Head: "a0"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "b1"}},
+		Runs: []Run{
+			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
+			{Task: "b", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true},
+		},
 	}
 }
 

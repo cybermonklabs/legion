@@ -692,12 +692,13 @@ func (st *stepping) waitAttestation(ti int) {
 // that need the input, and holds the task in its attestation wait until the inputs pass again; false
 // where the task returns as any step does.
 //
-// A failure every one of whose failed inputs is done claims nothing (false): no return takes a done
-// input's work back, so a wait that returns nothing would wait for a pass that never comes. The
-// failure falls to returnPlace instead, which runs the attester's own step again (Main's ruling of
-// 2026-12-16, INFRA-3570, under the owner's rule that no run reaches a dead end). A failure that
-// names an input that passed returns it as before, and one that names an input still at work holds
-// the wait, which that input's own pass releases.
+// A failure that holds no failed input of its run's entry and join attempt, or every one of whose
+// failed inputs is done, claims nothing (false): no return takes an input's work back, so a wait
+// that returns nothing would wait for a pass that never comes. The failure falls to returnPlace
+// instead, which enters the step the report names or runs the attester's own step again (Main's
+// rulings of 2026-12-16 07:45Z and 11:25Z, INFRA-3570, under the owner's rule that no run reaches a
+// dead end). A failure that names an input that passed returns it as before, and one that names an
+// input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -707,10 +708,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	row := rowAt(st.s.Rows, t.ID, t.At, role)
 	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
 	failed := failedInputs(st.s, t, t.At, entry.Entry)
-	if len(failed) == 0 {
-		return true
-	}
-	if allDone(st.s.Tasks, failed) {
+	if len(failed) == 0 || allDone(st.s.Tasks, failed) {
 		return false
 	}
 	st.waitAttestation(ti)
