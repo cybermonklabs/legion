@@ -109,12 +109,12 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 			if row.architect {
 				role = claim.RoleArchitect
 			}
-			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: role, State: supervise.StateQueued}
+			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: role, State: supervise.StateRetired}
 			opts := completionRecordOptions(phase.Implementing, c, f)
 			if row.foreign {
 				src := opts.State.(fakeSource)
 				src.claims = append(src.claims, supervise.Claim{Token: foreignToken, Project: "legion", Issue: "LEGION-209", Tree: "LEGION-209",
-					Role: role, State: supervise.StateQueued})
+					Role: role, State: supervise.StateRetired})
 				opts.State = src
 			}
 			handler := NewServer("127.0.0.1", 0, opts).Handler

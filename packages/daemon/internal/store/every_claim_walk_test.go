@@ -291,7 +291,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	if _, err := st.AdmitClaim(ctx, second); err != nil {
 		t.Fatalf("admit the second claim %s: %v", second.Token, err)
 	}
-	bound.State = supervise.StateQueued
+	bound.State = supervise.StateRetired
 	if err := st.PutClaim(ctx, bound); err != nil {
 		t.Fatalf("retire the own claim %s: %v", own.Token, err)
 	}

@@ -346,7 +346,7 @@ func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token).State; got != supervise.StateQueued {
+	if got := h.stored(token).State; got != supervise.StateRetired {
 		t.Fatalf("the stopped worker is %s, want retired", got)
 	}
 	return token

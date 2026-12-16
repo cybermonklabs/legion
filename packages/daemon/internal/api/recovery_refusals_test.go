@@ -939,7 +939,7 @@ func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsStop(t *test
 				if stopped := h.operator(http.MethodPost, route+"stop", nil); stopped.Code != http.StatusOK {
 					t.Fatalf("the stop the refusal names = %d, want 200; body %s", stopped.Code, stopped.Body)
 				}
-				if state := h.stored(token).State; state != supervise.StateQueued {
+				if state := h.stored(token).State; state != supervise.StateRetired {
 					t.Errorf("the controller is %s after the stop, want it retired for its keeper to retry", state)
 				}
 			})

@@ -73,7 +73,7 @@ func retiredAfterFailure(t *testing.T, h *harness, issue, session string) superv
 		t.Fatalf("stop %s = %d, want 200; body %s", failed.Token, recorder.Code, recorder.Body)
 	}
 	retired := h.stored(failed.Token)
-	if retired.State != supervise.StateQueued {
+	if retired.State != supervise.StateRetired {
 		t.Fatalf("the stopped %s is %s, want it retired", failed.Token, retired.State)
 	}
 	return retired
@@ -264,7 +264,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				lingering.HeldFrom, lingering.HoldReason, phase.Implementing)
 		}
 		retiredView := lingering.Workers[string(claim.RoleImplementer)].Claim
-		if retiredView.State != string(supervise.StateQueued) {
+		if retiredView.State != string(supervise.StateRetired) {
 			t.Fatalf("the lingering tree's implementer is %q, want it retired", retiredView.State)
 		}
 		// The record the retirement left untouched, read field by field: the moment crosses the

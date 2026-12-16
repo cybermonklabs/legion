@@ -489,7 +489,7 @@ func TestPauseRoutes(t *testing.T) {
 			token  claim.Token
 			action string
 			want   supervise.ClaimState
-		}{{reviewer, "stop", supervise.StateQueued}} {
+		}{{reviewer, "stop", supervise.StateRetired}} {
 			recorder := h.operator(http.MethodPost, route(step.token, step.action), nil)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s %s while paused = %d, want 200; body %s", step.action, step.token, recorder.Code, recorder.Body)

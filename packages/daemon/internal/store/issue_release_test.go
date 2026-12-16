@@ -169,7 +169,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		// take: it is cancelled rather than waited on, since the check's read of the workspace is
 		// already older than whatever that process is doing.
 		{name: "held turn", state: supervise.StateWorking, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-		{name: "uncertain launch", state: supervise.StateLaunching, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
+		{name: "uncertain launch", state: supervise.StateLaunchUncertain, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a role resumed into the pod", state: supervise.StateIdle, wantWait: "stored claim"},
 		{
 			name: "the issue left the workflow", state: supervise.StateQueued, want: ReleaseCancel,

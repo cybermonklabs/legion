@@ -1046,7 +1046,7 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 // contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	stopped := []supervise.Claim{
-		{Token: "legion-legion-legion-207-tester", State: supervise.StateQueued, PluginContract: 30},
+		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
 		{Token: "legion-legion-legion-207-merger", State: supervise.StateQueued, PluginContract: 32},
 	}
