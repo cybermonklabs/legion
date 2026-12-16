@@ -709,6 +709,7 @@ export interface UserTurnRouter {
    *  post that fails is a warning, and the reply is saved owed (`UserTurnState.oweCardReply`),
    *  which each recovery pass posts until Dispatch holds it. A host whose Sends never reach a
    *  bridge has none. */
+  answerCardCannotTell?(delivery: DispatchDelivery): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
