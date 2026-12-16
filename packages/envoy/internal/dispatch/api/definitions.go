@@ -217,8 +217,15 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The credential's own viewer, not the person's that actingPerson answers: a personal token
+	// lists no project, so it reads no private project its person reads.
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	ctx := r.Context()
-	where, err := s.defineSubject(ctx, input, person, words)
+	where, err := s.defineSubject(ctx, input, person, viewer, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -790,14 +797,16 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
 // (readAskRewrites) and, for a decision block the page draws at a past version of its document,
 // the block's wording at that version (blockWordingAt); or a document of an issue or a project at
-// input's version, else its latest, whose record is the document and its issue or project. The
-// person reads the definition, so their recorded words are the record's reader's. A version the
-// document does not have is 404 VERSION_NOT_FOUND. The record reads a document's text: the
-// document's own, or the one the ask is held in, anchored to or owned by (reviewer.Subject's
-// DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
-// who deleted it and when, before any model call, so nothing of it is defined and no definition is
-// stored.
-func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
+// input's version, else its latest, whose record is the document and its issue or project. An ask
+// of a project viewer does not read now (viewerReads) is 404 NOT_FOUND, exactly as an ask_id no
+// ask has, before anything else of it is read; an ask of no project, on a file of an agent's
+// conversation, passes that check. The person reads the definition, so their recorded words are the
+// record's reader's. A version the document does not have is 404 VERSION_NOT_FOUND. The record
+// reads a document's text: the document's own, or the one the ask is held in, anchored to or owned
+// by (reviewer.Subject's DocumentID). A document its delete marked is 410 ARTIFACT_DELETED
+// (artifactDeletedError), naming who deleted it and when, before any model call, so nothing of it
+// is defined and no definition is stored.
+func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, viewer model.Viewer, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
@@ -808,6 +817,15 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 	if askID != "" {
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
+		}
+		// The project is read first: a later read of the ask's document, block or rewrite would
+		// answer an ask the caller may not read otherwise than a missing one.
+		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), err == nil && project != "" && !viewerReads(viewer, project):
+			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+		case err != nil:
+			return defineSubject{}, err
 		}
 		subject, err := reviewer.AskSubject(ctx, s.deps.Store, askID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -820,13 +838,6 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
-		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
-		}
-		if err != nil {
-			return defineSubject{}, err
-		}
 		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
 		if err != nil {
 			return defineSubject{}, err

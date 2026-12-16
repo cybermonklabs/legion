@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -263,6 +264,11 @@ func (read askV2Read) clause() string {
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
 // joins and askScopeJoin's. It is a var, as askScopeColumn is.
 var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
+
+// askV2Project is the project of the ask a /api/v2 read of asks reads, off askReadFrom's joins: its
+// issue's, else its document's, and null for an ask of neither, as one on a file of an agent's
+// conversation.
+const askV2Project = `coalesce(i.project_key, ar.project_key)`
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
@@ -626,14 +632,21 @@ func askSource(source string) (kind, id string, err error) {
 	return kind, id, nil
 }
 
-// listAsksV2 answers GET /api/v2/asks: the asks the filters keep, across projects, one page of
-// them and the counts beside it, read in one snapshot; with a source, the question map of that
-// source's document, one row per question block, paged in memory, since one document's questions
-// are few.
+// listAsksV2 answers GET /api/v2/asks: the asks the filters keep, of the projects its caller reads
+// now (access.Resolve, through viewerOf) and of no project, one page of them and the counts beside
+// it, read in one snapshot; with a source, the question map of that source's document, one row per
+// question block, paged in memory, since one document's questions are few. The statement leaves out
+// an ask of a project the caller does not read before its limit and offset, so no page and no count
+// holds one.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	viewer, err := s.viewerOf(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	who := actor.Recorded()
@@ -643,6 +656,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read := askV2Read{order: askListOrder(query.Sort), markOf: include.markOf}
+	read.where("(" + askV2Project + " is null or " +
+		access.ProjectClause(askV2Project, read.argument(access.VisibilityArgument(viewer))) + ")")
 	state := query.State
 	var questions *referenceQuestions
 	if query.Source != "" {
@@ -669,7 +684,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(askV2Project + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
