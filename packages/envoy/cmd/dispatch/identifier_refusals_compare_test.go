@@ -2378,17 +2378,35 @@ func identifierEmbeddedBoundIDs(left, right string, binder *identifierIDBinder) 
 	return slices.Compact(sources), true
 }
 
-// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores, and
-// single other bytes, so an id is found whole inside a key such as dispatch-657 or A12-1.
+// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores,
+// percent escapes of a byte that is none of those, and single other bytes, so an id is found whole
+// inside a key such as dispatch-657 or A12-1, and inside a path segment that escapes a ref's
+// slashes (dispatch:%2F%2Flens%2F<id>): such an escape bounds a word as the byte it stands for
+// does, while an escape of a word byte (%41) leaves the id after it inside a word.
 func identifierEmbeddedTokens(s string) []string {
 	var tokens []string
 	isWord := func(c byte) bool {
 		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 	}
+	escapesNonWord := func(i int) bool {
+		if s[i] != '%' || i+3 > len(s) {
+			return false
+		}
+		b, err := hex.DecodeString(s[i+1 : i+3])
+		return err == nil && !isWord(b[0])
+	}
+	bounded := true
 	for i := 0; i < len(s); {
-		if m := identifierUUIDPattern.FindString(s[i:]); m != "" && (i == 0 || !isWord(s[i-1])) && (i+len(m) == len(s) || !isWord(s[i+len(m)])) {
+		if m := identifierUUIDPattern.FindString(s[i:]); m != "" && bounded && (i+len(m) == len(s) || !isWord(s[i+len(m)])) {
 			tokens = append(tokens, m)
 			i += len(m)
+			bounded = false
+			continue
+		}
+		if escapesNonWord(i) {
+			tokens = append(tokens, s[i:i+3])
+			i += 3
+			bounded = true
 			continue
 		}
 		end := i + 1
@@ -2398,6 +2416,7 @@ func identifierEmbeddedTokens(s string) []string {
 			}
 		}
 		tokens = append(tokens, s[i:end])
+		bounded = !isWord(s[end-1])
 		i = end
 	}
 	return tokens
@@ -19067,6 +19086,29 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compare(keyed(lWin, &lPart, lPart.Path, digest(lPart)), keyed(rWin, &rPart, rPart.Path, digest(rPart)), identifierComparisonConfig{}); !res.Equal {
 			t.Fatalf("uploads of one file under other boundaries must bind: %v", res.Differences)
 		}
+		settle := func(lens string) identifierSentRequest {
+			return identifierSentRequest{
+				Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/settle", Path: "/api/v1/issues/K-1/nodes/dispatch:%2F%2Flens%2F" + lens + "/settle",
+				ContentType: "application/json", Body: []byte("{}"),
+			}
+		}
+		settled := func(rLens string) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lID, rID, "graph_nodes.id"); err != nil {
+				t.Fatal(err)
+			}
+			l, r := settle(lID), settle(rLens)
+			stored := func(lens string) string { return "/api/v1/issues/K-1/nodes/dispatch://lens/" + lens + "/settle" }
+			return compare(keyed(lWin, &l, stored(lID), digest(l)), keyed(rWin, &r, stored(rLens), digest(r)), identifierComparisonConfig{IDBinder: binder})
+		}
+		if res := settled(rID); !res.Equal {
+			t.Fatalf("digests of requests whose paths escape a ref's slashes around a bound id pair must bind: %v", res.Differences)
+		}
+		if res := settled(otherID); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+			return strings.Contains(d, "request_digest: the paths or queries differ outside the pairs the binder holds")
+		}) {
+			t.Fatalf("an escaped path naming an id no pair binds must fail its digest as a path outside the bound pairs: %v", res.Differences)
+		}
 	})
 
 	t.Run("stored-etags-bind-to-each-side's-own-stored-answer", func(t *testing.T) {
@@ -19727,6 +19769,23 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if withArtifacts(lPath, proofs(rWin, proof("jti-right", artifact(rOther), expiry(rWin)))).Equal {
 			t.Fatal("a path carrying the id of another bound pair must not pair")
+		}
+		escaped := func(id string) string {
+			return "https://dispatch.example/api/v1/issues/K-1/nodes/dispatch:%2F%2Flens%2F" + id + "/settle"
+		}
+		lEscaped := proofs(lWin, proof("jti-left", escaped(lArtifact), expiry(lWin)))
+		if res := withArtifacts(lEscaped, proofs(rWin, proof("jti-right", escaped(rArtifact), expiry(rWin)))); !res.Equal || !bound(res, "row-identity", "") || !bound(res, "own-proof", "") {
+			t.Fatalf("proofs whose paths escape a ref's slashes around a bound id pair must pair and bind their expiry: %v", res.Differences)
+		}
+		if withArtifacts(proofs(lWin, proof("jti-left", escaped(lFree), expiry(lWin))), proofs(rWin, proof("jti-right", escaped(rFree), expiry(rWin)))).Equal {
+			t.Fatal("proofs whose escaped paths differ by an id no pair binds must not pair")
+		}
+		if withArtifacts(lEscaped, proofs(rWin, proof("jti-right", escaped(rOther), expiry(rWin)))).Equal {
+			t.Fatal("an escaped path carrying the id of another bound pair must not pair")
+		}
+		inWord := func(id string) string { return "https://dispatch.example/api/v1/issues/K-1/nodes/%41" + id + "/settle" }
+		if res := withArtifacts(proofs(lWin, proof("jti-left", inWord(lArtifact), expiry(lWin))), proofs(rWin, proof("jti-right", inWord(rArtifact), expiry(rWin)))); res.Equal || bound(res, "row-identity", "") {
+			t.Fatal("an id right after an escaped word byte is inside a word and must not pair")
 		}
 	})
 

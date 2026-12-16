@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -3632,9 +3633,10 @@ func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
 // of its windows from background work: its settings (r4StackEnv) stop each loop a setting stops,
 // no timer coming due within a day and none at start (identifierQuietBackground), but the schedule
 // its case sets for a pass it drives; it holds the lease of each idle duty but those of the passes
-// its case drives (identifierIdleDutiesBut), and a misspelt duty is refused rather than left held;
-// and a window that reaches the App's next rate reading of a process serving its stack, which no
-// lease or setting stops, fails (r4WindowReachesRateReading).
+// its case drives (identifierIdleDutiesBut), the block index's and the reference forms drain's among
+// them, and a misspelt duty is refused rather than left held; and a window that reaches the App's
+// next rate reading of a process serving its stack, which no lease or setting stops, fails
+// (r4WindowReachesRateReading).
 func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
 	quiet := identifierQuietBackground()
 	for _, setting := range []string{
@@ -3673,9 +3675,16 @@ func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
-	if held, err := identifierIdleDutiesBut(nil); err != nil || !slices.Equal(held, want) {
+	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats"}
+	held, err := identifierIdleDutiesBut(nil)
+	if err != nil || !slices.Equal(held, want) {
 		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
+	}
+	// The product's own lease names, so a rename of either pass cannot leave it running in a window.
+	for _, lease := range []string{docs.BlockIndexLease, docs.RefsFormsLease} {
+		if !slices.Contains(held, lease) {
+			t.Errorf("a stack whose case drives no pass leaves %s free, so its pass can index a seed inside a window", lease)
+		}
 	}
 	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcile"}); err != nil || slices.Contains(held, "delivery-reconcile") || len(held) != len(want)-1 {
 		t.Errorf("a stack whose case drives the delivery reconcile holds %v (%v), want every other idle duty", held, err)
