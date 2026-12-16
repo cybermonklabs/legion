@@ -1363,3 +1363,186 @@ func TestPreparedPassCopiesHoldEachSideToItsStoredText(t *testing.T) {
 		}
 	}
 }
+
+// r4PreparedDiffersAt reports whether result holds a difference at path.
+func r4PreparedDiffersAt(result identifierComparisonResult, path string) bool {
+	for _, difference := range result.Differences {
+		if strings.HasPrefix(difference, path+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPreparedLastErrorPassCopiesHoldEachWindowCopyToItsSidesStoredText holds the last-error cases'
+// window copies of a pass's stored cause and last_error (r4PreparedLastErrorPassCopies) to each
+// side's own stored text: in a hub-verdict step, whose case observes no attempt row and whose cause
+// is the text last_error stores, and in a sub-case that observes both. Without them the windows'
+// images of the stored texts differ, and with them a copy that is the other side's text, one
+// changed beyond the lone-CR repair, B's copy of a text B did not store, and H's text that is not
+// B's repaired each still fail at that copy.
+func TestPreparedLastErrorPassCopiesHoldEachWindowCopyToItsSidesStoredText(t *testing.T) {
+	t.Parallel()
+	const (
+		singleton       = "singleton=true"
+		key             = "read=delivery_reconcile"
+		target          = "GET http://127.0.0.1:1/repos/acme/deploy/installation: status 422: "
+		clean           = "R4P10CLEAN"
+		firstLastError  = "answer:window:first: table:delivery_settings[singleton=true].after.last_error"
+		secondLastError = "answer:window:second: table:delivery_settings[singleton=true].after.last_error"
+		secondCause     = "answer:window:second: table:github_read_attempts[read=delivery_reconcile].before.cause"
+	)
+	type texts struct{ first, second, firstCause, secondCause string }
+	// observe is one side's observation of a first and a second failed pass, each run in a window of
+	// its own: the texts each stored, the case's rows of them (an attempt row only where attempts is
+	// set), and each window's delivery_settings and attempt rows, override giving the value of the
+	// image named "<answer> <table> <before|after>".
+	observe := func(role string, s texts, attempts bool, override map[string]string) r4Observation {
+		image := func(answer, table, side, value string) string {
+			if v, ok := override[answer+" "+table+" "+side]; ok {
+				return v
+			}
+			return value
+		}
+		changed := func(answer, table, key, column, before, after string) []r4TableRow {
+			return []r4TableRow{{Key: key, Columns: map[string]any{"operation": "changed",
+				"before": map[string]any{column: image(answer, table, "before", before)},
+				"after":  map[string]any{column: image(answer, table, "after", after)}}}}
+		}
+		window := func(answer, lastBefore, lastAfter, causeBefore, causeAfter string) identifierObservedAnswer {
+			return identifierObservedAnswer{RequestEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{
+					"delivery_settings":    changed(answer, "delivery_settings", singleton, "last_error", lastBefore, lastAfter),
+					"github_read_attempts": changed(answer, "github_read_attempts", key, "cause", causeBefore, causeAfter),
+				},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+			}}
+		}
+		tables := map[string][]r4TableRow{
+			"first|delivery_settings":  {{Key: singleton, Columns: map[string]any{"last_error": s.first}}},
+			"second|delivery_settings": {{Key: singleton, Columns: map[string]any{"last_error": s.second}}},
+		}
+		if attempts {
+			tables["first|github_read_attempts"] = []r4TableRow{{Key: key, Columns: map[string]any{"cause": s.firstCause}}}
+			tables["second|github_read_attempts"] = []r4TableRow{{Key: key, Columns: map[string]any{"cause": s.secondCause}}}
+		}
+		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Tables: tables,
+			Answers: map[string]identifierObservedAnswer{
+				"window:first":  window("window:first", clean, s.first, clean, s.firstCause),
+				"window:second": window("window:second", s.first, s.second, s.firstCause, s.secondCause),
+			}}
+	}
+	// compare holds each observed row to the lone-CR rule, as the cases do, and the windows' rows to
+	// copies alone.
+	compare := func(b, h r4Observation, copies []r4TablePermission) identifierComparisonResult {
+		var permitted []r4PermittedTransform
+		for table, rows := range b.Tables {
+			for column, rule := range map[string]string{"last_error": "P10-last-error", "cause": "P09-cause"} {
+				if _, ok := rows[0].Columns[column]; ok {
+					permitted = append(permitted, r4PreparedLineFeedsAt(rule, r4TableLocation(table, rows[0].Key, column)))
+				}
+			}
+		}
+		return compareR4BToH(b, h, r4ComparisonConfig{Permitted: permitted, TablePermissions: copies})
+	}
+	copied := func(b, h r4Observation) identifierComparisonResult {
+		return compare(b, h, r4PreparedLastErrorPassCopies(&b, &h, "first|", "second|"))
+	}
+	for _, shape := range []struct {
+		name     string
+		b        texts
+		attempts bool
+	}{
+		{"hub-verdict", texts{target + "R4P10VERDA:X\rY", target + "R4P10VERDB:X\rY", target + "R4P10VERDA:X\rY", target + "R4P10VERDB:X\rY"}, false},
+		{"sub-case", texts{"reconcile merged pull requests: " + target + "R4P10A:X\rY", "reconcile merged pull requests: " + target + "R4P10B:X\rY",
+			target + "R4P10A:X\rY", target + "R4P10B:X\rY"}, true},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			bTexts := shape.b
+			hTexts := texts{r4PreparedLineFeeds(bTexts.first), r4PreparedLineFeeds(bTexts.second), r4PreparedLineFeeds(bTexts.firstCause), r4PreparedLineFeeds(bTexts.secondCause)}
+			b, h := observe("B", bTexts, shape.attempts, nil), observe("H", hTexts, shape.attempts, nil)
+			if result := copied(b, h); !result.Equal {
+				t.Fatalf("each side's window copies of its own stored texts did not compare equal: %s", strings.Join(result.Differences, "; "))
+			}
+			without := compare(b, h, nil)
+			for _, path := range []string{firstLastError, secondCause} {
+				if !r4PreparedDiffersAt(without, path) {
+					t.Fatalf("without the window copies' permissions %s compared equal, so this controls nothing: %s", path, strings.Join(without.Differences, "; "))
+				}
+			}
+			unrepaired := texts{strings.ReplaceAll(bTexts.first, "\r", " "), strings.ReplaceAll(bTexts.second, "\r", " "),
+				strings.ReplaceAll(bTexts.firstCause, "\r", " "), strings.ReplaceAll(bTexts.secondCause, "\r", " ")}
+			for name, c := range map[string]struct {
+				h                    texts
+				bOverride, hOverride map[string]string
+				at                   string
+			}{
+				"H's-copy-holding-B's-text":       {hTexts, nil, map[string]string{"window:first delivery_settings after": bTexts.first}, firstLastError},
+				"H's-cause-copy-holding-B's-text": {hTexts, nil, map[string]string{"window:second github_read_attempts before": bTexts.firstCause}, secondCause},
+				"H's-copy-changed-beyond-the-lone-CR-repair": {hTexts, nil,
+					map[string]string{"window:second delivery_settings after": strings.Replace(hTexts.second, "X\nY", "X\nZ", 1)}, secondLastError},
+				"B's-copy-of-a-text-B-did-not-store": {hTexts, map[string]string{"window:first delivery_settings after": target + "R4P10OTHER:X\rY"},
+					map[string]string{"window:first delivery_settings after": target + "R4P10OTHER:X\nY"}, firstLastError},
+				"H's-stored-text-not-B's-repaired": {unrepaired, nil, nil, firstLastError},
+			} {
+				if result := copied(observe("B", bTexts, shape.attempts, c.bOverride), observe("H", c.h, shape.attempts, c.hOverride)); !r4PreparedDiffersAt(result, c.at) {
+					t.Errorf("%s: no difference at %s: %v", name, c.at, result.Differences)
+				}
+			}
+		})
+	}
+}
+
+// TestPreparedSafetyCopiesHoldTheNextWindowsImageToEachSidesReconstruction holds the store-safety
+// text in the image the next sub-case's calibration window found before it
+// (r4PreparedPermitSafetyCopies given that window) to each side's own reconstruction: B's
+// calibration text, which its refused write left, and H's P10 preparation of the pass's text.
+// Without that window the image differs, and with it H's image holding B's text, one keeping B's
+// lone CR, one with another byte, and B's image of a text B did not store each still fail there.
+func TestPreparedSafetyCopiesHoldTheNextWindowsImageToEachSidesReconstruction(t *testing.T) {
+	t.Parallel()
+	const (
+		prefix      = "uncut-nul|"
+		next        = "window:uncut-invalid-utf8|calibration pass"
+		singleton   = "singleton=true"
+		target      = "GET http://127.0.0.1:1/repos/acme/deploy/installation: status 422: "
+		bStored     = target + "R4P10CAL0RETAINEDINVALID"
+		calibration = target + "R4P10CAL0RETAINEDINVALID:next"
+		image       = "answer:" + next + ": table:delivery_settings[singleton=true].before.last_error"
+	)
+	hStored := r4PreparedPreparedLastError(target + "R4P10NUL:A\x00B\rC")
+	// observe is one side's observation: the last_error the sub-case's pass left stored, and the
+	// next window's delivery_settings row, before holding the image it found.
+	observe := func(role, stored, before string) r4Observation {
+		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{prefix + "delivery_settings": {{Key: singleton, Columns: map[string]any{"last_error": stored}}}},
+			Answers: map[string]identifierObservedAnswer{next: {RequestEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"delivery_settings": {{Key: singleton, Columns: map[string]any{"operation": "changed",
+					"before": map[string]any{"last_error": before}, "after": map[string]any{"last_error": calibration}}}}},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+			}}}}
+	}
+	compare := func(b, h r4Observation, window string) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		r4PreparedPermitSafetyCopies(&cfg, &b, prefix, window, bStored, hStored)
+		return compareR4BToH(b, h, cfg)
+	}
+	b, h := observe("B", bStored, bStored), observe("H", hStored, hStored)
+	if result := compare(b, h, next); !result.Equal {
+		t.Fatalf("each side's image of its own stored text did not compare equal: %s", strings.Join(result.Differences, "; "))
+	}
+	if without := compare(b, h, ""); !r4PreparedDiffersAt(without, image) {
+		t.Fatalf("without the next window %s compared equal, so this controls nothing: %s", image, strings.Join(without.Differences, "; "))
+	}
+	for name, images := range map[string][2]string{
+		"H's-image-holding-B's-text":          {bStored, bStored},
+		"H's-image-keeping-B's-lone-CR":       {bStored, strings.Replace(hStored, "B\nC", "B\rC", 1)},
+		"H's-image-with-another-byte":         {bStored, hStored + "D"},
+		"B's-image-of-a-text-B-did-not-store": {bStored + ":other", hStored},
+	} {
+		if result := compare(observe("B", bStored, images[0]), observe("H", hStored, images[1]), next); !r4PreparedDiffersAt(result, image) {
+			t.Errorf("%s: no difference at %s: %v", name, image, result.Differences)
+		}
+	}
+}
