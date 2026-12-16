@@ -1246,6 +1246,7 @@ go_test(
         "deploys_writer_test.go",
         "derived_test.go",
         "direct_messages_test.go",
+        "display_reader_matrix_test.go",
         "display_trees_test.go",
         "document_delete_asks_test.go",
         "document_precondition_test.go",
