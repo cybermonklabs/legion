@@ -35,8 +35,9 @@ import (
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
-// by the path that made them. A call no path tagged counts as githubrate.Other. Three are tagged
-// in their own packages: the handoff route's read of a pull request (internal/api,
+// by the path that made them. A call no path tagged counts as githubrate.Other, and the first call
+// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Three are
+// tagged in their own packages: the handoff route's read of a pull request (internal/api,
 // handoff_pull_request), token mode's check of a released token (internal/appauth,
 // token_identity) and the read of the shared leak check (internal/leakguard, leak_check).
 const (
@@ -59,6 +60,9 @@ const (
 	callerRoleFile = "role_file"
 	// callerWatchedRun is the bounded read of newer runs replacing a cancelled watched run.
 	callerWatchedRun = "watched_run"
+	// callerBootLinks is the boot's read of the pull requests each running issue links
+	// (readLinksAtBoot), which every restart makes of every link at once.
+	callerBootLinks = "boot_links"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )

@@ -304,7 +304,8 @@ hour names, a failed one's where it read the counter before it failed; an instal
 has read since the counter last reset has no reset held, and no pass is due for that minute. A
 pass due in a last minute that reaches the installation only after the reset has passed gives that
 hour no line from its last minute. Each line names its writer
-(`program`, `daemon` here; `process`, the host's name; `project`, the daemon's project key), the
+(`program`, `daemon` here; `process`, the host's name; `process_started_at`, when the daemon's
+process started, in RFC 3339 with nanoseconds; `project`, the daemon's project key), the
 App (`app_id`, and `app_slug`, the slug GitHub lists the installations with at that pass), the
 installation (`owner`, `installation_id`), the permissions GitHub lists that installation granted
 (`permissions`, as `GET /app/installations` answers them to the App's JWT, on an error line too),
@@ -315,10 +316,14 @@ and reset of the installation's REST core counter (`core_used`, `core_limit`, `c
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
-`default_branch`, `role_file`, `watched_run`, `handoff_pull_request`, `token_identity`, `leak_check`,
-`rate_reading`, and
+`default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
+the running issues link), `handoff_pull_request`, `review_assign`,
+`token_identity`, `leak_check`, `rate_reading`, and
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
-the kind of the checks a released token is held to, shows on no line today.
+the kind of the checks a released token is held to, shows on no line today. The first call of
+each code path that counts under `other` also logs one `github_call_untagged` line at WARN,
+naming the request's method and path, the installation and the code that made the call, so the
+path can be given a kind of its own.
 
 The used count is the largest observed in the established window, not necessarily the latest
 answer. An answer with used zero is idle: it starts no window and moves none. A live window
@@ -326,7 +331,7 @@ accepts non-idle resets within five minutes of its first reset, so its stored ex
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
 It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. The reason is
+and the reading's `program`, `process`, `process_started_at`, `app_id`, `owner` and `installation_id`. The reason is
 in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
 even when the normal reading keeps lower held counters without an error. A new window starts
 only after the stored reset passes.

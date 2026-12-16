@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The daemon's `github_rate_reading` and `github_rate_conflict` lines carry `process_started_at`,
+  when the daemon's process started, so a reader tells a restarted daemon from the one before it
+  under the same host name. The boot's read of the pull requests the running issues link counts
+  its GitHub calls under the caller kind `boot_links`, where they counted as `other`; that read was
+  most of a restarted daemon's `other` calls. The first GitHub call of each code path that still
+  counts under `other` logs one `github_call_untagged` line naming that path.
+time: 2026-12-16T16:00:00Z
+custom:
+  Issue: INFRA-4192
