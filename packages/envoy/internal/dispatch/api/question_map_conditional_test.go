@@ -138,7 +138,6 @@ func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement,
 		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want the gate's 1 and 1 over the revision tables: %q",
 			what, len(resolves), len(stmts), sqls)
 	}
-	stmts = revisions
 	allowed := map[string]bool{
 		"question_document_revisions": true,
 		"question_owner_revisions":    true,
