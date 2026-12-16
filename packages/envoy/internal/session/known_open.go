@@ -120,8 +120,9 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // reason but a missing bucket ("look up the known-session bucket"), and the open of the serving
 // handle ("open the known-session bucket's serving handle"), which the store's "bucket is not
 // open" WARN carries; the errors they wrap stay matchable (errors.Is), a refused grant's among
-// them. A bucket the server says it does not hold, which bus.EnsureKeyValue reports, and a
-// JetStream context this function cannot build carry no prefix of their own.
+// them. What bus.EnsureKeyValue answers for a missing bucket carries no prefix of its own: the
+// server's "bucket not found", and any error of the create or the re-read it makes on a fixture's
+// connection. Nor does a JetStream context this function cannot build.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {

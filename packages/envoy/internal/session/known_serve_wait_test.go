@@ -74,17 +74,34 @@ func writeAnsweredLate(t *testing.T, srv *testnats.Server, conn *natsgo.Conn, kn
 
 // openForLateAnswer is a known-session store on a server of its own that admits a client with no
 // credential, as StoredOn and ConsumersOn read it, opened on a bus client's connection
-// (bustest.Client), as the listener's is: on the wall clock, with no request wait, as no deployed
+// (lateAnswerClient), as the listener's is: on the wall clock, with no request wait, as no deployed
 // client has one, and with lateAnswerServeWait as its serve wait. It refuses a lateAnswer that does
-// not fall past nats.go's five seconds.
+// not fall past nats.go's five seconds, and a store whose open did not open its bucket
+// (requireKnownBucket), which a row would otherwise meet as a nil watcher.
 func openForLateAnswer(t *testing.T) (*testnats.Server, *natsgo.Conn, *KnownSessions) {
 	t.Helper()
 	if lateAnswer <= 5*time.Second {
 		t.Fatalf("the late answer, %s, must fall past nats.go's 5s", lateAnswer)
 	}
 	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
-	return srv, conn, openKnownOn(t, conn, time.Now, WithKnownSessionServeWait(lateAnswerServeWait))
+	conn := lateAnswerClient(t, uri)
+	logs := &logtest.Buffer{}
+	known := openKnownOn(t, conn, time.Now, WithKnownSessionServeWait(lateAnswerServeWait),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	requireKnownBucket(t, known, logs)
+	return srv, conn, known
+}
+
+// lateAnswerClient is the connection of a bus client to uri that keeps the wall clock and sets no
+// request wait, so a watcher's create takes the store's serve wait and not a client's, and whose
+// bucket reads wait until the test's give-up (bus.WithBucketReadTimeout): the store's open sends
+// the serving handle's STREAM.INFO under that bound, which no option of the store's reaches and
+// which is bus.RequestTimeout's 10 s on the wall clock for a client that sets none. A held client
+// (bustest.HeldClient) would also set a request wait. The connection is a fixture's
+// (bustest.Fixture), so the store creates its bucket.
+func lateAnswerClient(t *testing.T, uri string) *natsgo.Conn {
+	t.Helper()
+	return bustest.Fixture(bustest.Client(t, uri, bus.WithBucketReadTimeout(testwait.UntilGiveUp(t))).Connection())
 }
 
 // A store opened with no serve wait of its own, as every deployment's is, takes
@@ -98,7 +115,7 @@ func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWa
 		t.Fatalf("a store opened with no serve wait of its own waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
 	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
+	conn := lateAnswerClient(t, uri)
 	logs := &logtest.Buffer{}
 	known := openKnownOn(t, conn, time.Now, WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	requireKnownBucket(t, known, logs)
