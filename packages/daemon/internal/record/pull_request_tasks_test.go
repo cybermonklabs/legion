@@ -715,10 +715,8 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State, tasks[0].Place = TaskRunning, step1
 		seedPlan(t, tx, v, tasks, steps)
-		a = taskOf(t, tx, planIssue, issue.Generation, "a").ID
-		branch, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		first := taskPullRequest(planIssue, "a", branch, 41)
+		a = tasks[0].ID
+		first := taskPullRequest(planIssue, "a", tasks[0].Branch, 41)
 		first.Base = "feature/widget"
 		must(t, records.PutPullRequest(ctx, tx, first))
 		run, err := startTestRun(ctx, tx, a, step1, agent, string(claim.RoleImplementer), RunEntry{}, at)
@@ -727,7 +725,7 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 			t.Fatalf("end the implementer's run of task a = %t, %v; want it ended now", done, err)
 		}
 		ended = run.Ref
-		later := taskPullRequest(planIssue, "a", branch, 42)
+		later := taskPullRequest(planIssue, "a", tasks[0].Branch, 42)
 		later.Base = issue.DefaultBranch
 		must(t, records.PutPullRequest(ctx, tx, later))
 	})
