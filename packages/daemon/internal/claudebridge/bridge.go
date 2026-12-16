@@ -1181,7 +1181,11 @@ func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" && b.journalDown && !b.holdUnrecorded(&d, b.journalErr) {
 		return
 	}
-	b.queue = append(b.queue, d)
+	if d.receipts && d.message != "" {
+		b.queue = append([]delivery{d}, b.queue...)
+	} else {
+		b.queue = append(b.queue, d)
+	}
 	if b.announceRehand(); !slices.ContainsFunc(b.queue, func(q delivery) bool { return q.seq == d.seq }) {
 		return
 	}
