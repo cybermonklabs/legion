@@ -85,9 +85,8 @@
 # partial clone of origin: git stores the filter and applies it to each later fetch in the
 # checkout that names none, and a check that reads a file a filtered fetch left out makes git
 # fetch that file as it reads it. The deeper fetches that search for a merge base keep the files
-# in a checkout that is not yet a partial clone: the base they find is one of those commits, and
-# a check that reads the checkout's objects through objects/info/alternates, without its remote
-# (packages/dispatch/scripts/check-clones-ci.sh), reads the base's files with no fetch.
+# in a checkout that is not yet a partial clone: the base they find is one of those commits, and a
+# reader of its files then needs no fetch.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor | --hold <sha>].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
