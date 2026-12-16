@@ -756,6 +756,62 @@ function drawMarkedSection(inner: CreateEditor): CreateEditor {
   };
 }
 
+/** How far below `budget` the document's second anchored block, `limits`, stands, with its own
+ *  comment's mark `mark-5` and any thread placed under it. */
+const LIMITS_BELOW = 600;
+
+/** Draws the section's heading and under it two blocks a thread can hang under, `budget` and
+ *  `limits`, each with its comment's mark in its text. ProseMirror draws the block the thread's
+ *  slot is in with the anchored node view and every other block plainly, and draws each again
+ *  when the editor's props change, as a move of the slot changes them; the fake editor does
+ *  neither, so this draws both blocks again on every change of its props. */
+function drawTwoMarkedBlocks(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, options);
+    const schema = handle.view.state.schema;
+    const blocks = [
+      { blockId: "budget", words: 'Each lease gets <span data-id="mark-1">three attempts</span>.' },
+      { blockId: "limits", words: 'Each worker holds <span data-id="mark-5">one lease</span>.' },
+    ];
+    const draw = () =>
+      blocks.map(({ blockId, words }) => {
+        const nodeView = handle.view.props.nodeViews?.paragraph?.(
+          schema.node("paragraph", { blockId }, [schema.text("words")]),
+          handle.view,
+          () => 0,
+          [],
+          null as never
+        );
+        if (nodeView === undefined) throw new Error("no paragraph node view");
+        const block = nodeView.dom.matches(`[data-block-id="${blockId}"]`)
+          ? nodeView.dom
+          : nodeView.dom.querySelector(`[data-block-id="${blockId}"]`);
+        if (!(block instanceof HTMLElement)) throw new Error(`the editor drew no ${blockId}`);
+        block.innerHTML = words;
+        return nodeView;
+      });
+    let drawn = draw();
+    const heading = document.createElement("h2");
+    heading.dataset.blockId = "rollout";
+    heading.textContent = "Rollout";
+    root.replaceChildren(heading, ...drawn.map((nodeView) => nodeView.dom));
+    const setProps = handle.view.setProps.bind(handle.view);
+    handle.view.setProps = (next) => {
+      setProps(next);
+      // The new drawing stands before the old views are let go, so the slot moves into its new
+      // block and never leaves the document between the two.
+      const again = draw();
+      for (const [index, nodeView] of drawn.entries()) {
+        const fresh = again[index];
+        if (fresh !== undefined) nodeView.dom.replaceWith(fresh.dom);
+      }
+      for (const nodeView of drawn) nodeView.destroy?.();
+      drawn = again;
+    };
+    return handle;
+  };
+}
+
 interface ThreadLayout {
   /** Moves everything in the column down `by` pixels more, as what grows above it does. */
   readonly grow: (by: number) => void;
@@ -796,6 +852,9 @@ function layOutThread(height: number): ThreadLayout {
     if (this.matches('[data-id="mark-1b"]')) {
       return at(MARK_B_AT, MARK_HEIGHT);
     }
+    if (this.matches('[data-id="mark-5"]')) {
+      return at(MARK_AT + LIMITS_BELOW, MARK_HEIGHT);
+    }
     if (this.matches("[data-inbox-pane-fallback]")) {
       return at(0, CARD_HEIGHT);
     }
@@ -804,8 +863,12 @@ function layOutThread(height: number): ThreadLayout {
       : [...this.querySelectorAll("[data-inbox-thread-turn]")];
     const turn = turns.length === 1 ? turns[0]?.getAttribute("data-inbox-thread-turn") : null;
     if (turn !== null && turn !== undefined) {
-      const placed = this.closest("[data-dispatch-thread-slot]") !== null;
-      if (placed) return at(PLACED_TURNS[turn] ?? 0, TURN_HEIGHT);
+      const slot = this.closest("[data-dispatch-thread-slot]");
+      if (slot !== null) {
+        const below =
+          slot.closest('[data-dispatch-thread-anchor="limits"]') === null ? 0 : LIMITS_BELOW;
+        return at((PLACED_TURNS[turn] ?? 0) + below, TURN_HEIGHT);
+      }
       const quoted =
         scroller.querySelector("[data-inbox-thread-quote]") === null ? 0 : QUOTE_HEIGHT;
       return at((EARLY_TURNS[turn] ?? 0) + quoted, TURN_HEIGHT);
@@ -868,6 +931,68 @@ test("a thread placed under its block brings the comment's mark into view with i
     layout.restore();
   }
 });
+
+/** `Element.moveBefore` as a browser with the atomic move has it, standing in for happy-dom's
+ *  missing one: the node moves as a removal and an insertion do, so a selection inside it is put
+ *  at the old place's parent, as a removal puts every live range. Gives the restore. */
+function installMoveBefore(): () => void {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value(this: Element, node: Node, child: Node | null) {
+      const selection = document.getSelection();
+      const within =
+        selection !== null &&
+        selection.rangeCount > 0 &&
+        selection.anchorNode !== null &&
+        node.contains(selection.anchorNode);
+      const parent = node.parentNode;
+      this.insertBefore(node, child);
+      if (within && parent !== null) selection?.collapse(parent, 0);
+    },
+  });
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(Element.prototype, "moveBefore");
+    else Object.defineProperty(Element.prototype, "moveBefore", own);
+  };
+}
+
+// A reader who selects words of the thread while it stands alone keeps them once the document
+// places it under its block: the words keep their node, and the selection stays on them, whether
+// the browser moves the thread's element with its atomic move or by inserting it again.
+test.each(["the atomic move", "an insertion"] as const)(
+  "a selection in the early stage's root stays on its words once the thread is placed, by %s",
+  async (move) => {
+    getComment.mockResolvedValue(THREAD_READ);
+    const restoreMove = move === "the atomic move" ? installMoveBefore() : () => {};
+    const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+    const layout = layOutThread(COLUMN_HEIGHT);
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+      const body = view.container.querySelector(
+        '[data-inbox-pane-early] [data-inbox-thread-turn="comment-1"] [data-inbox-open-body] p'
+      );
+      const words =
+        body === null ? null : document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
+      if (words === null || (words.nodeValue ?? "").length < 8) {
+        throw new Error("the early stage's root shows no words to select");
+      }
+      document.getSelection()?.setBaseAndExtent(words, 2, words, 8);
+      const selected = document.getSelection()?.toString();
+      await placeThread(runtime, view.container);
+      expect(view.container.querySelector("[data-inbox-placed]")?.contains(words)).toBe(true);
+      const selection = document.getSelection();
+      expect(selection?.anchorNode === words && selection.focusNode === words).toBe(true);
+      expect(selection?.toString()).toBe(selected);
+    } finally {
+      document.getSelection()?.removeAllRanges();
+      view.unmount();
+      layout.restore();
+      restoreMove();
+    }
+  }
+);
 
 test("a column too short to show the whole mark with the first unread reply's start inside it keeps the reply where it stood, and moves nothing toward the mark", async () => {
   // The reply's start stands 160 px under the mark's top: no column this short shows both, and a
@@ -2059,3 +2184,69 @@ test.each([
     }
   }
 );
+
+/** The issue's other thread anchored in another block of the same spec, `limits`. */
+const THREAD_UNDER_LIMITS: MyReplyThreadRow = {
+  ...SECOND_THREAD,
+  anchor: {
+    artifact_id: "artifact-1",
+    block_id: "limits",
+    mark_id: "mark-5",
+    orphaned: false,
+    quote: "one lease",
+    version: 1,
+  },
+};
+
+// A thread under another block of a document already drawn: its slot moves to that block in the
+// commit that selects it, so no commit draws it under the block of the thread before, marks it
+// placed there or scrolls to it there, and it opens under its own block before the browser
+// paints, with nothing moving the column after.
+test("a thread selected under another block of a document already drawn opens under its own block in the commit that selects it, and no commit draws or places it under the other's", async () => {
+  jest.useFakeTimers();
+  getComment.mockImplementation(async (id) =>
+    id === "comment-5" ? SECOND_THREAD_READ : THREAD_READ
+  );
+  /** At the end of each commit since the reader selected the thread: where the column stood,
+   *  which block the thread's reply stood under, and which item the column marked placed. */
+  let commits:
+    | { anchor: string | undefined; placed: string | undefined; top: number }[]
+    | undefined;
+  const { rerender, runtime, view } = renderPane(
+    issueThread(),
+    drawTwoMarkedBlocks,
+    (client) => client.setQueryData(["comment", "comment-5"], SECOND_THREAD_READ),
+    () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      const reply = document.querySelector('[data-inbox-thread-turn="comment-6"]');
+      if (column === null || commits === undefined) return;
+      commits.push({
+        anchor:
+          reply
+            ?.closest("[data-dispatch-thread-anchor]")
+            ?.getAttribute("data-dispatch-thread-anchor") ?? undefined,
+        placed: document.querySelector("[data-inbox-placed]")?.getAttribute("data-inbox-placed"),
+        top: column.scrollTop,
+      });
+    }
+  );
+  const layout = layOutThread(50);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await placeThread(runtime, view.container);
+    commits = [];
+    rerender(THREAD_UNDER_LIMITS);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    const opensAt = (PLACED_TURNS["comment-6"] ?? 0) + LIMITS_BELOW;
+    expect(commits[0]?.top, "the commit that selects it").toBe(opensAt);
+    for (const [index, commit] of commits.entries()) {
+      if (commit.anchor !== undefined) expect(commit.anchor, `commit ${index}`).toBe("limits");
+      if (commit.placed === "comment-5") expect(commit.anchor, `commit ${index}`).toBe("limits");
+    }
+    expect(scroller.scrollTop, "once its passes have run").toBe(opensAt);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});

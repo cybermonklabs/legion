@@ -10,6 +10,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1428,7 +1429,10 @@ export function ProofDocument({
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
   }, [activeMarkId]);
 
-  useEffect(() => {
+  // The thread's slot moves to the selected thread's block in the commit that selects it, before
+  // the column places that thread: a thread drawn for one frame under another thread's block, then
+  // moved, would be scrolled to and painted where it does not stand.
+  useLayoutEffect(() => {
     moveAnchoredBlockRef.current?.(anchoredBlockId);
   }, [anchoredBlockId]);
 

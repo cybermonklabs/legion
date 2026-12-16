@@ -1945,11 +1945,11 @@ function outsideAt(element: Element, column: HTMLElement, top: number): boolean 
   return start + rect.height <= top || start >= top + box.height;
 }
 
-/** Moves the thread's element into `target`. The browser's own move keeps the focus, the caret
- *  and the selection in it; where it has none, a removal drops them, so they are put back. A
- *  holder holds one element: moving one in takes out the one held before, such as the footer of
- *  the decision selected before, and a decision footer taken out so is released
- *  (`footerReleases`). */
+/** Moves the thread's element into `target`, keeping the focus, the caret and the selection in it.
+ *  A removal drops all three, and the browser's own move (`moveBefore`) keeps the focus but is not
+ *  held to keep a selection, so whatever the move changed is put back. A holder holds one
+ *  element: moving one in takes out the one held before, such as the footer of the decision
+ *  selected before, and a decision footer taken out so is released (`footerReleases`). */
 function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
   for (const held of [...target.children]) {
     if (held === host) continue;
@@ -1957,11 +1957,6 @@ function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
     footerReleases.get(held)?.();
   }
   if (host.parentElement === target) return;
-  const into = target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
-  if (typeof into.moveBefore === "function" && host.isConnected && target.isConnected) {
-    into.moveBefore(host, null);
-    return;
-  }
   const page = host.ownerDocument;
   const active = page.activeElement;
   const focused = active instanceof HTMLElement && host.contains(active) ? active : undefined;
@@ -1984,13 +1979,30 @@ function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
           focusOffset: selection.focusOffset,
         }
       : undefined;
-  target.append(host);
+  const into = target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+  if (typeof into.moveBefore === "function" && host.isConnected && target.isConnected) {
+    into.moveBefore(host, null);
+  } else {
+    target.append(host);
+  }
   if (focused !== undefined && page.activeElement !== focused) {
     focused.focus({ preventScroll: true });
   }
   if (field !== undefined && field.start !== null && field.end !== null) {
-    field.element.setSelectionRange(field.start, field.end, field.direction);
-  } else if (range !== undefined) {
+    if (
+      field.element.selectionStart !== field.start ||
+      field.element.selectionEnd !== field.end ||
+      (field.element.selectionDirection ?? undefined) !== field.direction
+    ) {
+      field.element.setSelectionRange(field.start, field.end, field.direction);
+    }
+  } else if (
+    range !== undefined &&
+    (selection?.anchorNode !== range.anchor ||
+      selection.anchorOffset !== range.anchorOffset ||
+      selection.focusNode !== range.focus ||
+      selection.focusOffset !== range.focusOffset)
+  ) {
     selection?.setBaseAndExtent(range.anchor, range.anchorOffset, range.focus, range.focusOffset);
   }
 }
