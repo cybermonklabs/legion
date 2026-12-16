@@ -1640,6 +1640,7 @@ type keyModeGitHub struct {
 	bodies    []accessTokensBody
 	raw       []string
 	reads     []string
+	listings  int
 	answer    func(exchange int, body accessTokensBody) (int, string)
 	granted   func(installation string, read int) (int, string)
 	refuses   func(owner string) bool
@@ -1672,6 +1673,7 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.URL.Path == "/app/installations":
 			g.mu.Lock()
+			g.listings++
 			owners, suspended := slices.Clone(g.owners), g.suspended
 			g.mu.Unlock()
 			listed := make([]string, 0, len(owners))
@@ -1766,6 +1768,13 @@ func (g *keyModeGitHub) permissionReads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.reads)
+}
+
+// listed is how many times GitHub was asked to list the App's installations.
+func (g *keyModeGitHub) listed() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.listings
 }
 
 // keyModeManager is a Manager holding a key for each App, minting against github, with its
@@ -2532,6 +2541,48 @@ func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
 	}
 	if lease := read(Implement, "globex", true); lease.Token != unchanged.Token {
 		t.Error("the list discarded the unchanged account's lease")
+	}
+}
+
+// Under github_apps.one_app_for_both_roles the review role works as the implement App: each role's
+// lease is that App's installation token holding the role's own set, and the two roles find the
+// App's installation on an owner with one read between them, since the App has one installation
+// there whichever role mints on it. Without the setting, two roles that name one App each read it
+// for itself, as two Apps would.
+func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		oneApp   bool
+		listings int
+	}{
+		{name: "one App for both roles", oneApp: true, listings: 1},
+		{name: "two roles naming one App, the setting off", listings: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
+			}
+			server := github.serve(t)
+			_, key := testAppKey(t)
+			app := config.GitHubApp{AppID: "5341240", PrivateKey: key}
+			tokens := New(config.GitHubApps{Implement: app, Review: app, OneAppForBothRoles: tc.oneApp},
+				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+			defer tokens.Close()
+			for _, role := range []AppRole{Review, Implement} {
+				if lease, err := tokens.Token(context.Background(), role, "acme"); err != nil || lease.Installation != "101" {
+					t.Fatalf("the %s lease on acme = installation %q, %v; want installation 101", role, lease.Installation, err)
+				}
+			}
+			if got := github.listed(); got != tc.listings {
+				t.Errorf("GitHub listed the App's installations %d times, want %d", got, tc.listings)
+			}
+			exchanges := github.exchanges()
+			if len(exchanges) != 2 || !maps.Equal(exchanges[0].Permissions, writePermissions[Review]) || !maps.Equal(exchanges[1].Permissions, writePermissions[Implement]) {
+				t.Errorf("the exchanges asked for %+v, want the review role's set and then the implement role's", exchanges)
+			}
+		})
 	}
 }
 

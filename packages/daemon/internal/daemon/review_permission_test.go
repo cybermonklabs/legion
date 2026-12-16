@@ -155,6 +155,40 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	}
 }
 
+// Under github_apps.one_app_for_both_roles a review decides a round only from a person's account:
+// beside write access, GitHub's answer must give the author the type User, since an account of any
+// other type is an App whose tokens agents can hold, and the one App's own reviews are no person's
+// (the review App's row above). With two Apps the type is not read.
+func TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides(t *testing.T) {
+	t.Parallel()
+	pool := reviewPermissionPool(t)
+	for _, tc := range []struct {
+		name, login, kind string
+		oneApp, want      bool
+	}{
+		{name: "a person, one App", login: "a-writer", kind: "User", oneApp: true, want: true},
+		{name: "another App's bot, one App", login: "other-app[bot]", kind: "Bot", oneApp: true},
+		{name: "an answer that names no type, one App", login: "a-writer", oneApp: true},
+		{name: "another App's bot, two Apps", login: "other-app[bot]", kind: "Bot", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got, want := r.URL.Path, "/repos/acme/widgets/collaborators/"+tc.login+"/permission"; got != want {
+					t.Errorf("GitHub was asked %s, want %s", got, want)
+				}
+				fmt.Fprintf(w, `{"permission":"write","user":{"login":%q,"type":%q}}`, tc.login, tc.kind)
+			}))
+			defer server.Close()
+			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
+			w.oneApp = tc.oneApp
+			got, err := w.reviewerCanWrite(context.Background(), intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: tc.login})
+			if err != nil || got != tc.want {
+				t.Errorf("%s (type %q) can write = %v, %v; want %v", tc.login, tc.kind, got, err, tc.want)
+			}
+		})
+	}
+}
+
 // GitHub answers 401 for a review App token it has not yet accepted (a token minted moments
 // before) as for one whose installation was removed since. Neither says anything about the
 // author, so a 401 decides nothing and keeps nothing, and GitHub's rate limit is not held for it.

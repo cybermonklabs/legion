@@ -1008,10 +1008,15 @@ What each part is for:
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
   release names each installation. The daemon refuses one App for both roles at boot, since the
-  workflow tells the reviewer's reviews by the review App's login. `one_app_for_both_roles: true`
-  lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
-  Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
-  other deployment.
+  workflow tells the reviewer's reviews by the review App's login, unless
+  `one_app_for_both_roles: true`, a project's switch to one App. Under it every role works as the
+  implement App, each role's token still holding its own role's permissions: `review` may be left
+  out, a `review` naming another `app_id` is refused, the boot reads that App's login and
+  installations once for both roles, and a review decides a round only from an account GitHub
+  gives the type `User`. GitHub refuses an App's approval of a pull request the App opened, so
+  switch a project only once every repository it merges into requires no approving review. The
+  boot logs one line, `legion daemon: github apps`, naming the project, `one_app_for_both_roles`,
+  each role's App id and the reviewer's login.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
   A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.

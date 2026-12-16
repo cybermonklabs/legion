@@ -482,7 +482,7 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 				ErrNarrowingRefused, role, tokenCommandField(role), owner, err)
 		}
 		m.mu.Lock()
-		known, recorded := m.installations[role]
+		known, recorded := m.installations[m.installationRole(role)]
 		_, listed := known[strings.ToLower(owner)]
 		m.mu.Unlock()
 		if recorded && !listed {

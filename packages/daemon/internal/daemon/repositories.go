@@ -614,7 +614,9 @@ const repositoryReads = 8
 // per repository, since an owner's installation may cover only some of its repositories), one after
 // the other, each bounded by reads().attempt, and reads on past a read that fails: apps holds
 // each read that answered, and unread is why the reads did not answer for name, naming the first
-// role App whose read failed, "" when every one answered.
+// role App whose read failed, "" when every one answered. Under github_apps.one_app_for_both_roles
+// (oneApp) both roles are one App, whose one installation covers name or not for both, so it reads
+// the implement App's alone (distinctApps) and answers the review role with that read.
 //
 // A name a configured pair holds is read under that name alone, following no redirect
 // (InstalledUnder): GitHub redirects the name a transfer moved a repository away from to where the
@@ -628,7 +630,7 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
-	for _, role := range appauth.Roles {
+	for _, role := range distinctApps(w.oneApp) {
 		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 		answered, err := installed(read, role, name)
 		cancel()
@@ -641,6 +643,9 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 			// text is.
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
+	}
+	if w.oneApp {
+		apps.review = apps.implement
 	}
 	return apps, unread
 }
