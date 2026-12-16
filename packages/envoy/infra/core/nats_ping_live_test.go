@@ -8,8 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +42,9 @@ import (
 const (
 	// calloutQueue is the queue group both replicas answer authorization requests in.
 	calloutQueue = "example-auth-service"
+	// calloutSubject is the subject nats-server sends its authorization requests on, which every
+	// replica of the auth service subscribes to (calloutRig.connectService).
+	calloutSubject = "$SYS.REQ.USER.AUTH"
 	// replicaA is the name of the replica that hangs, as the server's /connz lists it.
 	replicaA = "example-replica-a"
 	// hungReplicaDeadline is how long after the hang the test waits for the server to close A.
@@ -83,13 +90,14 @@ type hangOutcome struct {
 // hangAReplica runs the hub's image on config, rig's authorization rendered, starts replicas A
 // (through a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A
 // for good, waits up to hungReplicaDeadline for the server to close A, judges that by the close
-// time the server records for A rather than by when a read of /connz returned, and then connects
-// clientsAfterTheHang clients presenting the admitted token, one at a time, each with ConnectSeed's
-// own connect timeout, which the test's deadline sets: a client routed to A ends at the server's
-// 2 s authorization timeout or at nats.go's handshake on the server's first PING, not at a client
-// timeout. Before it returns it waits for an answer counted for each client the server admitted
-// (calloutRig.answer). The answering cleanup keeps the service connection open until each held
-// callback has returned.
+// time the server records for A rather than by when a read of /connz returned, and, once the
+// server has closed A, waits for A's subscription to leave the server's subscriptions to the
+// callout subject (awaitSubscriptionGone). It then connects clientsAfterTheHang clients presenting
+// the admitted token, one at a time, each with ConnectSeed's own connect timeout, which the test's
+// deadline sets: a client routed to A ends at the server's 2 s authorization timeout or at
+// nats.go's handshake on the server's first PING, not at a client timeout. Before it returns it
+// waits for an answer counted for each client the server admitted (calloutRig.answer). The
+// answering cleanup keeps the service connection open until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
 	uri, monitor := startHubOn(t, config)
@@ -97,7 +105,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	rig.connectService(t, uri, calloutQueue, 0, natsgo.Name("example-replica-b"))
 	proxy := testnats.StartProxy(t, uri)
 	rig.connectService(t, proxy.URL(), calloutQueue, 0, natsgo.Name(replicaA))
-	_, listed := connection(t, monitorRead, monitor, "open", replicaA)
+	opened, listed := connection(t, monitorRead, monitor, "open", replicaA)
 	require.True(t, listed, "the server does not list replica A before the hang")
 
 	proxy.Freeze()
@@ -126,6 +134,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 		outcome.closedAfter = closed.Stop.Sub(hung)
 		outcome.closedWithin = outcome.closedAfter <= hungReplicaDeadline
 		t.Logf("the server closed %s %s after the hang, as %q", replicaA, outcome.closedAfter.Round(100*time.Millisecond), closed.Reason)
+		awaitSubscriptionGone(t, monitorRead, monitor, replicaA, opened.Cid)
 	} else {
 		t.Logf("the server still listed %s %s after the hang", replicaA, time.Since(hung).Round(100*time.Millisecond))
 	}
@@ -185,9 +194,10 @@ func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	return outcome
 }
 
-// connz is what the server's /connz says of one connection: its name, the reason the server gives
-// for closing it ("" for an open one) and, for a closed one, when the server closed it.
+// connz is what the server's /connz says of one connection: its id, its name, the reason the server
+// gives for closing it ("" for an open one) and, for a closed one, when the server closed it.
 type connz struct {
+	Cid    uint64    `json:"cid"`
 	Name   string    `json:"name"`
 	Reason string    `json:"reason"`
 	Stop   time.Time `json:"stop"`
@@ -216,6 +226,78 @@ func connection(t *testing.T, ctx context.Context, monitor, state, name string) 
 		}
 	}
 	return connz{}, false
+}
+
+// subscription is what the server's /subsz says of one subscription: the id of the connection that
+// holds it.
+type subscription struct {
+	Cid uint64 `json:"cid"`
+}
+
+// calloutSubscriptions is every subscription the server's /subsz lists that a message on
+// calloutSubject reaches, the replicas' queue subscriptions among them. ctx bounds the read, as it
+// bounds connection's.
+func calloutSubscriptions(t *testing.T, ctx context.Context, monitor string) []subscription {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/subsz?subs=1&limit=1024&test="+url.QueryEscape(calloutSubject), nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	var page struct {
+		Subscriptions []subscription `json:"subscriptions_list"`
+	}
+	require.NoError(t, json.Unmarshal(body, &page), "%s", body)
+	return page.Subscriptions
+}
+
+// awaitSubscriptionGone waits until the server's /subsz lists no subscription to calloutSubject
+// held by the connection cid, the replica name. nats-server saves a closed connection's record (on
+// a goroutine it starts as it marks the connection closed) before it removes the connection's
+// subscriptions from its account (v2.15.1 server/client.go closeConnection, clearAccountSubs), so
+// a replica can be among the closed connections while its queue subscription still takes requests;
+// a client sent then would be routed to it. ctx bounds each read, as it bounds connection's.
+func awaitSubscriptionGone(t *testing.T, ctx context.Context, monitor, name string, cid uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the server to drop %s's subscription to %s", name, calloutSubject), func() ([]subscription, bool) {
+		subs := calloutSubscriptions(t, ctx, monitor)
+		return subs, !slices.ContainsFunc(subs, func(s subscription) bool { return s.Cid == cid })
+	})
+}
+
+// TestTheHangWaitsForTheServerToDropTheReplicasSubscription is the control of awaitSubscriptionGone,
+// which no real server's timing can show: a monitor that lists replica A among the closed
+// connections, as the hang reads it, while its /subsz still lists A's subscription for three reads.
+// The wait returns at the first read that lists B's subscription alone, and not before it. The
+// monitor is an http.Server of its own on a loopback listener, not an httptest.Server, whose Close
+// would close http.DefaultTransport's idle connections under the package's other tests.
+func TestTheHangWaitsForTheServerToDropTheReplicasSubscription(t *testing.T) {
+	t.Parallel()
+	const replicaACid, replicaBCid, listedReads = 7, 9, 3
+	var reads atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/subsz", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("test") != calloutSubject || r.URL.Query().Get("subs") != "1" {
+			http.Error(w, "the read names no test of the callout subject with its subscriptions: "+r.URL.RawQuery, http.StatusBadRequest)
+			return
+		}
+		subs := fmt.Sprintf(`[{"cid":%d}]`, replicaBCid)
+		if reads.Add(1) <= listedReads {
+			subs = fmt.Sprintf(`[{"cid":%d},{"cid":%d}]`, replicaACid, replicaBCid)
+		}
+		_, _ = io.WriteString(w, `{"subscriptions_list":`+subs+`}`)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Minute}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	awaitSubscriptionGone(t, testwait.Context(t), "http://"+listener.Addr().String(), replicaA, replicaACid)
+	require.Equal(t, int64(listedReads+1), reads.Load(),
+		"the wait returned after %d reads of /subsz, want %d: the first read listing only replica B's subscription (cid %d)", reads.Load(), listedReads+1, replicaBCid)
 }
 
 // renderedWithPing is rig's authorization rendered with its callout, which ends with the ping lines

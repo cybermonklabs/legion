@@ -147,7 +147,7 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
 	t.Helper()
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
