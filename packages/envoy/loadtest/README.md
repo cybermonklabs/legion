@@ -5662,7 +5662,12 @@ them. One whose lower end or estimate is at or past the bound fails; one passes 
 upper end came within the bound from a proven start; one whose upper end came later, with no end,
 no buffer count or a utility statement the recipe cannot size leaves the case unproven. A refusal
 is exempt only where its upper end came within the bound from a proven start. A refusal's lock
-wait ends at its error line, which the try drives and B4 time it by. Before a measured operation
+wait ends at its error line, which the try drives time it by, from a proven start only: a
+transaction the sampler did not cover is timed from its first logged message, a lower bound that
+can show it late and never in time, so a refusal that looks in time from it leaves the case
+unproven. The lock-wait phase's sampled backstops are told the same way: a request refused within
+1 s of its transaction's first logged message alone, whose start nothing proves, leaves its turned
+site unproven rather than passed. Before a measured operation
 the case makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`), drops
 the database's files from the page cache in PostgreSQL's own container (`postgres-act page-cache
 --running true`), and right after, before the case starts, reads each target's buffers left and
@@ -5680,7 +5685,8 @@ of, past 5 s, what the fill's batch tries (an owner's key, the fill's row, an un
 before the server's fill resumes at a source row whose batch's copies the case removed (for the
 fill's row, the fill's duty lease holds the server's pass until the holder stands); a waiting
 sighting fails unless its own transaction refused
-within 1 s (the 1 ms backstop), the batch in the hold must refuse within 1 s, and the held row's
+within 1 s (the 1 ms backstop) of a proven start, the batch in the hold must refuse within 1 s of
+one (either unproven where only the first logged message came that soon), and the held row's
 own copy must be written with its vector, model and owner within 200 s of the release (the
 fill's cursor passing it is recorded and proves nothing). `meaning-fill-batch` (B1) resumes the server's
 fill on each kind from its start, after removing the copies of its first 22 batches at the
@@ -5694,33 +5700,31 @@ PATCHes one issue's title, so the server's queue embeds it; it judges the server
 carried the issue and whose update wrote it, and needs the new vector and its copy written.
 `meaning-repair-cold` (B6) queues a repair of the owner with the most windows after a cold reset
 and judges each batch transaction of the server's repair, bound 2.5 s, their count tied to the
-server's committed-batch lines. `meaning-attach-wait` (B4) holds the attach key, moves that
-project's rows to the default partition and, while a holder takes `meaning_vectors_default`
-ACCESS EXCLUSIVE, PATCHes one of its issues' titles; inside the hold it reads the issue's
-embedding alone, never `meaning_vectors`. The holder lets go 6 s after a server writer
-reaches the partition (a backend waiting on it, or a refusal line naming the issue or the
-project), or after 120 s. Each waiting backend is told by its own transaction: a probe try
-(the server's DO block of `delete from only public.meaning_vectors_default where false` beside
-the row-try bound) that ended within its 2 s bound, or a refusal within 1 s, waits outside; any
-other transaction waited inside itself and fails it, as does a probe try its own lines prove past
-its bound (one bounded only past it is unproven); the issue's copy must be written
-within 200 s of the release. Its control is main's commit run by the case under the same hold,
-which waits there; a control that does not wait proves nothing. `meaning-attach-move` (B3) gives
-the attach key back after a cold reset and judges the server's own attach of that project's
-partition, bound 5 s (2.5 s inside a failover window). `meaning-attach-liveness` (B7) runs beside
+server's committed-batch lines. `meaning-attach-move` (B3) holds the attach key, detaches that
+project's partition and moves its rows to the default partition, as rows the release before this
+one, or a writer outside Dispatch, left there stand; it gives the key back after a cold reset and
+judges the server's own attach of that project's partition, bound 5 s (2.5 s inside a failover
+window). The server no longer holds the default partition for its writers (its admission wait
+and its partition-attached check are gone), so no case drives or probes such a hold.
+`meaning-attach-liveness` (B7) runs beside
 B5 and is judged on its own. It takes the attach key the server's attach tries (`pg_advisory_lock`
 on the key of `store.attachMeaningVectorPartitionInTx`), so no attach can run, and makes a project
-through the server (`POST /api/v1/projects`) with three issues and a canary issue. It writes the
-canary's vector once and starts a writer of each issue's vector, as the queue's commit writes one,
+through the server (`POST /api/v1/projects`) with three issues and a canary issue. It waits, up to
+the embedding commit's 200 s, for the canary's own embedding to settle (its vector and model
+written at its own text, not dead, no text owed, so no queue call of it is pending or claimed) and
+is unproven without it; only then does it write the canary's vector once, keeping the content hash
+and digest that write left (sha256 of the model and the vector as `halfvec(1536)`), and start a
+writer of each issue's vector, as the queue's commit writes one,
 each write answering the row it wrote: each write's transaction held 30 ms, the writers 10 ms
 apart, so one starts its write before another's commits and a write is always open. A write of a
 project with no partition copies nothing into the default partition and queues an owner repair,
 which copies the project's vectors once the attach has made its partition. Within 30 s a read
 under the key must show that repair debt: the partition unattached, and each expected owner (the
 issues and the canary) written, holding its vector, with an owner repair queued and no copy in
-`meaning_vectors`; without it the case is unproven. That read keeps the canary's identity: its
-embeddings row's content hash and the digest of its vector and model (sha256 of the model and the
-vector as `halfvec(1536)`). Then it opens the case's statement log and releases the key, and reads
+`meaning_vectors`; without it the case is unproven. Then it opens the case's statement log and
+releases the key, bracketing the unlock by a moment before it is sent and one after it is answered
+(`release`): the evidence and the 135 s run from the earlier, since the server can attach and
+repair before the answer arrives. It reads
 the project every second, from the catalogs (`pg_inherits`, `pg_class`), the repair queue and the
 embeddings rows until its partition is attached, and from that partition alone after: no read
 after the release opens `meaning_vectors` or its default partition, whose lock an attach takes
@@ -5729,19 +5733,22 @@ passed, it stops the writers, and after every write has finished reads the proje
 fails where the project did not get its partition and every expected owner copied exactly once in
 it, each issue with its row's vector and model and the canary with its staged identity, within the
 attach interval and one repair pass (135 s, `WRITER_BOUNDS`' attach and repair) of the release (the
-canary, never written again, gets its copy only through the repair); where no repair line
-(`OWNER_REPAIR_LINE`) since the release names the canary's insertion (its owner, phase `insert`,
-`changed` 1 or more); where its partition was attached and repairs were still queued at the last
-read with no repair line naming one of its owners since (a repair that never ran); where its
+canary, never written again, gets its copy only through the repair); where no arrival of the
+canary is logged since the release (an `OWNER_REPAIR_LINE`, `dispatch: meaning vector owner repair
+batch committed`, of the project, phase `insert`, `changed` 1 or more: the server writes owner,
+project, phase, batch, after, through, changed and duration; the line of a repair waiting for its
+project's partition is not asked, a new project's own writes causing none); where its partition
+was attached and repairs were still queued at the last read with no arrival of one of its owners
+since the release (a repair that never ran); where its
 repair backlog grew after the attach; where the read after the writes found an owner without
 exactly one copy of its final vector; where an attach transaction of the project (every attempt's,
 from its key try, one that rolled back included) or an owner repair batch of its owners, from the
 statement log, took 2.5 s or more by its own bounds or its estimate, as the other bounded cases
 judge one; and where R3's evidence line names such a transaction, by its opening stack. It is
 unproven where an owner's writes never wrote its row, where the canary was not written exactly
-once, where the canary's embeddings row changed after staging (its content hash or its vector's
-digest: a queue commit that claimed it before the canary's write may land after the attach; its
-copy is then judged against its row as each read found it, and its insertion line not asked),
+once, where the canary's embeddings row changed after staging, the debt's read included (its
+content hash or its vector's digest; its copy is then judged against its row as each read found
+it, and its insertion line not asked),
 where a write failed, where the writes left a stretch with none open between the release and the
 completing read (each write counted from its write's completion to just before its COMMIT was
 sent), where no read followed the writes' end, where such a transaction's start or end is not
@@ -5773,9 +5780,9 @@ token budget or stub control given, no record of the first boot's drive), and it
 unproven with that reason, never late. `meaning-liveness` (B5) is the liveness record of every
 converted writer, from
 the staged drives and B5's span together: the lock-wait phase's turned-try sites (`--lock-waits
-lock-waits.json`: a refusal of the site's own owner, then its completion), the try drives', B3's,
-B4's and the writer drives' refusals with each drive's own proof for its own writer and owner
-alone (B1's copy is the fill's, B4's the embedding commit's, B3's attach the attach's; a refusal of
+lock-waits.json`: a refusal of the site's own owner, then its completion), the try drives', B3's
+and the writer drives' refusals with each drive's own proof for its own writer and owner
+alone (B1's copy is the fill's, B3's attach the attach's; a refusal of
 another writer, even of the same owner, is captured by nothing), and, after every hold is
 released, each refusal logged within 780 s (the longest writer's bound) of the serving logs;
 intake closes there for every owner, known ones too, and that fixed set is followed to its end.

@@ -35,11 +35,11 @@ import {
   type ActivityRecord,
   type ActivitySighting,
   ATTACH_AWAITED_STATE,
+  ATTACH_CANARY_SETTLED,
   ATTACH_EMBEDDING_WRITE,
   ATTACH_KEY_STATEMENT,
   ATTACH_ROLLED_BACK_LINE,
   ATTACH_STAGED_STATE,
-  type AttachDrive,
   type AttachLivenessRun,
   type AttachOwnerState,
   type AttachSample,
@@ -55,7 +55,6 @@ import {
   attachCopyState,
   attachDebt,
   attachLivenessCase,
-  attachWaitCase,
   awaitQuietComments,
   BACKLOG_COHORT_CHUNK,
   BACKLOG_COHORT_LIMIT,
@@ -111,7 +110,6 @@ import {
   type DrainPoll,
   debtTokenRead,
   debtWrittenRead,
-  defaultWaitGrade,
   drainRetired,
   drainSettled,
   driveNeedsRetry,
@@ -127,7 +125,6 @@ import {
   historyReplacedClosed,
   holdOutboxPublisher,
   hookName,
-  IN_HOLD_EMBEDDED,
   intendedWaiters,
   invocationWitness,
   KEY_FILL_STAGE,
@@ -146,7 +143,6 @@ import {
   MAIN_WAITS_REFUSAL,
   MAIN_WAITS_TRY_SITES,
   MEANING_CASE_IDS,
-  MEANING_DEFAULT_PROBE,
   MEANING_ONLY_SITES,
   type MeaningCatalog,
   type MeaningFigures,
@@ -202,8 +198,8 @@ import {
   recordCohort,
   refusalBacklogSection,
   refusedAfterMs,
-  relationWaitMs,
   renewDriveSpec,
+  repairArrivals,
   requireCold,
   restartAuxServer,
   retireCohort,
@@ -261,7 +257,6 @@ import {
   uncoveredMs,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
-  type WaitSampling,
   type WindowRow,
   type WindowState,
   WRITER_BOUNDS,
@@ -15503,12 +15498,11 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // 45 s) with their claim's 30 s and 15 s past the call, a 6 s hold and a 125 s claim, then its
   // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
   // copy and build of 1,800 s each, a cold reset, its 120 s PATCH and its 200 s wait for the write
-  // (4,220); B6's cold reset and 600 s span (900); B4's control hold, its 120 s reach and 6 s hold,
-  // its 200 s wait and its 120 s PATCH (452); B3's cold reset and 180 s span (480); B5's 780 s
+  // (4,220); B6's cold reset and 600 s span (900); B3's cold reset and 180 s span (480); B5's 780 s
   // span, within which B7 runs, the longest writer's 780 s bound past it and the commit's 200 s
-  // (1,760); twelve statement logs, each two 10 s reloads and three 5 s settling reads (420); and
+  // (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385); and
   // 30 statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(19632);
+  expect(bounds.meaning_cases_s).toBe(19145);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -18747,6 +18741,7 @@ test("R13 14: a sampled request whose own transaction the statement log shows re
       backend_start_us: start,
       vxid: "8/3",
       length_ms: 1,
+      proven: false,
       error: "canceling statement due to lock timeout",
     },
   ]);
@@ -18777,6 +18772,7 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
       key: "7@1#3/1",
       length_ms: 2,
       refused_after_ms: 2,
+      start_by: "interval",
       outcome: "refused",
       detail: "a key a writer holds",
     },
@@ -18805,6 +18801,7 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
         key: "k",
         length_ms: 1500,
         refused_after_ms: 1500,
+        start_by: "interval",
         outcome: "refused",
         detail: "lock timeout",
       },
@@ -18812,7 +18809,14 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
   ).toEqual(["the server's batch answered its refusal after 1500 ms, not within 1000 ms"]);
   expect(
     judged({
-      during: { key: "k", length_ms: 30, refused_after_ms: null, outcome: "error", detail: "boom" },
+      during: {
+        key: "k",
+        length_ms: 30,
+        refused_after_ms: null,
+        start_by: "interval",
+        outcome: "error",
+        detail: "boom",
+      },
     }).reasons
   ).toEqual(["the server's batch in the hold failed otherwise than by a refusal: boom"]);
   expect(judged({ copied_us: null, passed_us: null }).reasons).toEqual([
@@ -18826,65 +18830,12 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
         key: "k",
         length_ms: 300,
         refused_after_ms: null,
+        start_by: "interval",
         outcome: "written",
         detail: "wrote 180 copies",
       },
     }).verdict
   ).toBe("unproven");
-});
-
-test("R14 2: a waiting server backend is told by its own transaction: a probe try (the server's DO block) within its 2 s bound or a 1 ms backstop refused in time waits outside, any other transaction waited inside it", () => {
-  const rowTry =
-    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)";
-  const probe = (text: string, ended: number) =>
-    serverTx({
-      ended_ms: ended,
-      outcome: "rolled back",
-      statements: [
-        { text: rowTry, params: "parameters: $1 = '2000'", at_ms: 1000, ended_ms: 1000 },
-        { text, params: null, at_ms: 1000, ended_ms: null },
-      ],
-      errors: [{ at_ms: ended, text: "canceling statement due to lock timeout" }],
-    });
-  const server = "do $$ begin delete from only public.meaning_vectors_default where false; end $$";
-  expect(MEANING_DEFAULT_PROBE.test(server)).toBe(true);
-  expect(defaultWaitGrade(probe(server, 3000))).toBe("probe");
-  // The undo control: round 13's bare delete is not the probe the server sends.
-  const bare = "delete from only public.meaning_vectors_default where false";
-  expect(MEANING_DEFAULT_PROBE.test(bare)).toBe(false);
-  expect(defaultWaitGrade(probe(bare, 3000))).toBe("protected");
-  // A DO block that does more than the no-op delete is no probe either.
-  expect(
-    MEANING_DEFAULT_PROBE.test(
-      "do $$ begin delete from only public.meaning_vectors_default where false; perform 1; end $$"
-    )
-  ).toBe(false);
-  // The negative control: the probe past its 2 s bound waited.
-  expect(defaultWaitGrade(probe(server, 3200))).toBe("protected");
-  expect(
-    defaultWaitGrade(
-      serverTx({
-        outcome: "rolled back",
-        statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
-        errors: [{ at_ms: 1002, text: "canceling statement due to lock timeout" }],
-      })
-    )
-  ).toBe("bounded refusal");
-  expect(
-    defaultWaitGrade(
-      serverTx({
-        statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: 7000 }],
-      })
-    )
-  ).toBe("protected");
-  expect(defaultWaitGrade(undefined)).toBe("unknown");
-});
-
-test("R14 1: B4's read inside its hold reads the issue's embedding alone, so it takes no lock on the meaning_vectors partition the holder holds", () => {
-  expect(IN_HOLD_EMBEDDED).not.toMatch(/meaning_vectors/);
-  expect(IN_HOLD_EMBEDDED.replace(/\s+/g, " ")).toContain(
-    "from public.embeddings e where e.kind = 'issue' and e.id = $1 and e.content_hash <> $2 and e.embedded_hash = e.content_hash"
-  );
 });
 
 /** logAt is a statement log second of witnessLine's minute as milliseconds since the epoch. */
@@ -18953,25 +18904,6 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
   });
   expect(bounded({ length_ms: 2000, ran_ms: 300 }).verdict).toBe("pass");
 
-  // A probe try is graded by its end's bound, and by its own lines where that bound came late.
-  const rowTry =
-    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)";
-  const probe = serverTx({
-    ended_ms: 4000,
-    last_ms: 2000,
-    statements: [
-      { text: rowTry, params: "parameters: $1 = '2000'", at_ms: 1000, ended_ms: 1000 },
-      {
-        text: "do $$ begin delete from only public.meaning_vectors_default where false; end $$",
-        params: null,
-        at_ms: 1000,
-        ended_ms: 2000,
-      },
-    ],
-  });
-  expect(defaultWaitGrade(probe)).toBe("unended probe");
-  expect(defaultWaitGrade({ ...probe, ended_ms: 2900 })).toBe("probe");
-  expect(defaultWaitGrade({ ...probe, last_ms: 3500 })).toBe("protected");
   // A refusal is timed by its error line, which ends its lock wait, whatever its bound end.
   const refusal = serverTx({
     ended_ms: 6000,
@@ -18979,8 +18911,7 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
     statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
     errors: [{ at_ms: 1002, text: "canceling statement due to lock timeout" }],
   });
-  expect(refusedAfterMs(refusal)).toBe(2);
-  expect(defaultWaitGrade(refusal)).toBe("bounded refusal");
+  expect(refusedAfterMs(refusal)).toEqual({ ms: 2, proven: false });
   expect(refusedAfterMs(serverTx())).toBeNull();
   const tryDrive: TryDrive = {
     holder: "begin; select 1",
@@ -18990,6 +18921,7 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
       key: "7@1#3/1",
       length_ms: 1500,
       refused_after_ms: 2,
+      start_by: "interval",
       outcome: "refused",
       detail: "a key a writer holds",
     },
@@ -19003,36 +18935,6 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
   expect(tryDriveCase("meaning-fill-row-try", "w", tryDrive, MEANING_INVOCATION).verdict).toBe(
     "pass"
   );
-  const sampling: WaitSampling = {
-    every_ms: 100,
-    samples: [0, 1].map((index) => ({
-      at_us: index * 100_000,
-      in_transaction: true,
-      waiting_on: "relation meaning_vectors_default",
-    })),
-  };
-  const attach = (probes: AttachDrive["probes"]) =>
-    attachWaitCase(
-      {
-        held_us: { from: LOAD_END, to: LOAD_END + 7 * S },
-        reached_us: null,
-        waits: [],
-        probes,
-        refusals: [],
-        patch: { status: 200, end_us: LOAD_END + S },
-        landed_us: LOAD_END + 20 * S,
-      },
-      sampling,
-      MEANING_INVOCATION
-    );
-  expect(attach([{ key: "9@1#4/2", length_ms: 2001, ran_ms: 2001 }]).verdict).toBe("pass");
-  expect(attach([{ key: "9@1#4/2", length_ms: 2600, ran_ms: 1500 }])).toMatchObject({
-    verdict: "unproven",
-    reasons: [
-      "1 probe tries have no end the log bounds within SessionLockTry's 2000 ms (9@1#4/2 2600 ms)",
-    ],
-  });
-
   // A diagnostic's PostgreSQL records commit timestamps only where postgres-start is asked to.
   const start = (value: string) =>
     Bun.spawnSync([
@@ -19227,84 +19129,6 @@ test("R14 13: W9's proof at the head needs the issue's task-progress stamp writt
   expect(SITES.find((site) => site.id === "meaning-task-progress-try")?.proof).toBe(
     taskProgressProof
   );
-});
-
-test("R13 B4: at the head no server transaction waits on the held default partition inside itself and every probe try ends within its bound; the issue's copy must be written after the release, a refusal line or not, and a control that did not wait proves nothing", () => {
-  const sampling = (waits: boolean[]): WaitSampling => ({
-    every_ms: 100,
-    samples: waits.map((waiting, index) => ({
-      at_us: index * 100_000,
-      in_transaction: true,
-      waiting_on: waiting ? "relation meaning_vectors_default" : "",
-    })),
-  });
-  // 60 reads 100 ms apart saw the wait: from the first to the last, plus one read's interval.
-  const waited = sampling([false, ...Array(60).fill(true), false]);
-  expect(relationWaitMs(waited, "meaning_vectors_default")).toBe(6000);
-  // A wait outside a transaction (a session-level lock before BEGIN) is no wait inside one.
-  expect(
-    relationWaitMs(
-      {
-        ...waited,
-        samples: waited.samples.map((sample) => ({ ...sample, in_transaction: false })),
-      },
-      "meaning_vectors_default"
-    )
-  ).toBe(0);
-  const held = { from: LOAD_END, to: LOAD_END + 7 * S };
-  const wait = (grade: AttachDrive["waits"][number]["grade"]): AttachDrive["waits"][number] => ({
-    pid: 77,
-    vxid: "5/3",
-    seen_ms: 6100,
-    grade,
-    length_ms: 6100,
-    statements: ["with v as (select * from unnest($1))"],
-  });
-  const drive = (change: Partial<AttachDrive> = {}): AttachDrive => ({
-    held_us: held,
-    reached_us: null,
-    waits: [],
-    probes: [{ key: "9@1#4/2", length_ms: 2001, ran_ms: 2001 }],
-    refusals: [],
-    patch: { status: 200, end_us: LOAD_END + S },
-    landed_us: LOAD_END + 20 * S,
-    ...change,
-  });
-  const judged = (change: Partial<AttachDrive>, control = waited) =>
-    attachWaitCase(drive(change), control, MEANING_INVOCATION);
-  expect(judged({})).toMatchObject({ verdict: "pass", reasons: [] });
-  expect(judged({ waits: [wait("probe"), wait("bounded refusal")] }).verdict).toBe("pass");
-  // The undo control is main's commit: its transaction waits on the partition inside itself.
-  expect(judged({ waits: [wait("protected")] })).toMatchObject({
-    verdict: "fail",
-    reasons: [
-      "1 server transactions waited on meaning_vectors_default inside themselves while the holder held it (pid 77 5/3: with v as (select * from unnest($1))), where the head's writers refuse or wait outside",
-    ],
-  });
-  expect(judged({ probes: [{ key: "9@1#4/2", length_ms: 2600, ran_ms: 2600 }] }).reasons).toEqual([
-    "1 probe tries ran past SessionLockTry's 2000 ms (9@1#4/2 2600 ms)",
-  ]);
-  expect(judged({ waits: [wait("unknown")] }).verdict).toBe("unproven");
-  // A refusal line with no write after the release is starvation, not a pass.
-  expect(
-    judged({
-      landed_us: null,
-      refusals: [{ at_us: LOAD_END + 2 * S, site: "commit", owner: "issue/A-1", line: "refused" }],
-    })
-  ).toMatchObject({
-    verdict: "fail",
-    reasons: [
-      `the issue's copy was not written within ${WRITER_BOUNDS.commit.bound_s} s of the release, though its writer was refused 1 times`,
-    ],
-  });
-  expect(judged({ landed_us: LOAD_END + 3 * S }).reasons).toEqual([
-    "the issue's copy was written while the holder held the partition, so its writer never reached it",
-  ]);
-  expect(judged({ landed_us: null, patch: { status: 503, end_us: 0 } }).reasons).toEqual([
-    "the issue's PATCH answered 503, so no write of it was owed",
-  ]);
-  expect(judged({ held_us: { from: LOAD_END, to: LOAD_END + 4 * S } }).verdict).toBe("unproven");
-  expect(judged({}, sampling([false, false, false])).verdict).toBe("unproven");
 });
 
 /** livenessHistory is a refused owner's history, each event at its second of the fixture. */
@@ -19998,7 +19822,14 @@ test("R15 6: a fill try drive is proven by the held row's own copy with its vect
     holder: "begin; select 1",
     held_ms: 6000,
     waits: [],
-    during: { key: "k", length_ms: 2, refused_after_ms: 2, outcome: "refused", detail: "" },
+    during: {
+      key: "k",
+      length_ms: 2,
+      refused_after_ms: 2,
+      start_by: "interval",
+      outcome: "refused",
+      detail: "",
+    },
     after: { key: "k2", length_ms: 300, written: 180 },
     refusals: [],
     copied_us: null,
@@ -20544,7 +20375,7 @@ test("R16 4: evidence is bound to its writer, its refused rows and their generat
     released_us: 8 * S,
   };
   const owners = stagedOwners(
-    "meaning-attach-wait",
+    "lock-waits meaning-owner-commit",
     [
       { at_us: 2 * S, site: "commit", owner: "issue/A-1", line: "" },
       { at_us: 3 * S, site: "owed", owner: "issue/A-1", line: "" },
@@ -21218,7 +21049,7 @@ const b7Log = [
     90,
     "INFO",
     "dispatch: meaning vector owner repair batch committed",
-    `owner=issue/${B7_CANARY} phase=insert changed=1`
+    `owner=issue/${B7_CANARY} project=${B7_PROJECT} phase=insert batch=500 after="" through=${B7_CANARY} changed=1 duration=12ms`
   ),
 ].join("\n");
 
@@ -21259,8 +21090,9 @@ const b7Debt = b7Sample(
 const B7_UNCOPIED: Partial<AttachOwnerState> = { repairs: 1, copies: 0, copy_digest: null };
 
 /**
- * b7Run is a B7 run that passes: the debt and the canary's identity, the attach at 76 s, every
- * owner copied by 91 s, and the same at the read after the writes.
+ * b7Run is a B7 run that passes: the canary settled and staged, the debt, the release bracketed
+ * from 10 s, the attach at 76 s, every owner copied by 91 s, and the same at the read after the
+ * writes.
  */
 function b7Run(change: Partial<AttachLivenessRun> = {}): AttachLivenessRun {
   return {
@@ -21268,8 +21100,10 @@ function b7Run(change: Partial<AttachLivenessRun> = {}): AttachLivenessRun {
     owners: B7_OWNERS,
     canary: B7_CANARY,
     held_us: 1 * S,
+    settled_us: 3 * S,
     debt: b7Debt,
     staged: { content_hash: `h-${B7_CANARY}`, digest: `d-${B7_CANARY}` },
+    release: { from_us: 10 * S, to_us: 10 * S + 4000 },
     span: { started_us: 10 * S, ended_us: 145 * S },
     samples: [
       b7Sample(20, false, { [B7_CANARY]: { repairs: 1 } }),
@@ -21340,7 +21174,7 @@ test("R17 7: under continuous writes a new project must get its partition and al
     MEANING_INVOCATION
   );
   expect(unrepaired.reasons).toContain(
-    `the owner repair of ${B7_PROJECT}'s vectors never ran: its partition was attached at ${b7At(76)}, 1 repairs were still queued at ${b7At(145)}, and no "${OWNER_REPAIR_LINE}" line names one of its owners since`
+    `the owner repair of ${B7_PROJECT}'s vectors never ran: its partition was attached at ${b7At(76)}, 1 repairs were still queued at ${b7At(145)}, and no "${OWNER_REPAIR_LINE}" line since the release names the insertion of one of its owners`
   );
   // A backlog that grew after the attach fails it, whatever was copied at last.
   expect(
@@ -21442,7 +21276,7 @@ test("R18 1: B7 is staged behind the attach key: without a read showing every ex
   );
   // The key is released only after a read showed the debt, with the case log open.
   expect(script).toMatch(
-    /if \(debt === null\) return attachLivenessCase\([^\n]*\n\s*const log = await openCaseLog\([^\n]*\n\s*await keyHolder\.unsafe\(`select pg_advisory_unlock/
+    /if \(debt === null\) return attachLivenessCase\([^\n]*\n\s*const log = await openCaseLog\([^\n]*\n\s*const releasingUs = nowMicros\(\);\s*await keyHolder\.unsafe\(`select pg_advisory_unlock/
   );
 });
 
@@ -21706,16 +21540,17 @@ test("R19 2: the canary's copy must hold the identity staged with the debt, and 
   });
   expect(changed.witness).toMatchObject({ canary_changed_us: 91 * S });
   // A repair line that names another owner, or the canary's delete phase alone, is no insertion.
-  const insertion = `no "${OWNER_REPAIR_LINE}" line since the release names the canary's insertion (owner issue/${B7_CANARY}, phase insert, changed 1 or more), so its copy is not the repair's`;
+  const insertion = `no "${OWNER_REPAIR_LINE}" line of ${B7_PROJECT} since the release names the canary's insertion (owner issue/${B7_CANARY}, phase insert, changed 1 or more), so its copy is not the repair's`;
   const withRepair = (fields: string) =>
     [
       ...b7Log.split("\n").slice(0, 4),
       b7Line(90, "INFO", "dispatch: meaning vector owner repair batch committed", fields),
     ].join("\n");
   for (const fields of [
-    `owner=issue/${B7_OWNERS[0]} phase=insert changed=1`,
-    `owner=issue/${B7_CANARY} phase=delete changed=1`,
-    `owner=issue/${B7_CANARY} phase=insert changed=0`,
+    `owner=issue/${B7_OWNERS[0]} project=${B7_PROJECT} phase=insert changed=1`,
+    `owner=issue/${B7_CANARY} project=${B7_PROJECT} phase=delete changed=1`,
+    `owner=issue/${B7_CANARY} project=${B7_PROJECT} phase=insert changed=0`,
+    `owner=issue/${B7_CANARY} project=OTHER phase=insert changed=1`,
   ])
     expect(attachLivenessCase(b7Run(), withRepair(fields), MEANING_INVOCATION)).toMatchObject({
       verdict: "fail",
@@ -21724,12 +21559,12 @@ test("R19 2: the canary's copy must hold the identity staged with the debt, and 
   expect(
     attachLivenessCase(
       b7Run(),
-      withRepair(`owner=issue/${B7_CANARY} phase=insert changed=1`),
+      withRepair(`owner=issue/${B7_CANARY} project=${B7_PROJECT} phase=insert changed=1`),
       MEANING_INVOCATION
     ).verdict
   ).toBe("pass");
   const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
-  expect(script).toContain("const stagedCanary = debt?.owners.find((one) => one.id === canary);");
+  expect(script).toContain("const stagedCanary = canaryRows[0];");
   expect(ATTACH_STAGED_STATE).toContain("e.content_hash");
   expect(ATTACH_STAGED_STATE).toContain(
     "encode(sha256(convert_to(e.model || ' ' || (e.embedding)::public.halfvec(1536)::text, 'UTF8')), 'hex')"
@@ -21892,4 +21727,190 @@ test("R19 6: an attach the server rolled back at one of its bounds is recorded f
   expect(attachLivenessCase(b7Run(), b7Log, MEANING_INVOCATION).witness).toMatchObject({
     attempts: [{ outcome: "rolled back", timeout: "statement_timeout", bound: "900ms" }, {}],
   });
+});
+
+test("R20 1: a transaction the activity sampler does not cover gives no bound from its first logged message: its refusal times nothing in a try drive or a sampled backstop, and only a lower bound already past the bound fails", () => {
+  const refusedTx = serverTx({
+    pid: 7,
+    vxid: "3/1",
+    started_ms: 7000,
+    ended_ms: 7020,
+    last_ms: 7010,
+    outcome: "rolled back",
+    errors: [{ at_ms: 7010, text: "canceling statement due to lock timeout" }],
+  });
+  // Sighted open from 1 s, with two gaps in its life: the sampler does not cover it.
+  const gaps = [
+    { from_us: 2_000_000, to_us: 2_300_000 },
+    { from_us: 5_000_000, to_us: 5_400_000 },
+  ];
+  const record = activityRecord([sightingOf(refusedTx, 1_000_000)], 500_000, 8_000_000, gaps);
+  const [uncovered] = sampledStarts([refusedTx], record).transactions;
+  expect(startOf(uncovered as ServerTransaction)).toBeNull();
+  // The undo control: round 19 timed the refusal from the first logged message, 10 ms.
+  expect(refusedAfterMs(uncovered)).toEqual({ ms: 10, proven: false });
+  const [covered] = sampledStarts(
+    [refusedTx],
+    activityRecord([sightingOf(refusedTx, 1_000_000)], 500_000, 8_000_000)
+  ).transactions;
+  expect(refusedAfterMs(covered)).toEqual({ ms: 6010, proven: true });
+  expect(txFigures(uncovered as ServerTransaction, "a try")).toMatchObject({
+    start_by: null,
+    started_ms: 7000,
+    ran_ms: 10,
+  });
+  const drive = (during: TryDrive["during"], waits: TryDrive["waits"] = []): TryDrive => ({
+    holder: "begin; select 1",
+    held_ms: 6000,
+    waits,
+    during,
+    after: null,
+    refusals: [],
+    copied_us: 9,
+    passed_us: null,
+    observed_us: 0,
+    released_us: 0,
+  });
+  const during = (refusedAfter: number, startBy: "interval" | null): TryDrive["during"] => ({
+    key: "7@1#3/1",
+    length_ms: 20,
+    refused_after_ms: refusedAfter,
+    start_by: startBy,
+    outcome: "refused",
+    detail: "a key a writer holds",
+  });
+  const judged = (one: TryDrive) =>
+    tryDriveCase("meaning-fill-row-try", "w", one, MEANING_INVOCATION);
+  expect(judged(drive(during(10, null)))).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      "the server's batch answered its refusal 10 ms after its first logged message, but the activity sampler does not prove its start, so that bounds nothing",
+    ],
+  });
+  expect(judged(drive(during(1500, null))).verdict).toBe("fail");
+  expect(judged(drive(during(10, "interval"))).verdict).toBe("pass");
+  expect(
+    judged(drive(during(10, "interval"), [{ pid: 7, vxid: "3/1", bounded: null }]))
+  ).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      "1 sightings waited on the held lock with a refusal within 1000 ms of its transaction's first logged message, whose start the activity sampler does not prove (pid 7 3/1)",
+    ],
+  });
+  // A sampled backstop of the lock-wait phase is told the same way: one refused soon after its
+  // first logged message only leaves the turned site unproven, not passed.
+  const turned = structuredClone(
+    wait(site("meaning-owner-commit"), [], "blocked waiter", "separate")
+  ) as unknown as WaitRecord;
+  const backstop = {
+    pid: 7,
+    backend_start_us: 1_000_000,
+    vxid: "3/1",
+    length_ms: 2,
+    error: "canceling statement due to lock timeout",
+  };
+  const unprovedProblem =
+    "1 requests the samples saw ungranted were refused within 1000 ms of their transactions' first logged messages, but nothing proves those transactions' starts, so they may have waited";
+  turned.bounded_refusals = [{ ...backstop, proven: false }];
+  expect(contentionVerdict(turned).problems).toContain(unprovedProblem);
+  turned.bounded_refusals = [{ ...backstop, proven: true }];
+  expect(contentionVerdict(turned).problems).not.toContain(unprovedProblem);
+  expect(readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8")).toContain(
+    "after === null || after.ms > MEANING_TRY_ANSWER_MS ? false : after.proven ? true : null,"
+  );
+});
+
+test("R20 2: the canary is staged only once its own embedding has settled, and its identity is the row its one staging write left", () => {
+  // The undo control: round 19 wrote the canary at once, so a queue call claimed before that
+  // write could land after it.
+  expect(attachLivenessCase(b7Run({ settled_us: null }), b7Log, MEANING_INVOCATION)).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      `the canary ${B7_CANARY}'s own embedding did not settle within ${WRITER_BOUNDS.commit.bound_s} s of its creation (its vector written at its own text, no queue call of it pending, no text owed), so a queue call of it could still overwrite its staging write`,
+    ],
+  });
+  expect(ATTACH_CANARY_SETTLED).toContain("e.embedded_hash is not distinct from e.content_hash");
+  expect(ATTACH_CANARY_SETTLED).toContain("not e.dead");
+  expect(ATTACH_CANARY_SETTLED).toContain(
+    "not exists (select 1 from public.embeddings_issue_owed o where o.issue_key = $1)"
+  );
+  expect(ATTACH_EMBEDDING_WRITE).toContain(
+    "returning id, content_hash, encode(sha256(convert_to(model || ' ' || (embedding)::public.halfvec(1536)::text, 'UTF8')), 'hex') as digest"
+  );
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  expect(script).toMatch(
+    /while \(run\.settled_us === null && nowMicros\(\) < settleByUs\) \{[\s\S]{0,300}\}\s*if \(run\.settled_us === null\)\s*return attachLivenessCase\([^\n]*\n\s*const canaryRows[^=]*= await reader\.unsafe\(\s*ATTACH_EMBEDDING_WRITE,\s*\[canary, 0\.5, model\]/
+  );
+  expect(script).toContain("const stagedCanary = canaryRows[0];");
+  // A canary already changed when the debt was read leaves the case unproven too.
+  const moved = b7Sample(5, false, {
+    [B7_CANARY]: { repairs: 1, copies: 0, digest: "d-queue" },
+  });
+  expect(
+    attachLivenessCase(b7Run({ debt: moved }), b7Log, MEANING_INVOCATION).reasons
+  ).toContainEqual(
+    expect.stringMatching(
+      new RegExp(`^the canary ${B7_CANARY}'s embeddings row changed after staging: at ${b7At(5)}`)
+    )
+  );
+});
+
+test("R20 3: the release is bracketed by the moment before the unlock is sent and the one after it is answered, and the evidence and the deadline run from the earlier", () => {
+  // The canary's repair logged between the two: admitted, from the earlier.
+  const early = [
+    ...b7Log.split("\n").slice(0, 4),
+    `time=${new Date(10_002).toISOString()} level=INFO msg="dispatch: meaning vector owner repair batch committed" owner=issue/${B7_CANARY} project=${B7_PROJECT} phase=insert changed=1`,
+  ].join("\n");
+  expect(attachLivenessCase(b7Run(), early, MEANING_INVOCATION).verdict).toBe("pass");
+  // The undo control: round 19 started the span at the unlock's answer, so that line fell before it.
+  expect(
+    attachLivenessCase(
+      b7Run({ span: { started_us: 10 * S + 4000, ended_us: 145 * S + 4000 } }),
+      early,
+      MEANING_INVOCATION
+    ).verdict
+  ).toBe("fail");
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  expect(script).toMatch(
+    /const releasingUs = nowMicros\(\);\s*await keyHolder\.unsafe\(`select pg_advisory_unlock[^\n]*\n\s*held = false;\s*run\.release = \{ from_us: releasingUs, to_us: nowMicros\(\) \};\s*run\.span = \{\s*started_us: releasingUs,\s*ended_us: releasingUs \+ MEANING_ATTACH_LIVENESS_SPAN_S \* 1_000_000,/
+  );
+  expect(script).toContain("uncoveredMs(spans, releasingUs, closing.at_us)");
+});
+
+test("R20 4: a project's vectors arrive in its owner repair's insert lines that changed a copy, as the server writes them, and no wait line is needed", () => {
+  expect(OWNER_REPAIR_LINE).toBe("dispatch: meaning vector owner repair batch committed");
+  const line = (s: number, fields: string) =>
+    b7Line(s, "INFO", OWNER_REPAIR_LINE, `${fields} batch=500 after="" through=x duration=12ms`);
+  const log = [
+    line(20, `owner=issue/A-1 project=P phase=delete changed=3`),
+    line(21, `owner=issue/A-1 project=P phase=insert changed=1`),
+    line(22, `owner=comment_block/comment/0d1e project=P phase=insert changed=2`),
+    line(23, `owner=issue/A-2 project=P phase=insert changed=0`),
+    line(24, `owner=issue/A-3 project=Q phase=insert changed=1`),
+    line(5, `owner=issue/A-4 project=P phase=insert changed=1`),
+    b7Line(
+      25,
+      "INFO",
+      "dispatch: meaning vector owner repair waits for its project's partition",
+      "owner=issue/A-5 project=P"
+    ),
+  ].join("\n");
+  // The undo control: round 19 took any line naming an owner, the delete phase or another
+  // project's included.
+  expect(repairArrivals(log, "P", 10 * S)).toEqual(["issue/A-1", "comment_block/comment/0d1e"]);
+  expect(b7Log).not.toContain("waits for its project's partition");
+  expect(attachLivenessCase(b7Run(), b7Log, MEANING_INVOCATION).verdict).toBe("pass");
+});
+
+test("R20 5: the server's default-partition holds are gone, so the recipe neither drives nor probes them: no B4, no admission probe, and B3 stages its own attach", () => {
+  expect(MEANING_CASE_IDS).not.toContain("meaning-attach-wait");
+  expect(MEANING_CASE_IDS).toContain("meaning-attach-move");
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  // The undo control: round 19 drove B4 and probed the admission's DO block.
+  expect(script).not.toContain("meaning-attach-wait");
+  expect(script).not.toContain("meaning_vectors_default where false");
+  expect(script).toContain("B3's staging did not detach the project's partition");
+  expect(readFileSync(join(import.meta.dir, "..", "loadtest", "README.md"), "utf8")).not.toContain(
+    "meaning-attach-wait"
+  );
 });
