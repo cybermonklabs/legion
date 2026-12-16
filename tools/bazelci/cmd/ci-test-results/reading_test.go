@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -536,10 +535,12 @@ func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
 		{"reserve reached", "374", 0, "floor of 374", "2"},
 		{"reserve crossed", "373", 0, "floor of 374", "2"},
 		{"budget available", "390", 0, "", "3"},
-		{"reading limit during inventory", "block", 3 * time.Second, "time limit", "1"},
+		// The limit runs on the test's clock, which fires once the first page has started; an hour of
+		// wall clock would never end the reading, so a limit that ignored that clock fails the case.
+		{"reading limit during inventory", "block", time.Hour, "time limit", "1"},
 		// The limit's stop is still waiting for the call when the caller's context ends: the reading
 		// still names its own limit, which ended the page first.
-		{"caller context ends during the limit stop", "late", 3 * time.Second, "time limit", "1"},
+		{"caller context ends during the limit stop", "late", time.Hour, "time limit", "1"},
 		{"failed first half of a split slice", "split", 0, "gh api graphql", "2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -588,6 +589,8 @@ elif [ "$2" = graphql ]; then
       # call's place and leave the call's own trap waiting on a FIFO nobody reads.
       trap 'printf x > "$WINDOW_TERMED"; cat "$WINDOW_RELEASE" >/dev/null; exit 1' TERM
     fi
+    # The page has started, its child runs and its trap is set: the test fires the limit now.
+    printf x > "$WINDOW_STARTED"
     wait
     exit 1
   fi
@@ -613,9 +616,9 @@ fi
 				}
 			}
 			pages, fifo, child := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo"), filepath.Join(root, "call-child.pid")
-			termed, release := filepath.Join(root, "termed.fifo"), filepath.Join(root, "release.fifo")
+			started, termed, release := filepath.Join(root, "started.fifo"), filepath.Join(root, "termed.fifo"), filepath.Join(root, "release.fifo")
 			// Nothing ever writes the first FIFO, so a blocked page ends only when its context is cancelled.
-			for _, name := range []string{fifo, termed, release} {
+			for _, name := range []string{fifo, started, termed, release} {
 				if err := syscall.Mkfifo(name, 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -628,40 +631,63 @@ fi
 			t.Setenv("WINDOW_CALL_CHILD", child)
 			t.Setenv("WINDOW_TERMED", termed)
 			t.Setenv("WINDOW_RELEASE", release)
+			t.Setenv("WINDOW_STARTED", started)
 			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
 			r := &invocation{output: output}
-			// The backstop ends a page the reading limit never cancels. Which context ended the reading
-			// is the cause its error names, not the time it took: a loaded machine slows the stop.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			// The backstop ends a page the reading limit never cancels, shortly before the test
+			// binary's own deadline. Which context ended the reading is the cause its error names,
+			// not the time it took: a loaded machine slows every step.
+			backstop := time.Now().Add(10 * time.Minute)
+			if deadline, ok := t.Deadline(); ok {
+				backstop = deadline.Add(-30 * time.Second)
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), backstop)
 			defer cancel()
+			// The limit runs on this clock, which fires once the inventory's first page has started:
+			// the reader, the private-names check and the budget read before it take what they take.
+			fire := make(chan time.Time)
+			o := readingOptions{limit: c.limit}
+			if c.limit > 0 {
+				o.after = func(time.Duration) <-chan time.Time { return fire }
+			}
+			// Each FIFO the test waits on, or lets the call wait on, is open read-write before the
+			// reading starts, so no open waits: the fake gh's byte ends a read, and a close ends a
+			// read that byte never reaches, when the reading ends without starting the page or without
+			// sending the trap its SIGTERM.
+			ends := map[string]*os.File{}
+			for _, name := range []string{started, termed, release} {
+				f, err := os.OpenFile(name, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ends[name] = f
+			}
 			released := make(chan struct{})
 			go func() {
 				defer close(released)
+				if c.limit == 0 {
+					return
+				}
+				byte1 := make([]byte, 1)
+				// The page has started, its child runs and its trap is set: the limit fires.
+				if _, err := ends[started].Read(byte1); err != nil {
+					return
+				}
+				close(fire)
 				if c.remaining != "late" {
 					return
 				}
-				// Opening the first FIFO waits for the call's SIGTERM trap, which this reads to its end
-				// so the trap's write meets a reader; opening the second waits for the trap to read
-				// it, and its close lets the call exit.
-				if f, err := os.OpenFile(termed, os.O_RDONLY, 0); err == nil {
-					_, _ = io.Copy(io.Discard, f)
-					f.Close()
+				// The call's trap has its SIGTERM: the caller's context ends while the stop waits,
+				// and then this end's close is the end of the input the trap reads, so the call exits.
+				if _, err := ends[termed].Read(byte1); err != nil {
+					return
 				}
 				cancel()
-				if f, err := os.OpenFile(release, os.O_WRONLY, 0); err == nil {
-					f.Close()
-				}
+				ends[release].Close()
 			}()
-			status, err := runReading(ctx, "proof", m, "", "", scratch, readingOptions{limit: c.limit}, r)
-			// A reading that never sent the trap its SIGTERM leaves the goroutine waiting on a FIFO:
-			// these opens never wait, and stand in for the trap.
-			for _, end := range []struct {
-				name string
-				flag int
-			}{{termed, os.O_RDWR}, {release, os.O_RDONLY | syscall.O_NONBLOCK}} {
-				if f, err := os.OpenFile(end.name, end.flag, 0); err == nil {
-					defer f.Close()
-				}
+			status, err := runReading(ctx, "proof", m, "", "", scratch, o, r)
+			for _, f := range ends {
+				f.Close()
 			}
 			<-released
 			summary := filepath.Join(output, "reading.json")

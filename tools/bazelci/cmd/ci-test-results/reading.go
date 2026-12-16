@@ -666,7 +666,21 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	started := time.Now()
 	readCtx, cancel := ctx, context.CancelFunc(func() {})
 	if o.limit > 0 {
-		readCtx, cancel = context.WithTimeoutCause(ctx, o.limit, errReadingLimit)
+		after := o.after
+		if after == nil {
+			after = time.After
+		}
+		var stop context.CancelCauseFunc
+		readCtx, stop = context.WithCancelCause(ctx)
+		expired := after(o.limit)
+		go func() {
+			select {
+			case <-expired:
+				stop(errReadingLimit)
+			case <-readCtx.Done():
+			}
+		}()
+		cancel = func() { stop(context.Canceled) }
 	}
 	// The limit also bounds the window's merge inventory, which reads after the reader. Whether the
 	// limit ended the reading is readCtx's cause, which the first end of readCtx sets for good: the
@@ -1417,6 +1431,9 @@ func windowMerges(ctx context.Context, gh, state string, env []string, start, en
 type readingOptions struct {
 	limit    time.Duration
 	cacheDir string
+	// after is the clock the limit runs on: the channel it returns fires when the limit is over.
+	// Nil is the wall clock, time.After; a test fires it at a point of the reading it chooses.
+	after func(time.Duration) <-chan time.Time
 }
 
 // refuse names an option the mode and profile do not take: a window reading in proof needs
