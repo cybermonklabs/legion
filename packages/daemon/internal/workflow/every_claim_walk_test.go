@@ -770,9 +770,10 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 // each running at its implementer's step: a's agent the role's own name, whose open run is the
 // role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
 // each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
-// the issue's pull request, whose branch no one task holds, wakes the worker of each step that
-// takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each task, whose
-// worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
+// #43, a pull request on a branch no task holds (seedUnheldPullRequest), wakes the worker of each
+// step that takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each
+// task, whose worker is the claim of that task's own stored run (mergeForwardAskedWorker). A
+// settlement of the rig's #42, on a's branch, would reach a's step alone. So it wakes both
 // claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
 // worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
 // implementer-2's claim released with its step's settlement untold.
@@ -785,6 +786,7 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent(claim.RoleImplementer)}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
 	})
+	seedUnheldPullRequest(t, rig.pool)
 	own, second := wakeToken(t, claim.RoleImplementer), agentClaim(t, key, agent)
 	for _, run := range []struct {
 		task  string
@@ -802,7 +804,7 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 	var woke []claim.Token
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+		woke, err = rig.engine.wakeOnSettlement(ctx, tx, unheldSettlement("build"))
 		return err
 	}); err != nil {
 		t.Fatalf("wake on the settlement of %s's pull request: %v", key, err)

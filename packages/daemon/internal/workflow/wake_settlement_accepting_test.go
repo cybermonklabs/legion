@@ -245,9 +245,11 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 // A settlement of an issue one of whose tasks stands at the owner's acceptance wakes the architect
 // that owns that acceptance and the worker of each step of another task that takes work, whatever
 // the other tasks do: task a stands at its step `acceptance:owner`, task b at its implementer's
-// step, and c, which needs both, waits, so the issue stands in implementing. A CI settlement of the
-// issue's pull request wakes b's released implementer and the root's released architect, which
-// owns a's acceptance, each once, and each wake starts its role. An issue of one task in accepting
+// step, and c, which needs both, waits, so the issue stands in implementing. A CI settlement of #43,
+// a pull request on a branch no task holds (seedUnheldPullRequest), wakes b's released implementer
+// and the root's released architect, which owns a's acceptance, each once, and each wake starts
+// its role; a settlement of a's or b's own pull request reaches that task alone
+// (TestASettlementOfOneTasksPullRequestWakesThatTaskAlone). An issue of one task in accepting
 // has no worker's step beside its acceptance, so it wakes its owner alone, as
 // TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
 //
@@ -262,11 +264,12 @@ func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *tes
 			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	})
+	seedUnheldPullRequest(t, rig.pool)
 
 	var woke []claim.Token
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+		woke, err = rig.engine.wakeOnSettlement(ctx, tx, unheldSettlement("build"))
 		return err
 	}); err != nil {
 		t.Fatalf("wake on the settlement: %v", err)

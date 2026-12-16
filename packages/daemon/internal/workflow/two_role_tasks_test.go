@@ -268,10 +268,10 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 
 // A stopped task starts again, when a later version changes it, only where each task it needs is
 // done, whatever the roles of their steps; else it waits for them. Task a, `implementer:a`, runs,
-// b, `tester:b`, and d, `reviewer:d`, ran and are stopped, d needing a, and c, `implementer:c`,
-// needs a, b and d, so c is the task that merges. A later version that changes b and d starts b's
-// tester again at its first step, its pass raised, and d, whose need a is not done, waits at no act
-// with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
+// b, `tester:b`, and d, `reviewer:d`, ran and are stopped, and c, `implementer:c`, needs a, b and
+// d, so c is the task that merges. A later version that changes b, and changes d to need a, starts
+// b's tester again at its first step, its pass raised, and d, whose need a is not done, waits at no
+// act with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
 // in implementing throughout: a runs.
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
@@ -286,7 +286,7 @@ func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"reviewer:d"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"reviewer:d"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
 	given := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", " Again.", []string{"tester:b"}),

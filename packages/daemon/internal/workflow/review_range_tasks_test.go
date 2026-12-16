@@ -95,16 +95,17 @@ type rangeRig struct {
 	records *rangeRecords
 }
 
-// newRangeRig runs three tasks: a and b start independently, and c waits for both.
-// Each task uses its own branch and the agents its stored steps name.
+// newRangeRig runs three tasks: a and b start independently, and c waits for both. a works on the
+// issue's branch, which the first task to start takes, and b on its own; each uses the agents its
+// stored steps name.
 func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	t.Helper()
 	records := &rangeRecords{
 		issue: record.Issue{Key: roundKey, Project: "legion", Generation: 1, Tree: roundKey},
 		plan: &record.StoredPlan{
 			Tasks: []record.PlanTask{
-				{Task: "a", State: record.TaskRunning, Place: stepPlace(1), Branch: "legion/" + roundKey + ".a"},
-				{Task: "b", State: record.TaskRunning, Place: stepPlace(1), Branch: "legion/" + roundKey + ".b"},
+				{Task: "a", State: record.TaskRunning, Place: stepPlace(1)},
+				{Task: "b", State: record.TaskRunning, Place: stepPlace(1)},
 				{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting},
 			},
 			Steps: map[string][]record.PlanStep{

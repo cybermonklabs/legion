@@ -123,10 +123,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssueOn(t, tc.at, tc.status, settledGreen("lint"), func(pool *pgxpool.Pool) {
 				seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 			})
 			if tc.at == phase.Step {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim")})
@@ -206,10 +203,7 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			t.Helper()
 			pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
 				seedStepsPlan(t, pool, "LEGION-208", 1, "checker", "implementer", "linter")
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}, record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: tc.at})
 			})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim")})
 			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
@@ -283,10 +277,7 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 			}
 			pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
 				seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "checker")
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 			})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim")})
 			seedStandingEntry(t, pool, "LEGION-208", "checker", record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
@@ -308,14 +299,12 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 
 // coderThen is the ownPlan of seedConflictIssueOn that writes the plan of the issue whose task a
 // has the steps `coder <then>`, coder a role the plan defines of the type implementation, with that
-// task running at step place: a seed at step stands on such a plan (recordtest.SeedAt).
+// task started and running at step place (startsAt): a seed at step stands on such a plan
+// (recordtest.SeedAt).
 func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 	t.Helper()
 	seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder", then)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(place), record.TaskRunning)
-	})
+	startsAt(t, pool, "LEGION-208", 1, "a", stepPlace(place))
 }
 
 // toldOf is the merge-forward message step to role about conflictHead onto main, with the issue in
@@ -404,10 +393,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			}
 			pool := seedConflictIssueOn(t, tc.at, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
 				seedStepsPlanDefining(t, pool, "LEGION-208", 1, defined, tc.first, "checker")
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(1), record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", stepPlace(1))
 			})
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), tc.done(t))

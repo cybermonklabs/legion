@@ -52,8 +52,8 @@ func insertRun(t *testing.T, store *Store, issue string) {
 }
 
 // putTaskAt writes the plan of key's generation, one task of an implementation and a review step,
-// moves that task to place, running, as record.Postgres.MoveTask writes the move, and answers the
-// task's stored identity.
+// starts that task at its first step (record.Postgres.StartTask), moves it to place, running, as
+// record.Postgres.MoveTask writes the move, and answers the task's stored identity.
 func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, generation uint64, given time.Time, place record.TaskPlace) (record.TaskID, error) {
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: given}
@@ -67,6 +67,9 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 	}
 	id, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
 	if err != nil {
+		return record.TaskID{}, err
+	}
+	if _, err := records.StartTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, given); err != nil {
 		return record.TaskID{}, err
 	}
 	return id, records.MoveTask(ctx, tx, id, place, record.TaskRunning)

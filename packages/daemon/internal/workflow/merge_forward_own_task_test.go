@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The heads of ownTaskIssue's two pull requests: a's #42 and b's #45, each confirmed conflicting
@@ -37,35 +39,25 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 
 // ownTaskIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose plan
 // holds task b, `implementer tester`, running at the step of at, and task a, `implementer tester`,
-// which needs b and waits, so a is the task that merges and b is not. Each step is its own agent's:
-// b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own branch, whose pull
-// request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
-// ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
-// of its own head. The phases row of each step of b up to at names b's agent of it, and each such
-// step ran under that agent's claim, its start raising the role's entry 1 on its run (b's
+// which needs b and waits, so a is the task that merges and b is not (aWaitsOnB). Each step is its
+// own agent's: b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own
+// branch, whose pull request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is
+// #45 at ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds
+// ask, made of its own head. The phases row of each step of b up to at names b's agent of it, and
+// each such step ran under that agent's claim, its start raising the role's entry 1 on its run (b's
 // entries), the step at at open and the earlier one ended; each pull request is recorded before
 // those runs start, so each run names its task's own pull request, b's ended implementer run too,
 // which the readers of a run's pull request read (askAgain). It answers the engine the test drives,
-// returnEngine; each agent is named on its plan step (seedTasks).
+// returnEngine.
 func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester-2"}, state: record.TaskWaiting})
 	step := 1
 	if at == phase.Testing {
 		step = 2
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
-				return err
-			}
-		}
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
-	})
+	aWaitsOnB(t, pool, root, []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"},
+		[]string{"implementer", "tester"}, []claim.Agent{"implementer-2", "tester-2"}, step)
 	// Each pull request is recorded before the runs of its task start, so each run names its task's
 	// own pull request from its start (insertRun), the ended one of b's implementer too.
 	for _, row := range []struct {
@@ -85,6 +77,63 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	}
 	standAsRows(t, pool, root.Key)
 	return returnEngine()
+}
+
+// aWaitsOnB writes the plan of root at its generation through the daemon's own writes, so that
+// task a, of the steps aSteps worked by aAgents, holds the issue's own branch and waits on task b,
+// of bSteps worked by bAgents, which runs on legion/<key>.b at its step at: version 1 holds a alone,
+// which starts on the issue's own branch (recordtest.PutPlan) and its owner stops; version 2 adds b
+// and a's need on b (record.Store.PutPlan), so a's start again waits at no act with its pass
+// raised, and b starts (record.Store.StartTask), its join ends and it moves to its step at. Each
+// step takes the type its role has among Legion's own roles.
+func aWaitsOnB(t *testing.T, pool *pgxpool.Pool, root record.Issue, aSteps []string, aAgents []claim.Agent, bSteps []string, bAgents []claim.Agent, at int) {
+	t.Helper()
+	roles := plan.BuiltinRoles()
+	stepsOf := func(task string, words []string, agents []claim.Agent) []record.PlanStep {
+		steps := make([]record.PlanStep, len(words))
+		for i, role := range words {
+			steps[i] = record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task, Position: i + 1, Role: role,
+				Type: roles[role].Type, Agent: agents[i]}
+		}
+		return steps
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
+		a := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Do a.",
+			State: record.TaskStopped, Place: stepPlace(1), StoppedReason: "the owner stopped it"}
+		if err := recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{a}, stepsOf("a", aSteps, aAgents)); err != nil {
+			return err
+		}
+		version.Version = 2
+		given := []record.PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Do a.", Needs: []string{"b"}, State: record.TaskWaiting},
+			{Issue: root.Key, Generation: root.Generation, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskWaiting},
+		}
+		if err := records.PutPlan(ctx, tx, version, given, append(stepsOf("a", aSteps, aAgents), stepsOf("b", bSteps, bAgents)...)); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), record.TaskPlace{}, record.TaskWaiting); err != nil {
+			return err
+		}
+		if err := records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "a", record.ReturnCounts{Pass: 1}); err != nil {
+			return err
+		}
+		b := storedTaskID(t, tx, records, root.Key, root.Generation, "b")
+		if _, err := records.StartTask(ctx, tx, b, stepPlace(1), stepClock); err != nil {
+			return err
+		}
+		if err := records.EndJoin(ctx, tx, root.Key, root.Generation, "b", nil, false); err != nil {
+			return err
+		}
+		if at == 1 {
+			return nil
+		}
+		return records.MoveTask(ctx, tx, b, stepPlace(at), record.TaskRunning)
+	})
+	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	seedTaskBranch(t, pool, root.Key, "b", claim.TaskBranch(root.Key, "b"))
 }
 
 // ownTaskAsk is the implementer's ask of the merge forward of a head, made in at for a check the

@@ -180,10 +180,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
-		})
+		startsAt(t, pool, root.Key, root.Generation, "a", stepPlace(2))
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
 		namesResumedWork(t, reviewer, "a", phase.Reviewing, " Step 2 of 2: reviewer.", "1 implementer, 2 reviewer", 42)

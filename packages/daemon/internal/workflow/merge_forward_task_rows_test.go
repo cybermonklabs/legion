@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // taskRowsHead is the commit both tasks of taskRowsIssue stand at in the rows that give them one
@@ -35,12 +36,12 @@ var (
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c;
-// task b, which needs c; and task a, which needs b, so a is the task that merges and b is not.
-// Each took its branch at its start, in that order: c the issue's own, b the b branch, a the a
-// branch; c and b are done, and a stands at its merge, so the issue stands in merging
-// (standAsRows). a's pull request is #41 and b's #42, each open with the merge forward and the
-// first conflicting read given (none for nil).
+// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c,
+// `implementer`; task b, `tester`, which needs c; and task a, `tester`, which needs b, so a is the
+// task that merges and b is not. Each took its branch at its start, in that order
+// (recordtest.PutPlan): c the issue's own, b the b branch, a the a branch; c and b are done, and a
+// stands at its merge, so the issue stands in merging (standAsRows). a's pull request is #41 and
+// b's #42, each open with the merge forward and the first conflicting read given (none for nil).
 func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	t.Helper()
 	ctx := t.Context()
@@ -53,27 +54,18 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 		version := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: "artifact-LEGION-209", Source: record.PlanSourceOwner,
 			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: taskRowsAskedAt.Add(-time.Hour)}
 		tasks := []record.PlanTask{
-			{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"b"}, State: record.TaskWaiting},
-			{Issue: "LEGION-209", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"c"}, State: record.TaskWaiting},
-			{Issue: "LEGION-209", Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting},
+			{Issue: "LEGION-209", Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: "LEGION-209", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"c"}, State: record.TaskDone,
+				Place: stepPlace(1)},
+			{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"b"}, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceMerge}},
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
-			return err
-		}
-		for _, task := range []string{"c", "b", "a"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task)); err != nil {
-				return err
-			}
-		}
-		for task, at := range map[string]struct {
-			place record.TaskPlace
-			state record.TaskState
-		}{"c": {state: record.TaskDone}, "b": {state: record.TaskDone}, "a": {place: record.TaskPlace{Kind: record.PlaceMerge}, state: record.TaskRunning}} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task), at.place, at.state); err != nil {
-				return err
-			}
-		}
-		return nil
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+			{Issue: "LEGION-209", Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: "LEGION-209", Generation: 1, Task: "b", Position: 1, Role: "tester", Type: plan.TypeTesting},
+			{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "tester", Type: plan.TypeTesting},
+		})
+		return recordtest.PutPlan(ctx, tx, records, version, tasks, steps)
 	})
 	standAsRows(t, pool, "LEGION-209")
 	for _, row := range []struct {

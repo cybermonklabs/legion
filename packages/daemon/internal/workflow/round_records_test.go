@@ -67,17 +67,12 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		}
 	}
 	var flat []record.PlanStep
-	given := make([]record.PlanTask, len(tasks))
 	for i := range tasks {
 		task := &tasks[i]
 		task.Issue, task.Generation, task.PlanVersion, task.BlockText = kept.Key, kept.Generation, 1, "Work on "+task.Task
 		if task.State == "" {
 			task.State = record.TaskWaiting
 		}
-		// A fixture names its task's branch as no start gives it (AssignTaskBranch), so that branch
-		// is written on the task's row after the plan.
-		given[i] = *task
-		given[i].Branch = ""
 		for _, step := range steps[task.Task] {
 			step.Issue, step.Generation = kept.Key, kept.Generation
 			flat = append(flat, step)
@@ -93,16 +88,8 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	}
 	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: "round-plan",
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
-	if err := recordtest.PutPlan(t.Context(), tx, records, version, given, flat); err != nil {
+	if err := recordtest.PutPlan(t.Context(), tx, records, version, tasks, flat); err != nil {
 		t.Fatal(err)
-	}
-	for _, task := range tasks {
-		if task.Branch != "" {
-			if _, err := tx.Exec(t.Context(), `update plan_tasks set branch = $4 where issue = $1 and generation = $2 and task = $3`,
-				kept.Key, int64(kept.Generation), task.Task, task.Branch); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	for i, row := range rows {
 		row.Issue = kept.Key

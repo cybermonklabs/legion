@@ -75,6 +75,30 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
+// startsAt takes task of key's plan at generation, waiting at no act, to running at place, as the
+// daemon takes a task there: its start at its first step (record.Store.StartTask), the end of the
+// join that start waits for where it waits for one (record.Store.EndJoin), and its move to place.
+func startsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, place record.TaskPlace) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		id := storedTaskID(t, tx, records, key, generation, task)
+		joins, err := records.StartTask(ctx, tx, id, stepPlace(1), stepClock)
+		if err != nil {
+			return err
+		}
+		if joins > 0 {
+			if err := records.EndJoin(ctx, tx, key, generation, task, nil, false); err != nil {
+				return err
+			}
+		}
+		if place == stepPlace(1) {
+			return nil
+		}
+		return records.MoveTask(ctx, tx, id, place, record.TaskRunning)
+	})
+}
+
 // reviewRequestsChanges ends key's review round, in reviewing, with a request for changes whose
 // body is changesBody, as the review's settlement moves it (settleRound).
 func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {

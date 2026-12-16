@@ -37,16 +37,6 @@ func tryInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, write func(ctx co
 	return nil
 }
 
-// forgeTaskPlace puts task a of key's plan at generation at place, running, through the store
-// alone: no write of the workflow puts it there while its issue stands elsewhere.
-func forgeTaskPlace(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.TaskPlace) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), place, record.TaskRunning)
-	})
-}
-
 // A failed claim of a role whose step the task does not stand at holds nothing and tells the
 // architect why. The issue stands in implementing on the plan's implementer step; the tester's
 // failure is not the failure of the worker on that step.

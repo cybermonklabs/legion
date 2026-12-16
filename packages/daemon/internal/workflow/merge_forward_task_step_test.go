@@ -35,21 +35,9 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"impl-a", "check-a"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "critic"}, agents: []claim.Agent{"impl-b", "crit-b"}, state: record.TaskWaiting},
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"impl-a", "check-a"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "critic"}, agents: []claim.Agent{"impl-b", "crit-b"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
-				return err
-			}
-			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(2), record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
 		agentClaim(t, root.Key, "impl-b"), record.RunEntry{Entry: 1}, stepClock, false)
 	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -312,19 +313,16 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	inTx(t, st, func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: pausedAt}
-		task := record.PlanTask{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		tasks := []record.PlanTask{{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
 		steps := []record.PlanStep{
 			{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 			{Issue: rootIssue, Generation: 1, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
-		id := storedTaskID(t, tx, records, rootIssue, 1, "a")
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
-			return err
-		}
+		id, place := tasks[0].ID, tasks[0].Place
 		_, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: "legion-legion-legion-208-checker", StartedAt: pausedAt,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Agent: "legion-legion-legion-208-checker", Generation: 1, StartedAt: &pausedAt}

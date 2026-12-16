@@ -135,9 +135,9 @@ func block(id, text string, needs ...string) plan.Task {
 
 // A stopped task starts again, when a later version changes it, only where each task it needs is
 // done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
-// ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
-// raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
+// ran and are stopped, and c needs a, b and d, so c is the task that merges. A later version that
+// changes b, and changes d to need a, starts b again at its first step, under its agent's claim, its
+// pass raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
 // reason gone. The issue stands in implementing throughout: a runs.
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
@@ -151,7 +151,7 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
 	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))

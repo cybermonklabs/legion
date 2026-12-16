@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -28,10 +27,7 @@ func plannedReviewRoundOne(t *testing.T) (*pgxpool.Pool, *Engine, func(string, i
 	pool := migratedPool(t)
 	standsInOn(t, pool, phase.Testing, "testing", func() {
 		seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "tester", "reviewer")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-		})
+		startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	})
 	seedReviewHead(t, pool, headOne, "green", "ci")
 	engine, apply := entersRoundOne(t, pool)

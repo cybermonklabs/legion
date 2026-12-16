@@ -14,8 +14,9 @@ import (
 
 // twoRoleKeyIssue is roundKey with a plan of three tasks in which key k names agent tester on
 // a's tester step and b's reviewer step. The stored runs this fixture writes share tester's claim.
-// a stands at its reviewer step, of agent reviewer, b is done after its review, each on its own
-// branch, and c needs both and waits. k's agent runs no step now.
+// a stands at its reviewer step, of agent reviewer, on the issue's branch, which the first task to
+// start takes, b is done after its review on a branch of its own, and c needs both and waits. k's
+// agent runs no step now.
 func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	a, b := roundSteps("a", 1), roundSteps("b", 2)
@@ -23,8 +24,8 @@ func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 	b[2].AgentKey, b[2].Agent = "k", "tester"
 	stored := &record.StoredPlan{
 		Tasks: []record.PlanTask{
-			{Task: "a", State: record.TaskRunning, Place: stepPlace(3), Branch: "legion/" + roundKey + ".a"},
-			{Task: "b", State: record.TaskDone, Place: stepPlace(3), Branch: "legion/" + roundKey + ".b"},
+			{Task: "a", State: record.TaskRunning, Place: stepPlace(3)},
+			{Task: "b", State: record.TaskDone, Place: stepPlace(3)},
 			{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting},
 		},
 		Steps: map[string][]record.PlanStep{"a": a, "b": b, "c": roundSteps("c", 3)},

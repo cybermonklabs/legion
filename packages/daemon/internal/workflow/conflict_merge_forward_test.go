@@ -654,11 +654,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
-					record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-			})
+			startsAt(t, pool, root.Key, root.Generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 			standAsRows(t, pool, root.Key)
 			reviewer := seededClaim(t, claim.RoleReviewer)
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1})
@@ -2437,10 +2433,7 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 			}
 			pool := seedConflictIssueOn(t, at, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
 				seedStepsPlanDefining(t, pool, "LEGION-208", 1, tc.defined, tc.steps...)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(place), record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", stepPlace(place))
 			})
 			if tc.startImplementation {
 				startsConflictImplementer(t, pool)
@@ -2479,10 +2472,7 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 		Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	pool := seedConflictIssueOn(t, phase.Testing, "testing", settledGreen("lint"), func(pool *pgxpool.Pool) {
 		seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder:a", "tester:a")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(2), record.TaskRunning)
-		})
+		startsAt(t, pool, "LEGION-208", 1, "a", stepPlace(2))
 	})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "coder", Claim: coder, StepTask: "a", StepPlace: 1, Entry: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: coder, StepTask: "a", StepPlace: 2, Entry: 1})

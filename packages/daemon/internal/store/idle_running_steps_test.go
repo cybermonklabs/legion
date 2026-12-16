@@ -51,7 +51,8 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
 	// planAt writes key's plan of one task for each of positions, a, b and on, each with the steps
-	// `implementer checker` of agents of its own and running at its position.
+	// `implementer checker` of agents of its own and running at its position, where the store's
+	// own writes take it (recordtest.PutPlan).
 	planAt := func(tx pgx.Tx, key string, positions ...int) error {
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
@@ -65,27 +66,15 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: givenAt}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
-		for i := range positions {
+		for i, position := range positions {
 			task := string(rune('a' + i))
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting})
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}})
 			steps = append(steps,
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "checker", Type: "testing", Agent: claim.Agent("checker-" + task)})
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for i, position := range positions {
-			task, _ := stored.TaskOf(string(rune('a' + i)))
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}
 	held := issue("LEGION-212", phase.Held)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
@@ -157,29 +146,23 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		}
 		v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: at}
-		var tasks []record.PlanTask
+		tasks := []record.PlanTask{
+			{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			{Issue: "LEGION-208", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
 		var steps []record.PlanStep
 		for _, task := range []string{"a", "b"} {
 			key := map[string]string{"a": "k"}[task]
-			tasks = append(tasks, record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting})
 			steps = append(steps,
 				record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", AgentKey: key},
 				record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", AgentKey: key})
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
-		stored, err := records.Plan(ctx, tx, "LEGION-208", 1)
-		if err != nil {
-			return err
-		}
-		a, _ := stored.TaskOf("a")
-		b, _ := stored.TaskOf("b")
-		for task, position := range map[record.TaskID]int{a.ID: 2, b.ID: 1} {
-			if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
+		a, b := tasks[0], tasks[1]
 		first, err := start(tx, a.ID, 1, keyed)
 		if err != nil {
 			return err
