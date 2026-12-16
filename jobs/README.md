@@ -43,7 +43,7 @@ A given `--cpus` or `--mem` sets that request to its limit.
 | `compare` | 4 (2) | 20Gi (20Gi) | 1Gi | 16Gi | 14400 | 21600 |
 | `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 8Gi | 3600 | 10800 |
 | `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 8Gi | 3600 | 10800 |
-| `old-new` | 3 (2) | 6Gi (3Gi) | 512Mi | 6Gi | 3600 | 10800 |
+| `old-new` | 3 (2) | 6Gi (1792Mi) | 512Mi | 5Gi | 3800 | 10800 |
 
 The requests ask at most about twice what the whole pod used in the runs at `43330afc`, as the runner's usage line reads it from the gVisor sandbox, and each work disk about twice what its work directories held when the run ended (`/work/out` not counted but for `compare`, whose output is large); `old-new`'s come from [Old-new shards](#old-new-shards) instead:
 
@@ -351,6 +351,7 @@ The old-new check of a set passes when, for one n, each of the n shards `1/n` to
 
 Measured in the issue pod at 810b8d60 against a copy of itself, both roots' threads sharing that pod's 2.5 CPUs: a `generated` shard of 1/60 (38 texts, 1,631 carets) took 15 s; a `census1` shard of 1/200 (200 units, 9,775 carets) 64 s; a `census2` shard of 1/400 (105 texts, 4,184 carets) 47 s, about 29 s of which read the set; peak memory 1.3 GiB.
 In two Jobs, `generated` shard 60/60 at 810b8d60 against itself (39 units, 1,763 carets) took 10 s of `old-new-generated` and 82 s of command in all, install and checkout included, with 2.6 GiB in its work directories at the end (`/work/src` 2.0 GiB, `/work/tmp` 0.6 GiB); and shard 1/60 of the control below (38 units, 1,631 carets) took 39 s of `old-new-generated`. So a Job ran from 0.7 to 2.6 times the pod's time. The two threads keep two CPUs busy, so the Job asks two and may take three.
+In the nineteen Jobs of `b247d270` against `810b8d60`, a shard used 1.97 to 2.13 cores on average, peaked at 0.46 to 0.90 GiB and ended with 2.8 GiB in its work directories, and the longest, a `census1` shard, ran 3,743 s; so a Job asks 1792Mi of memory, a 5Gi work disk and states 3,800 s.
 Set 1's twelve texts of over 5,000 units cost far more than the rule says, an Enter taking up to 0.56 s on its text of 5,252 units (8 carets sampled on each of the 40 longest texts): about 10,700 s together, of which the rule counts about 6,000 s.
 So at the pod's speed the generated set takes about 700 s, set 1 about 17,500 s and set 2 about 8,000 s.
 One shard of `generated`, twelve of `census1` and six of `census2` take about 700 s, 1,460 s and 1,330 s each, plus a few minutes of install and checkout; at 2.6 times that, about 1,800 s, 3,800 s and 3,500 s, under the 10,800 s deadline, the census shards near half of it.

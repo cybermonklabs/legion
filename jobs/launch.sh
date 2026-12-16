@@ -122,8 +122,8 @@ compare) default_cpus=4 default_cpu_request=2 default_mem=20Gi default_mem_reque
   default_work_disk=16Gi default_expect=14400 default_deadline=21600 ;;
 census) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=2Gi default_pg_mem_request=1Gi
   default_work_disk=8Gi default_expect=3600 default_deadline=10800 ;;
-old-new) default_cpus=3 default_cpu_request=2 default_mem=6Gi default_mem_request=3Gi default_pg_mem_request=512Mi
-  default_work_disk=6Gi default_expect=3600 default_deadline=10800 ;;
+old-new) default_cpus=3 default_cpu_request=2 default_mem=6Gi default_mem_request=1792Mi default_pg_mem_request=512Mi
+  default_work_disk=5Gi default_expect=3800 default_deadline=10800 ;;
 "") refuse "no --kind: name web, browser, compare, census or old-new" ;;
 *) refuse "--kind $kind is not web, browser, compare, census or old-new" ;;
 esac
