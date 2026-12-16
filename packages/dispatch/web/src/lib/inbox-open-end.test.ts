@@ -415,6 +415,19 @@ test("an element's words inside an inline element of it are its words", () => {
   }
 });
 
+// The window's cut of the box comes before any word is read, so a long thread's boxes below the
+// fold cost no style read; words that spill out of such a box go uncounted.
+test("a box wholly below the window is not in view though its words overflow up into it", () => {
+  const para = drawn("<p>words that spill upward</p>");
+  place(para, new DOMRect(0, 800, 200, 20));
+  const restore = layOutWords(new Map([[para.firstChild as Node, new DOMRect(0, 750, 180, 16)]]));
+  try {
+    expect(inboxOpenInView(para)).toBe(false);
+  } finally {
+    restore();
+  }
+});
+
 test("a picture, and a box with no words of its own, keep the box rule", () => {
   const column = drawn(
     "<section style='overflow-y: auto'><img alt='a chart'><div data-inbox-open-body><p>Below</p></div></section>"
