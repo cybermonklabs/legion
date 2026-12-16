@@ -394,7 +394,7 @@ func identifierCleanFormsFirst(forms []string) []string {
 			rest = append(rest, form)
 		}
 	}
-	return append(clean, rest...)
+	return forms
 }
 
 // identifierCleanForm reports whether form is the ordinary form or a line-ending form, the forms

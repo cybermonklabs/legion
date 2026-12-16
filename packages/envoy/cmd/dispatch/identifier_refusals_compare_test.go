@@ -775,7 +775,6 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		}
 	}
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
-	cfg = identifierOwnDeliveryConfig(left, right, cfg)
 	compareStatus(left, right, cfg, &res)
 	var framing identifierDerivedFraming
 	pairedGETEqual := false
@@ -9975,7 +9974,7 @@ func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer
 		out.PairedGET = &get
 	}
 	if a.RequestEffects != nil {
-		out.Calls, out.Tables = a.RequestEffects.Calls, a.RequestEffects.Tables
+		out.Calls = a.RequestEffects.Calls
 		out.EffectsError = a.RequestEffects.FailureError
 	}
 	return out
@@ -15002,7 +15001,7 @@ func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDB
 // binder holds, so a pairing the two orders disagree on fails at the ids those rows name, as a
 // comment_list_marks row's comment_id.
 func identifierSortAlike(table string, rows []r4TableRow, tables map[string][]r4TableRow) bool {
-	if identifierSortBySerialKey(rows) || identifierSortKeylessBySeq(rows) {
+	if identifierSortBySerialKey(rows) {
 		return true
 	}
 	return table == "graph_nodes" && identifierSortByNamingTuples(rows, tables["graph_tuples"])
