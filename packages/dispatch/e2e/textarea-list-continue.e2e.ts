@@ -73,7 +73,7 @@ const continuations = [
     child: "   1. ",
     afterTwo: "   2. ",
     afterThree: "   3. ",
-    outdented: "3. ",
+    outdented: "2. ",
     box: null,
     alpha: "1. Alpha\n2. Bravo",
     split: "1. Alpha\n2. Br\n3. avo",
