@@ -1903,11 +1903,11 @@ A provider's failure of a turn asks nothing of the operator.
 One rule holds for every fallback, whichever model fell back to whichever: the session stays the same, the turn goes on on the next model of the deployment's own `retry.fallbackChains` that is not cooling, the model that failed cools for a fixed time, and the first turn after that cooldown ends serves on the role's own model again, in the same task and with no prompt of the daemon's between.
 A run keeps the route it started on, so a run that serves a fallback ends before the request that opens its next turn once the router would choose the role's own model for it, and the session goes on with the task in a new run on that model (`#returnToRequestedModel`, `session/agent-session.ts` of the pinned build).
 The host ends that fallback run as one it goes on from, so the plugin reports no refusal and no settled turn for it (`extensions/legion-model-fallback-omp.test.ts`, "a fallback run hands the task back").
-That holds for any of the four providers' content filters (Anthropic's, OpenAI's `cyber_policy` among OpenAI's, Google's and Amazon Bedrock's) and for every error Oh My Pi walks its chain for, a rate limit or an overload among them.
+That holds for any of the four providers' content filters (Anthropic's, OpenAI's, Google's and Amazon Bedrock's), OpenAI's `cyber_policy` refusal apart (below), and for every error Oh My Pi walks its chain for, a rate limit or an overload among them.
 One router in Oh My Pi (LINUX-2309) chooses the route each run serves on, keeps every cooldown and makes every return; the plugin makes no switch of model and keeps no cooldown, no deadline and no return of its own (`packages/pi-legion/src/model-fallback.ts`).
 A person's `/model` sent to the session while a fallback run serves takes effect the same way: the run ends before the request that opens its next turn once the router would choose the model the switch named, and the task goes on in a new run on that model, in the same task and with no new prompt (`extensions/legion-model-fallback-omp.test.ts`, "a person's /model").
 On a build from before `18.18.6-sami.20261211-212232` such a switch waited for the run to end, and held the return back with it.
-Oh My Pi's settings set how long each cooldown is: OpenAI's `cyber_policy` refusal cools every OpenAI route for `retry.cyberPolicyCooldownMs`, one hour by default, and no request goes to an OpenAI route while that cooldown runs.
+Oh My Pi's settings set how long each cooldown is; OpenAI's `cyber_policy` refusal starts none: for the rest of the refused turn Oh My Pi sends no request to an OpenAI route, nor to a route whose family its catalog cannot tell, so that turn goes on on the chain's next model that is neither of those nor cooling, or ends refused where the chain holds none, and nothing of the refusal outlives that turn in Oh My Pi (`session/refusal-scope.ts` of the pinned build).
 Nothing else ends a cooldown: no prompt of the daemon's, no message, no input.
 Where the failed turn goes on depends on what the failed reply already holds.
 A refusal or an error whose reply holds nothing a replay could repeat, only thinking or text not yet shown, is Oh My Pi's: its router serves the same turn again on the next route that is not cooling, so that turn goes on.
@@ -1917,7 +1917,7 @@ The turn that was refused stays refused, and the session's next run, the daemon'
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261215-002434`.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261215-204018`.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
@@ -6883,6 +6883,14 @@ Both checks share the boot timeout.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
+While the project is paused ([Pausing a project](#pausing-a-project)), the sweep keeps no cache: it makes none, and it deletes each cache it made with its volume and Secret, whatever its annotation and its retention, and logs `retired a repository cache while the project is paused` with the repository and the pause.
+An issue pod of the cache's repository that has not finished setting up keeps the cache: a pod whose launch passed the pause's gate just before the pause, still waiting to be scheduled, pulling its image, or in a `workspace-init` that waits for the cache or that the kubelet restarts inside its grace, since that `workspace-init` would otherwise wait out its whole cache wait for a cache that is gone.
+The cache is deleted at the first sweep that finds no such pod: once the pod's `workspace-init` has ended 0, its init has failed past the grace, the pod is gone or being deleted, or the pod is stuck before it starts, placed on a node that has not made it ready to start its containers for longer than a launch waits for it (`worker_boot_timeout_seconds`, and at least seven minutes where its Sandbox keeps the issue's volume), as `FailedMount` holds a pod.
+Until then each sweep logs `repository cache of a paused project is retired once no issue pod sets up from it` with the pod.
+Two pods that never start still keep the cache for the whole pause, since the daemon's reading of a stuck pod (`neverStarted`) judges neither: a pod the scheduler never places, and a pod whose init container the kubelet cannot start for its image (`ImagePullBackOff`) or its configuration (`CreateContainerConfigError`).
+A launch between its ensure of the cache and its pod's arrival in the daemon's pod store has no pod for the sweep to find, so a sweep in those seconds can still delete the cache that launch's `workspace-init` will wait for.
+A cache whose pod still sends a tar, to an issue pod whose fill began before the pause, is deleted at the first sweep that finds it serving no stream, and until then each sweep logs `repository cache of a paused project is retired once it serves no stream`.
+The first sweep after the resume makes the cache of each repository a live record names again, and an issue pod's launch that comes first makes its own repository's cache, as it does whenever there is none.
 A cache that an earlier release marked under the annotation's old name keeps the time of its first mark, the earlier of its marks that is a time:
 at the first sweep after the upgrade, one whose first mark is less than one retention old has that time written under `legion.dev/cache-unused-at` and the old annotation removed, so it retires one retention after its first mark, and one whose first mark is one retention old or more is deleted at that sweep;
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).
@@ -10304,7 +10312,7 @@ It writes the claim and the stop's record, and with them:
 Every other stopped role stays stopped until its next wake, as the role of an idle-released pod does.
 
 **The pods.**
-The pause deletes no pod and saves no workspace.
+The pause deletes no issue pod and saves no workspace.
 From the moment the pause stops one role of a pod, it holds that pod (`project_pause_pod_holds`), although another role of the pod may still run its turn.
 A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
@@ -10370,6 +10378,8 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 So a pod whose roles were all stopped stays after the resume, and holds its reservation, until one of its roles becomes ready, a round replaces it, or the release of a pod no claim owns takes it.
 Once its hold has ended, the idle release decides the pod as it decides any other.
+
+The pause keeps none of the project's repository caches, since no role that reads one runs while it stands: the orphan sweep makes no cache and deletes each one with its volume, and the first sweep after the resume makes them again ([The repository cache](#the-repository-cache)).
 
 **Wakes and messages while the project is paused.**
 A wake for a stopped role is taken as it is for a released role.
@@ -11287,47 +11297,6 @@ each issue's pod (every role of it alike) and the image probe's.
   The merger's start of an unproved sign-off carries no sign-off mark, so the sign-off gives it no priority; a waiting message or a charged death still puts its launch in the first queue, with that reason.
   The daemon names such a start once its move into `merging` commits, at Warn: `workflow: the merger's start has no proved sign-off priority: ...`, with `issue`, `generation`, `claim`, `reason` and `sinceBoot`, the count of such starts since the daemon booted.
   Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off this release records in the same run ends one.
-
-- **AskGate's time limit** is the operator's too, in a deployment that turns AskGate on ("Turning AskGate on in a pod", below).
-  Every Oh My Pi role session in a pod loads pi-envoy, whose AskGate, where the pod's envoy.json turns it on, reviews each gated write that the role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands); a Claude Code role loads no AskGate.
-  Its review must finish inside Oh My Pi's limit for one `tool_call` handler, `extensionHandlers.toolCallTimeoutMs`, and the gate holds its deadline 5,000 ms under that limit:
-  the room its handler still needs for an aborted call's usage report and its entry.
-  The Dispatch decision record is no part of it, since it runs after the handler has returned.
-  The limit is 30 s by default, so the deadline is then 25,000 ms.
-  A review of a long session can take longer, a review that times out lets the write post unreviewed, and three timeouts in a row stop the gate for the rest of that session.
-  Set `extensionHandlers.toolCallTimeoutMs: 120000` in the operator's `overlay.yml`, as the example overlay does (pi-envoy's README, "The time limit").
-  Legion writes no settings overlay of its own, so nothing but the operator's own overlays sets it.
-  Without it, the gate logs one warning at start, `AskGate: the review deadline is 25000 ms`, through Oh My Pi's logger.
-  A limit under 15,000 ms leaves no room for a verdict:
-  the gate does not bind there, and a gate that did not load refuses every Dispatch write it would have reviewed.
-  The gate binds in a pod whose envoy.json turns it on and that has Dispatch; any other pod gets no gate.
-  The pod's `dispatch` command enforces the review for each gated command:
-  while the gate is bound, a gated write of a `dispatch` command that is not one literal `dispatch` call the gate reviewed (a pipe other than one trailing `head` or `tail`, a script, `python3 -c`, an eval cell's process) is refused by the CLI, in block mode, for want of the single-use marker the gate mints.
-  `dispatch proxy` is not a gated command, so the comment POST it sends for its command passes no review and needs no marker, in block mode too (`packages/envoy-client/README.md`, "`dispatch proxy`").
-  Dispatch's server checks no marker, so a role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with `curl` and no review.
-  AskGate reviews the writes of a cooperating agent and is no sandbox:
-  it does not cover the comment POST of `dispatch proxy`, a direct HTTP request to Dispatch, an older or a different CLI, or a process of the pod's own user that removes the CLI's AskGate record or a marker, acts as another session id or state directory, or otherwise goes around the CLI (pi-envoy's README, "What AskGate is not").
-
-- **Turning AskGate on in a pod:** AskGate is off unless the `envoy.json` that the pod's pi-envoy reads holds `{"askgate":{"enabled":true}}`, since each review sends the session's context to a model.
-  The image sets `OMP_PROFILE=legion`, so Oh My Pi sets `PI_CODING_AGENT_DIR` to the profile's agent directory in its own process, and pi-envoy reads `/home/legion/.omp/profiles/legion/agent/envoy.json`.
-  It reads that path before the file `ENVOY_CONFIG_FILE` names, so that variable does not move it.
-  The image writes no file there, and the pod gets Dispatch from the `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` that the runtime sets.
-  A file that holds only the `askgate` section has no `dispatch` section, so Dispatch stays on from those variables.
-  Mount the file at that path as the operator's `models.yml` is mounted, from a ConfigMap of its own:
-
-  ```yaml
-  # askgate.json: kubectl -n legion create configmap legion-askgate --from-file=envoy.json=askgate.json
-  runtime:
-    kubernetes:
-      pod:
-        volumes:
-          - {name: askgate, config_map: {name: legion-askgate}}
-        volume_mounts:
-          - {volume: askgate, mount_path: /home/legion/.omp/profiles/legion/agent/envoy.json, sub_path: envoy.json}
-  ```
-
-  (beside the block's other volumes and mounts).
-  pi-envoy reads the switch when it loads, so the change reaches the pods created after it, and a pod that already runs keeps the setting it started with.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
   a top-level `legion.yaml` key mapping a role (an issue role, a role of `roles`, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
@@ -12505,7 +12474,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261215-002434`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
+The second measured build and the pinned build (`18.18.6-sami.20261215-204018`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).

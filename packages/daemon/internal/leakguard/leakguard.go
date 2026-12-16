@@ -48,12 +48,6 @@
 //
 // A pre-push hook calls RecheckPushRefs once, after Push and any push step, and refuses a push
 // whose source moved; a source may still move after that read and before the transport sends it.
-//
-// The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
-// shared check. That is a decision of this issue's approved spec, not an omission: with those two
-// switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository that the guard checks would be refused.
-// A later reader who wants either switch is changing that decision, not filling a gap.
 package leakguard
 
 import (
