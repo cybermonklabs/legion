@@ -290,9 +290,9 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	// (workflowRuntime.openRuns).
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
 		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
-		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
+		applySweepFacts: func(_ context.Context, facts []sweptFact) (map[string]bool, error) {
 			minted = append(minted, facts...)
-			return nil
+			return nil, nil
 		},
 		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
 	}

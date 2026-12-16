@@ -318,7 +318,7 @@ func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round
 		s.podUpdateOpened = map[string]podUpdateOpening{}
 	}
 	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons}
-	s.podUpdateOpenedAt = now
+	s.podUpdateOpenedAt, s.quietOpenings = now, 0
 }
 
 // recordPodUpdateSweep writes what this sweep decided under the project's two limits, whole and

@@ -24,13 +24,17 @@ type SilenceDue struct {
 // keepSilenceDeadline writes c's silence row inside the transaction of a write of the claim
 // (putClaim): a claim of an issue and a role between turns (ready or idle) is due at once, so the
 // daemon's next wake judges it (internal/daemon's wakeDueSilences), and any other claim has no row.
+// The write makes the quiet replacement row of c's issue due at once too (pullQuietReplacement).
 func keepSilenceDeadline(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if err := pullQuietReplacement(ctx, tx, c.Issue); err != nil {
+		return err
+	}
 	if c.Issue == "" || c.Role == "" || (c.State != supervise.StateReady && c.State != supervise.StateIdle) {
 		_, err := tx.Exec(ctx, `delete from silence_deadlines where token = $1`, string(c.Token))
 		return err
 	}
 	_, err := tx.Exec(ctx, `insert into silence_deadlines (token, project, issue, due) values ($1, $2, $3, 'epoch')
-		on conflict (token) do update set issue = excluded.issue, due = 'epoch', pulls = silence_deadlines.pulls + 1`,
+		on conflict (token) do update set issue = excluded.issue, due = 'epoch', pulls = nextval('deadline_pulls')`,
 		string(c.Token), c.Project, c.Issue)
 	return err
 }
@@ -55,6 +59,29 @@ func (s *Store) claimEventOnCommit(ctx context.Context, issue string) {
 	if event := s.claimEvents.Load(); event != nil {
 		OnCommit(ctx, func() { (*event)(issue) })
 	}
+}
+
+// PullIssueSilences makes the silence deadline of each claim of issue due at once, inside the
+// caller's transaction, and wakes the daemon's timer once it commits: the daemon has cleared the
+// issue's wait mark (record.Issue.ReleasedForWaitAt), so the bound of its workers' silence shrinks
+// from workflow.WaitSilenceBound to the deployment's, and no claim write says so.
+func (s *Store) PullIssueSilences(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls') where issue = $1`, issue); err != nil {
+		return fmt.Errorf("pull the silence deadlines of %s: %w", issue, err)
+	}
+	s.claimEventOnCommit(ctx, issue)
+	return nil
+}
+
+// PullTreeSilences is PullIssueSilences for every issue of tree, whose wait marks the daemon has
+// cleared together (record.Postgres.ReleaseTreeSlots).
+func (s *Store) PullTreeSilences(ctx context.Context, tx pgx.Tx, tree string) error {
+	if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls')
+		where issue in (select key from issues where tree = $1)`, tree); err != nil {
+		return fmt.Errorf("pull the silence deadlines of %s's tree: %w", tree, err)
+	}
+	s.claimEventOnCommit(ctx, tree)
+	return nil
 }
 
 // NextSilenceDue is the earliest silence deadline of project's claims, and false where none stands.

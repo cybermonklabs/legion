@@ -14,6 +14,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,27 +39,44 @@ func quietRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	return rig
 }
 
-// wiresQuietEvents gives the rig's supervision the quiet replacements and has the store hand them
-// each claim event, as the daemon's start does.
+// wiresQuietEvents gives the rig's supervision the quiet replacements' wake and has the store hand
+// it each claim event, as the daemon's start does.
 func (r *podUpdateRig) wiresQuietEvents() {
-	r.s.quiet = newQuietMarks()
+	r.s.quietWoken = make(chan struct{}, 1)
 	r.st.TrackClaimEvents(r.s.claimEvent)
 	r.t.Cleanup(func() { r.st.TrackClaimEvents(nil) })
 }
 
-// startsWithANewImage is the daemon's start marking the pods on an older image (markOldImagePods)
-// and its first pass over them.
+// startsWithANewImage is the daemon's start writing a row for each issue with a live claim
+// (startQuietReplacements) and its first pass over the rows due (wakeDueQuiet).
 func (r *podUpdateRig) startsWithANewImage() {
 	r.t.Helper()
-	r.s.markOldImagePods(r.ctx)
-	r.s.replaceMarkedPods(r.ctx)
+	if !r.s.startQuietReplacements(r.ctx) {
+		r.t.Fatal("the start did not write its quiet replacement rows")
+	}
+	r.s.wakeDueQuiet(r.ctx)
 }
 
-// passes is one pass of the quiet replacements over the issues the events since the last named
-// (replaceMarkedPods), as the daemon's loop makes it once a claim event wakes it.
+// passes is one pass of the quiet replacements over the rows due now (wakeDueQuiet), as the
+// daemon's loop makes it once a claim event or a row's time wakes it.
 func (r *podUpdateRig) passes() {
 	r.t.Helper()
-	r.s.replaceMarkedPods(r.ctx)
+	r.s.wakeDueQuiet(r.ctx)
+}
+
+// quietRows is how many quiet replacement rows the rig's issue holds, and the due moment of the
+// one it holds.
+func (r *podUpdateRig) quietRows() (int, time.Time) {
+	r.t.Helper()
+	var rows int
+	var due *time.Time
+	if err := r.pool.QueryRow(r.ctx, `select count(*), max(due) from quiet_replacements where issue = $1`, podUpdateIssue).Scan(&rows, &due); err != nil {
+		r.t.Fatalf("read the quiet replacement rows of %s: %v", podUpdateIssue, err)
+	}
+	if due == nil {
+		return rows, time.Time{}
+	}
+	return rows, due.UTC()
 }
 
 // methodsOf is the method of each runtime call the rig's fake recorded that is one of methods, in
@@ -125,18 +143,100 @@ func TestAPodTheStartMarkedIsReplacedAtItsLastQuietEvent(t *testing.T) {
 	rig.wantReadThenReplaced("the pass after the tester's report")
 }
 
-// A pass names only the issues an event named: with no claim event after the start, a pod that
-// grows quiet without a write of any claim is not read again, and the first event replaces it.
-func TestAQuietPassReadsOnlyTheIssuesAnEventNamed(t *testing.T) {
+// A refusal that time ends keeps the row and moves it a retry on: a pause holds the quiet pod at
+// the start's pass and at each report's. Once the pause lifts, no claim writes again, and the row is
+// not judged before its retry; at its retry the pod is replaced.
+func TestARefusedQuietRowIsJudgedAgainARetryOn(t *testing.T) {
 	t.Parallel()
-	rig := quietRig(t)
+	var paused atomic.Bool
+	paused.Store(true)
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: func() (int64, bool) { return 1, paused.Load() }},
+		readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.driftsBy(driftOf(runtime.DriftImage))
+	rig.wiresQuietEvents()
 	rig.startsWithANewImage()
-	rig.passes()
-	rig.wantUntouched("a pass no event named the issue for")
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.passes()
-	rig.wantReadThenReplaced("the pass after the two reports")
+	rig.wantUntouched("a pass while a pause holds the quiet pod")
+	if rows, due := rig.quietRows(); rows != 1 || !due.Equal(rig.clock.Now().Add(orphanSweepInterval)) {
+		t.Fatalf("after a pause held the pod the issue holds %d rows due %s, want one due a retry on, %s", rows, due, rig.clock.Now().Add(orphanSweepInterval))
+	}
+	paused.Store(false)
+	rig.passes()
+	rig.wantUntouched("a pass before the row's retry")
+	rig.clock.advance(orphanSweepInterval)
+	rig.passes()
+	rig.wantReadThenReplaced("the pass at the row's retry, with no claim write since the pause")
+}
+
+// A quiet replacement whose call took nothing tries again with no claim write: the call fails, the
+// sweep's finish reads its act as not made and forgets its record, and the row's retry replaces
+// the pod.
+func TestAQuietReplacementWhoseCallTookNothingTriesAgain(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.startsWithANewImage()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.rt.FailReplacePod(errors.New("the cluster refused the suspension"))
+	rig.passes()
+	if got := rig.rt.CallsOf("ReplacePod"); len(got) != 1 {
+		t.Fatalf("premise: the first pass called ReplacePod %d times, want once", len(got))
+	}
+	rig.rt.FailReplacePod(nil)
+	rig.tick()
+	if standing, err := rig.st.PodReplacements(rig.ctx, rig.s.plan.project); err != nil || len(standing) != 0 {
+		t.Fatalf("premise: the sweep's finish left the records %+v (%v), want the failed call's forgotten", standing, err)
+	}
+	rig.clock.advance(orphanSweepInterval)
+	rig.passes()
+	if got := rig.rt.CallsOf("ReplacePod"); len(got) != 2 {
+		t.Fatalf("the pass at the row's retry called ReplacePod %d times in all, want a second call with no claim write", len(got))
+	}
+}
+
+// A relaunch clears a claim's locator for a while, so claims that record no pod are no evidence
+// the pod went: while the Sandbox still has the pod, the row stands and is judged again a retry
+// on. Once the Sandbox holds no pod, the row is deleted.
+func TestAQuietRowStandsWhileTheSandboxStillHasThePod(t *testing.T) {
+	t.Parallel()
+	unplaced := podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion()}
+	rig := quietRig(t, unplaced)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.startsWithANewImage()
+	if rows, due := rig.quietRows(); rows != 1 || !due.Equal(rig.clock.Now().Add(orphanSweepInterval)) {
+		t.Fatalf("with claims that record no pod and a Sandbox that holds one, the issue holds %d rows due %s, want one due a retry on", rows, due)
+	}
+	rig.rt.ScriptIssuePod(podUpdateIssue, "")
+	rig.clock.advance(orphanSweepInterval)
+	rig.passes()
+	if rows, _ := rig.quietRows(); rows != 0 {
+		t.Fatalf("with a Sandbox that holds no pod the issue holds %d rows, want none", rows)
+	}
+}
+
+// The loop on its own goroutine (runQuietReplacements) writes the start's rows, and a report that
+// makes the pod quiet wakes it to replace the pod: no pass is called by hand.
+func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	ctx, cancel := context.WithCancel(rig.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.s.runQuietReplacements(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	deadline := time.Now().Add(30 * time.Second)
+	for len(rig.rt.CallsOf("ReplacePod")) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the loop replaced nothing within 30 s of the report that made the pod quiet; the runtime was called %v", rig.methodsOf(quietCalls...))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // A pod whose image drifted only after the daemon's start is not marked: a new image reaches the
@@ -232,10 +332,13 @@ func TestAReadThatFindsUnpushedWorkKeepsTheQuietPod(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("the keep told the implementer %d messages, want the one that asks it to push: %+v", len(told), told)
 	}
-	for _, part := range []string{"found work that no branch or tag on origin holds", "starts or runs a turn, or one hour after this read", "older image"} {
+	for _, part := range []string{"found work that no branch or tag on origin holds", "After a role of this issue starts or runs a turn, the daemon reads the workspace again", "older image"} {
 		if !strings.Contains(told[0], part) {
 			t.Fatalf("the implementer's message of the kept pod is %q, want it to hold %q", told[0], part)
 		}
+	}
+	if strings.Contains(told[0], "one hour") {
+		t.Fatalf("the implementer's message of the kept pod is %q, which promises a read an hour on that no failed read gives it", told[0])
 	}
 	if strings.Contains(told[0], "round") {
 		t.Fatalf("the implementer's message of the kept pod is %q, which names a round no claim was in", told[0])
@@ -294,29 +397,70 @@ func TestAPauseHoldsTheQuietReplacement(t *testing.T) {
 	rig.wantUntouched("a quiet pod of a paused project")
 }
 
-// Each quiet replacement takes one of the minute's replacements: under pod_update_rounds_per_minute
-// 1, a pass over two quiet pods on an older image replaces one, and answers how long until the
-// minute frees the next.
+// The quiet replacements and the walk's openings share one limit: under
+// pod_update_rounds_per_minute 1, a pass over two quiet pods on an older image replaces one and
+// answers when the window frees the next; and where the walk opened a round inside the window, the
+// pass replaces none.
 func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
 	t.Parallel()
-	keys := []string{"LEGION-1", "LEGION-2"}
-	rig := newLimitRig(t, keys...)
-	rig.s.quiet = newQuietMarks()
-	for _, key := range keys {
-		rig.driftsBy(key, driftOf(runtime.DriftImage))
-		c := rig.claimOf(key, claim.RoleArchitect)
-		if known, err := rig.sup.store.PutClaimActivity(rig.ctx, c.Token, c.Generation, claim.SessionActivity{At: rig.clock.Now().UTC()}); err != nil || !known {
-			t.Fatalf("report that nothing of %s's architect runs: known %v, %v", key, known, err)
+	for _, walkFirst := range []bool{false, true} {
+		name := "two quiet pods"
+		if walkFirst {
+			name = "a round the walk opened, then two quiet pods"
 		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			keys := []string{"LEGION-1", "LEGION-2"}
+			rig := newLimitRig(t, keys...)
+			rig.s.quietWoken = make(chan struct{}, 1)
+			for _, key := range keys {
+				rig.driftsBy(key, driftOf(runtime.DriftImage))
+				c := rig.claimOf(key, claim.RoleArchitect)
+				if known, err := rig.sup.store.PutClaimActivity(rig.ctx, c.Token, c.Generation, claim.SessionActivity{At: rig.clock.Now().UTC()}); err != nil || !known {
+					t.Fatalf("report that nothing of %s's architect runs: known %v, %v", key, known, err)
+				}
+			}
+			rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
+			now := rig.clock.Now()
+			if walkFirst {
+				rig.s.recordPodUpdateOpening(&podUpdateSweep{}, "LEGION-9", supervise.PodRound("pod-of-another-issue"), "image", now)
+			}
+			if !rig.s.startQuietReplacements(rig.ctx) {
+				t.Fatal("the start did not write its quiet replacement rows")
+			}
+			next, ok := rig.s.wakeDueQuiet(rig.ctx)
+			want := 1
+			if walkFirst {
+				want = 0
+			}
+			if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != want {
+				t.Fatalf("the pass replaced %d pods, want %d under one opening a minute", len(replaced), want)
+			}
+			if frees := now.Add(podUpdateOpeningGap + time.Second); !ok || !next.Equal(frees) {
+				t.Fatalf("the pass answered its next judgment at %s (%t), want the moment the window frees, %s", next, ok, frees)
+			}
+		})
 	}
-	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
-	rig.s.markOldImagePods(rig.ctx)
-	wait := rig.s.replaceMarkedPods(rig.ctx)
-	if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 1 {
-		t.Fatalf("a pass over two quiet pods under one replacement a minute replaced %d pods, want one", len(replaced))
+}
+
+// A read of the workspace that fails keeps the quiet pod and tells the architect, with the hour
+// after which the daemon reads again.
+func TestAFailedReadKeepsTheQuietPodAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.rt.FailWorkspaceWork(podUpdateIssue, errors.New("the launcher could not reach the pod"))
+	rig.startsWithANewImage()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.passes()
+	if got := rig.methodsOf(quietCalls...); !slices.Equal(got, []string{"WorkspaceWork"}) {
+		t.Fatalf("a quiet pod whose read failed called the runtime %v, want one read and no replacement", got)
 	}
-	if wait <= 0 || wait > time.Minute {
-		t.Fatalf("the pass answered a wait of %s, want the rest of the minute", wait)
+	notice := rig.keptNotice()
+	for _, part := range []string{"The read failed", "the launcher could not reach the pod", "or one hour after this read"} {
+		if !strings.Contains(notice, part) {
+			t.Fatalf("the architect's notice of the kept pod is %q, want it to hold %q", notice, part)
+		}
 	}
 }
 

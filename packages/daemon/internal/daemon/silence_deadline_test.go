@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -28,25 +29,86 @@ func (r *podUpdateRig) silenceRows(role claim.Role) int {
 	return rows
 }
 
+// silenceDue is the due moment and the pulls of role's claim's deadline.
+func (r *podUpdateRig) silenceDue(role claim.Role) (time.Time, int64) {
+	r.t.Helper()
+	var due time.Time
+	var pulls int64
+	if err := r.pool.QueryRow(r.ctx, `select due, pulls from silence_deadlines where token = $1`, string(r.tokens[role])).Scan(&due, &pulls); err != nil {
+		r.t.Fatalf("read the silence deadline of the %s: %v", role, err)
+	}
+	return due.UTC(), pulls
+}
+
 // A silent worker is told at its deadline, with no minute sweep: the end of its turn writes its
 // claim's deadline due at once, the wake then judges it inside the bound and moves the deadline to
-// its last step past the bound, and the wake at that moment tells its architect.
+// its last step past the bound, and the wake at that moment tells its architect. The clock moves
+// between the step and the wake, so the moment the wake writes can only be the step's, not a bound
+// from the wake.
 func TestASilentWorkersDeadlineTellsItAtItsDueTime(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
 	worker := claim.RoleImplementer
 	rig.endsATurn(worker)
+	rig.clock.advance(podUpdateSilence / 2)
 	next, ok := rig.s.wakeDueSilences(rig.ctx)
 	if want := rig.lastStep(worker).Add(podUpdateSilence); !ok || !next.Equal(want) {
 		t.Fatalf("after the wake inside the bound the next deadline is %s (%t), want the last step past the bound, %s", next, ok, want)
 	}
+	if fallback := rig.clock.Now().Add(podUpdateSilence); next.Equal(fallback) {
+		t.Fatalf("premise: the step's moment %s is the fallback a bound from the wake, so this tells the two apart for nothing", next)
+	}
 	if notices := rig.silenceNotices(); len(notices) != 0 {
 		t.Fatalf("the wake inside the bound told %+v, want nothing", notices)
 	}
-	rig.clock.advance(podUpdateSilence + time.Minute)
+	rig.clock.advance(podUpdateSilence)
 	rig.s.wakeDueSilences(rig.ctx)
 	if notices := rig.silenceNotices(); len(notices) != 1 {
 		t.Fatalf("the wake at the deadline told %d notices, want the one its architect is owed", len(notices))
+	}
+}
+
+// A fact the store refuses is retried a minute on, not a bound on: the deadline of the claim
+// whose repair the store refused moves to the retry, and the wake there writes the start row.
+func TestARefusedRepairIsRetriedAMinuteOn(t *testing.T) {
+	t.Parallel()
+	rig := aSilentPhaseWorker(t)
+	worker := claim.RoleImplementer
+	rig.refusesTheStartRow()
+	rig.goesQuiet(worker)
+	rig.s.wakeDueSilences(rig.ctx)
+	if got := rig.starts(); len(got) != 0 {
+		t.Fatalf("premise: the refused repair wrote the start rows %+v, want none", got)
+	}
+	due, _ := rig.silenceDue(worker)
+	if want := rig.clock.Now().Add(orphanSweepInterval); !due.Equal(want) {
+		t.Fatalf("after a refused repair the deadline is %s, want a minute on, %s", due, want)
+	}
+	rig.s.applySweepFacts = podUpdateWorkflow(rig.pool, rig.records, rig.clock, rig.log).applySweepFacts
+	rig.clock.advance(orphanSweepInterval)
+	rig.s.wakeDueSilences(rig.ctx)
+	if got := rig.starts(); len(got) != 1 {
+		t.Fatalf("the wake at the retry wrote the start rows %+v, want the one the repair owes", got)
+	}
+}
+
+// A write that makes a deadline due at once during a wake is not overwritten by that wake's move:
+// the move matches the pulls the wake read, so the row stays due and the next wake judges it.
+func TestAPullDuringAWakeKeepsTheDeadlineDue(t *testing.T) {
+	t.Parallel()
+	rig := aSilentPhaseWorker(t)
+	worker := claim.RoleImplementer
+	rig.endsATurn(worker)
+	due, pulls := rig.silenceDue(worker)
+	if !due.Equal(time.Unix(0, 0).UTC()) {
+		t.Fatalf("premise: after the turn the deadline is %s, want due at once", due)
+	}
+	stale := store.SilenceDue{Token: rig.tokens[worker], Issue: podUpdateIssue, Due: due, Pulls: pulls - 1}
+	if err := rig.st.MoveSilenceDue(rig.ctx, stale, rig.clock.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("move the deadline with the pulls of a read before the turn: %v", err)
+	}
+	if moved, _ := rig.silenceDue(worker); !moved.Equal(due) {
+		t.Fatalf("a move with the pulls of an older read put the deadline at %s, want it left due at %s", moved, due)
 	}
 }
 

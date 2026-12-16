@@ -2984,7 +2984,7 @@ type supervision struct {
 	// ids it minted can be read against what this daemon has applied in one query rather than one
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
-	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	applySweepFacts func(ctx context.Context, facts []sweptFact) (map[string]bool, error)
 	// openRuns reads, for each of issues, every run of a step that started and has not ended
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
 	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
@@ -2992,12 +2992,18 @@ type supervision struct {
 	// (ownerSilentEventID): a run that starts later is a new fact, and a run that has not started
 	// mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string][]record.Run, error)
-	// quiet is the pods on an older image the daemon's start marked, and the claim events that
-	// name them (podquiet.go); nil, in a supervision that runs no claims, replaces none.
-	quiet *quietMarks
-	// silenceWoken wakes the silence deadlines' one timer at each claim event (wakeSilences,
-	// runSilenceDeadlines); nil wakes nothing.
+	// silenceWoken and quietWoken wake the two deadline timers at each claim event (claimEvent):
+	// the silence deadlines' (runSilenceDeadlines) and the quiet replacements' (runQuietReplacements).
+	// Each runs on a goroutine of its own, so a quiet replacement that takes minutes holds no
+	// judgment of a silence. nil wakes nothing, and a nil quietWoken runs no quiet replacement.
 	silenceWoken chan struct{}
+	quietWoken   chan struct{}
+	// quietOpenings is the quiet replacements made in the window of the last opening
+	// (podUpdateOpenedAt), zero where the walk opened that window, and quietCalls the issues whose
+	// quiet replacement's call runs now, whose records finishReplacements leaves standing. Both are
+	// guarded by podUpdateMu (takeQuietOpening, quietCallRuns).
+	quietOpenings int
+	quietCalls    map[string]bool
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3629,7 +3635,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	}
 	// The quiet replacements and the silence deadlines are woken by the claim events the store hands
 	// on as each write of a claim commits (claimEvent), each on a goroutine of its own.
-	s.quiet, s.silenceWoken = newQuietMarks(), make(chan struct{}, 1)
+	s.quietWoken, s.silenceWoken = make(chan struct{}, 1), make(chan struct{}, 1)
 	s.supervisor.store.TrackClaimEvents(s.claimEvent)
 	s.wg.Add(5)
 	go func() {
@@ -4680,6 +4686,9 @@ type projectRecords struct {
 	project string
 	wake    func(issue string, kind record.OutboxKind)
 	live    func()
+	// deadlines is the store whose silence deadlines a cleared wait mark makes due at once
+	// (ClearReleasedForWait, ReleaseTreeSlots); nil pulls none.
+	deadlines *store.Store
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -4736,8 +4745,26 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	if err != nil {
 		return nil, err
 	}
+	if s.deadlines != nil {
+		if err := s.deadlines.PullTreeSilences(ctx, tx, tree); err != nil {
+			return nil, err
+		}
+	}
 	s.liveOnCommit(ctx)
 	return released, nil
+}
+
+// ClearReleasedForWait clears issue's wait mark and makes the silence deadlines of its claims due
+// at once (store.Store.PullIssueSilences): their bound shrinks from workflow.WaitSilenceBound to the
+// deployment's, and no claim write says so.
+func (s projectRecords) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error {
+	if err := s.Store.ClearReleasedForWait(ctx, tx, issue); err != nil {
+		return err
+	}
+	if s.deadlines == nil {
+		return nil
+	}
+	return s.deadlines.PullIssueSilences(ctx, tx, issue)
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits

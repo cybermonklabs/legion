@@ -578,7 +578,7 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 		// holds is whether the record holds its issue's rounds at this sweep while it stands: a
 		// record whose round is over holds nothing, since no round is left to decide (roundOver),
 		// but a quiet replacement's, whose round no claim records, holds its issue while it stands,
-		// so no sweep saves and replaces the same pod again beside it.
+		// so the walk opens no round over the pod that replacement is taking.
 		holds := ofRound && (rec.Quiet || !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round))
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
 		if went[r.Operation] {
@@ -603,7 +603,14 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
+		// A quiet replacement's call runs on its own goroutine (runQuietReplacements): its record
+		// can stand before the call takes the pod's launch turn, and is read as held then.
+		var state runtime.ActState
+		if rec.Quiet && s.quietCallRuns(r.Issue, false, false) {
+			err = runtime.ErrTurnBusy
+		} else {
+			state, err = s.readAct(ctx, r)
+		}
 		switch {
 		case errors.Is(err, runtime.ErrTurnBusy):
 			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
