@@ -1158,8 +1158,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 525 rows on one process, 833 on two of one build, and 966 across builds: the latter adds 133 rollback rows.
-Two-process variants add 226 rows to the 607 defaults.
+The preservation witness inventory is 526 rows on one process, 834 on two of one build, and 967 across builds: the latter adds 133 rollback rows.
+Two-process variants add 226 rows to the 608 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.

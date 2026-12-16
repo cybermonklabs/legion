@@ -132,11 +132,14 @@ export type StepEdit =
   | { readonly kind: "list-retyped"; readonly text: string; readonly type: string }
   /** The list holding the item that reads `text` retyped to each of `types` in turn, one write
    *  each, so the tree shows the last: `list-retyped` reads only the type a tree ends with, which
-   *  a retype and a retype back leave as it was. */
+   *  a retype and a retype back leave as it was. Where it names `added`, the first write also
+   *  adds an item reading `added.text` right after the item reading `added.after`, which may stand
+   *  in a list nested in the retyped one, so that list changes too. */
   | {
       readonly kind: "list-retyped-in-turn";
       readonly text: string;
       readonly types: readonly ListType[];
+      readonly added?: { readonly after: string; readonly text: string };
     }
   /** The item that reads `text` nested one level deeper. */
   | { readonly kind: "item-sunk"; readonly text: string }
@@ -1562,6 +1565,26 @@ const markersRetypeAndBack: WitnessStep = {
   writer: "api",
 };
 
+/** The item the nested-list retype adds to the list nested in KFIRST, after KTARGET. */
+const KNESTED = "KNESTED";
+
+/** The marker retype of the nested seed's outer list, whose first write also adds an item to the
+ *  list nested in KFIRST, so that nested list changes while the outer list changes its type: the
+ *  retype keeps its block ID (spec v21's retype IDs: a changed untyped container keeps its own). */
+const markersRetypeChangingNested: WitnessStep = {
+  adds: [KNESTED],
+  deletes: deleting([]),
+  does: `reads the document's text and token, writes that text back with the outer list's markers changed to an ordered list's and ${KNESTED} added after KTARGET in the list nested in KFIRST, then reads and writes it again with a bullet list's markers, each write naming the token it read, as an agent`,
+  edit: {
+    added: { after: "KTARGET", text: KNESTED },
+    kind: "list-retyped-in-turn",
+    text: "KFIRST",
+    types: ["ordered_list", "bullet_list"],
+  },
+  producers: ["api-markdown-markers"],
+  writer: "api",
+};
+
 const replaceDeletingTarget: WitnessStep = {
   adds: [],
   deletes: deleting(["KTARGET"]),
@@ -2348,6 +2371,22 @@ const lineControls: readonly WitnessCase[] = [
   control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-tab"), "api-move-paragraph", [apiMoveIntro]),
+  // A retype whose nested list also changes: its kept IDs are the ones a changed nested list
+  // shows, which the flat lists of the other retype controls hold none of (`keptRetypeIdFailures`).
+  control(caseNamed("K-shift-tab"), "api-retype-nested", [markersRetypeChangingNested], {
+    item: "KTARGET",
+    list: {
+      items: [
+        item("KFIRST", null, {
+          items: [item("KTARGET"), item(KNESTED)],
+          type: "bullet_list",
+        }),
+        item("KLAST"),
+      ],
+      type: "bullet_list",
+    },
+    words: [placed("KTARGET")],
+  }),
 ];
 
 /** Every control: those of lines 1 to 5, then each of every variant's writers alone, the

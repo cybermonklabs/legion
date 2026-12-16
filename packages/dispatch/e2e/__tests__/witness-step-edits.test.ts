@@ -17,6 +17,7 @@ import {
   paragraphReading,
   tableHolding,
   textOf,
+  withItemAfter,
   withListMarkers,
 } from "../witness/step-edits";
 
@@ -396,6 +397,21 @@ test("every marker-only write changes just its list markers, keeps boxes, strong
   expect(() => withListMarkers(bulletMarkdown, "absent", "ordered_list")).toThrow(
     "no list item line"
   );
+});
+
+test("a marker-only write keeps a nested list under its item, and the nested-list retype adds its item after KTARGET", () => {
+  const markdown = fixture("witness-K-nested").markdown;
+  const ordered = withListMarkers(markdown, "KFIRST", "ordered_list");
+  // "1. " is one column wider than "- ", so the nested item moves one column to stay in KFIRST.
+  expect(ordered).toBe(
+    markdown.replace("- KFIRST\n  - KTARGET\n- KLAST", "1. KFIRST\n   - KTARGET\n2. KLAST")
+  );
+  expect(withListMarkers(ordered, "KFIRST", "bullet_list")).toBe(markdown);
+  expect(withItemAfter(ordered, "KTARGET", "KNESTED")).toBe(
+    ordered.replace("   - KTARGET\n", "   - KTARGET\n   - KNESTED\n")
+  );
+  expect(withItemAfter(ordered, "KFIRST", "KNEW")).toContain("1. KFIRST\n2. KNEW\n");
+  expect(() => withItemAfter(markdown, "absent", "KNEW")).toThrow("no list item line");
 });
 
 test("a retype and retype back shows its final type, while each write is checked against the type that it names", () => {

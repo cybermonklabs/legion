@@ -98,11 +98,13 @@ export function listTypeHolding(tree: DocumentJSON, text: string): string | unde
 const ITEM_LINE = /^(\s*)([-*+]|\d+[.)])(\s+)/u;
 
 /** `markdown` with only the markers of the list holding the item line that holds `text` changed to
- *  `type`'s: `1.`, `2.` and on for an ordered list, `-` for a bullet list. Each item's box, its
- *  text and every line nested under it stay as they are. The list is the run of item lines at the
- *  indent of the line holding `text`, with the lines indented deeper among them; a blank line, or
- *  a line at that indent or less that is no item, ends it. Refuses Markdown with no item line
- *  holding `text`. */
+ *  `type`'s: `1.`, `2.` and on for an ordered list, `-` for a bullet list. Each item's box and its
+ *  text stay as they are, and every line nested under an item keeps its place under it: where the
+ *  item's marker grows or shrinks, its nested lines move by as many spaces, since CommonMark nests
+ *  a line under an item only past the width of the item's marker. The list is the run of item
+ *  lines at the indent of the line holding `text`, with the lines indented deeper among them; a
+ *  blank line, or a line at that indent or less that is no item, ends it. Refuses Markdown with no
+ *  item line holding `text`. */
 export function withListMarkers(markdown: string, text: string, type: ListType): string {
   const lines = markdown.split("\n");
   const at = lines.findIndex((line) => ITEM_LINE.test(line) && line.includes(text));
@@ -116,14 +118,34 @@ export function withListMarkers(markdown: string, text: string, type: ListType):
   let first = at;
   while (first > 0 && inList(lines[first - 1] ?? "")) first -= 1;
   let number = 0;
+  let shift = 0;
   for (let index = first; index < lines.length && inList(lines[index] ?? ""); index += 1) {
     const line = lines[index] ?? "";
     const item = ITEM_LINE.exec(line);
-    if (item === null || item[1] !== indent) continue;
+    if (item === null || item[1] !== indent) {
+      lines[index] = shift >= 0 ? `${" ".repeat(shift)}${line}` : line.slice(-shift);
+      continue;
+    }
     number += 1;
     const marker = type === "ordered_list" ? `${number}.` : "-";
+    shift = marker.length - (item[2] ?? "").length;
     lines[index] = `${indent}${marker}${item[3]}${line.slice(item[0].length)}`;
   }
+  return lines.join("\n");
+}
+
+/** `markdown` with an item reading `text` added right after the item line that holds `after`, at
+ *  its indent and with its kind of marker (`-` for a bullet, the next number for an ordered one).
+ *  Refuses Markdown with no item line holding `after`. */
+export function withItemAfter(markdown: string, after: string, text: string): string {
+  const lines = markdown.split("\n");
+  const at = lines.findIndex((line) => ITEM_LINE.test(line) && line.includes(after));
+  const item = ITEM_LINE.exec(lines[at] ?? "");
+  if (item === null) throw new Error(`no list item line of the Markdown holds ${after}`);
+  const [, indent = "", marker = "-", space = " "] = item;
+  const number = /^(\d+)([.)])$/u.exec(marker);
+  const next = number === null ? marker : `${Number(number[1]) + 1}${number[2]}`;
+  lines.splice(at + 1, 0, `${indent}${next}${space}${text}`);
   return lines.join("\n");
 }
 
@@ -572,6 +594,16 @@ function editShapeShown(
       // on the read-back of each write (`gestures.ts`).
       const type = edit.kind === "list-retyped" ? edit.type : edit.types.at(-1);
       if (itemPlaced(after, edit.text) === undefined) return `no item reads ${edit.text}`;
+      const added = edit.kind === "list-retyped-in-turn" ? edit.added : undefined;
+      if (added !== undefined) {
+        const placed = itemPlaced(after, added.text);
+        if (placed === undefined) return `no item reads ${added.text}`;
+        const siblings = siblingTexts(placed);
+        const at = siblings.findIndex((text) => text.includes(added.text));
+        if (at < 1 || !(siblings[at - 1] ?? "").includes(added.after)) {
+          return `the item reading ${added.text} does not follow the one reading ${added.after}`;
+        }
+      }
       const list = listTypeHolding(after, edit.text);
       return list === type
         ? undefined

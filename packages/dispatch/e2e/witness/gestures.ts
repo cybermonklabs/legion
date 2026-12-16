@@ -53,6 +53,7 @@ import {
   tableHolding,
   textOf,
   topLevelList,
+  withItemAfter,
   withListMarkers,
 } from "./step-edits";
 import {
@@ -450,23 +451,28 @@ async function sinkAndType(input: Input): Promise<void> {
 }
 
 /** For each type of the edit in turn, the document's text and token read on the API's process,
- *  that text written back with only the list's markers changed (`withListMarkers`) and the token as
- *  the write's precondition, and the stored list read back, which must be of that type. The
- *  page-before-api schedule holds incoming frames through both writes, so neither read sees text
- *  carried after the first write. */
+ *  that text written back with only the list's markers changed (`withListMarkers`), and on the
+ *  first write the item the edit adds (`withItemAfter`), with the token as the write's
+ *  precondition, and the stored list read back, which must be of that type. The page-before-api
+ *  schedule holds incoming frames through both writes, so neither read sees text carried after
+ *  the first write. */
 const apiMarkdownMarkers: Gesture = async ({ place, step }) => {
-  const { text, types } = editOf(step, "list-retyped-in-turn");
+  const { added, text, types } = editOf(step, "list-retyped-in-turn");
   const options = { as: "agent" as const, process: place.process };
   const artifact = await getArtifact(place.artifactId, options);
-  for (const type of types) {
+  for (const [index, type] of types.entries()) {
     const read = await getArtifactText(place.artifactId, options);
     if (read.token === undefined) {
       throw new Error(`document ${place.artifactId} answers no document token`);
     }
+    const retyped = withListMarkers(read.markdown, text, type);
     await createIssueArtifact(
       place.issueKey,
       {
-        content: withListMarkers(read.markdown, text, type),
+        content:
+          index === 0 && added !== undefined
+            ? withItemAfter(retyped, added.after, added.text)
+            : retyped,
         name: artifact.name,
         precondition: { document: read.token },
       },
