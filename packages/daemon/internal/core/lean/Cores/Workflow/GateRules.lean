@@ -165,12 +165,9 @@ def gateRead (X : Stepping) (k : Nat) : Stepping :=
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
 gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
-then the task waits for attestation (`waitAttestation`, which leaves its running agent), its count of runs again 0;
-nothing else moves and nothing else is told. The count: design row 4 of INFRA-3570 (`rerun_fresh_after`, LEGION's
-acceptance at 00:39Z), a pass of the step sets it to 0, held at the gate or not. -/
-def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
-  let W := waitAttestation (gateRead X k) k
-  Y = { W with s.tasks := W.s.tasks.set k { W.s.tasks.getD k default with reruns := 0 } }
+then the task waits for attestation (`waitAttestation`, which leaves its running agent); nothing else moves and
+nothing else is told. -/
+def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop := Y = waitAttestation (gateRead X k) k
 
 /-- doc.go:557-568, the pass recorded of the task at index `k` of `X` that waits for attestation and moves on: where
 the merge's gate is read, the gate read on `X` (`gateRead`); then the task leaves its step's Wait behind. -/
@@ -278,12 +275,10 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. Its count of runs again is kept where that place is its own and is 0 where it is another, as
-`Rows.Rerun.RejoinRule` states the count at the rejoin: design row 4 of INFRA-3570 (`rerun_fresh_after`, LEGION's
-acceptance at 00:39Z), the count is reset when the task leaves its place. -/
+asked. -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1, reruns := if firstAttesting t = t.«at» then t.reruns else 0 }
+           joinAttempt := t.joinAttempt + 1 }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=

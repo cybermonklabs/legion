@@ -37,9 +37,7 @@ and every event:
   `Settle` of a state whose task ids are distinct, and the report statement states at a report); takes its
   merge at a merging step of
   that role, or enters a merge place after the pull request merged into the issue base, each only where the
-  event enters that task at that place; or where the event is a `head_failed` at that task's current head
-  (`HeadFailedAt`);
-  or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
+  event enters that task at that place; or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
   `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
@@ -170,20 +168,12 @@ def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
       g.step.role = o.role ∧ g.step.entry = o.entry
 
-/-- The event is a `head_failed` at the current head of task `task` (design row 1 of INFRA-3570, the copy's
-`headFailed`; `C5Frames.HeadFailedCurrent`). Its work at that head no longer stands: the step returns the task,
-cancels it, or returns the tasks it reads, and ends the run it read, so every task owed of it is withdrawn as entry
-superseded. -/
-def HeadFailedAt (s : State) (e : Event) (task : String) : Prop :=
-  e.kind = EventHeadFailed ∧ e.headFailed.task = task ∧ C5Frames.HeadFailedCurrent s e.headFailed
-
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
 held start of its place and role, where the event enters that task at that place (`MergeEntered`) and that role is
 the role of the input task's step there (`C5Frames.RoleNamed`); a join of it, at an event that runs the settle pass
 (`C5Frames.JoinedByEvent`); a taken merge of its place and role at a merging step of that role, or a merge into the
-issue base of it, each where the event enters it there; or a `head_failed` at that task's current head; or the end
-of its run at a settle. No step stops a task (`NoStop`): a failure no return can take back records its defect and
-moves on (`defectOf`, `Step.lean`). -/
+issue base of it, each where the event enters it there; or the end of its run at a settle. No step stops a task
+(`NoStop`). -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -194,8 +184,7 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
            C5Frames.RoleNamed s o.task o.place o.role ∨
          g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
-        MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
-        HeadFailedAt s e o.task) ∨
+        MergeBaseCause s e o ∧ MergeEntered s e o.task o.place) ∨
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o)
 
 def StartWithdrawalWord (w : Core.Withdrawal) : Prop :=
@@ -629,17 +618,16 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {roundCap : Int64}
+    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openDefects : List Defect}
+    {mergeCannotLand : Bool}
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries,
-      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, x.s.rerunFreshAfter,
-      openDefects⟩, x.effects, at'⟩ :=
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
+      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
@@ -893,32 +881,6 @@ theorem keeps_setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (fai
       cases hr
   · exact Keeps.refl _
 
-theorem keeps_setAgentWaitFresh (st : Stepping) (episode : Core.EffectID) :
-    Keeps st (setAgentWaitFresh st episode) := by
-  unfold setAgentWaitFresh
-  simp only [Id.run_bind]
-  split
-  · rename_i r hr
-    refine (forIn_inv (fun b : Option Stepping × Nat => ∀ r, b.1 = some r → Keeps st r)
-      (fun _ h => by cases h) ?_) r hr
-    intro w hwm b _
-    split
-    · intro r hr
-      cases hr
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun x hx => Or.inl ?_, ⟨rfl, rfl⟩⟩
-      rcases List.mem_or_eq_of_mem_set hx with hx | rfl
-      · exact ⟨x, hx, SameStart.refl x⟩
-      · exact ⟨w, hwm, rfl, rfl, rfl, rfl, rfl⟩
-    · intro r hr
-      cases hr
-  · exact Keeps.refl _
-
-theorem keeps_setChildrenWaitFresh (st : Stepping) (task : String) : Keeps st (setChildrenWaitFresh st task) := by
-  unfold setChildrenWaitFresh
-  split
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
-  · exact Keeps.refl _
-
 theorem Ok.forgetRunningAgent {st : Stepping} {task : String} (h : Ok s e A st) :
     Ok s e A (forgetRunningAgent st task) := h.keeps (keeps_forgetRunningAgent st task)
 
@@ -933,27 +895,6 @@ theorem Ok.removeAgentWait {st : Stepping} {i : Nat} (h : Ok s e A st) :
 
 theorem Ok.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Ok s e A st) :
     Ok s e A (setAgentWaitFailure st episode failed) := h.keeps (keeps_setAgentWaitFailure st episode failed)
-
-theorem Ok.setAgentWaitFresh {st : Stepping} {episode : Core.EffectID} (h : Ok s e A st) :
-    Ok s e A (setAgentWaitFresh st episode) := h.keeps (keeps_setAgentWaitFresh st episode)
-
-theorem Ok.setChildrenWaitFresh {st : Stepping} {task : String} (h : Ok s e A st) :
-    Ok s e A (setChildrenWaitFresh st task) := h.keeps (keeps_setChildrenWaitFresh st task)
-
-/-- A pass resets the count of runs again of the task at `ti` (design row 4): only that task's `reruns`. -/
-theorem Ok.resetReruns {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (resetReruns st ti) :=
-  ⟨h.issue, h.owner, h.applied, h.good, h.owed,
-    C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl),
-    h.pull, h.waiters, h.generation, h.settings⟩
-
-/-- A defect is recorded once (`recordDefect`): a quiet `record_defect`, where the defect is not open. -/
-theorem Ok.recordDefect {st : Stepping} {d : Defect} (h : Ok s e A st) : Ok s e A (recordDefect st d) := by
-  unfold Workflow.recordDefect
-  split
-  · exact h
-  · have h' := ok_emit' (f := { (default : Effect) with kind := EffectRecordDefect, defect := d }) h rfl
-    exact ⟨h'.issue, h'.owner, h'.applied, h'.good, h'.owed, h'.lines, h'.pull, h'.waiters, h'.generation,
-      h'.settings⟩
 
 theorem paired_moots {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind = EffectMoot) → Paired s l
   | [], _ => trivial
@@ -1164,17 +1105,17 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {told : List Told} {implementer : String} {movedAt : Core.Time}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {roundCap : Int64}
+    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openDefects : List Defect}
+    {mergeCannotLand : Bool}
     {at' : Core.Time}
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
-      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap,
+      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, x.s.rerunFreshAfter, openDefects⟩, x.effects, at'⟩ := by
+      mergeCannotLand⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
     hm.settings⟩

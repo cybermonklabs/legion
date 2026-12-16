@@ -61,8 +61,8 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : Pre s t r st → ReachAt s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Pre s t r st →
       ReachAt s t r (moveOn st (Case.index s r) c n w)
-  | returnWork {st : Stepping} (c : Handoff) (reason : String) (round : Bool) (n : Notice) (w : StepRecord) :
-      Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason round n w)
+  | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+      Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
@@ -139,7 +139,7 @@ macro "waitok" : tactic => `(tactic| first
   | exact WaitOK.fields (by assumption) rfl rfl rfl rfl
   | exact WaitOK.fields (Waits.getD (by assumption) _) rfl rfl rfl rfl
   | exact WaitOK.of_state (by dsimp only; exact doneState_ne _ _)
-  | exact WaitOK.of_wait (by rw [countRound_wait]; dsimp only; decide)
+  | exact WaitOK.of_wait (by dsimp only; decide)
   | exact Waits.getD (by assumption) _)
 
 set_option hygiene false in
@@ -153,8 +153,8 @@ macro "waits_close" : tactic => `(tactic| (
     | (apply Waits.set; waitok))))
 
 set_option hygiene false in
-/-- The id of a task written from `l`'s at `i`, through `countRound` or not. -/
-macro "id_same" : tactic => `(tactic| first | rfl | (rw [(countRound_keeps _ _ _ _).1]))
+/-- The id of a task written from `l`'s at `i`. -/
+macro "id_same" : tactic => `(tactic| rfl)
 
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
 set_option maxHeartbeats 1000000 in
@@ -448,13 +448,6 @@ theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroA
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (SettleFrame.same_mootAgentTask st task by_).1
 
-theorem countRound_wait (s' : State) (t : Task) (pr : PullRequest) (place : Int64) :
-    (countRound s' t pr place).1.wait = t.wait := by
-  unfold countRound
-  dsimp only
-  repeat' split
-  all_goals simp only [Id.run_bind, Id.run_pure]
-
 theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning := by
   unfold doneState
   split <;> decide
@@ -607,51 +600,16 @@ theorem passAttested_clears (st : Stepping) (ti : Nat) :
     | with_reducible exact eq_of_not_bne' (by assumption)
     | contradiction
 
-/-- `resetReruns` writes only the `reruns` of the task at `ti`, so that task keeps its wait. -/
-theorem resetReruns_getD_wait (P : Stepping) (ti : Nat) :
-    ((resetReruns P ti).s.tasks.getD ti default).wait = (P.s.tasks.getD ti default).wait := by
-  unfold resetReruns putTask
-  by_cases hl : ti < P.s.tasks.length
-  · rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hl]
-    rfl
-  · rw [List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
-
-theorem waits_resetReruns {P : Stepping} {ti : Nat} (h : Waits s r P.s.tasks) :
-    Waits s r (resetReruns P ti).s.tasks := by
-  unfold resetReruns putTask
-  exact h.set ((h.getD ti).fields rfl rfl rfl rfl)
-
-/-- `recordDefect` writes only the open defects and the effects. -/
-theorem recordDefect_tasks (st : Stepping) (d : Defect) : (recordDefect st d).s.tasks = st.s.tasks := by
-  unfold recordDefect
-  split <;> rfl
-
-theorem setAgentWaitFresh_tasks (st : Stepping) (ep : Core.EffectID) :
-    (setAgentWaitFresh st ep).s.tasks = st.s.tasks := by
-  obtain ⟨ws, h⟩ := Rows.setAgentWaitFresh_eq st ep
-  rw [h]
-
-theorem setChildrenWaitFresh_tasks (st : Stepping) (task : String) :
-    (setChildrenWaitFresh st task).s.tasks = st.s.tasks := by
-  unfold setChildrenWaitFresh
-  split <;> rfl
-
 set_option backward.split false in
 theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (moveOn st ti c n w).s.tasks := by
-  have hp0 := waits_passAttested h hs
-  have hc0 := passAttested_clears st ti
+  have hp := waits_passAttested h hs
+  have hc := passAttested_clears st ti
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st ti = p at hp0 hc0 ⊢
-  obtain ⟨held, P0⟩ := p
-  dsimp only at hp0 hc0 ⊢
-  have hp : Waits s r (resetReruns P0 ti).s.tasks := waits_resetReruns hp0
-  have hc : held = false → ((resetReruns P0 ti).s.tasks.getD ti default).wait = "" := fun hb => by
-    rw [resetReruns_getD_wait]
-    exact hc0 hb
-  clear hp0 hc0
-  generalize resetReruns P0 ti = P at hp hc ⊢
+  generalize passAttested st ti = p at hp hc ⊢
+  obtain ⟨held, P⟩ := p
+  dsimp only at hp hc ⊢
   cases held
   · have hw := hc rfl
     simp only [Bool.false_eq_true, ↓reduceIte]
@@ -669,8 +627,8 @@ theorem forIn_keep' {α β : Type} (P : β → Prop) {l : List α} {init : β} {
     (h0 : P init) (hf : ∀ a ∈ l, ∀ b, P b → P (Id.run (f a b)).value) : P (forIn l init f) :=
   forIn_keep P h0 hf
 
-theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff} {round : Bool}
-    (h : (returnAttested st ti c round).1 = false) : (returnAttested st ti c round).2 = st := by
+theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : (returnAttested st ti c).1 = false) : (returnAttested st ti c).2 = st := by
   revert h
   unfold returnAttested
   simp only [Id.run_bind, Id.run_pure]
@@ -680,35 +638,29 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff} {round : B
     · intro h; simp at h
     · intro h; simp at h
 
-theorem returnedInput_wait (s' : State) (id : String) (round : Bool) : (returnedInput s' id round).1.wait = "" := by
-  unfold returnedInput
-  dsimp only
-  split
-  · rw [countRound_wait]
-  · rfl
+theorem returnedInput_wait (s' : State) (id : String) : (returnedInput s' id).wait = "" := rfl
 
-theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {round : Bool} {id : String}
-    (h : Waits s r p.s.tasks) : Waits s r (returnInputStep p t row c round id).s.tasks := by
+theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Waits s r p.s.tasks) : Waits s r (returnInputStep p t row c id).s.tasks := by
   unfold returnInputStep
   dsimp only
   split
   · exact h
-  · have hw := returnedInput_wait p.s id round
-    generalize returnedInput p.s id round = mv at hw ⊢
-    have h1 : Waits s r (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1 } mv.1 true c ""
+  · have hw := returnedInput_wait p.s id
+    generalize returnedInput p.s id = mv at hw ⊢
+    have h1 : Waits s r (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
         default).s.tasks :=
       waits_enter (h.set (WaitOK.of_wait (by rw [hw]; decide))) (WaitOK.of_wait (by rw [hw]; decide))
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1 } mv.1 true c "" default
+    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at h1 ⊢
-    refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
     obtain ⟨ws, hws⟩ := markAgentWait_eq
       { P with effects := (oweFailedFrom P.effects p.effects.length id (returnWhy p.s t row id)) }
       p.effects.length id (returnWhy p.s t row id)
     rw [hws]
     exact h1
 
-theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {round : Bool}
-    (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (returnAttested st ti c round).2.s.tasks := by
+theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (returnAttested st ti c).2.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -725,7 +677,7 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {round : B
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c round ha himp hins hf']
+  rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ fun _ _ p hp => waits_returnInputStep hp
   unfold failedTells
@@ -735,21 +687,18 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {round : B
   exact hp
 
 set_option backward.split false in
-theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {round : Bool}
+theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
-    Waits s r (returnWork st ti rt c reason round n w).s.tasks := by
-  have hr := waits_returnAttested (c := c) (round := round) h hs
+    Waits s r (returnWork st ti rt c reason n w).s.tasks := by
+  have hr := waits_returnAttested (c := c) h hs
   unfold returnWork
   dsimp only [Id.run, pure, bind]
-  -- `NoStop`: a failure no return can take back records its defect and moves on.
-  split
-  · exact waits_moveOn (by rw [recordDefect_tasks]; exact h) (hs.same (recordDefect_tasks _ _))
-  generalize hra : returnAttested st ti c round = p at hr ⊢
+  generalize hra : returnAttested st ti c = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
   · have hP : P = st := by
-      have := returnAttested_false (c := c) (round := round) (st := st) (ti := ti) (by rw [hra])
+      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
       rw [hra] at this
       exact this
     subst hP
@@ -763,7 +712,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
       | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks',
-          putTask, setAgentWaitFresh_tasks, setChildrenWaitFresh_tasks])
+          putTask])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -811,43 +760,37 @@ theorem Kept.srcAt {st : Stepping} (h : Kept s st) : SrcAt s r st (Case.index s 
 /-- The ids of a list's tasks. -/
 abbrev ids (l : List Task) : List String := l.map (·.id)
 
-theorem returnedInput_id (s' : State) (id : String) (round : Bool) :
-    (returnedInput s' id round).1.id = (s'.tasks.getD (taskIndex s'.tasks id).1 default).id := by
-  unfold returnedInput
-  dsimp only
-  split
-  · rw [(countRound_keeps _ _ _ _).1]
-  · rfl
+theorem returnedInput_id (s' : State) (id : String) :
+    (returnedInput s' id).id = (s'.tasks.getD (taskIndex s'.tasks id).1 default).id := rfl
 
-theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) (round : Bool) (id : String)
+theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id : String)
     (hfound : id ∈ ids p.s.tasks) (hN : (ids p.s.tasks).Nodup) :
-    ids (returnInputStep p t row c round id).s.tasks = ids p.s.tasks := by
+    ids (returnInputStep p t row c id).s.tasks = ids p.s.tasks := by
   unfold returnInputStep
   dsimp only
   split
   · rfl
-  · have hmv := returnedInput_id p.s id round
+  · have hmv := returnedInput_id p.s id
     obtain ⟨-, -, hpid⟩ := taskIndex_found hfound
-    generalize returnedInput p.s id round = mv at hmv ⊢
-    have h0 : ids (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1) = ids p.s.tasks := by
+    generalize returnedInput p.s id = mv at hmv ⊢
+    have h0 : ids (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv) = ids p.s.tasks := by
       simp only [ids, putTask]
       exact ids_set hmv
-    have hf : (taskIndex (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1) mv.1.id).2 = true := by
+    have hf : (taskIndex (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv) mv.id).2 = true := by
       rw [taskIndex_of_ids _ h0, hmv, hpid]
       exact (taskIndex_found hfound).1
-    have hE := (SettleFrame.frame_enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1 } mv.1
+    have hE := (SettleFrame.frame_enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv
       true c "" default hf (by show (ids _).Nodup; rw [h0]; exact hN)).1.2.2.1
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv.1 } mv.1 true c "" default
+    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at hE ⊢
-    refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids p.s.tasks) ?_ (fun _ _ q hq => hq)
     obtain ⟨ws, hws⟩ := markAgentWait_eq
       { P with effects := (oweFailedFrom P.effects p.effects.length id (returnWhy p.s t row id)) }
       p.effects.length id (returnWhy p.s t row id)
     rw [hws]
     exact hE.trans h0
 
-theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (round : Bool) (hN : (ids st.s.tasks).Nodup) :
-    ids (returnAttested st ti c round).2.s.tasks = ids st.s.tasks := by
+theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids st.s.tasks).Nodup) :
+    ids (returnAttested st ti c).2.s.tasks = ids st.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -866,10 +809,10 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (round : Boo
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  rw [returnAttested_input_trace st ti c round ha himp hins hf']
+  rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) ?_ fun a ha' q hq =>
-    (ids_returnInputStep q _ _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
+    (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
   unfold failedTells
   refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
     (SettleFrame.frame_waitAttestation st ti).1.2.2.1 fun _ _ q hq => ?_
@@ -911,24 +854,18 @@ theorem ids_moveOn (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : St
   (SettleFrame.moveOn_frame st ti c n w hti hN).1.1.2.2.1
 
 set_option backward.split false in
-theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool)
+theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
-    ids (returnWork st ti rt c reason round n w).s.tasks = ids st.s.tasks := by
-  have hr := ids_returnAttested st ti c round hN
+    ids (returnWork st ti rt c reason n w).s.tasks = ids st.s.tasks := by
+  have hr := ids_returnAttested st ti c hN
   unfold returnWork
   dsimp only [Id.run, pure, bind]
-  -- `NoStop`: a failure no return can take back records its defect and moves on.
-  split
-  · refine Eq.trans (ids_moveOn _ _ _ _ _ ?_ ?_) ?_
-    · rw [recordDefect_tasks]; exact hN
-    · rw [recordDefect_tasks]; exact hti
-    · rw [recordDefect_tasks]
-  generalize hra : returnAttested st ti c round = p at hr ⊢
+  generalize hra : returnAttested st ti c = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
   · have hP : P = st := by
-      have := returnAttested_false (c := c) (round := round) (st := st) (ti := ti) (by rw [hra])
+      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
       rw [hra] at this
       exact this
     subst hP
@@ -942,8 +879,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks',
-          setAgentWaitFresh_tasks, setChildrenWaitFresh_tasks])
+      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks'])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -967,7 +903,7 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) 
   repeat' split
   all_goals first
     | with_reducible rfl
-    | (rw [ids_returnWork _ _ _ _ _ _ _ _ (by rw [hrt]; exact hN) (by rw [hrt]; exact hti), hrt])
+    | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [hrt]; exact hN) (by rw [hrt]; exact hti), hrt])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [hat]; exact hN) (by rw [hat]; exact hti), hat])
     | (rw [tellStuckMergeState_tasks])
     | (rw [hrt])
@@ -987,9 +923,9 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
-  | returnWork c reason round n w hp =>
+  | returnWork c reason n w hp =>
     have hk := hp.kept
-    refine ⟨waits_returnWork hk.waits hk.srcAt, fun hd => (ids_returnWork _ _ _ _ _ _ _ _ ?_ ?_).trans hk.ids⟩
+    refine ⟨waits_returnWork hk.waits hk.srcAt, fun hd => (ids_returnWork _ _ _ _ _ _ _ ?_ ?_).trans hk.ids⟩
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt

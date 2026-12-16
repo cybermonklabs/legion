@@ -201,8 +201,7 @@ def newWait (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : C
     childrenHeld := false,
     start := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
-      fresh := start.fresh } }
+      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
 
 theorem waitAgent_waiters (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent q t step start since).s.agentWaiters =

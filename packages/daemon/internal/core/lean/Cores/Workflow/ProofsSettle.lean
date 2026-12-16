@@ -812,23 +812,11 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
         ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
      ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
-  obtain ⟨hF0, hH0⟩ := passAttested_frame st j
+  obtain ⟨hF, hH⟩ := passAttested_frame st j
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st j = p at hF0 hH0 ⊢
-  obtain ⟨held, st0⟩ := p
-  -- The step's pass resets the task's count of runs again (design row 4); only that field of task `j` changes.
-  have hF : Frame j st (resetReruns st0 j) := hF0.trans (frame_set st0 j _ rfl)
-  have hH : held = true → j < st.s.tasks.length →
-      ((resetReruns st0 j).s.tasks.getD j default).wait = WaitAttestation ∧
-      ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((resetReruns st0 j).s.tasks.getD j default).state ≠ TaskPassed) := by
-    intro hb hj'
-    have hl : j < st0.s.tasks.length := by rw [hF0.1.length]; exact hj'
-    simp only [resetReruns, putTask, getD_set_self hl]
-    exact hH0 hb hj'
-  clear hF0 hH0
-  generalize resetReruns st0 j = st1 at hF hH ⊢
+  generalize passAttested st j = p at hF hH ⊢
+  obtain ⟨held, st1⟩ := p
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hl1 : j < st1.s.tasks.length := by rw [hF.1.length]; exact hj

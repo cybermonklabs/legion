@@ -112,18 +112,16 @@ theorem settled_refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.
 /-! ## The relation before the restatement -/
 
 /-- `MovesFrom` before the restatement: past the last place it fixed only the output's tasks, runs, rows and owed tasks
-and its effects up to their ids, the task's state read from `B`'s Attests. The moved task's count of runs again is 0,
-as `MovesFrom` now states it (design row 4 of INFRA-3570, `rerun_fresh_after`, LEGION's acceptance at 00:39Z); row 4
-came after the restatement and is not one of the parts this record shows free. -/
+and its effects up to their ids, the task's state read from `B`'s Attests. -/
 def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
-    s'.tasks = B.s.tasks.set i { T with reruns := 0, state := doneState B.s T } ∧ s'.runs = B.s.runs ∧
-      s'.rows = B.s.rows ∧ s'.owed = B.s.owed ∧ Same effs (B.effects ++ told ended ++ tail)) ∧
+    s'.tasks = B.s.tasks.set i { T with state := doneState B.s T } ∧ s'.runs = B.s.runs ∧ s'.rows = B.s.rows ∧
+      s'.owed = B.s.owed ∧ Same effs (B.effects ++ told ended ++ tail)) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    Entry B i { T with «at» := T.«at» + 1, reruns := 0 } false c "" ended false tail s' effs)
+    Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
 /-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
@@ -135,13 +133,10 @@ def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) :
     OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
-/-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, the task waiting, its count
-of runs again 0 as `HeldMove` now states it (design row 4 of INFRA-3570, LEGION's acceptance at 00:39Z; not one of the
-parts this record shows free). -/
+/-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, the task waiting. -/
 def OldHeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   RoundsFrame X Y ∧
-    Y.s.tasks =
-      (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation, reruns := 0 }
+    Y.s.tasks = (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation }
 
 /-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame. -/
 def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
@@ -227,26 +222,17 @@ theorem oldMovesFrom_of {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : 
   obtain ⟨h1, h2⟩ := h.1 hl
   subst h1 h2
   refine ⟨?_, rfl, rfl, rfl, ?_⟩
-  · show B.s.tasks.set i { B.s.tasks.getD i default with
-      reruns := 0, state := doneState s (B.s.tasks.getD i default) } = _
+  · show B.s.tasks.set i { B.s.tasks.getD i default with state := doneState s (B.s.tasks.getD i default) } = _
     rw [hD]
   · simp only [Same, List.map_append, stamped_unId, toldAt_unId]
 
 /-- The whole held move is a held move of the old statement. -/
 theorem oldHeld_of {X Y : Stepping} {k : Nat} (h : HeldMove X k Y) : OldHeldMove X k Y := by
-  unfold HeldMove at h
-  dsimp only at h
-  subst h
+  have e : Y = waitAttestation (gateRead X k) k := h
+  subst e
   obtain ⟨h1, h2⟩ := roundsFrame_waitAttestation (gateRead X k) k
-  refine ⟨((roundsFrame_gateRead X k).1.trans h1).trans (roundsFrame_tasks _ _), ?_⟩
-  show (waitAttestation (gateRead X k) k).s.tasks.set k
-    { (waitAttestation (gateRead X k) k).s.tasks.getD k default with reruns := 0 } = _
-  rw [h2, (roundsFrame_gateRead X k).2, List.set_set]
-  generalize finishedTasks X.s = F
-  by_cases hk : k < F.length
-  · rw [getD_set_self hk]
-  · have hk' : F.length ≤ k := Nat.le_of_not_lt hk
-    simp only [List.set_eq_of_length_le hk']
+  refine ⟨(roundsFrame_gateRead X k).1.trans h1, ?_⟩
+  rw [h2, (roundsFrame_gateRead X k).2]
 
 theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedStep st k X Y)
     (hX : X.s.attests = st.s.attests) : OldMovedStep st k X Y := by
@@ -268,8 +254,8 @@ theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleS
 
 /-- An entry keeps whether the plan attests. -/
 theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended fresh suffix s' effs) : s'.attests = B.s.attests := by
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) : s'.attests = B.s.attests := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.attests = next.attests :=
     fun ho => by rw [ho.1]
@@ -322,13 +308,9 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         exact (movesFrom_attests m).trans (passedFrom_attests X k)
       · have hg1 : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
         have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
-        have e := (hM.2 hg1 hg2).2.2.2
-        unfold HeldMove at e
-        dsimp only at e
+        have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
         subst e
-        show (waitAttestation (gateRead X k) k).s.attests = X.s.attests
-        exact keeps4_attests
-          ((roundsFrame_gateRead X k).1.trans (roundsFrame_waitAttestation (gateRead X k) k).1).1
+        exact keeps4_attests ((roundsFrame_gateRead X k).1.trans (roundsFrame_waitAttestation _ k).1).1
     · have e := h.2.2 hr hm
       subst e
       rfl

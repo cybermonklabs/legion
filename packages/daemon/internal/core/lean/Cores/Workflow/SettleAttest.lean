@@ -564,8 +564,8 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
 
 /-- An entry writes rows of the entered task only: none, or one row of its id put. -/
 theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended fresh suffix s' effs) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) :
     s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
@@ -624,18 +624,13 @@ theorem rows_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawa
 theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) {id : String}
     (hid : (st.s.tasks.getD j default).id ≠ id) : RowsOf id st (moveOn st j c n w) := by
-  obtain ⟨hF0, -⟩ := passAttested_frame st j
-  have hR0 := passAttested_rows st j
+  obtain ⟨hF, -⟩ := passAttested_frame st j
+  have hR := passAttested_rows st j
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st j = p at hF0 hR0 ⊢
-  obtain ⟨held, st0⟩ := p
-  dsimp only at hF0 hR0 ⊢
-  -- The step's pass resets the task's count of runs again (design row 4); only that field of task `j` changes.
-  have hF : Frame j st (resetReruns st0 j) := hF0.trans (frame_set st0 j _ rfl)
-  have hR : (resetReruns st0 j).s.rows = st.s.rows := hR0
-  clear hF0 hR0
-  generalize resetReruns st0 j = st1 at hF hR ⊢
+  generalize passAttested st j = p at hF hR ⊢
+  obtain ⟨held, st1⟩ := p
+  dsimp only at hF hR
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hl1 : j < st1.s.tasks.length := by rw [hF.1.length]; exact hj
@@ -705,30 +700,19 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
         ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
     (passAttested st j).1 = false ∧ ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧
       ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step = workedEnd w := by
-  obtain ⟨hF0, hH0⟩ := passAttested_frame st j
+  have hH := (passAttested_frame st j).2
   have hM := passAttested_held_gate st j
-  have hG0 := grows_passAttested st j
+  have hG := grows_passAttested st j
   have hwt : ((st.s.tasks.getD j default).wait == WaitAttestation) = true := by rw [hw]; rfl
   unfold moveOn
   dsimp only [Id.run, pure, bind]
   rw [hwt]
-  generalize passAttested st j = p at hF0 hH0 hM hG0 ⊢
-  obtain ⟨held, st0⟩ := p
-  dsimp only at hF0 hH0 hM hG0 ⊢
-  -- The step's pass resets the task's count of runs again (design row 4); its wait and state stay.
-  have hH : held = true → j < st.s.tasks.length →
-      ((resetReruns st0 j).s.tasks.getD j default).wait = WaitAttestation ∧
-      ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((resetReruns st0 j).s.tasks.getD j default).state ≠ TaskPassed) := by
-    intro hb hj'
-    have hl : j < st0.s.tasks.length := by rw [hF0.1.length]; exact hj'
-    simp only [resetReruns, putTask, getD_set_self hl]
-    exact hH0 hb hj'
-  have hG : Grows st (resetReruns st0 j) := hG0
-  clear hF0 hH0 hG0
-  generalize resetReruns st0 j = st1 at hH hG ⊢
+  generalize passAttested st j = p at hH hM hG ⊢
+  obtain ⟨held, st1⟩ := p
+  dsimp only at hH hM hG
   cases held
-  · simp only [Bool.false_eq_true, ↓reduceIte]
+  · dsimp only
+    simp only [Bool.false_eq_true, ↓reduceIte]
     refine Or.inr ⟨by trivial, ?_⟩
     have fin : ∀ X : Stepping, Grows st X →
         ∃ l, (emit X ({ (default : Effect) with
@@ -743,7 +727,8 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     · exact fin _ (hG.trans ((grows_forgetRunningAgent _ _).trans ((grows_with_tasks _ _).trans
         (grows_tellEnded _ _))))
     · exact fin _ (hG.trans ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _)))
-  · simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
+  · dsimp only
+    simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
     left
     obtain ⟨h1, h2⟩ := hH rfl hj
     exact ⟨by trivial, h1, hM rfl, h2⟩
@@ -818,51 +803,22 @@ theorem passAttested_waiting (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length
 state `s`. Past the last place the task is done, or passed where `s` attests and its line holds no merge (doc.go
 558-559, `doneState`); it leaves the running agents (`leftAgents`, doc.go:114-118); `ended` is told and the run's end
 emitted, numbered one after another from `B`'s last effect id (doc.go:16-18); nothing else changes (`EntryOutput`).
-Else it stands at the next place, which is entered (`Entry`). Either way its count of runs again is 0: design row 4 of
-INFRA-3570 (`rerun_fresh_after`, LEGION's acceptance at 00:39Z), a move on sets it to 0, as `MovesOnFrom` states it
-for a report's move. -/
+Else it stands at the next place, which is entered (`Entry`). -/
 def MovesFrom (s : State) (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
-    EntryOutput { B.s with tasks := B.s.tasks.set i { T with reruns := 0, state := doneState s T } }
+    EntryOutput { B.s with tasks := B.s.tasks.set i { T with state := doneState s T } }
       (afterTold ended B.s.lastEffect) (leftAgents B.s T.id) (B.effects ++ toldAt ended (B.s.lastEffect + 1)) tail
       s' effs) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    Entry B i { T with «at» := T.«at» + 1, reruns := 0 } false c "" ended false tail s' effs)
+    Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
 theorem movesFrom_congr {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
     {s1 s2 : State} {e1 e2 : List Effect} (h : MovesFrom s B k c e w s1 e1) (hs : s1 = s2) (he : e1 = e2) :
     MovesFrom s B k c e w s2 e2 :=
   hs ▸ he ▸ h
-
-/-- A pass the gate lets through, read from the stepping `B` the pass leaves: the task, its count of runs again 0
-(`resetReruns`), is done past its last place, else it enters its next place; its run ends as `w` says. -/
-theorem moveOn_reset {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : (passAttested st ti).1 = false) (hi : ti < (passAttested st ti).2.s.tasks.length) :
-    let B := (passAttested st ti).2
-    let T := B.s.tasks.getD ti default
-    let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
-    moveOn st ti c n w =
-      if T.«at» + 1 > Int64.ofNat T.line.length then
-        (emit (tellEnded { B with
-          s.tasks := B.s.tasks.set ti { T with reruns := 0, state := doneState B.s T },
-          s.runningAgents := leftAgents B.s T.id } n) e).2
-      else
-        (emit (enter { B with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1, reruns := 0 } }
-          { T with «at» := T.«at» + 1, reruns := 0 } false c "" n) e).2 := by
-  have hm := moveOn_through (c := c) (n := n) (w := w) h
-  generalize (passAttested st ti).2 = B at hm hi
-  rw [hm]
-  have hT : (resetReruns B ti).s.tasks.getD ti default = { B.s.tasks.getD ti default with reruns := 0 } :=
-    getD_set_self hi
-  have hS : ∀ X : Task, (resetReruns B ti).s.tasks.set ti X = B.s.tasks.set ti X := fun X => by
-    show (B.s.tasks.set ti _).set ti X = B.s.tasks.set ti X
-    exact List.set_set _
-  dsimp only
-  simp only [hT, hS, forgetRunningAgent_left]
-  rfl
 
 /-- A move on the gate lets through is a `MovesFrom` of the stepping the pass leaves, on a plan that attests as that
 stepping does. -/
@@ -870,11 +826,11 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     (hsB : (passAttested x j).2.s.attests = s.attests) (hj : j < x.s.tasks.length)
     (hN : (x.s.tasks.map (·.id)).Nodup) (h : (passAttested x j).1 = false) :
     MovesFrom s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
+  have hm := moveOn_through (c := c) (n := n) (w := w) h
   have hids : (passAttested x j).2.s.tasks.map (·.id) = x.s.tasks.map (·.id) := (passAttested_frame x j).1.1.2.2.1
-  have hlB : j < (passAttested x j).2.s.tasks.length := by rw [length_of_ids hids]; exact hj
-  have hm := moveOn_reset (c := c) (n := n) (w := w) h hlB
-  generalize (passAttested x j).2 = B at hm hids hsB hlB
+  generalize (passAttested x j).2 = B at hm hids hsB
   rw [hm]
+  have hlB : j < B.s.tasks.length := by rw [length_of_ids hids]; exact hj
   have hNB : (B.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
   unfold MovesFrom
   dsimp only
@@ -884,21 +840,20 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       unfold doneState
       rw [hsB]
     refine ⟨fun _ => ?_, fun h => absurd hd h⟩
-    rw [hD]
+    rw [hD, forgetRunningAgent_left]
     simp only [emit_eq, tellEnded_spec]
     exact ⟨rfl, rfl⟩
   · rename_i hd
     have hti : (taskIndex B.s.tasks ({ B.s.tasks.getD j default with
-        «at» := (B.s.tasks.getD j default).«at» + 1, reruns := 0 } : Task).id).1 = j := by
+        «at» := (B.s.tasks.getD j default).«at» + 1 } : Task).id).1 = j := by
       show (taskIndex B.s.tasks (B.s.tasks.getD j default).id).1 = j
       rw [taskIndex_nodup hNB hlB]
     obtain ⟨-, -, -, he⟩ := enters (B := B) (i := j)
-      (T' := { B.s.tasks.getD j default with «at» := (B.s.tasks.getD j default).«at» + 1, reruns := 0 }) rfl hti hlB
-      false c "" n
+      (T' := { B.s.tasks.getD j default with «at» := (B.s.tasks.getD j default).«at» + 1 }) rfl hti hlB false c "" n
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
     generalize enter { B with s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
-      «at» := (B.s.tasks.getD j default).«at» + 1, reruns := 0 } } { B.s.tasks.getD j default with
-      «at» := (B.s.tasks.getD j default).«at» + 1, reruns := 0 } false c "" n = E at he ⊢
+      «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
+      «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
     have hx := enters_extend [endStepOf (workedEnd w)] he
     rw [emit_eq]
     exact hx
@@ -1248,10 +1203,9 @@ theorem passAttested_held_eq (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j de
     · split <;> intro h <;> simp at h
   · split <;> intro h <;> simp at h
 
-/-- The copy's held pass of a task that waits for attestation, its count of runs again then reset (`moveOn`), is the
-`HeldMove`. -/
+/-- The copy's held pass of a task that waits for attestation is the `HeldMove`. -/
 theorem held_writes (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
-    (hb : (passAttested x j).1 = true) : HeldMove x j (resetReruns (passAttested x j).2 j) := by
+    (hb : (passAttested x j).1 = true) : HeldMove x j (passAttested x j).2 := by
   rw [passAttested_held_eq x j hw hb, mergeAttested_gateRead]
   rfl
 
@@ -1320,7 +1274,6 @@ theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
   dsimp only
   split
   · simp only [emit_eq, tellEnded_spec, forgetRunningAgent_left]
-    rfl
   · simp only [emit_eq]
     exact enter_at _ _ _ _ _ _
 
@@ -1529,12 +1482,6 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     have hy := hdk.of_ne hs
     exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
 
-/-- The copy's count of runs again at the rejoin (`rejoinAttester`), its test written as a `Bool`, is `Rejoined`'s. -/
-theorem rejoin_count (t : Task) :
-    (if (firstAttesting t == t.«at») = true then t.reruns else 0) =
-      (if firstAttesting t = t.«at» then t.reruns else 0) := by
-  by_cases h : firstAttesting t = t.«at» <;> simp [h]
-
 theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     (hi : implements (x.s.tasks.getD n default) = false)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
@@ -1552,13 +1499,12 @@ theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     rw [mootOwed_tasks]; exact hn
   refine ⟨?_, ?_⟩
   · simp only [emit, putTask]
-    rw [getD_set_self hl, rejoin_count]
+    rw [getD_set_self hl]
     rfl
   · obtain ⟨l, hl', hf⟩ := emit_effect (a := x) (b := { mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded with
       s.tasks := putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n
         { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-                 joinAttempt := T.joinAttempt + 1,
-                 reruns := if firstAttesting T == T.«at» then T.reruns else 0 } })
+                 joinAttempt := T.joinAttempt + 1 } })
       (by rw [mootOwed_eq]; exact ⟨_, rfl⟩) _
     exact ⟨l, hl', _, hf, rfl, rfl, rfl, rfl⟩
 
@@ -1590,7 +1536,7 @@ theorem rejoin_full (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n 
   dsimp only at hok ⊢
   subst hok
   simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
-    List.append_assoc, List.singleton_append, rejoin_count]
+    List.append_assoc, List.singleton_append]
   rfl
 
 theorem rejoin_noop (x : Stepping) (n : Nat)
@@ -1607,7 +1553,7 @@ theorem rejoin_noop (x : Stepping) (n : Nat)
 
 theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
     (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation) :
-    moveOn x n c e w = resetReruns (passAttested x n).2 n := by
+    moveOn x n c e w = (passAttested x n).2 := by
   have hwt : ((x.s.tasks.getD n default).wait == WaitAttestation) = true := by rw [hw]; rfl
   unfold moveOn
   dsimp only [Id.run, pure, bind]
@@ -1773,11 +1719,6 @@ theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
     (l.set i x).getD j default = l.getD j default := by
   simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
 
-/-- The reset of task `j`'s count of runs again leaves every other task. -/
-theorem reset_other (B : Stepping) {j k : Nat} (hk : k ≠ j) :
-    (resetReruns B j).s.tasks.getD k default = B.s.tasks.getD k default :=
-  getD_set_other hk
-
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2.s.tasks = (finishAttested st).s.tasks := by
   rw [mergeAttested_reads]
@@ -1831,8 +1772,8 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
 
 /-- An entry writes the entered task's place in the task list only. -/
 theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended fresh suffix s' effs) : ∃ X : Task, s'.tasks = B.s.tasks.set i X := by
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ X : Task, s'.tasks = B.s.tasks.set i X := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
@@ -1877,7 +1818,7 @@ theorem moveOn_other (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : St
   cases hb : (passAttested x j).1
   · rw [movesFrom_other (moveOn_moves x j c e w (s := x.s) (passAttested_attests x j) hj hN hb) hk]
     exact hP
-  · rw [moveOn_held x j c e w hb hw, reset_other _ hk]
+  · rw [moveOn_held x j c e w hb hw]
     exact hP
 
 theorem DoneInv.start (st : Stepping) : DoneInv st (finishAttested st) := by
@@ -2274,7 +2215,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                 rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
                 · refine ⟨?_, h1, h3 hsx, ?_⟩
                   · rw [moveOn_held x n _ _ _ hb hwx]
-                    exact (passAttested_held hxl hb).1.reset n
+                    exact (passAttested_held hxl hb).1
                   · rw [moveOn_held x n _ _ _ hb hwx]
                     exact held_writes x n hwx hb
                 · rw [hb] at hb'; exact Bool.noConfusion hb'
@@ -2498,8 +2439,8 @@ theorem two_bools {b : Bool} {Q1 Q2 R1 R2 G : Prop} (a1 : b = true → Q1) (a2 :
 
 /-- An entry fixes its output: its cases cover every stepping and each states its output whole. -/
 theorem entry_unique {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s1 s2 : State} {e1 e2 : List Effect}
-    (h1 : Entry B i T' mb c reason ended fresh suffix s1 e1) (h2 : Entry B i T' mb c reason ended fresh suffix s2 e2) :
+    {ended : Notice} {suffix : List Effect} {s1 s2 : State} {e1 e2 : List Effect}
+    (h1 : Entry B i T' mb c reason ended suffix s1 e1) (h2 : Entry B i T' mb c reason ended suffix s2 e2) :
     s1 = s2 ∧ e1 = e2 := by
   unfold Entry at h1 h2
   dsimp only at h1 h2
@@ -2551,10 +2492,8 @@ theorem movedStep_unique {st : Stepping} {k : Nat} {X Y1 Y2 : Stepping} (h1 : Mo
     exact stepping_eq hs he (a1.trans a2.symm)
   · have hr : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
     have hn : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
-    have e1 := (h1.2 hr hn).2.2.2
-    have e2 := (h2.2 hr hn).2.2.2
-    unfold HeldMove at e1 e2
-    dsimp only at e1 e2
+    have e1 : Y1 = waitAttestation (gateRead X k) k := (h1.2 hr hn).2.2.2
+    have e2 : Y2 = waitAttestation (gateRead X k) k := (h2.2 hr hn).2.2.2
     rw [e1, e2]
 
 /-- A task's settle fixes the stepping it leaves. -/
@@ -2681,77 +2620,6 @@ def gateOpenCase : Stepping :=
       rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }] },
     effects := [], «at» := 0 }
 
-/-! ## Design row 4 binds the count of runs again in the settle
-
-`MovesFrom`, `Rejoined` and `HeldMove` state the task's count of runs again (design row 4 of INFRA-3570,
-`rerun_fresh_after`, LEGION's acceptance at 00:39Z): 0 after a move on, held at the gate or not; at a rejoin, kept where
-the rejoin place is the task's own and 0 elsewhere. Before that row they left the count as the task had it. Each case
-below gives the task a count of 1, and the copy's settle refutes the old form and meets the new one. -/
-
-/-- `soloCase` with its task's count of runs again 1. -/
-def soloRerunCase : Stepping :=
-  { soloCase with s.tasks := [{ dupTask with wait := WaitAttestation, reruns := 1 }] }
-
-/-- On `soloRerunCase` the task moves on past its last place where no gate is read: the copy leaves it at count 0, not
-as the pass leaves it (count 1) made done, which `MovesFrom` stated before row 4; it is that task at count 0, as
-`MovesFrom` states now. -/
-theorem movesFrom_reruns_bound :
-    SettleAttest.MovesOn soloRerunCase.s (soloRerunCase.s.tasks.getD 0 default) ∧
-    ¬ GateRead (soloRerunCase.s.tasks.getD 0 default) ∧
-    (soloRerunCase.s.tasks.getD 0 default).«at» + 1 >
-      Int64.ofNat (soloRerunCase.s.tasks.getD 0 default).line.length ∧
-    ((passedFrom (settleAt soloRerunCase 0) 0).s.tasks.getD 0 default).reruns = 1 ∧
-    (settleAt soloRerunCase 1).s.tasks.getD 0 default ≠
-      { (passedFrom (settleAt soloRerunCase 0) 0).s.tasks.getD 0 default with
-        state := doneState soloRerunCase.s ((passedFrom (settleAt soloRerunCase 0) 0).s.tasks.getD 0 default) } ∧
-    (settleAt soloRerunCase 1).s.tasks.getD 0 default =
-      { (passedFrom (settleAt soloRerunCase 0) 0).s.tasks.getD 0 default with
-        reruns := 0,
-        state := doneState soloRerunCase.s ((passedFrom (settleAt soloRerunCase 0) 0).s.tasks.getD 0 default) } := by
-  decide +kernel
-
-/-- `rejoinCase` with `a` at its second place, a test that attests nothing, after its first, a test that attests, its
-count of runs again 1. -/
-def rejoinRerunCase : Stepping :=
-  { rejoinCase with s.tasks := [rejoinCase.s.tasks.getD 0 default,
-      { (default : Task) with
-        id := "a", needs := ["i"], «at» := 2, state := TaskRunning, reruns := 1,
-        line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true },
-                 { (default : LineStep) with phase := Testing, role := Tester }] }] }
-
-/-- On `rejoinRerunCase` `a` rejoins at its first attesting place, not its own: the copy leaves it at count 0, not at the
-count it had (1), which `Rejoined` stated before row 4; it is `Rejoined` as stated now. -/
-theorem rejoined_reruns_bound :
-    RejoinsIdle rejoinRerunCase.s (rejoinRerunCase.s.tasks.getD 1 default) ∧
-    (stepAt (rejoinRerunCase.s.tasks.getD 1 default)
-      (firstAttesting (rejoinRerunCase.s.tasks.getD 1 default))).2 = true ∧
-    firstAttesting (rejoinRerunCase.s.tasks.getD 1 default) ≠ (rejoinRerunCase.s.tasks.getD 1 default).«at» ∧
-    (settleAttestations rejoinRerunCase).s.tasks.getD 1 default ≠
-      { rejoinRerunCase.s.tasks.getD 1 default with
-        «at» := firstAttesting (rejoinRerunCase.s.tasks.getD 1 default), state := TaskRunning, wait := WaitJoin,
-        pass := (rejoinRerunCase.s.tasks.getD 1 default).pass + 1,
-        joinAttempt := (rejoinRerunCase.s.tasks.getD 1 default).joinAttempt + 1 } ∧
-    (settleAttestations rejoinRerunCase).s.tasks.getD 1 default =
-      Rejoined (rejoinRerunCase.s.tasks.getD 1 default) := by
-  decide +kernel
-
-/-- `gateCase` with `m`'s count of runs again 1. -/
-def gateRerunCase : Stepping :=
-  { gateCase with s.tasks := [{ gateCase.s.tasks.getD 0 default with reruns := 1 }, gateCase.s.tasks.getD 1 default] }
-
-/-- On `gateRerunCase` `m`'s move reads the merge's gate, which `o` keeps shut: the copy leaves `m` at count 0, not as
-the gate read and the wait leave it (count 1), which `HeldMove` stated before row 4; it is that task at count 0, as
-`HeldMove` states now. -/
-theorem heldMove_reruns_bound :
-    SettleAttest.MovesOn gateRerunCase.s (gateRerunCase.s.tasks.getD 0 default) ∧
-    GateRead (gateRerunCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateRerunCase 0) 0 ∧
-    ((waitAttestation (gateRead (settleAt gateRerunCase 0) 0) 0).s.tasks.getD 0 default).reruns = 1 ∧
-    (settleAt gateRerunCase 1).s.tasks.getD 0 default ≠
-      (waitAttestation (gateRead (settleAt gateRerunCase 0) 0) 0).s.tasks.getD 0 default ∧
-    (settleAt gateRerunCase 1).s.tasks.getD 0 default =
-      { (waitAttestation (gateRead (settleAt gateRerunCase 0) 0) 0).s.tasks.getD 0 default with reruns := 0 } := by
-  decide +kernel
-
 /-- Where `T` moves on past its last place, it is left waiting for nothing: done or passed (doc.go line 551). -/
 theorem movedOn_last_wait {st : Stepping} {j : Nat} {outT : Task} {effs : List Effect} (h : MovedOn st j outT effs)
     (hl : (st.s.tasks.getD j default).«at» + 1 > Int64.ofNat (st.s.tasks.getD j default).line.length) :
@@ -2775,8 +2643,8 @@ theorem movedOn_last_wait {st : Stepping} {j : Nat} {outT : Task} {effs : List E
 
 /-- An entry leaves the entered task at the place it enters. -/
 theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended fresh suffix s' effs) (hi : i < B.s.tasks.length) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
     (s'.tasks.getD i default).«at» = T'.«at» := by
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
@@ -2948,7 +2816,7 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 #guard_msgs in #print axioms SettleAttest.entry_rows
 /-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.moveOn_ends
-/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.rejoin_exact
 /--
 info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -3058,17 +2926,5 @@ info: 'Workflow.SettleAttest.roundsFrame_waitAttestation' depends on axioms: [pr
 #guard_msgs in #print axioms SettleAttest.movesFrom_last_state
 /-- info: 'Workflow.SettleAttest.movesFrom_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.movesFrom_other
-/-- info: 'Workflow.SettleAttest.movesFrom_reruns_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_reruns_bound
-/-- info: 'Workflow.SettleAttest.rejoined_reruns_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rejoined_reruns_bound
-/-- info: 'Workflow.SettleAttest.heldMove_reruns_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.heldMove_reruns_bound
-/-- info: 'Workflow.SettleAttest.moveOn_reset' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_reset
-/-- info: 'Workflow.SettleAttest.rejoin_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rejoin_count
-/-- info: 'Workflow.SettleAttest.reset_other' depends on axioms: [propext] -/
-#guard_msgs in #print axioms SettleAttest.reset_other
 
 end Workflow

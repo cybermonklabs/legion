@@ -90,7 +90,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
           rw [hget] at hkey
           simp only [key, Prod.mk.injEq] at hkey
           unfold stepAt
-          rw [hkey.2.1, hkey.2.2.2.2]
+          rw [hkey.2.1, hkey.2.2.2]
         rw [enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
         exact hH
 

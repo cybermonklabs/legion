@@ -5,14 +5,13 @@ import Cores.Workflow.ProofsAttest
 
 `Proofs.lean` needs, of a failed report on an attesting plan, what `returnAttested` writes besides its
 tells (`returnAttested_tells`, in `ProofsAttest.lean`): the reporting task waits for attestation at
-the place it stood, every failed input that may go back (`returnable`: it passed, or it is done with
-no merge of its own, design row 1 of INFRA-3570) goes back to its last implementing step, and no
+the place it stood, every failed input that passed goes back to its last implementing step, and no
 other task changes.
 
 Of the effects, `returnInputStep_effects` accounts for each returned input: `enter`'s effects for it,
-then its round's tells, with the failure details written by `oweFailedFrom` from where `enter`'s
-effects start. `LastReturnedOwe` says what that search must do: the input's last `owe_task` there,
-and no other effect, carries them.
+with the failure details written by `oweFailedFrom` from where `enter`'s effects start.
+`LastReturnedOwe` says what that search must do: the input's last `owe_task` there, and no other
+effect, carries them.
 
 The loop finds each input with `taskIndex`, which answers index 0 on a miss, and `enter` writes at
 `taskIndex` of the task it enters. So the proof first shows that every id `failedInputs` names under
@@ -198,14 +197,6 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
     | exact implementationInputs_mem s.tasks t x ha
 
 /-! ## What `enter` writes -/
-
-theorem countRound_keeps (s : State) (t : Task) (pr : PullRequest) (place : Int64) :
-    (countRound s t pr place).1.id = t.id ∧ (countRound s t pr place).1.«at» = t.«at» ∧
-      (countRound s t pr place).1.line = t.line := by
-  unfold countRound
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl⟩
 
 theorem lastImplementation_line {a b : Task} (h : a.line = b.line) :
     lastImplementation a = lastImplementation b := by
@@ -646,26 +637,17 @@ theorem ReturnStep.emits {q X : Stepping} {k : Nat} {id : String} (l : List Effe
   exact ⟨h1, h2, ⟨m ++ [{ e with id := p.s.lastEffect + 1 }], by simp [emit, h3]⟩, h4⟩
 
 theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id)) (input : Task)
-    (tells : List Effect) (c : Handoff) (why : FailedInput)
+    (c : Handoff) (why : FailedInput)
     (hid : input.id = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).id)
     (hat : input.«at» = lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default))
     (hl : input.line = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).line) :
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default
     let X : Stepping := { p with effects := oweFailedFrom p.effects q.effects.length id why }
-    ReturnStep q (ForInStep.run (do
-      let r ← forIn (List.drop q.effects.length X.effects).reverse X (markStep id why)
-      let p ← forIn tells r fun e p => pure (ForInStep.yield (emit p e).2)
-      pure (ForInStep.yield p) : Id (ForInStep Stepping))) (taskIndex q.s.tasks id).1 id := by
+    ReturnStep q (markAgentWait X q.effects.length id why) (taskIndex q.s.tasks id).1 id := by
   intro p X
   obtain ⟨-, hlt, hgid⟩ := taskIndex_found hfound
   obtain ⟨wsm, hwm⟩ := markAgentWait_eq X q.effects.length id why
-  have hwm' : (forIn (List.drop q.effects.length X.effects).reverse X (markStep id why) : Id Stepping) =
-      { X with s.agentWaiters := wsm } := hwm
-  show ReturnStep q (Id.run (forIn tells
-    (forIn (List.drop q.effects.length X.effects).reverse X (markStep id why) : Id Stepping)
-    fun e p => pure (ForInStep.yield (emit p e).2))) (taskIndex q.s.tasks id).1 id
-  rw [hwm']
-  refine ReturnStep.emits tells ?_
+  rw [hwm]
   have hidx : (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 =
       (taskIndex q.s.tasks id).1 := by
     rw [hid, hgid]
@@ -693,17 +675,6 @@ theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks
       rw [ht]
       show (putTask q.s.tasks _ input).set _ u = _
       rw [hidx, putTask, List.set_set]
-
-private theorem returnStep_marked {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id)) (input : Task)
-    (tells : List Effect) (c : Handoff) (why : FailedInput)
-    (hid : input.id = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).id)
-    (hat : input.«at» = lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default))
-    (hl : input.line = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).line) :
-    let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default
-    let X : Stepping := { p with effects := oweFailedFrom p.effects q.effects.length id why }
-    ReturnStep q (Id.run (forIn tells (markAgentWait X q.effects.length id why)
-      fun e p => pure (ForInStep.yield (emit p e).2))) (taskIndex q.s.tasks id).1 id :=
-  returnStep_shape hfound input tells c why hid hat hl
 
 /-! ## The return -/
 
@@ -795,89 +766,75 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place, its count of runs again 0 (design row 4: the
-count is 0 once the task leaves its place), and the tells of the round the move counts: where `round` holds, or where
-the input was done (design row 1 of INFRA-3570, the report path 1a: `returnInputs` counts `round || isDone input`). -/
-def returnedInput (s : State) (id : String) (round : Bool) : Task × List Effect :=
+/-- The failed input `id` moved back to its last implementing place. -/
+def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1, reruns := 0 }
-  if round || isDone input then countRound s moved (ownPull moved) input.«at» else (moved, [])
+  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,
     head := (s.tasks.getD (taskIndex s.tasks id).1 default).passedHead,
     reviewHead := row.decision.head, reviewBody := row.decision.body }
 
-/-- One pass of `returnInputs`' loop for the failed input `id`: an input that may not go back
-(`returnable`) or has no implementing place stays; else it returns as `returnInput` returns it. -/
-def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) (id : String) : Stepping :=
+/-- One pass of `returnInputs`' loop for the failed input `id`: an input that did not pass or has no
+implementing place stays; else it returns as `returnInput` returns it. -/
+def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) : Stepping :=
   let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-  if !returnable input || lastImplementation input == 0 then st
+  if input.state != TaskPassed || lastImplementation input == 0 then st
   else
-    let moved := returnedInput st.s id round
-    let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved.1 } moved.1 true
+    let moved := returnedInput st.s id
+    let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
       carried "" default
-    Id.run (forIn moved.2
-      (markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
-        st.effects.length id (returnWhy st.s t row id))
-      fun e q => pure (ForInStep.yield (emit q e).2))
+    markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
+      st.effects.length id (returnWhy st.s t row id)
 
-def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) : List String → List (String × List Effect × List Effect) × Stepping
+def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
+    List String → List (String × List Effect × List Effect) × Stepping
   | [] => ([], st)
   | id :: ids =>
-    let next := returnInputStep st t row carried round id
-    let rest := returnInputTrace next t row carried round ids
+    let next := returnInputStep st t row carried id
+    let rest := returnInputTrace next t row carried ids
     ((id, st.effects, next.effects) :: rest.1, rest.2)
 
-theorem returnInputTrace_inputs (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) (ids : List String) :
-    ((returnInputTrace st t row carried round ids).1.map Prod.fst) = ids := by
+theorem returnInputTrace_inputs (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
+    ((returnInputTrace st t row carried ids).1.map Prod.fst) = ids := by
   induction ids generalizing st with
   | nil => rfl
   | cons id ids ih => simp [returnInputTrace, ih]
 
-theorem returnInputTrace_loop (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) (ids : List String) :
-    (returnInputTrace st t row carried round ids).2 =
+theorem returnInputTrace_loop (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
+    (returnInputTrace st t row carried ids).2 =
       Id.run (forIn ids st fun id p =>
-        pure (ForInStep.yield (returnInputStep p t row carried round id))) := by
+        pure (ForInStep.yield (returnInputStep p t row carried id))) := by
   induction ids generalizing st with
   | nil => rfl
   | cons id ids ih => simp [returnInputTrace, List.forIn_cons, ih]
 
 /-- Each input's effects before its pass are the previous input's after, from the first state's to
 the last's. -/
-theorem returnInputTrace_chain (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) (ids : List String) :
-    (returnInputTrace st t row carried round ids).1.map (·.2.1) ++
-        [(returnInputTrace st t row carried round ids).2.effects] =
-      st.effects :: (returnInputTrace st t row carried round ids).1.map (·.2.2) := by
+theorem returnInputTrace_chain (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
+    (returnInputTrace st t row carried ids).1.map (·.2.1) ++
+        [(returnInputTrace st t row carried ids).2.effects] =
+      st.effects :: (returnInputTrace st t row carried ids).1.map (·.2.2) := by
   induction ids generalizing st with
   | nil => rfl
   | cons id ids ih => simp only [returnInputTrace, List.map_cons, List.cons_append, ih]
 
-theorem returnInputStep_skipped (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
-    (round : Bool) (id : String)
-    (h : (!returnable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
+theorem returnInputStep_skipped (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
+    (h : ((st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true) :
-    returnInputStep st t row carried round id = st := by
+    returnInputStep st t row carried id = st := by
   simp only [returnInputStep, Id.run_bind, Id.run_pure, h, ↓reduceIte]
 
-theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (round : Bool)
-    (id : String)
-    (h : (!returnable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
+theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
+    (h : ((st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = false) :
-    returnInputStep st t row carried round id =
-      let moved := returnedInput st.s id round
-      let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved.1 } moved.1 true
+    returnInputStep st t row carried id =
+      let moved := returnedInput st.s id
+      let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
-      Id.run (forIn moved.2
-        (markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
-          st.effects.length id (returnWhy st.s t row id))
-        fun e q => pure (ForInStep.yield (emit q e).2)) := by
+      markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
+        st.effects.length id (returnWhy st.s t row id) := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -885,20 +842,18 @@ theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → 
   have hfg : f = g := funext fun a => funext fun b => h a b
   rw [hfg]
 
-/-- The copy's `returnInput` of an input that may go back is `returnInputStep`'s return of it. -/
-theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (round : Bool)
-    (id : String)
-    (h : (!returnable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
+/-- The copy's `returnInput` of an input that passed is `returnInputStep`'s return of it. -/
+theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
+    (h : ((st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = false) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
-        (returnWhy st.s t row id) (round || isDone (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) carried "" =
-      returnInputStep st t row carried round id := by
-  rw [returnInputStep_moved st t row carried round id h]
+        (returnWhy st.s t row id) carried =
+      returnInputStep st t row carried id := by
+  rw [returnInputStep_moved st t row carried id h]
   unfold returnInput returnedInput
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
-  cases round || isDone (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) <;> rfl
 
-theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
+theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
@@ -906,43 +861,38 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     let t := st.s.tasks.getD ti default
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (failedFor st ti)
-    (returnAttested st ti carried round).2 =
-      (returnInputTrace first t row carried round (failedFor st ti)).2 := by
+    (returnAttested st ti carried).2 =
+      (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
   unfold returnAttested returnInputs
   simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
-  by_cases hc : (!returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
+  by_cases hc : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped p _ _ _ _ id hc]
+  · rw [returnInputStep_skipped p _ _ _ id hc]
     simp only [hc, ↓reduceIte]
-  · rw [← returnInput_returnInputStep p _ _ _ _ id (Bool.of_not_eq_true hc)]
+  · rw [← returnInput_returnInputStep p _ _ _ id (Bool.of_not_eq_true hc)]
     simp only [hc, Bool.false_eq_true, ↓reduceIte]
     rfl
 
-private theorem returnedInput_keeps (s : State) (id : String) (round : Bool) :
-    (returnedInput s id round).1.id = (s.tasks.getD (taskIndex s.tasks id).1 default).id ∧
-      (returnedInput s id round).1.«at» = lastImplementation (s.tasks.getD (taskIndex s.tasks id).1 default) ∧
-      (returnedInput s id round).1.line = (s.tasks.getD (taskIndex s.tasks id).1 default).line := by
-  unfold returnedInput
-  dsimp only
-  split
-  · exact countRound_keeps _ _ _ _
-  · exact ⟨rfl, rfl, rfl⟩
+private theorem returnedInput_keeps (s : State) (id : String) :
+    (returnedInput s id).id = (s.tasks.getD (taskIndex s.tasks id).1 default).id ∧
+      (returnedInput s id).«at» = lastImplementation (s.tasks.getD (taskIndex s.tasks id).1 default) ∧
+      (returnedInput s id).line = (s.tasks.getD (taskIndex s.tasks id).1 default).line :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- The return's proofs reason about `returnInputStep`, not `returnAttested`'s unfolded loop body:
 unifying `returnStep_shape` with that body unfolds `oweFailedFrom` and `enter`, about a minute a use. -/
 private theorem returnInputStep_returnStep {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id))
-    (t : Task) (row : Row) (carried : Handoff) (round : Bool)
-    (hmove : (!returnable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+    (t : Task) (row : Row) (carried : Handoff)
+    (hmove : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = false) :
-    ReturnStep q (returnInputStep q t row carried round id) (taskIndex q.s.tasks id).1 id := by
-  obtain ⟨hid, hat, hl⟩ := returnedInput_keeps q.s id round
-  rw [returnInputStep_moved q t row carried round id hmove]
-  exact returnStep_marked hfound (returnedInput q.s id round).1 (returnedInput q.s id round).2 carried
-    (returnWhy q.s t row id) hid hat hl
+    ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by
+  obtain ⟨hid, hat, hl⟩ := returnedInput_keeps q.s id
+  rw [returnInputStep_moved q t row carried id hmove]
+  exact returnStep_shape hfound (returnedInput q.s id) carried (returnWhy q.s t row id) hid hat hl
 
 private theorem forIn_yield_invariant {α β : Type} (l : List α) (init : β) (g : α → β → β) (P : β → Prop)
     (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (g a b)) :
@@ -977,14 +927,14 @@ theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.le
     simp only [putTask, getD_set_self hi]
   · rfl
 
-theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff) (round : Bool)
+theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ []) :
-    let p := returnAttested st ti c round
+    let p := returnAttested st ti c
     p.1 = true ∧ p.2.s.applied = st.s.applied ∧ p.2.s.movedAt = st.s.movedAt ∧
     p.2.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     (p.2.s.tasks.getD ti default).wait = WaitAttestation ∧
@@ -1019,12 +969,12 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff) (round :
         (st.s.tasks.getD j default).id ≠ id) → q.s.tasks.getD j default = st.s.tasks.getD j default) ∧
       ∃ m, q.effects = st.effects ++ m :=
     fun _ h => returns_of_shape hi h.2 h.1
-  have hfst : (returnAttested st ti c round).1 = true := by
+  have hfst : (returnAttested st ti c).1 = true := by
     obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
     unfold returnAttested
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
-  rw [returnAttested_input_trace st ti c round ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _
     (fun q => ReturnShape st (waitAttestation st ti).s.tasks
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
@@ -1035,16 +985,16 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff) (round :
   intro id hid q hq
   have hfW : id ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id hid
   have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
-  by_cases hc : (!returnable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+  by_cases hc : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ _ id hc]
+  · rw [returnInputStep_skipped q _ _ _ id hc]
     exact hq
   · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
       intro heq
       apply hc
       rw [heq, hq.2, lastImplementation_line hwline, lastImplementation_of_implements himp]
       simp
-    exact returnShape_keep hq hid hfW hne (returnInputStep_returnStep hfq _ _ _ _ (Bool.of_not_eq_true hc))
+    exact returnShape_keep hq hid hfW hne (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
 
 /-! ## Where each failed input goes -/
 
@@ -1077,8 +1027,8 @@ def PlaceShape (st : Stepping) (ts : List Task) (L : List String) (id0 : String)
     (id0 ∉ done → q.s.tasks.getD (taskIndex ts id0).1 default = T0)
 
 theorem placeShape_skip {st q : Stepping} {ts : List Task} {L done : List String} {id0 a : String} {T0 : Task}
-    (hq : PlaceShape st ts L id0 T0 done q) (hT0 : returnable T0 = true) (hT0' : lastImplementation T0 ≠ 0)
-    (hc : (!returnable (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) ||
+    (hq : PlaceShape st ts L id0 T0 done q) (hT0 : T0.state = TaskPassed) (hT0' : lastImplementation T0 ≠ 0)
+    (hc : ((q.s.tasks.getD (taskIndex q.s.tasks a).1 default).state != TaskPassed ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) == 0) = true) :
     PlaceShape st ts L id0 T0 (done ++ [a]) q := by
   obtain ⟨hRS, hin, hout⟩ := hq
@@ -1137,9 +1087,8 @@ theorem placeShape_step {st q r : Stepping} {ts : List Task} {L done : List Stri
     rw [rt, getD_set_ne hne]
     exact hout fun h => hn (List.mem_append_left _ h)
 
-/-- Each failed input that may go back (`returnable`: it passed, or it is done with no merge of its
-own) and has an implementing step goes back to its last implementing place. -/
-theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff) (round : Bool)
+/-- Each failed input that passed and has an implementing step goes back to its last implementing place. -/
+theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
@@ -1149,9 +1098,9 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff) (round : 
     ∀ id ∈ failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry,
-      returnable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
+      (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state = TaskPassed →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
-      ((returnAttested st ti c round).2.s.tasks.getD (taskIndex st.s.tasks id).1 default).«at» =
+      ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default).«at» =
         lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
   intro id0 hid0 hgoes hlast
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
@@ -1177,7 +1126,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff) (round : 
     intro q hq
     have := (hq.2.1 hid0).1
     rwa [hidx0] at this
-  rw [returnAttested_input_trace st ti c round ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
   refine key _ (forIn_yield_mem _ _ _ _ ⟨returnTells_shape st ti _ _ _ hi, fun h => absurd h List.not_mem_nil,
     fun _ => ?_⟩ ?_)
   · rw [hidx0]
@@ -1186,12 +1135,12 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff) (round : 
   intro done id q hid hq
   have hfW : id ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id hid
   have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
-  by_cases hc : (!returnable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+  by_cases hc : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ _ id hc]
+  · rw [returnInputStep_skipped q _ _ _ id hc]
     exact ⟨q, rfl, placeShape_skip hq hgoes hlast hc⟩
   · exact ⟨_, rfl, placeShape_step hq hid hfW hf0W
-      (returnInputStep_returnStep hfq _ _ _ _ (Bool.of_not_eq_true hc))⟩
+      (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))⟩
 
 /-! ## Effects emitted by a return -/
 
@@ -1245,13 +1194,13 @@ theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
     exact ⟨rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl⟩
 
-theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff) (round : Bool)
+theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
     ∃ inputTells rest,
-      (returnAttested st ti c round).2.effects = st.effects ++ inputTells ++ rest ∧
+      (returnAttested st ti c).2.effects = st.effects ++ inputTells ++ rest ∧
       inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
         (failedFor st ti)).flatMap Prod.snd ∧
       ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
@@ -1296,17 +1245,17 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff) (round : Boo
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]
-  rw [returnAttested_input_trace st ti c round ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _ _ ⟨rfl, rfl, rfl, fun _ _ => rfl, [], (List.append_nil _).symm⟩ ?_)
   intro id hid q hq
   have hfstart : id ∈ (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
       (failedFor st ti)).s.tasks.map (·.id) := hstartids ▸ hfound id hid
   have hfq : id ∈ q.s.tasks.map (·.id) := hq.2.2.1 ▸ hfstart
-  by_cases hc : (!returnable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+  by_cases hc : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ _ id hc]
+  · rw [returnInputStep_skipped q _ _ _ id hc]
     exact hq
-  · exact returnShape_step hq hid hfstart (returnInputStep_returnStep hfq _ _ _ _ (Bool.of_not_eq_true hc))
+  · exact returnShape_step hq hid hfstart (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
 
 theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
     oweFailedFrom effects from_ id why = effects ∨
@@ -1521,38 +1470,33 @@ theorem emits_effects (l : List Effect) (X : Stepping) :
   · simp [emit, h1]
   · simp [h2]
 
-/-- The returned input's entry effects are followed by the round tells. The failure marking
-independently specifies the last matching owe, or leaves the effects unchanged. -/
-theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried : Handoff) (round : Bool)
-    (id : String)
-    (hmove : (!returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
+/-- The returned input's entry effects, with the failure details written from where they start. The failure
+marking independently specifies the last matching owe, or leaves the effects unchanged. -/
+theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
+    (hmove : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false) :
-    ∃ entered marked tells,
-      (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
-        (returnedInput p.s id round).1 true carried "" default).effects = p.effects ++ entered ∧
+    ∃ entered marked,
+      (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (returnedInput p.s id) true carried "" default).effects = p.effects ++ entered ∧
       FailureMark (p.effects ++ entered) marked p.effects.length id (returnWhy p.s t row id) ∧
-      (returnInputStep p t row carried round id).effects = marked ++ tells ∧
-      tells.map Effect.kind = (returnedInput p.s id round).2.map Effect.kind := by
+      (returnInputStep p t row carried id).effects = marked := by
   obtain ⟨-, -, entered, he⟩ := enter_append
-    { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
-    (returnedInput p.s id round).1 true carried "" default
+    { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+    (returnedInput p.s id) true carried "" default
   let X : Stepping :=
-    { (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
-        (returnedInput p.s id round).1 true carried "" default) with
+    { (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (returnedInput p.s id) true carried "" default) with
       effects := oweFailedFrom
-        (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id round).1 }
-          (returnedInput p.s id round).1 true carried "" default).effects
+        (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+          (returnedInput p.s id) true carried "" default).effects
         p.effects.length id (returnWhy p.s t row id) }
   obtain ⟨ws, hw⟩ := markAgentWait_eq X p.effects.length id (returnWhy p.s t row id)
-  obtain ⟨tells, h1, h2⟩ := emits_effects (returnedInput p.s id round).2 { X with s.agentWaiters := ws }
   refine ⟨entered, oweFailedFrom (p.effects ++ entered) p.effects.length id (returnWhy p.s t row id),
-    tells, he, oweFailedFrom_last_returned_owe _ _ _ _, ?_, h2⟩
-  rw [returnInputStep_moved p t row carried round id hmove]
-  show (Id.run (forIn (returnedInput p.s id round).2 (markAgentWait X p.effects.length id (returnWhy p.s t row id))
-    fun e q => pure (ForInStep.yield (emit q e).2))).effects = _
+    he, oweFailedFrom_last_returned_owe _ _ _ _, ?_⟩
+  rw [returnInputStep_moved p t row carried id hmove]
+  show (markAgentWait X p.effects.length id (returnWhy p.s t row id)).effects = _
   rw [hw]
-  refine h1.trans ?_
-  show oweFailedFrom _ _ _ _ ++ tells = _
+  show oweFailedFrom _ _ _ _ = _
   rw [he]
 
 theorem tellInputHead_no_waiters (st : Stepping) (input source verdict head : String)
@@ -1674,8 +1618,7 @@ theorem returnAttested_coverage :
     (returnExample.s.tasks.getD 0 default).state = TaskPassed ∧
     (returnExample.s.tasks.getD 0 default).«at» = 2 ∧
     lastImplementation (returnExample.s.tasks.getD 0 default) = 1 ∧
-    ((returnAttested returnExample 1 default false).2.s.tasks.getD 0 default).«at» = 1 ∧
-    ((returnAttested returnExample 1 default true).2.s.tasks.getD 0 default).«at» = 1 := by
+    ((returnAttested returnExample 1 default).2.s.tasks.getD 0 default).«at» = 1 := by
   decide
 
 def tellSegmentsExample : Stepping :=
@@ -1695,19 +1638,12 @@ theorem failedTellSegments_coverage :
 
 theorem returnInputTrace_coverage :
     let trace := (returnInputTrace returnExample (returnExample.s.tasks.getD 1 default)
-      default default false ["a", "b"]).1
+      default default ["a", "b"]).1
     trace.map Prod.fst = ["a", "b"] ∧
     (trace.getD 0 default).2.1 = [] ∧
     (trace.getD 0 default).2.2 ≠ [] ∧
     (trace.getD 1 default).2.1 = (trace.getD 0 default).2.2 ∧
     (trace.getD 1 default).2.2 = (trace.getD 1 default).2.1 := by
-  decide +kernel
-
-theorem returnInputTrace_round_coverage :
-    let st := { returnExample with s.roundCap := 1 }
-    let t := st.s.tasks.getD 1 default
-    (returnInputStep st t default default false "a").effects.length <
-      (returnInputStep st t default default true "a").effects.length := by
   decide +kernel
 
 def returnDuplicateExample : Stepping :=
@@ -1722,122 +1658,9 @@ theorem returnAttested_duplicate_coverage :
     (returnDuplicateExample.s.tasks.getD 1 default).state ≠ TaskPassed ∧
     failedInputs returnDuplicateExample.s (returnDuplicateExample.s.tasks.getD 1 default) 1 0 = ["b", "b"] ∧
     (taskIndex returnDuplicateExample.s.tasks "b").1 = 0 ∧
-    ((returnAttested returnDuplicateExample 1 default false).2.s.tasks.getD 0 default).«at» = 1 ∧
-    ((returnAttested returnDuplicateExample 1 default false).2.s.tasks.getD 1 default).wait = WaitAttestation := by
+    ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 0 default).«at» = 1 ∧
+    ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 1 default).wait = WaitAttestation := by
   decide
-
-/-- `returnExample` with its input `a` done: on a line with no merge of its own (`merging` false) `a`
-may go back (`returnable`), and on one that merges it is on main (`onMain`). -/
-def doneExample (merging : Bool) : Stepping :=
-  { returnExample with s := { returnExample.s with
-      tasks := [{ returnExample.s.tasks.getD 0 default with
-                  state := TaskDone,
-                  line := (returnExample.s.tasks.getD 0 default).line ++
-                    if merging then [{ (default : LineStep) with role := Merger, phase := Merging }] else [] },
-                returnExample.s.tasks.getD 1 default] } }
-
-/-- Design row 1 of INFRA-3570 on the report path (1a): a failed done input whose work merges only
-through the attester goes back to its last implementing place, a round counted on it though the return
-counts none; a failed input on main stays as it was. -/
-theorem returnAttested_done_coverage :
-    returnable ((doneExample false).s.tasks.getD 0 default) = true ∧
-    lastImplementation ((doneExample false).s.tasks.getD 0 default) = 1 ∧
-    ((returnAttested (doneExample false) 1 default false).2.s.tasks.getD 0 default).«at» = 1 ∧
-    ((returnAttested (doneExample false) 1 default false).2.s.tasks.getD 0 default).rounds = 1 ∧
-    onMain ((doneExample true).s.tasks.getD 0 default) = true ∧
-    returnable ((doneExample true).s.tasks.getD 0 default) = false ∧
-    (returnAttested (doneExample true) 1 default false).2.s.tasks.getD 0 default =
-      (doneExample true).s.tasks.getD 0 default := by
-  decide
-
-/-! ## doc.go at f8914bc65563 and design row 1 differ on the report path (1a)
-
-doc.go:586-588 ("To record a defect") records a defect where each input the failure failed is done,
-and doc.go:593-596 ("To return the inputs") moves only an input that stands passed. Design row 1 of
-INFRA-3570 (dispatch://INFRA-3570/artifact/design-2026-12-15-md, LEGION's ruling of 18:08Z; ModelRows'
-rule-2-for-go.md, "The report path (1a)") returns a failed done input whose work merges only through
-the attester, counted, and records a defect only where every failed input is on main. The copy follows
-the row. `done_no_merge` is a failed report where the two differ: the evidence for doc.go's change.
-`done_with_merge` and `passed_no_merge` are reports where they agree. -/
-
-namespace DocGoDiffers
-
-def stepOf (phase role claim : String) (implements : Bool := false) : LineStep :=
-  { (default : LineStep) with phase, role, claim, implements }
-
-def run (place : Int64) (role claim : String) (entry : Int64) : Run :=
-  { (default : Run) with task := "a", place, role, claim, entry, given := true }
-
-/-- `Proofs.lean`'s `returnInputsCase`, its input `a` in `state` on `aLine`: the attesting task `d`
-tests `a`. -/
-def caseOf (state : TaskState) (aLine : List LineStep) : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
-    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
-    attests := true,
-    tasks := [
-      { (default : Task) with id := "a", «at» := 2, state, passedHead := "h2", line := aLine },
-      { (default : Task) with
-        id := "d", «at» := 1, state := TaskRunning, needs := ["a"],
-        line := [{ stepOf Testing Tester "t" with attests := true }] }],
-    runs := [{ run 1 Implementer "i" 1 with task := "a" }, { run 1 Tester "t" 1 with task := "d" }] }
-
-def noMerge : List LineStep := [stepOf Implementing Implementer "i" true, stepOf Testing Tester "t2"]
-
-def withMerge : List LineStep :=
-  [stepOf Implementing Implementer "i" true, stepOf Testing Tester "t2", stepOf Merging Merger "m"]
-
-/-- `Proofs.lean`'s `inputsFailReport`: `d`'s tester fails at entry 1. -/
-def failReport : Report :=
-  { (default : Report) with
-    key := "tester-1", claim := "t", role := Tester, task := "d", generation := 3, serving := 3, entry := 1,
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s",
-    verdict := VerdictFail }
-
-def out (s : State) : State × List Effect := step s (NewReport 200 failReport)
-
-/-- doc.go:586-588's condition on the failed inputs: some input failed, and each is done. -/
-def docDefect (s : State) : Bool :=
-  let failed := failedInputs (out s).1 ((out s).1.tasks.getD 1 default) 1 1
-  failed.length > 0 && failed.all fun id => isDone (taskOf s.tasks id).1
-
-def tasksOf (s : State) : List (String × Int64 × TaskState × Int64) :=
-  (out s).1.tasks.map fun u => (u.id, u.«at», u.state, u.rounds)
-
-def defects (s : State) : Bool := (out s).2.any fun e => e.kind == EffectRecordDefect
-
-/-- `a` done on a line with no merge of its own. doc.go records a defect and leaves `a` done; the copy,
-as the row says, records none and returns `a` to place 1, running, a round counted on it. -/
-theorem done_no_merge :
-    docDefect (caseOf TaskDone noMerge) = true ∧ defects (caseOf TaskDone noMerge) = false ∧
-    tasksOf (caseOf TaskDone noMerge) = [("a", 1, TaskRunning, 1), ("d", 1, TaskRunning, 0)] := by
-  decide +kernel
-
-/-- `a` done on a line that merges: doc.go and the copy both record the defect, and `a` stays done. -/
-theorem done_with_merge :
-    docDefect (caseOf TaskDone withMerge) = true ∧ defects (caseOf TaskDone withMerge) = true ∧
-    (tasksOf (caseOf TaskDone withMerge)).head? = some ("a", 2, TaskDone, 0) := by
-  decide +kernel
-
-/-- `a` passed: doc.go and the copy both record no defect and return `a` to place 1, no round counted. -/
-theorem passed_no_merge :
-    docDefect (caseOf TaskPassed noMerge) = false ∧ defects (caseOf TaskPassed noMerge) = false ∧
-    (tasksOf (caseOf TaskPassed noMerge)).head? = some ("a", 1, TaskRunning, 0) := by
-  decide +kernel
-
-end DocGoDiffers
-
-/-- info: 'Workflow.returnAttested_done_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_done_coverage
-
-/-- info: 'Workflow.DocGoDiffers.done_no_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DocGoDiffers.done_no_merge
-
-/-- info: 'Workflow.DocGoDiffers.done_with_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DocGoDiffers.done_with_merge
-
-/-- info: 'Workflow.DocGoDiffers.passed_no_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DocGoDiffers.passed_no_merge
 
 /-- info: 'Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms lastImplementation_of_implements

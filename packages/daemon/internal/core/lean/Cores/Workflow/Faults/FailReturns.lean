@@ -36,8 +36,8 @@ theorem plant_at {s0 : State} {e0 : Event} {f : Task → Task} :
 
 /-- An entry leaves the entered task with the review rounds it enters with. -/
 theorem entry_task_rounds {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended fresh suffix s' effs) (hi : i < B.s.tasks.length) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
     (s'.tasks.getD i default).rounds = T'.rounds := by
   have hw : ∀ X : Task, X.rounds = T'.rounds → ((B.s.tasks.set i X).getD i default).rounds = T'.rounds :=
     fun X hX => by rw [SettleFrame.getD_set_self hi]; exact hX
@@ -85,7 +85,7 @@ theorem defect_stays_refuted : ¬ ValidReportAdvances defectStays := by
   unfold ValidReportAdvancesAt at hc
   rw [show defectStays defecting (NewReport 200 defectTester) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
-  obtain ⟨-, hR⟩ := (c8 hv hf (by decide +kernel) (by decide +kernel)).1 ha
+  obtain ⟨-, hR⟩ := (c8 hv hf).1 ha
   have hE := ((hR.1 hd).2 hnl)
   rw [hidx] at hE
   have hat := entry_task_at hE hlen
@@ -113,8 +113,8 @@ theorem returns_here_refuted : ¬ ValidReportAdvances returnsHere := by
   unfold ValidReportAdvancesAt at hc
   rw [show returnsHere (at_ 3) (NewReport 200 (tester VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
-  obtain ⟨-, hR⟩ := (c8 hv hf (by decide +kernel) (by decide +kernel)).1 ha
-  obtain ⟨m, -, hE⟩ := (hR.2 hd).2
+  obtain ⟨-, hR⟩ := (c8 hv hf).1 ha
+  have hE := (hR.2 hd).2
   unfold Enters EntersFrom at hE
   rw [hidx] at hE
   have hat := entry_task_at hE hlen
@@ -146,8 +146,8 @@ theorem uncounted_refuted : ¬ ValidReportAdvances selfReturnUncounted := by
   unfold ValidReportAdvancesAt at hc
   rw [show selfReturnUncounted auditing (NewReport 200 (auditor VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
-  obtain ⟨-, hR⟩ := (c8 hv hf (by decide +kernel) (by decide +kernel)).1 ha
-  obtain ⟨m, -, hE⟩ := (hR.2 hd).2
+  obtain ⟨-, hR⟩ := (c8 hv hf).1 ha
+  have hE := (hR.2 hd).2
   unfold Enters EntersFrom at hE
   rw [hidx] at hE
   have hr := entry_task_rounds hE hlen
