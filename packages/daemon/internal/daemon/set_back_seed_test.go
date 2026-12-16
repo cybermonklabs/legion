@@ -541,7 +541,7 @@ func TestUnrecordedChildSetBackLeavesLaterPersonStatus(t *testing.T) {
 }
 
 type unrecordedChildRig struct {
-	pool *store.Pool
+	pool   *store.Pool
 	client *chainDispatch
 	runner *outbox
 }
@@ -806,12 +806,12 @@ func TestUnrecordedChildSetBackPayloadIsReadableByOldDecoder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var old struct {
-		Kind string `json:"kind"`
-		Status string `json:"status"`
-		ObservedStatus string `json:"observedStatus"`
-		Reason string `json:"reason"`
+		Kind            string `json:"kind"`
+		Status          string `json:"status"`
+		ObservedStatus  string `json:"observedStatus"`
+		Reason          string `json:"reason"`
 		CloseGeneration uint64 `json:"closeGeneration"`
-		ObservedSeq int64 `json:"observedSeq"`
+		ObservedSeq     int64  `json:"observedSeq"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
