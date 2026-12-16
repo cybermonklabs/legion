@@ -2,10 +2,11 @@
 -- unreadable and starts every named partition dirty, the last two statements of
 -- 20261215200438, which this follows.
 --
--- The delete reads every row of meaning_vectors, about 21 µs a row, so minutes at the store
--- README's 4.25 million windows. 20261215200438 creates the hiding triggers on issues, artifacts,
--- comments, messages, asks and artifact_deletions, each under SHARE ROW EXCLUSIVE on its table,
--- held to the end of its transaction: run there, the delete held every write to those tables
+-- The delete reads every row of meaning_vectors: over 1,010,147 synthetic copies it took 21.3 and
+-- 21.4 s, 21.1 to 21.2 µs a copy, so about 90 s at the store README's 4.25 million windows, under
+-- the runner's 5-minute statement bound. 20261215200438 creates the hiding triggers on issues,
+-- artifacts, comments, messages, asks and artifact_deletions, each under SHARE ROW EXCLUSIVE on
+-- its table, held to the end of its transaction: run there, the delete held every write to those tables
 -- behind it for as long as it ran. Here it runs in a transaction of its own that creates no
 -- trigger and alters no table: it takes ROW EXCLUSIVE on meaning_vectors and meaning_vectors_dirty
 -- and ACCESS SHARE on the tables meaning_vectors_owner reads, so no read or write waits for it.
