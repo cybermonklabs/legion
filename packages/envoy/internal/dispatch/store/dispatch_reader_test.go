@@ -27,6 +27,14 @@ var dispatchReaderWithheld = []string{
 	"people.refresh_token",
 }
 
+// dispatchReaderNeverRead is each column that dispatch_reader may never read on the newest schema,
+// the store's one list of them: the columns of dispatchReaderWithheld, and each credential column
+// that a later migration adds, which that migration names here and grants to no one
+// (TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema).
+var dispatchReaderNeverRead = slices.Concat(dispatchReaderWithheld, []string{
+	// A migration after dispatch_reader_columns that adds a credential column names it here.
+})
+
 // readerProbe is one transaction, rolled back when the test ends, that holds a role of its own
 // with the membership of dispatch_reader that a read login has (INHERIT TRUE). CREATE ROLE is
 // transactional, and a role is the server's, not the database's, so nothing the probe makes
@@ -317,6 +325,59 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	p.exec("grant select (token_hash) on agent_tokens to dispatch_reader")
 	if wrong, _, _ := mismatches(); !slices.Equal(wrong, []string{"agent_tokens.token_hash"}) {
 		t.Errorf("control: with token_hash granted, the read finds %q, want agent_tokens.token_hash alone", wrong)
+	}
+}
+
+// TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema: after every migration, dispatch_reader
+// may read no column of dispatchReaderNeverRead (has_column_privilege, so a table-level grant, a
+// column grant and a grant to PUBLIC all count). A later migration that grants one by mistake, by
+// name or with a list copied from the schema, fails it; the test at dispatchReaderColumnsVersion
+// alone would not see that migration. A listed column that a later migration drops is not read.
+//
+// Control, in the test: with SELECT on agent_tokens.token_hash granted in a transaction the test
+// rolls back, as such a migration would grant it, the read names it. A read that finds none of the
+// listed columns fails the test, since it then shows nothing.
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+	t.Parallel()
+	p := newReaderProbe(t, OpenLatestMigratedTestStore(t))
+	readable := func() (found int, read []string) {
+		rows, err := p.tx.Query(t.Context(), `
+			select format('%s.%s', c.relname, a.attname), has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
+			  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+			 where n.nspname = 'public' and format('%s.%s', c.relname, a.attname) = any($1)
+			 order by 1`, dispatchReaderNeverRead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var column string
+			var canRead bool
+			if err := rows.Scan(&column, &canRead); err != nil {
+				t.Fatal(err)
+			}
+			found++
+			if canRead {
+				read = append(read, column)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return found, read
+	}
+	found, read := readable()
+	if found == 0 {
+		t.Fatalf("the newest schema holds none of %q, so the read shows nothing", dispatchReaderNeverRead)
+	}
+	if len(read) > 0 {
+		t.Errorf("after every migration dispatch_reader may read the withheld columns %q", read)
+	}
+
+	p.exec("grant select (token_hash) on agent_tokens to dispatch_reader")
+	if _, read := readable(); !slices.Equal(read, []string{"agent_tokens.token_hash"}) {
+		t.Errorf("control: with token_hash granted, the read finds %q, want agent_tokens.token_hash alone", read)
 	}
 }
 

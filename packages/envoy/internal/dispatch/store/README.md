@@ -81,7 +81,7 @@ The Database migrations section of `../../../cmd/dispatch/README.md` describes t
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration names in a grant to it (`20261216054103_dispatch_reader_columns`); a deployment makes its operators' read-only login a member and gives the role `CONNECT`.
 A column grant covers the columns it names alone, so a column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them, with `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
-Grant no column that holds a credential, a key, a token, the hash of a token or another secret; such a column stays unreadable with no further step.
+Grant no column that holds a credential, a key, a token, the hash of a token or another secret, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`, whose `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` fails once the role may read one of its columns after every migration.
 Grant nothing else to the role: no table privilege, no write, no privilege on a sequence, no default privilege and no membership, since each of those reaches a later column too.
 `dispatch_reader_test.go`'s `TestTheReadRoleHoldsNoGrantThatReachesALaterColumn` refuses each of them on the newest schema.
 `schema_migrations` is the runner's table, not a migration's, so the runner grants the role its columns after each run's migrations (`read_role.go`'s `grantVersionTable`), after `20261216054103` has taken the role's grants on every table of the schema away.
