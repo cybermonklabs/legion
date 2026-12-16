@@ -160,10 +160,16 @@ type inventoriedTransaction struct {
 }
 
 // transactions is the inventory of the transactions of the meaning vector work, the task progress
-// beside it and the block index's scope read, keyed by the function that opens each, as
-// transactionSources keys a function. Each function must be in the server program, its way in
-// transactionWays, and its bound held where it names one.
+// beside it, the block index's scope read and the read of stored display trees, keyed by the
+// function that opens each, as transactionSources keys a function. Each function must be in the
+// server program, its way in transactionWays, and its bound held where it names one.
 var transactions = map[string]inventoriedTransaction{
+	"internal/dispatch/texttrees.(Table).readSlice": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/texttrees.(Table).readSlice", text: "readKeysBoundSetting",
+		why: "each statement of a read of stored display trees (Table.ReadKeys) is its whole implicit transaction under the 5 s rule: statement_timeout readKeysBound (4 s) ends it on the server and the client waits readKeysDeadline (4.5 s). It looks up at most readKeysSlice (1,000) keys, and its pages follow its keys, about two a key, not the table's size: on the recipe's fixture with the shared buffers emptied, a statement of 1,000 read 1,963 to 2,028 pages (1.4 s at 0.687 ms a page), where one statement over the largest issue's 2,114 read 3,940 (2.7 s) and the probe's comment list of 2,481 ran 5.5 s cold"}},
+	"internal/dispatch/embedqueue.extendClaim": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "transactionBoundSetting",
+		why: "each renewal statement, of the claimed rows holding no vector and of the owed rows, is its whole implicit transaction under the claim statement's bounds (transactionWriteBound): transaction_timeout writeTransactionBound set to 0 first, statement_timeout writeStatementBound and lock_timeout 1 ms, before the client's writeDeadline. It writes no row holding a vector (extendClaim), so it makes no HNSW insert, which no timer ends: rewriting such a row for its next_attempt_at, a key of embeddings_pending, inserted its unchanged vector into its graphs again, 1,522 pages a row on average through a cold window (1.0 s at 0.687 ms a page), and two such renewals ran 3.8 s and 4.6 s; on the recipe's fixture with the shared buffers emptied, a renewal of 111 rows, 15 holding a vector, is one statement of 251 to 327 pages (0.2 s), and of 96 owed rows one of 6 or 7"}},
 	"internal/dispatch/embedqueue.claimBound": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/embedqueue.runWithin", text: "boundSetting",
 		why: "one read, its whole implicit transaction, within the 2.5 s of a failover (claimBoundRead): statement_timeout writeStatementBound (2 s) ends it on the server and the client waits 250 ms past it; it walks embeddings_pending from its head through the entries the queue's claims and commits leave until a vacuum, and a read the bound ends claims nothing that pass"}},

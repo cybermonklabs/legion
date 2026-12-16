@@ -121,6 +121,10 @@ var keyedWriteGuardStops = map[string]string{
 	// is the row's statement, and package store sets that only from a level's row locks, each of
 	// which reads as no write.
 	"store.waitForOwnerRow": "waits for an owner row in a batch of set_config and a row lock, which writes no row",
+	// A read of stored display trees (texttrees.Table.ReadKeys): each slice of at most a thousand
+	// keys is one batch, its own implicit transaction, of its statement_timeout set local and one
+	// select of text_trees, which writes no row.
+	"texttrees.Table.readSlice": "reads stored display trees in a batch of set_config and a select, which writes no row",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",

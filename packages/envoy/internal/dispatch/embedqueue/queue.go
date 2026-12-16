@@ -62,8 +62,10 @@ const (
 	// short statement and lets the pollers of two envoy-dispatch processes (a rolling deploy runs
 	// both) claim disjoint batches without either blocking on the other's embed call. Bisecting a
 	// batch every one of whose rows fails can itself take minutes, so claimWindow alone is not
-	// always enough; claimRenewal is what keeps that case's claim from lapsing mid-bisection; a
-	// crashed claimer's rows become eligible again once it passes unrenewed, not stuck forever.
+	// always enough; claimRenewal is what keeps that case's claim from lapsing mid-bisection, for
+	// every row but one holding a vector, whose renewal would insert its vector into its HNSW
+	// indexes again (extendClaim); a crashed claimer's rows become eligible again once it passes
+	// unrenewed, not stuck forever.
 	claimWindow = 2 * time.Minute
 	// batchPause separates one embed call from the next when neither is throttled: pending rows
 	// arrive in bursts (a bulk import, a coverage pass adding everything no trigger saw), and
@@ -1342,9 +1344,9 @@ func hnswInserts(kind string) int {
 // statementEnd is where the statement that writes rows from start on ends: before the first row
 // whose HNSW inserts (hnswInserts), added to those of the rows from start, would pass
 // statementInserts, else at the end of rows. Each row is counted as holding a vector: every row a
-// commit writes does, and a row a claim's renewal or a retry writes may still hold the vector of
-// an earlier text. The statement holds at least one row, so a loop over rows always moves on, and
-// an issue's row, three inserts, is a statement of its own.
+// commit writes does, and a row a retry writes may still hold the vector of an earlier text. The
+// statement holds at least one row, so a loop over rows always moves on, and an issue's row, three
+// inserts, is a statement of its own.
 func statementEnd(rows []pendingRow, start int) int {
 	inserts := 0
 	for end := start; end < len(rows); end++ {
@@ -1392,19 +1394,21 @@ func meaningOwner(kind, id string) string {
 // Before each statement it renews renewal's claim once that is due (claimRenewal.renew, needing
 // statementDeadline), and once a statement commits it resolves that statement's row
 // (claimRenewal.resolve), a held row too, so no renewal touches a row a statement wrote, nor waits
-// for a held row's holder: extendClaim would match a written row by its content_hash and insert
-// its new vector into its HNSW indexes again. The renewals keep the claim through a long commit:
-// the run inventory observed a vector commit open for 65.2 s, and a commit after a call that ran
-// to callBound starts with as little as callSlack of claimWindow left. A statement that ends at its
-// own bound - PostgreSQL's at statementBound (rolled back) or the client's at statementDeadline
-// (outcome unknown) - leaves its row under its claim and the commit goes on with the next row
-// (leftToClaim): a cold index can carry one row past the bound while the rows after it fit, and
-// ending the commit there would leave every later row of the batch, already embedded, to wait out
-// the claim and be embedded again. The caller writes no retry for a left or held row, so a scan
-// takes it again once the claim lapses, and finds a row a late commit wrote no longer pending. Any
-// other failure ends the commit with its error: the statements before it stay committed and
-// resolved, and the rows from it on keep their claim. The count of stale rows it logs leaves out
-// the pending rows a statement left or found held, whose text no write changed.
+// for a held row's holder. The renewals keep the claim of each row holding no vector through a
+// long commit: the run inventory observed a vector commit open for 65.2 s, and a commit after a
+// call that ran to callBound starts with as little as callSlack of claimWindow left. A row holding
+// a vector keeps its claim statement's claim (extendClaim says why), and the commit logs each such
+// row it writes after that claim lapsed (lapsedClaimMessage) and each row another claim had
+// already embedded at its text (embeddedAgainMessage). A statement that ends at its own bound -
+// PostgreSQL's at statementBound (rolled back) or the client's at statementDeadline (outcome
+// unknown) - leaves its row under its claim and the commit goes on with the next row (leftToClaim):
+// a cold index can carry one row past the bound while the rows after it fit, and ending the commit
+// there would leave every later row of the batch, already embedded, to wait out the claim and be
+// embedded again. The caller writes no retry for a left or held row, so a scan takes it again once
+// the claim lapses, and finds a row a late commit wrote no longer pending. Any other failure ends
+// the commit with its error: the statements before it stay committed and resolved, and the rows
+// from it on keep their claim. The count of stale rows it logs leaves out the pending rows a
+// statement left or found held, whose text no write changed.
 //
 // An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
 // written together by writeOwed, after the pending rows, under the owed write's own bound
@@ -1447,14 +1451,20 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 			}
 			defer answered.Close()
 			for answered.Next() {
-				var wrote, refused bool
+				var wrote, refused, heldVector, embedded bool
 				var row pendingRow
-				if err := answered.Scan(&wrote, &refused, &row.kind, &row.id); err != nil {
+				if err := answered.Scan(&wrote, &refused, &row.kind, &row.id, &heldVector, &embedded); err != nil {
 					return err
 				}
 				switch {
 				case wrote:
 					written++
+					if heldVector && renewal.lapsed() {
+						slog.Info(lapsedClaimMessage, "kind", row.kind, "id", row.id)
+					}
+					if embedded {
+						slog.Info(embeddedAgainMessage, "kind", row.kind, "id", row.id)
+					}
 				case refused:
 					slog.Info(store.MeaningVectorOwnerBusy, "site", "commit", "owner", meaningOwner(row.kind, row.id))
 					held = append(held, row)
@@ -1494,16 +1504,18 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 // statement never waits for another transaction's lock of a row, and owned keeps those of them
 // whose meaning vector owner key it holds too, tried without waiting
 // (store.MeaningVectorOwnerTry), which the vector trigger of the write then takes at once; the
-// update writes only the rows owned keeps. It answers each row it wrote (true, false), each row it
-// locked and was refused the key of (false, true), and each row that still holds its content_hash
-// in the statement's snapshot but that it could not lock (false, false): a row another transaction
-// holds, or, rarely, one a write changed or deleted after the snapshot.
+// update writes only the rows owned keeps. It answers each row it wrote (true, false), with
+// whether the row held a vector and whether that vector was already this text's as the statement
+// locked it, each row it locked and was refused the key of (false, true), and each row that still
+// holds its content_hash in the statement's snapshot but that it could not lock (false, false): a
+// row another transaction holds, or, rarely, one a write changed or deleted after the snapshot.
 var commitStatement = `
 	with v as (
 		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
 	),
 	locked as materialized (
-		select e.kind, e.id
+		select e.kind, e.id, e.embedding is not null as held_vector,
+		       e.embedding is not null and coalesce(e.embedded_hash = e.content_hash, false) as embedded
 		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		for update of e skip locked
 	),
@@ -1519,14 +1531,25 @@ var commitStatement = `
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		returning e.kind, e.id
 	)
-	select true, false, kind, id from written
+	select true, false, w.kind, w.id, l.held_vector, l.embedded from written w join locked l on l.kind = w.kind and l.id = w.id
 	union all
-	select false, true, kind, id from locked
+	select false, true, kind, id, false, false from locked
 	where (kind, id) not in (select kind, id from owned)
 	union all
-	select false, false, v.kind, v.id from v
+	select false, false, v.kind, v.id, false, false from v
 	where (v.kind, v.id) not in (select kind, id from locked)
 	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
+
+// lapsedClaimMessage is the line commitEmbeddings writes, with the row's kind and id, for each row
+// holding a vector it wrote once the claim its claim statement made had lapsed (claimRenewal.lapsed):
+// no renewal extends such a row's claim (extendClaim says why), so from then another process's scan
+// could claim it and embed it again. embeddedAgainMessage is the line it writes for each row it
+// wrote whose vector another claim's commit had already written at the same text: the second model
+// call of a row two claims embedded. A run's log counts both.
+const (
+	lapsedClaimMessage   = "dispatch embedqueue: a commit wrote a row holding a vector after its claim lapsed"
+	embeddedAgainMessage = "dispatch embedqueue: a commit wrote a row another claim had already embedded at its text"
+)
 
 // heldRowMessage is the message of the warning commitEmbeddings writes for each row its statement
 // could not lock (commitStatement), with the path, the row's kind and its id, as warnRolledBack
@@ -1739,10 +1762,10 @@ func clearOwed(ctx context.Context, deps Deps, rows []pendingRow) error {
 // retryRows schedules every row in rows for another attempt, by unnest, in statements of one row
 // each (statementEnd), each its own implicit transaction under the server's bound (runBounded), or
 // - only when permanent is true - marks a row dead once its own confirmed failures reach
-// retry.DeadLetterAttempts. A retry moves next_attempt_at, so like a claim (extendClaim) it is a
-// non-HOT update and re-inserts a stale vector the row still holds into its HNSW indexes. A
-// statement that fails leaves its rows and the rows after it under their claim, and the batch
-// blocked; no retry of the retry is written.
+// retry.DeadLetterAttempts. A retry moves next_attempt_at, so like a claim it is a non-HOT update
+// and re-inserts a stale vector the row still holds into its HNSW indexes. A statement that fails
+// leaves its rows and the rows after it under their claim, and the batch blocked; no retry of the
+// retry is written.
 // permanent distinguishes a row's own content failing (confirmed: a
 // commitEmbeddings non-finite-vector row, or a bisection row confirmSoloFailure confirmed with a
 // successful canary probe) from everything else a batch failure can mean - a whole-batch
