@@ -480,16 +480,6 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			var bBranch string
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a")); err != nil {
-					return err
-				}
-				var err error
-				bBranch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
-				return err
-			})
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
 				agentClaim(t, root.Key, "implementer"), record.RunEntry{Entry: 1}, stepClock, true)
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
@@ -505,7 +495,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				t.Fatalf("the aggregate phase = %s, want implementing from task a", at)
 			}
 			pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
+				Branch: taskBranch(t, pool, root.Key, "b"), Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)

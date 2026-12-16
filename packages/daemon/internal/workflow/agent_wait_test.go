@@ -261,9 +261,9 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
 		})
-		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 
 		firstStep(t, pool, engine, root.Key)
+		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)

@@ -1161,7 +1161,9 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done.
+	// planOfAB is the plan of task a, standing at at, which needs task b, done. b, the first task to
+	// start, took the issue's branch, so the root's pull request #42 is b's, and a works on a branch
+	// of its own (ownPullRequest).
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a
@@ -1172,13 +1174,6 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
-		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
-		// merging task's (record.StoredPlan.TaskOfBranch).
-		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b"))
-			return err
-		})
 	}
 	// ownPullRequest records task's own pull request number, open from the branch its start gave it
 	// into main at head-<task>: a task on a branch of its own passes its implementer only on it.

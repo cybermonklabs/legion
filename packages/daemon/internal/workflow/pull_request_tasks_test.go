@@ -20,9 +20,18 @@ import (
 )
 
 // assertTaskBranch fails the test unless task of key's plan at the issue's generation holds branch
-// on its row, as its start gave it (record.Store.StartTask); a plan that holds no such task fails it
-// too.
+// on its row, as its start gave it (record.Store.StartTask).
 func assertTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
+	t.Helper()
+	if got := taskBranch(t, pool, key, task); got != branch {
+		t.Fatalf("task %s of %s holds the branch %q, not %s", task, key, got, branch)
+	}
+}
+
+// taskBranch is the branch task of key's plan at the issue's generation holds on its row, the one
+// its start gave it (record.Store.StartTask). A plan that holds no such task, and a task that has
+// not started, which holds none, fail the test.
+func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 	t.Helper()
 	var row record.PlanTask
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -41,9 +50,10 @@ func assertTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string
 		}
 		return nil
 	})
-	if row.Branch != branch {
-		t.Fatalf("task %s of %s holds the branch %q, not %s", task, key, row.Branch, branch)
+	if row.Branch == "" {
+		t.Fatalf("task %s of %s holds no branch: it has not started, and a task takes its branch at its start", task, key)
 	}
+	return row.Branch
 }
 
 // pullRequestsOf is each pull request of key as the store reads it back whole

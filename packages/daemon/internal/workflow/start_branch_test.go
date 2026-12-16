@@ -90,11 +90,6 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, id := range []string{"a", "b"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), issue.Key, 1, id)); err != nil {
-				return err
-			}
-		}
 		start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Task: "Continue.", Generation: 1, Phase: phase.Testing}
 		_, err := queuedRow(t.Context(), tx, record.NewStore(), issue.Key, start, stepClock)
 		if err == nil || !strings.Contains(err.Error(), treeRoleToken(t, issue.Key, claim.RoleTester)) || !strings.Contains(err.Error(), string(phase.Testing)) {

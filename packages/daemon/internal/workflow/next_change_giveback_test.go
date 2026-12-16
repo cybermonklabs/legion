@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,11 +32,6 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceRetro}})
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, changeGeneration, "b"))
-		return err
-	})
 	rig.standIn(waitRoot, phase.Retro, "retro")
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
 	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headTwo})
