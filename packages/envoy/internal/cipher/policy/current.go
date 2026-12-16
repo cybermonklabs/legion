@@ -661,15 +661,15 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 // another reads that itself):
 //   - the decoder refuses the value, or the store answers a value that is not text
 //     (secretstore.ErrValueNotText), which no mint could use either, or the loader's check of a
-//     decoded value against its upstream refuses it as a stored value (Loader.CheckValue): the
-//     secret's value is refused at that version, and the set made live leaves the secret out under
-//     ReasonValueMalformed (withhold), which publish writes as one RefusedMessage line, marked
-//     first_load when first;
+//     decoded value refuses it as a stored value or as one the deployment does not bind
+//     (Loader.CheckValue): the secret's value is refused at that version, and the set made live
+//     leaves the secret out under ReasonValueMalformed (withhold), which publish writes as one
+//     RefusedMessage line, marked first_load when first;
 //   - the value decodes, and the loader's check passes: any refusal of the value ends, which
 //     publish writes as one ServableMessage line;
 //   - the read fails (a permission, a timeout, the store's own failure), or the loader's check
-//     fails for any other reason than the stored value (an upstream that refused or did not
-//     answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
+//     fails for any other reason than the stored value or the binding (an upstream that refused or
+//     did not answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
 //     another version than the one read, which ends, since a new version was listed. The first
 //     failure of a run writes ValueReadFailedMessage, and the read that succeeds after it
 //     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
@@ -747,8 +747,8 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 
 // decode decodes value, read for read, under its type (DecodeValue), and checks a value that
 // decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
-// value is refused, and why; or else the check's failure for any cause but the stored value, which
-// readValues records as a read that failed.
+// value is refused, and why; or else the check's failure for any cause but the stored value or the
+// deployment's binding, which readValues records as a read that failed.
 func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
 	if err := DecodeValue(read.key.secretType, value); err != nil {
 		return true, err.Error(), nil
@@ -760,7 +760,7 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
 	case err == nil:
 		return false, "", nil
-	case errors.Is(err, secrets.ErrMintStoredValue):
+	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
 		return true, err.Error(), nil
 	default:
 		return false, "", err

@@ -409,12 +409,13 @@ type Loader struct {
 	UppercaseNamesOff bool
 	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
 	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
-	// (secrets.GitHubApp.CheckValue), which for a github-app-kms value has Cloud KMS sign the App's
-	// JSON Web Token and GitHub's GET /app answer the App the value names, at the pod's first load
-	// and at each new binding after it. An error wrapping secrets.ErrMintStoredValue refuses the
-	// value as a decode does; any other is a read that failed, and the next load or reread checks
-	// again. name is the secret's policy name. Nil checks each value by its decode alone, as
-	// agent-secrets and every Loader a test builds that is not about the check do.
+	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not
+	// bind its secret to, and for a bound one has Cloud KMS sign the App's JSON Web Token and
+	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
+	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
+	// refuses the value as a decode does; any other is a read that failed, and the next load or
+	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
+	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.

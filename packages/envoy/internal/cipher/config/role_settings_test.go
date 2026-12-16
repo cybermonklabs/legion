@@ -138,6 +138,7 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SESSION_HANDOVERS entry takes a session name from it",
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
+	"BROKER_KMS_APP_SECRETS":          givesNone("a Cloud KMS key version for each secret"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
 	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),
 	"BROKER_SIGNIN_DEVICE_AUDIENCE":   givesNone("an audience"),

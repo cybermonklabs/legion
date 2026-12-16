@@ -201,6 +201,13 @@ var githubAppKMSRule = &keyRule{keys: []string{"app_id", "kms_key_version"}}
 
 var kmsKeyVersionPattern = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+/keyRings/[A-Za-z0-9_-]+/cryptoKeys/[A-Za-z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
 
+// ValidKMSKeyVersion reports whether version is a Cloud KMS key version's full resource name, the
+// form a github-app-kms value's kms_key_version must hold. The broker's binding of those secrets
+// (BROKER_KMS_APP_SECRETS) is held to it too, so the binding never names a version no value can.
+func ValidKMSKeyVersion(version string) bool {
+	return kmsKeyVersionPattern.MatchString(version)
+}
+
 // parseGitHubAppKMS is ParseValue for a github-app-kms value. A value holding a private key is
 // refused before anything else is read of it: the type exists so that no stored value holds the
 // App's key, and a key written into one beside the version would be read by every reader of the

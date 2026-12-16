@@ -9,7 +9,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 
-	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -44,7 +43,7 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 		}
 		minted, err := r.mint(t.Context(), kmsVersion(1), t)
 		mintedAcme(t, minted, err)
-		want := secrets.KMSPublicKeyFingerprintMessage
+		want := secrets.KMSBindingMessage
 		if refused {
 			want = secrets.KMSPublicKeyUnreadMessage
 		}
@@ -80,7 +79,6 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 func TestAPublicKeyReadThatHangsDoesNotHoldTheRelease(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
-	r.app.KMS.Signers.(*kmssign.Client).Timeout = 20 * time.Second
 	r.kms.SetPublicKeyFault(kmssigntest.Hang)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

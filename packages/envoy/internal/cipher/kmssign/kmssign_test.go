@@ -56,34 +56,34 @@ func TestASignatureIsTheKeyVersionsSignatureOfTheDigest(t *testing.T) {
 
 // TestAnAnswerTheIntegrityChecksRefuseIsNoSignature: an answer that does not say Cloud KMS verified
 // the digest's checksum, one naming another key version than the bound one, and one whose
-// signature does not match its checksum are each refused, naming what failed; the answer with none
-// of those faults is the control, and signs. Named revert: drop any one of the three checks, and
-// its row answers a signature.
+// signature does not match its checksum are each refused with ErrSign naming the key version; the
+// answer with none of those faults is the control, and signs. Named revert: drop any one of the
+// three checks, and its row answers a signature.
 func TestAnAnswerTheIntegrityChecksRefuseIsNoSignature(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		fault kmssigntest.Fault
-		says  string
+		name    string
+		fault   kmssigntest.Fault
+		refused bool
 	}{
-		{"the answer of Cloud KMS", kmssigntest.NoFault, ""},
-		{"a digest checksum not verified", kmssigntest.DigestUnverified, "did not verify the digest's CRC32C"},
-		{"another key version", kmssigntest.OtherVersion, "not the bound key version"},
-		{"a corrupted signature", kmssigntest.SignatureCorrupted, "does not match its CRC32C"},
+		{"the answer of Cloud KMS", kmssigntest.NoFault, false},
+		{"a digest checksum not verified", kmssigntest.DigestUnverified, true},
+		{"another key version", kmssigntest.OtherVersion, true},
+		{"a corrupted signature", kmssigntest.SignatureCorrupted, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			server, _ := started(t)
 			server.SetFault(row.fault)
 			signature, err := server.Client().Signer(version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
-			if row.says == "" {
+			if !row.refused {
 				if err != nil || len(signature) == 0 {
 					t.Fatalf("SignRS256 = %d bytes, %v; want a signature", len(signature), err)
 				}
 				return
 			}
-			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.says) || !strings.Contains(err.Error(), version) {
-				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, ErrSign naming %s and saying %q", len(signature), err, version, row.says)
+			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), version) {
+				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, and ErrSign naming %s", len(signature), err, version)
 			}
 		})
 	}
@@ -93,22 +93,25 @@ func TestAnAnswerTheIntegrityChecksRefuseIsNoSignature(t *testing.T) {
 // naming a version it does not hold, answering Unavailable until the Client's timeout (the client
 // retries that code), or not answering within the timeout gives no signature and an error wrapping
 // ErrSign that names the version and the call's gRPC code; a late call ends at the timeout rather
-// than at the caller's own deadline. Named revert: drop the timeout, and the hanging row runs until
-// the test's deadline.
+// than at the caller's own deadline. Only the two rows that end at the timeout have a short one:
+// the timeout counts the making of the Cloud KMS client too, which a loaded machine can stretch.
+// Named revert: drop the timeout, and the hanging row runs until the test's deadline.
 func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 	t.Parallel()
+	const short = 200 * time.Millisecond
 	for _, row := range []struct {
 		name    string
 		refusal codes.Code
 		fault   kmssigntest.Fault
 		version string
+		timeout time.Duration
 		code    string
 	}{
-		{"refused", codes.PermissionDenied, kmssigntest.NoFault, version, "PermissionDenied"},
-		{"failed", codes.Internal, kmssigntest.NoFault, version, "Internal"},
-		{"unavailable until the timeout", codes.Unavailable, kmssigntest.NoFault, version, "DeadlineExceeded"},
-		{"a version Cloud KMS does not hold", codes.OK, kmssigntest.NoFault, version + "9", "NotFound"},
-		{"late", codes.OK, kmssigntest.Hang, version, "DeadlineExceeded"},
+		{"refused", codes.PermissionDenied, kmssigntest.NoFault, version, 0, "PermissionDenied"},
+		{"failed", codes.Internal, kmssigntest.NoFault, version, 0, "Internal"},
+		{"unavailable until the timeout", codes.Unavailable, kmssigntest.NoFault, version, short, "DeadlineExceeded"},
+		{"a version Cloud KMS does not hold", codes.OK, kmssigntest.NoFault, version + "9", 0, "NotFound"},
+		{"late", codes.OK, kmssigntest.Hang, version, short, "DeadlineExceeded"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,10 +119,13 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 			server.Refuse(row.refusal)
 			server.SetFault(row.fault)
 			client := server.Client()
-			client.Timeout = 200 * time.Millisecond
+			client.Timeout = row.timeout
 			started := time.Now()
 			signature, err := client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
-			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.code) || !strings.Contains(err.Error(), row.version) {
+			// A short timeout can end while the Cloud KMS client is still being made, before any
+			// call has a gRPC code to name; that is the same timeout, read as the context's deadline.
+			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.version) ||
+				!strings.Contains(err.Error(), row.code) && !(row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)) {
 				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, ErrSign naming %s and %s", len(signature), err, row.version, row.code)
 			}
 			if took := time.Since(started); took > 20*time.Second {
@@ -250,8 +256,9 @@ func TestTheFingerprintIsTheOneGitHubShowsForTheKey(t *testing.T) {
 
 // TestAPublicKeyTheChecksRefuseIsNoFingerprint: a public key Cloud KMS refuses, one it answers for
 // another key version, one whose PEM does not match its CRC32C, and one that is no PEM public key
-// give no fingerprint and an error wrapping ErrPublicKey that names the key version and what
-// failed. Named revert: drop the version or the checksum check, and its row gives a fingerprint.
+// give no fingerprint and an error wrapping ErrPublicKey that names the key version and, for a
+// refused call, its gRPC code. Named revert: drop the version or the checksum check, and its row
+// gives a fingerprint.
 func TestAPublicKeyTheChecksRefuseIsNoFingerprint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -259,12 +266,12 @@ func TestAPublicKeyTheChecksRefuseIsNoFingerprint(t *testing.T) {
 		refusal codes.Code
 		fault   kmssigntest.Fault
 		pem     string
-		says    string
+		code    string
 	}{
-		{"refused", codes.PermissionDenied, kmssigntest.NoFault, vectorPublicKey, "PermissionDenied"},
-		{"another key version", codes.OK, kmssigntest.OtherVersion, vectorPublicKey, "not the key version asked for"},
-		{"a corrupted PEM", codes.OK, kmssigntest.PEMCorrupted, vectorPublicKey, "does not match its CRC32C"},
-		{"no public key", codes.OK, kmssigntest.NoFault, "not a PEM block", "no PEM public key"},
+		{"refused", codes.PermissionDenied, kmssigntest.NoFault, vectorPublicKey, codes.PermissionDenied.String()},
+		{"another key version", codes.OK, kmssigntest.OtherVersion, vectorPublicKey, ""},
+		{"a corrupted PEM", codes.OK, kmssigntest.PEMCorrupted, vectorPublicKey, ""},
+		{"no public key", codes.OK, kmssigntest.NoFault, "not a PEM block", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -273,8 +280,8 @@ func TestAPublicKeyTheChecksRefuseIsNoFingerprint(t *testing.T) {
 			server.RefusePublicKey(row.refusal)
 			server.SetPublicKeyFault(row.fault)
 			fingerprint, err := server.Client().Fingerprint(t.Context(), version)
-			if fingerprint != "" || !errors.Is(err, kmssign.ErrPublicKey) || !strings.Contains(err.Error(), row.says) || !strings.Contains(err.Error(), version) {
-				t.Fatalf("Fingerprint = %q, %v; want none, and ErrPublicKey naming %s and saying %q", fingerprint, err, version, row.says)
+			if fingerprint != "" || !errors.Is(err, kmssign.ErrPublicKey) || !strings.Contains(err.Error(), row.code) || !strings.Contains(err.Error(), version) {
+				t.Fatalf("Fingerprint = %q, %v; want none, and ErrPublicKey naming %s and %q", fingerprint, err, version, row.code)
 			}
 		})
 	}

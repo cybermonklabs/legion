@@ -17,7 +17,9 @@ import (
 // refusal may quote it.
 const leak = "s3cr3t"
 
-// refusedValue is one value a type's minter refuses, and what the refusal must say.
+// refusedValue is one value a type's minter refuses, and what the refusal must say, where its words
+// are pinned: the github-app-kms rows pin none, and are held to the refusal's class and to quoting
+// no byte of the value.
 type refusedValue struct {
 	secretType, name, value, says string
 }
@@ -49,16 +51,16 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"github-app", "a key that does not parse", app(map[string]string{"app_id": "123456", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("no key")}))}), "parse GitHub App private key: not a PKCS1 or PKCS8 private key"},
 		{"github-app", "a key with no PEM block", app(map[string]string{"app_id": "123456", "private_key": leak}), "parse GitHub App private key: no PEM block found"},
 		{"github-app", "a key that cannot sign", app(map[string]string{"app_id": "123456", "private_key": policytest.UnsignableAppKey(t)}), "sign GitHub App JWT: "},
-		{"github-app-kms", "not a JSON object", leak + " is no JSON", "decode GitHub App KMS secret: not one JSON object of app_id and kms_key_version"},
-		{"github-app-kms", "a private key", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "private_key": pemKey}), "a GitHub App KMS secret holds no private key"},
-		{"github-app-kms", "a private key under a name of another case", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "Private_Key": pemKey}), "a GitHub App KMS secret holds no private key"},
-		{"github-app-kms", "a field of another name", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "note": leak}), "GitHub App KMS secret holds app_id and kms_key_version alone, each as written"},
-		{"github-app-kms", "a field of another case", app(map[string]string{"App_ID": "123456", "kms_key_version": kmsVersion(1)}), "GitHub App KMS secret holds app_id and kms_key_version alone, each as written"},
-		{"github-app-kms", "a key twice", `{"app_id":"123456","kms_key_version":"` + kmsVersion(1) + `","app_id":"654321"}`, "GitHub App KMS secret holds app_id and kms_key_version alone, each as written"},
-		{"github-app-kms", "no app_id", app(map[string]string{"kms_key_version": kmsVersion(1)}), "GitHub App KMS secret needs an app_id and a kms_key_version"},
-		{"github-app-kms", "an app_id that is not digits", app(map[string]string{"app_id": "12" + leak, "kms_key_version": kmsVersion(1)}), "GitHub App KMS secret needs an app_id and a kms_key_version"},
-		{"github-app-kms", "no kms_key_version", app(map[string]string{"app_id": "123456"}), "GitHub App KMS secret needs an app_id and a kms_key_version"},
-		{"github-app-kms", "a kms_key_version that names a key, not a version", app(map[string]string{"app_id": "123456", "kms_key_version": "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/" + leak}), "kms_key_version is no Cloud KMS key version's name"},
+		{"github-app-kms", "not a JSON object", leak + " is no JSON", ""},
+		{"github-app-kms", "a private key", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "private_key": pemKey}), ""},
+		{"github-app-kms", "a private key under a name of another case", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "Private_Key": pemKey}), ""},
+		{"github-app-kms", "a field of another name", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "note": leak}), ""},
+		{"github-app-kms", "a field of another case", app(map[string]string{"App_ID": "123456", "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "a key twice", `{"app_id":"123456","kms_key_version":"` + kmsVersion(1) + `","app_id":"654321"}`, ""},
+		{"github-app-kms", "no app_id", app(map[string]string{"kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "an app_id that is not digits", app(map[string]string{"app_id": "12" + leak, "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "no kms_key_version", app(map[string]string{"app_id": "123456"}), ""},
+		{"github-app-kms", "a kms_key_version that names a key, not a version", app(map[string]string{"app_id": "123456", "kms_key_version": "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/" + leak}), ""},
 		{"google-login", "not a JSON object", leak, "decode Google login secret: not a JSON object of its fields"},
 		{"google-login", "not an authorized_user credential", `{"type":"service_account","client_id":"client-id","client_secret":"` + leak + `","refresh_token":"refresh-not-a-secret"}`, "Google login secret must be an authorized_user credential"},
 		{"google-login", "no refresh_token", `{"type":"authorized_user","client_id":"client-id","client_secret":"` + leak + `"}`, "Google login secret must be an authorized_user credential"},

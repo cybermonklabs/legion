@@ -97,6 +97,27 @@ func TestTheLoadersCheckRefusesOnlyAStoredValueAndChecksAgainAfterAnyOtherFailur
 	}
 }
 
+// TestTheLoadersCheckRefusesAValueTheDeploymentDoesNotBind: a check failing as the deployment's
+// binding (secrets.ErrMintNotBound) refuses the secret value-malformed at the first load, as a
+// refused stored value does, so a secret that copies a bound secret's value is served to nobody.
+// Named revert: read a binding failure as a read that failed, and the secret is served.
+func TestTheLoadersCheckRefusesAValueTheDeploymentDoesNotBind(t *testing.T) {
+	t.Parallel()
+	store := memory.New(policytest.TypeSecret("APP_KEY", typeOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)))
+	check := &valueCheck{err: fmt.Errorf("%w: secret APP_KEY", secrets.ErrMintNotBound)}
+	cur, err := policy.NewCurrent(t.Context(), policy.Loader{
+		Store: store, Prefix: policytest.Prefix, CheckValue: check.check,
+		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("NewCurrent: %v", err)
+	}
+	set := cur.Get()
+	if _, served := set.Secrets["APP_KEY"]; served || set.Refused[policytest.ID("APP_KEY")].Reason != policy.ReasonValueMalformed {
+		t.Fatalf("APP_KEY, which the deployment does not bind, is served %t and refused as %+v; want it refused %s", served, set.Refused[policytest.ID("APP_KEY")], policy.ReasonValueMalformed)
+	}
+}
+
 // TestACheckALoadsContextEndsRecordsNothing: a reload whose context ends while the loader's check of
 // a new version waits on its upstream records nothing of that check: no read-failed line and no
 // refusal, as for a store read the context cut short, and the next load checks that version again

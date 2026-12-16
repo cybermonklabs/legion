@@ -29,13 +29,18 @@ const githubAPIBase = "https://" + githubname.APIHost
 // it draws from; nil makes one attempt of each. It is a pointer, so every copy of the minter
 // (typeMinters takes it by value) draws from the one budget. KMS is the broker's Cloud KMS, which
 // signs for a github-app-kms secret, and nil in a broker that serves none; it is a pointer for the
-// same reason, so every copy reuses the one token it keeps.
+// same reason, so every copy reuses the one token it keeps. KMSKeyVersions is the deployment's
+// binding of each github-app-kms secret, by its policy name, to the one Cloud KMS key version the
+// broker may sign with for it (BROKER_KMS_APP_SECRETS): neither field of the stored value is
+// secret, so whoever may write a secret could copy the App's value into one of their own, and the
+// binding, not the value, chooses what Cloud KMS signs (boundKeyVersion). Nil binds nothing.
 type GitHubApp struct {
-	Base  string
-	HTTP  *http.Client
-	Now   func() time.Time
-	Retry *Retry
-	KMS   *KMS
+	Base           string
+	HTTP           *http.Client
+	Now            func() time.Time
+	Retry          *Retry
+	KMS            *KMS
+	KMSKeyVersions map[string]string
 }
 
 func (m GitHubApp) now() time.Time {
@@ -596,12 +601,13 @@ var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope
 // MintKMS is Mint for a github-app-kms secret, whose value names the App and the Cloud KMS key
 // version that holds its key: each JSON Web Token it carries to GitHub is one Cloud KMS signed
 // with that version (kmsJWT), reused for up to eight minutes, and GitHub's 401 to a reused one has
-// one new token signed and the call sent again (appJWT.renewed). A release whose signature Cloud
-// KMS refuses, fails or does not give in time fails as ErrMintUpstream, naming Cloud KMS and the key
-// version, and asks GitHub nothing: the minter holds no key, and the value none either
-// (parseGitHubAppKMS). A scope whose value is app is refused before anything is signed, since no
-// App JSON Web Token leaves the broker; the policy refuses such a profile too (blockTypeMismatch).
-// Everything after the token is Mint's (mintInstallations).
+// one new token signed and the call sent again (appJWT.renewed). A secret the deployment does not
+// bind to that version is refused as ErrMintNotBound before anything is signed (boundKeyVersion).
+// A release whose signature Cloud KMS refuses, fails or does not give in time fails as
+// ErrMintUpstream, naming Cloud KMS and the key version, and asks GitHub nothing: the minter holds
+// no key, and the value none either (parseGitHubAppKMS). A scope whose value is app is refused
+// before anything is signed, since no App JSON Web Token leaves the broker; the policy refuses such
+// a profile too (blockTypeMismatch). Everything after the token is Mint's (mintInstallations).
 func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error) {
 	scope := req.GitHub
 	if scope == nil {
@@ -620,6 +626,9 @@ func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error)
 	}
 	if m.KMS == nil {
 		return Minted{}, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrMintRefused, secret.AppID)
+	}
+	if err := m.boundKeyVersion(req.Source, secret); err != nil {
+		return Minted{}, err
 	}
 	mint := m.Retry.start(req.Type)
 	jwt, err := m.kmsJWT(ctx, mint, req.Source, secret)

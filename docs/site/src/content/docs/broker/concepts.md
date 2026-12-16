@@ -1098,10 +1098,20 @@ Its value names the App and that key version, and no key:
 The value holds those two fields alone, each once and in that case.
 A value that holds `private_key`, in any case, is refused `value-malformed`, and so is any other field.
 
+Neither field is secret, so the value does not choose what Cloud KMS signs: the deployment's
+`BROKER_KMS_APP_SECRETS` binds each such secret, by its name, to one key version
+([Operate](/legion/broker/operate/)).
+A secret the setting binds to no key version, and one whose value names another version than the
+bound one, are refused `value-malformed` at a pod's first read of them, and a release of one fails
+with `502 MINT_FAILED` (`class=binding`) before anything is signed.
+Without the binding, anyone who may write a secret could copy the App's value into a secret of
+their own and have the broker sign as the App for it.
+
 The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
 Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
 The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
-A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS, the key version and the gRPC code, and nothing is sent to GitHub.
+A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
+A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
 No other way to sign exists.
 
 The broker keeps one signed token for each App, and reuses it for up to eight minutes, a minute inside its nine-minute expiry.
@@ -1113,7 +1123,7 @@ While the binding stays current, the pod reuses that check, and the token while 
 Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
 Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
 The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
-Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs `broker: the public key of a github-app-kms secret's Cloud KMS key version has this fingerprint, in the form GitHub lists the App's keys in` with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page lists its keys, so the key version can be matched to one of them.
+Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
 Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
 
 A `github-app-kms` source serves installation tokens as a `github-app` source does.

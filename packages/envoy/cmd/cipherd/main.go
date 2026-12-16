@@ -1985,9 +1985,10 @@ func newKMS() *secrets.KMS {
 
 // newGitHubApp is the broker's GitHub App minter, of github-app and github-app-kms secrets alike:
 // against the stand-in GitHub BROKER_AIRLOCK_TEST_GITHUB_API_BASE names, else GitHub itself, with
-// retry, and signing through kms.
+// retry, signing through kms, and signing for a github-app-kms secret only with the key version
+// BROKER_KMS_APP_SECRETS binds to it.
 func newGitHubApp(cfg config.Config, retry *secrets.Retry, kms *secrets.KMS) secrets.GitHubApp {
-	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry, KMS: kms}
+	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry, KMS: kms, KMSKeyVersions: cfg.KMSAppSecrets}
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than

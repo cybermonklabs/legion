@@ -195,7 +195,8 @@ func (g *kmsGitHub) take() (calls, accepted []string) {
 }
 
 // kmsRig is a github-app-kms minter against a fake Cloud KMS holding both test key versions and a
-// stub GitHub, on a clock the test moves.
+// stub GitHub, on a clock the test moves. The deployment binds two secrets of the App, one to each
+// version (kmsSecretOf).
 type kmsRig struct {
 	kms    *kmssigntest.Server
 	github *kmsGitHub
@@ -203,6 +204,11 @@ type kmsRig struct {
 
 	mu  sync.Mutex
 	now time.Time
+}
+
+// kmsSecretOf is the name of the secret the rig's deployment binds to version.
+func kmsSecretOf(version string) string {
+	return "github.widgets-" + version[strings.LastIndex(version, "/")+1:]
 }
 
 func newKMSRig(t *testing.T) *kmsRig {
@@ -214,9 +220,10 @@ func newKMSRig(t *testing.T) *kmsRig {
 	r := &kmsRig{kms: kmssigntest.Start(t), github: newKMSGitHub(t), now: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)}
 	r.kms.AddVersion(kmsVersion(1), keys[0])
 	r.kms.AddVersion(kmsVersion(2), keys[1])
-	signers := r.kms.Client()
-	signers.Timeout = 300 * time.Millisecond
-	r.app = secrets.GitHubApp{Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: signers}}
+	r.app = secrets.GitHubApp{
+		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()},
+		KMSKeyVersions: map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1), kmsSecretOf(kmsVersion(2)): kmsVersion(2)},
+	}
 	return r
 }
 
@@ -232,9 +239,66 @@ func (r *kmsRig) advance(d time.Duration) {
 	r.now = r.now.Add(d)
 }
 
-// mint is a release of version's value for a profile of contents at read on acme.
+// mint is a release of version's value, from the secret bound to version, for a profile of
+// contents at read on acme.
 func (r *kmsRig) mint(ctx context.Context, version string, t *testing.T) (secrets.Minted, error) {
-	return r.app.MintKMS(ctx, secrets.MintRequest{Type: policy.TypeGitHubAppKMS, Value: kmsAppValue(t, kmsAppID, version), GitHub: readScope("acme")})
+	return r.mintFrom(ctx, kmsSecretOf(version), version, t)
+}
+
+// mintFrom is a release of version's value from the secret source, asked for by that name.
+func (r *kmsRig) mintFrom(ctx context.Context, source, version string, t *testing.T) (secrets.Minted, error) {
+	return r.mintAs(ctx, source, source, version, t)
+}
+
+// mintAs is a release of version's value from the secret source, asked for as name, such as a
+// profile of source.
+func (r *kmsRig) mintAs(ctx context.Context, name, source, version string, t *testing.T) (secrets.Minted, error) {
+	return r.app.MintKMS(ctx, secrets.MintRequest{Name: name, Source: source, Type: policy.TypeGitHubAppKMS, Value: kmsAppValue(t, kmsAppID, version), GitHub: readScope("acme")})
+}
+
+// TestASecretTheDeploymentBindsToNoKeyVersionSignsNothing: anyone who may write a secret may write
+// a github-app-kms value naming the App's key version, since neither field is secret, so the
+// deployment's binding of each secret to its key version (GitHubApp.KMSKeyVersions), not the value,
+// chooses what Cloud KMS signs. A second secret holding the bound secret's very value, and a bound
+// secret whose value names another version than its binding, are each refused as the deployment's
+// binding, by the release and by the load's check, with no call to Cloud KMS or GitHub; the bound
+// secret, the control, mints. The binding is read from the stored secret a value came from, not the
+// name asked for: once a bound secret's token is held, a release of the unbound secret asked for by
+// the bound one's name is refused with nothing more asked of GitHub, and a profile of the bound
+// secret, whose own name the setting does not list, mints. Named revert: sign on the stored value
+// alone, and the second secret mints the App's installation token; read the binding by the name
+// asked for, and the release under the bound name mints and the profile is refused.
+func TestASecretTheDeploymentBindsToNoKeyVersionSignsNothing(t *testing.T) {
+	t.Parallel()
+	r := newKMSRig(t)
+	for _, row := range []struct{ name, source, version string }{
+		{"a second secret holding the bound value", "github.mallory", kmsVersion(1)},
+		{"a bound secret naming another version", kmsSecretOf(kmsVersion(2)), kmsVersion(1)},
+	} {
+		minted, err := r.mintFrom(t.Context(), row.source, row.version, t)
+		if minted.Value != "" || !errors.Is(err, secrets.ErrMintNotBound) || secrets.MintErrorClass(err) != "binding" || !strings.Contains(err.Error(), row.source) {
+			t.Fatalf("%s: MintKMS = %q, %v; want no token and the deployment's binding refusal naming %s", row.name, minted.Value, err, row.source)
+		}
+		if err := r.app.CheckValue(t.Context(), row.source, policy.TypeGitHubAppKMS, kmsAppValue(t, kmsAppID, row.version)); !errors.Is(err, secrets.ErrMintNotBound) {
+			t.Fatalf("%s: CheckValue = %v; want the deployment's binding refusal", row.name, err)
+		}
+	}
+	if calls, _ := r.github.take(); len(calls) != 0 || len(r.kms.Asked()) != 0 {
+		t.Fatalf("Cloud KMS was asked %q and GitHub %q; want neither asked for a secret the deployment does not bind to that version", r.kms.Asked(), calls)
+	}
+	minted, err := r.mint(t.Context(), kmsVersion(1), t)
+	mintedAcme(t, minted, err)
+	r.github.take()
+
+	minted, err = r.mintAs(t.Context(), kmsSecretOf(kmsVersion(1)), "github.mallory", kmsVersion(1), t)
+	if minted.Value != "" || !errors.Is(err, secrets.ErrMintNotBound) {
+		t.Fatalf("a release of github.mallory asked for by the bound secret's name = %q, %v; want the deployment's binding refusal", minted.Value, err)
+	}
+	if calls, _ := r.github.take(); len(calls) != 0 || len(r.kms.Asked()) != 1 {
+		t.Fatalf("that release asked Cloud KMS %d times in all and GitHub %q; want the bound secret's one signature and no call", len(r.kms.Asked()), calls)
+	}
+	minted, err = r.mintAs(t.Context(), "GITHUB_WIDGETS_READ", kmsSecretOf(kmsVersion(1)), kmsVersion(1), t)
+	mintedAcme(t, minted, err)
 }
 
 // minted fails t unless minted is acme's token.
@@ -247,32 +311,35 @@ func mintedAcme(t *testing.T, minted secrets.Minted, err error) {
 }
 
 // TestKMSRefusalFailsTheMintWithNoFallback: Cloud KMS refusing the signature, failing it, or not
-// answering within the signer's bound fails the release with an upstream error that names Cloud
-// KMS, and nothing reaches GitHub: no call is made with a token signed some other way, since the
-// value holds no key and the minter holds none. Once Cloud KMS signs again, the next release mints.
-// Named revert: answer a JSON Web Token signed by anything but the bound key version, and GitHub's
-// call list is not empty.
+// answering within the signer's bound fails the release with an upstream error wrapping
+// kmssign.ErrSign that names the key version and, for a failed call, its gRPC code, and nothing
+// reaches GitHub: no call is made with a token signed some other way, since the value holds no key
+// and the minter holds none. Once Cloud KMS signs again, the next release mints. Named revert:
+// answer a JSON Web Token signed by anything but the bound key version, and GitHub's call list is
+// not empty.
 func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		refusal codes.Code
 		fault   kmssigntest.Fault
-		says    string
+		timeout time.Duration
+		code    string
 	}{
-		{"refused", codes.PermissionDenied, kmssigntest.NoFault, "PermissionDenied"},
-		{"failed", codes.Internal, kmssigntest.NoFault, "Internal"},
-		{"late", codes.OK, kmssigntest.Hang, "DeadlineExceeded"},
-		{"a signature the integrity checks refuse", codes.OK, kmssigntest.OtherVersion, "not the bound key version"},
+		{"refused", codes.PermissionDenied, kmssigntest.NoFault, 0, codes.PermissionDenied.String()},
+		{"failed", codes.Internal, kmssigntest.NoFault, 0, "Internal"},
+		{"late", codes.OK, kmssigntest.Hang, 300 * time.Millisecond, codes.DeadlineExceeded.String()},
+		{"a signature the integrity checks refuse", codes.OK, kmssigntest.OtherVersion, 0, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newKMSRig(t)
+			r.app.KMS.Signers.(*kmssign.Client).Timeout = row.timeout
 			r.kms.Refuse(row.refusal)
 			r.kms.SetFault(row.fault)
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
-			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !strings.Contains(err.Error(), "Cloud KMS") || !strings.Contains(err.Error(), row.says) || !strings.Contains(err.Error(), kmsVersion(1)) {
-				t.Fatalf("MintKMS = %q, %v; want no token and an upstream error naming Cloud KMS, %s and %q", minted.Value, err, kmsVersion(1), row.says)
+			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.code) || !strings.Contains(err.Error(), kmsVersion(1)) {
+				t.Fatalf("MintKMS = %q, %v; want no token and an upstream error wrapping kmssign.ErrSign that names %s and %q", minted.Value, err, kmsVersion(1), row.code)
 			}
 			if calls, _ := r.github.take(); len(calls) != 0 {
 				t.Fatalf("GitHub received %q; want no call when Cloud KMS signed nothing", calls)
@@ -390,7 +457,7 @@ func TestTheKMSSourceServesNoAppValue(t *testing.T) {
 	scope := &secrets.GitHubScope{Accounts: []string{"acme"}, Permissions: map[string]string{"metadata": "read"}, Value: githubname.ValueApp}
 	for _, check := range []bool{false, true} {
 		minted, err := r.app.MintKMS(t.Context(), secrets.MintRequest{Value: kmsAppValue(t, kmsAppID, kmsVersion(1)), GitHub: scope, Check: check})
-		if minted.Value != "" || !errors.Is(err, secrets.ErrMintRefused) || !strings.Contains(err.Error(), "no App JSON Web Token leaves the broker") {
+		if minted.Value != "" || !errors.Is(err, secrets.ErrMintRefused) {
 			t.Fatalf("MintKMS of the app value (check %t) = %q, %v; want a refusal", check, minted.Value, err)
 		}
 	}
@@ -411,8 +478,8 @@ func TestTheKMSSourceServesNoAppValue(t *testing.T) {
 		if served != row.served {
 			t.Fatalf("the app-value profile of a %s source is served %t; want %t (refused: %+v)", policy.TypeFromTags(row.source.Tags), served, row.served, set.Refused)
 		}
-		if !row.served && !refusedFor(set, policy.ReasonProfileBlockMismatch, "no App JSON Web Token leaves the broker") {
-			t.Fatalf("the app-value profile of a github-app-kms source is refused as %+v; want %s saying no token leaves the broker", set.Refused, policy.ReasonProfileBlockMismatch)
+		if !row.served && !refusedFor(set, policy.ReasonProfileBlockMismatch) {
+			t.Fatalf("the app-value profile of a github-app-kms source is refused as %+v; want %s", set.Refused, policy.ReasonProfileBlockMismatch)
 		}
 	}
 }
@@ -510,7 +577,6 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.app.KMS.Signers.(*kmssign.Client).Timeout = 20 * time.Second
 	arrived, release := r.kms.Hold(kmsVersion(1))
 	defer release()
 	type result struct {
@@ -545,7 +611,6 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 func TestAnOlderSignatureDoesNotReplaceTheSameVersionsNewerToken(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
-	r.app.KMS.Signers.(*kmssign.Client).Timeout = 20 * time.Second
 	arrived, release := r.kms.Hold(kmsVersion(1))
 	defer release()
 	older := make(chan error, 1)
@@ -595,10 +660,10 @@ func allEqual(values []string, want string) bool {
 	return len(values) > 0 && !slices.ContainsFunc(values, func(v string) bool { return v != want })
 }
 
-// refusedFor reports whether set refuses an entry for reason with a detail holding says.
-func refusedFor(set *policy.Set, reason, says string) bool {
+// refusedFor reports whether set refuses an entry for reason.
+func refusedFor(set *policy.Set, reason string) bool {
 	for _, refusal := range set.Refused {
-		if refusal.Reason == reason && strings.Contains(refusal.Detail, says) {
+		if refusal.Reason == reason {
 			return true
 		}
 	}

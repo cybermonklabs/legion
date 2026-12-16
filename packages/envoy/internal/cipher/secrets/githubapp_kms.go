@@ -60,14 +60,15 @@ const kmsJWTLifetime = 8 * time.Minute
 // None of them is a credential.
 const KMSAppCheckedMessage = "broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs"
 
-// KMSPublicKeyFingerprintMessage is logged, at INFO, after KMSAppCheckedMessage, followed by
-// name=, app=, kms_key_version= and public_key_fingerprint=: the key version's public key in the
-// form GitHub lists the App's keys in (kmssign.Client.Fingerprint), so the key version can be
-// matched to one of the App's keys there.
-const KMSPublicKeyFingerprintMessage = "broker: the public key of a github-app-kms secret's Cloud KMS key version has this fingerprint, in the form GitHub lists the App's keys in"
+// KMSBindingMessage is logged, at INFO, after KMSAppCheckedMessage: at a pod's boot and at each
+// binding change, once the bound key version's public key is read, followed by name=, app=,
+// kms_key_version= and public_key_fingerprint=, that key in the form GitHub's App settings page
+// shows the App's keys in (kmssign.Client.Fingerprint), so the key version can be matched to one of
+// them. It carries no key material.
+const KMSBindingMessage = "github app kms binding"
 
-// KMSPublicKeyUnreadMessage is logged, at WARN, in place of KMSPublicKeyFingerprintMessage when the
-// public key of the checked binding's key version could not be read, followed by name=, app=,
+// KMSPublicKeyUnreadMessage is logged, at WARN, in place of KMSBindingMessage when the public key
+// of the checked binding's key version could not be read, followed by name=, app=,
 // kms_key_version= and error=. The binding is served all the same: GET /app proved the key version
 // is the App's, and the fingerprint only names which of its keys.
 const KMSPublicKeyUnreadMessage = "broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it"
@@ -166,18 +167,18 @@ func (k *KMS) forget(appID, token string) {
 	}
 }
 
-// logFingerprint logs the fingerprint of version's public key to logger, with attrs, which name the
-// checked binding. It runs beside the release that checked the binding, on no deadline of that
-// release's (Signers bounds the read), since the fingerprint only names the key and the release
-// must not wait on it. logger is the one the check logged to, taken when the check passed, so the
-// line goes where the check's did however late the read ends.
+// logFingerprint logs the checked binding, named by attrs, with the fingerprint of its key version's
+// public key (KMSBindingMessage) to logger. It runs beside the release that checked the binding, on
+// no deadline of that release's (Signers bounds the read), since the fingerprint only names the key
+// and the release must not wait on it. logger is the one the check logged to, taken when the check
+// passed, so the line goes where the check's did however late the read ends.
 func (k *KMS) logFingerprint(ctx context.Context, logger *slog.Logger, version string, attrs []any) {
 	fingerprint, err := k.Signers.Fingerprint(ctx, version)
 	if err != nil {
 		logger.Warn(KMSPublicKeyUnreadMessage, append(attrs, "error", err)...)
 		return
 	}
-	logger.Info(KMSPublicKeyFingerprintMessage, append(attrs, "public_key_fingerprint", fingerprint)...)
+	logger.Info(KMSBindingMessage, append(attrs, "public_key_fingerprint", fingerprint)...)
 }
 
 // checkApp asks GitHub's GET /app with token, which secret's key version signed, and refuses the
@@ -210,10 +211,11 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 // CheckValue checks value, a type secret's value that decodes as secretType, against its upstream:
 // the policy calls it once for each version and type of a secret a broker pod lists, at the pod's
 // first load among them, after the decode (policy.Loader.CheckValue), and name is the secret. A
-// github-app-kms value has Cloud KMS sign the App's JSON Web Token and GitHub's GET /app answer the
-// App, as the first release of that binding would, and the token is kept for the releases after it;
-// the error of a binding of another App wraps ErrMintStoredValue (checkApp). Every other type is
-// checked by its decode alone, and answers nil.
+// github-app-kms value the deployment does not bind name to is refused as the binding's
+// (boundKeyVersion), and a bound one has Cloud KMS sign the App's JSON Web Token and GitHub's
+// GET /app answer the App, as the first release of that binding would, and the token is kept for
+// the releases after it; the error of a binding of another App wraps ErrMintStoredValue (checkApp).
+// Every other type is checked by its decode alone, and answers nil.
 func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value string) error {
 	if secretType != typeGitHubAppKMS {
 		return nil
@@ -225,6 +227,25 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	if m.KMS == nil {
 		return fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrMintRefused, parsed.GitHubAppKMS.AppID)
 	}
+	if err := m.boundKeyVersion(name, parsed.GitHubAppKMS); err != nil {
+		return err
+	}
 	_, err = m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), name, parsed.GitHubAppKMS)
 	return err
+}
+
+// boundKeyVersion refuses secret, the value of the stored secret source, unless the deployment
+// binds source to the key version secret names (KMSKeyVersions). It is weighed before anything is
+// signed: neither the App id nor the key version is secret, so a value alone may not choose what
+// Cloud KMS signs, or any secret's writer could sign as the App. The bound version is safe to name
+// in an error, since an operator reads it to fix the setting.
+func (m GitHubApp) boundKeyVersion(source string, secret GitHubAppKMSValue) error {
+	bound, ok := m.KMSKeyVersions[source]
+	if !ok {
+		return fmt.Errorf("%w: secret %s: the deployment binds no Cloud KMS key version to it", ErrMintNotBound, source)
+	}
+	if bound != secret.KeyVersion {
+		return fmt.Errorf("%w: secret %s: the deployment binds %s to it, which its stored value does not name", ErrMintNotBound, source, bound)
+	}
+	return nil
 }
