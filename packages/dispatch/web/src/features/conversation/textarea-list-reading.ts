@@ -1,9 +1,7 @@
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
 import { TEXTAREA_BLOCK_EXTENSIONS } from "@legion/proof-editor/textarea-block-reading";
 import { fromMarkdown, type Options, type Transform } from "mdast-util-from-markdown";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { parse, postprocess, preprocess } from "micromark";
-import { gfmTable } from "micromark-extension-gfm-table";
 
 /**
  * The one parse of a box's Markdown that the list keys read: micromark's events, with the columns
@@ -21,12 +19,6 @@ export type List = Extract<Block, { type: "list" }>;
 /** A node of a paragraph's words: text, or a mark, picture, tag or line break around or among
  *  them. */
 export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
-
-/** CommonMark with GFM's tables alone. */
-export const TABLES: Options = {
-  extensions: [gfmTable()],
-  mdastExtensions: [gfmTableFromMarkdown()],
-};
 
 /** The fence of the code block whose place starts at `code` in `text`, three or more backticks or
  *  tildes; undefined for indented code, whose place starts at its indent, where no fence stands. */
@@ -326,7 +318,10 @@ export function readLines(
             ? "html"
             : undefined;
     const space =
-      role !== undefined || type === "linePrefix" || type === "listItemPrefixWhitespace";
+      role !== undefined ||
+      type === "linePrefix" ||
+      type === "listItemPrefixWhitespace" ||
+      type === "gfmFootnoteDefinitionIndent";
     const marker = type === "listItemMarker" && prefix !== undefined ? prefix : undefined;
     if (!space && marker === undefined && type !== "blockQuoteMarker") continue;
     const start = marker?.start ?? token.start;

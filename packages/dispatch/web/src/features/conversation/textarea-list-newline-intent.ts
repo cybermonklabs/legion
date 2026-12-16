@@ -7,10 +7,12 @@ import {
   putAt,
   type SourceEdit,
 } from "./textarea-list-edits";
+import { taskBoxAt } from "./textarea-list-marker";
 import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
 import { blankForms, type Form } from "./textarea-list-newline-forms";
 import {
   agreedBefore,
+  boxAlone,
   changesLaterBlocks,
   holdsCodeOpen,
   rawKeepsAgreed,
@@ -61,7 +63,8 @@ import { lineStart } from "./textarea-list-reading";
  *    read as a thematic break, `bullet` is the bullet the item's list takes in place of its own
  *    on that line, on the new marker and on each later item of the list (`emptiedLine`).
  *  - `lift`: the item whose marker starts at `item` moves out one level, as Shift+Tab moves it,
- *    with the blocks `moved` names (`itemLiftPlan` in `textarea-list-move.ts`).
+ *    with the blocks `moved` names and the marker it writes for the item, that of the list the
+ *    item joins (`itemLiftPlan` in `textarea-list-move.ts`).
  *  - `remove`: the marker of the empty item whose marker starts at `item` goes, and its line is
  *    left a paragraph line of its parent or the end of the list, with a blank line put in at the
  *    start of each line that starts at an offset of `blankLines`.
@@ -123,9 +126,13 @@ export interface Named {
   readonly respelled: ReadBlock | undefined;
 }
 
-/** The blocks of `before`, the box's reading of the text before the key, that `intent` names;
- *  undefined where `before` holds none of them. */
-function named(before: readonly ReadBlock[], intent: NewlineIntent): Named | undefined {
+/** The blocks of `before`, the box's reading of `text`, the text before the key, that `intent`
+ *  names; undefined where `before` holds none of them. */
+function named(
+  text: string,
+  before: readonly ReadBlock[],
+  intent: NewlineIntent
+): Named | undefined {
   const itemAt = intent.kind === "box" ? undefined : intent.item;
   const wordsAt = intent.kind === "split" || intent.kind === "box" ? intent.words : undefined;
   const paragraph =
@@ -149,7 +156,7 @@ function named(before: readonly ReadBlock[], intent: NewlineIntent): Named | und
     moved = destinations;
     respelled = before.find(
       (block) =>
-        block.holder === item && block.kind === "paragraph" && /^\[[xX]?\]$/.test(block.words ?? "")
+        block.holder === item && boxAlone(text, block) && taskBoxAt(text, block.at, "editor")
     );
   } else if (intent.kind === "remove") {
     moved.set(item, { kind: "gone" });
@@ -181,7 +188,7 @@ function formFailure(
   caret: number
 ): Failure | undefined {
   const place = placeAfter(edits);
-  const read = boxReadsIntent(written, before.box, after.box, place, names, caret);
+  const read = boxReadsIntent(text, written, before.box, after.box, place, names, caret);
   const failure =
     "check" in read
       ? read
@@ -198,7 +205,8 @@ function formFailure(
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:
  *  `typedWord` where a form that passed the first three checks failed the typed word; `heldCode`
  *  where micromark's reading of `plain`, the plain form (`raw`), still holds indented code open at
- *  `empty`, the empty marker's place, where no blank line or other form can end it; `laterBlock`
+ *  one of `empties`, the places of the empty items the plain form writes or leaves, where no blank
+ *  line or other form can end it; `laterBlock`
  *  where `intent` changes an empty item or adds an item whose marker line holds no words, and
  *  every form changes a block that stood after the item it names, even where an earlier block
  *  supplied its first failure. For the split of an empty item that holds a sublist
@@ -212,10 +220,10 @@ function refusal(
   failed: readonly { readonly failure: Failure }[],
   plain: string,
   raw: readonly ReadBlock[],
-  empty: number | undefined
+  empties: readonly (number | undefined)[]
 ): "laterBlock" | "typedWord" | "heldCode" | undefined {
   if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";
-  if (empty !== undefined && holdsCodeOpen(plain, raw, empty)) return "heldCode";
+  if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";
   const emptyOrBare =
     intent.kind === "lift" || intent.kind === "remove" || (intent.kind === "split" && intent.bare);
   if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "laterBlock";
@@ -258,6 +266,20 @@ function emptyMarkerAt(
   return intent.kind === "split" ? lineStart(written, at) + intent.lead : undefined;
 }
 
+/** The place in the plain form, which `edits` write, of the item that a lift leaves empty: the
+ *  lifted item's holder where, in `before`, the box's reading of the text before the key, it holds
+ *  the lifted item alone, as the outer item of `- * [ ]` does. */
+function leftEmptyAt(
+  names: Named,
+  before: readonly ReadBlock[],
+  edits: readonly SourceEdit[]
+): number | undefined {
+  const holder = names.item.holder;
+  if (names.intent.kind !== "lift" || holder?.kind !== "listItem") return undefined;
+  const held = before.filter((block) => block.holder === holder);
+  return held.length === 1 ? placeAfter(edits)(holder.at) : undefined;
+}
+
 /** The newline key's result for `plan` on `text` with the caret at `caret`, or a result that
  *  changes nothing. Its forms are tried in order: the plain form, and for a split or a lift a blank
  *  line before the empty marker's line, before the topmost line of each relevant chain run, and at
@@ -273,7 +295,8 @@ function emptyMarkerAt(
  *  box did (`rawKeepsAgreed`), and a word typed at the caret the form leaves keeps every later
  *  block (`typedWord`). Where no form passes, the key changes nothing for one of three reasons
  *  (`refusal`): every form that passed the first three checks failed the typed word; micromark
- *  still holds indented code open at the empty marker's place; or a change on an empty item, or a
+ *  still holds indented code open at the empty marker's place, or at the item a lift leaves empty
+ *  (`leftEmptyAt`); or a change on an empty item, or a
  *  new item whose marker line holds no words, would change a later block that no form keeps. The
  *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). Any other case throws
  *  `unlisted`'s error. Each text is read once, both views together: the text
@@ -281,7 +304,7 @@ function emptyMarkerAt(
 export function checkedNewline(text: string, plan: NewlinePlan, caret: number): NewlineEdit {
   const { intent } = plan;
   const before = readings(text);
-  const names = before === undefined ? undefined : named(before.box, intent);
+  const names = before === undefined ? undefined : named(text, before.box, intent);
   const plain = editedText(text, plan.edits);
   const first = readings(plain);
   const unplaced: Failure = {
@@ -373,12 +396,13 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     if (ownRead === undefined) failed.push({ failure: unplaced, form: "the own-line form" });
   }
   const empty = emptyMarkerAt(intent, names.item, plan.edits, plain, plan.caret);
+  const left = leftEmptyAt(names, before.box, plan.edits);
   const sublistSplit =
     intent.kind === "split" &&
     intent.start &&
     intent.words === undefined &&
     before.box.find((block) => block.holder === names.item)?.kind === "listItem";
-  if (refusal(intent, sublistSplit, failed, plain, first.raw, empty) !== undefined) {
+  if (refusal(intent, sublistSplit, failed, plain, first.raw, [empty, left]) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }
   throw unlisted(

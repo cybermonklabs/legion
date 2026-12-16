@@ -1,16 +1,13 @@
 import { expect } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
-import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
-import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
+import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
+import { EditorState, listTabTransaction, TextSelection } from "@legion/proof-editor/testing";
 
 import {
   blockWords,
+  type GfmItem,
   gfmItems,
   gfmTree,
+  gfmWordsTree,
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
@@ -19,9 +16,7 @@ import { listNewlineEdit } from "./textarea-list-newline";
 import { listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 
-/** The helpers the tests of the list keys and list typing share: `textarea-list-tab.test.ts`,
- *  `textarea-list-tab-lift.test.ts`, the `textarea-list-tab-selection*.test.ts` and
- *  `textarea-list-newline*.test.ts` suites, and `textarea-list-typing.test.ts`. */
+/** The helpers that the tests of the list keys and of list typing share. */
 
 /** `text` with a list key's `edit` made to it: its `replacement` in place of `start`..`end`. */
 export function applyEdit(
@@ -151,10 +146,13 @@ interface InlineNode extends MarkdownNode {
   readonly children?: readonly InlineNode[];
 }
 
-/** Each list item GFM reads in `markdown`, bare web addresses included, in document order: its
- *  box (checked, unchecked, or null where it is no task) and the runs of its first paragraph's
- *  words. */
-export function itemRuns(markdown: string): readonly (readonly [boolean | null, readonly Run[]])[] {
+/** Each list item GFM reads, in document order: its box (checked, unchecked, or null where it is
+ *  no task) and the runs of its first paragraph's words. */
+export type ItemRuns = readonly (readonly [boolean | null, readonly Run[]])[];
+
+/** Each list item GFM reads in `markdown` (`gfmWordsTree`), bare web addresses included, in
+ *  document order (`ItemRuns`). */
+export function itemRuns(markdown: string): ItemRuns {
   const items: (readonly [boolean | null, readonly Run[]])[] = [];
   const addRuns = (nodes: readonly InlineNode[], marks: readonly string[], runs: Run[]) => {
     const run = (text: string, mark?: string) =>
@@ -179,17 +177,19 @@ export function itemRuns(markdown: string): readonly (readonly [boolean | null, 
     }
     for (const child of node.children ?? []) walk(child);
   };
-  walk(
-    fromMarkdown(markdown, {
-      extensions: [gfmStrikethrough(), gfmTaskListItem(), gfmAutolinkLiteral()],
-      mdastExtensions: [
-        gfmStrikethroughFromMarkdown(),
-        gfmTaskListItemFromMarkdown(),
-        gfmAutolinkLiteralFromMarkdown(),
-      ],
-    })
-  );
+  walk(gfmWordsTree(markdown));
   return items;
+}
+
+/** The runs `itemRuns` reads in the items GFM reads as `items` (`gfmItems`): each item's box, and
+ *  its words as one run with no mark, none where it holds no words. */
+export function plainRuns(items: readonly GfmItem[]): ItemRuns {
+  return items.map(([words, , , checked]) => [checked, words === "" ? [] : [[words, ""]]]);
+}
+
+/** `plainRuns` of items that are no tasks, each holding `words`. */
+export function plainItems(...words: readonly string[]): ItemRuns {
+  return plainRuns(words.map((each): GfmItem => [each, null, 1, null]));
 }
 
 /** `text` with the newline key's or list typing's `edit` made to it: its `text` in place of
@@ -230,8 +230,8 @@ export function typeMore(text: string, caret: number): string {
 }
 
 /** The blocks GFM reads in each item of the first list of `markdown` that holds an item whose own
- *  words are `words`, in order, as `firstItemBlocks` (`textarea-list-newline-empty.test.ts`) reads
- *  them, or none where no list holds one. */
+ *  words are `words`, in order, each paragraph as its words and each other block as its type
+ *  (`blockWords`), or none where no list holds one. */
 export function listBlocks(markdown: string, words: string): readonly (readonly string[])[] {
   const lists = (node: MarkdownNode): MarkdownNode[] => [
     ...(node.type === "list" ? [node] : []),
@@ -241,4 +241,105 @@ export function listBlocks(markdown: string, words: string): readonly (readonly 
     node.children?.some((item) => itemWords(item) === words)
   );
   return list?.children?.map(blockWords) ?? [];
+}
+
+/** Each list item's runs as GFM reads them (`itemRuns`), in document order, with a code span's
+ *  line endings read as the spaces CommonMark reads them as. */
+function runsRead(markdown: string): readonly (readonly Run[])[] {
+  return itemRuns(markdown).map(([, runs]) =>
+    runs.map(
+      ([words, marks]) =>
+        [marks.includes("inlineCode") ? words.replace(/\r?\n/g, " ") : words, marks] as const
+    )
+  );
+}
+
+/** Expects the newline key, which turned `before` into `after`, to have split one item into two
+ *  that hold its words (`runsRead`): the items before it as they were, then the item that keeps
+ *  the start of its words and the new item that takes their end, with nothing between the two
+ *  but the whitespace CommonMark drops at the split, a line break or the blanks around it. Inside
+ *  a code span that whitespace is code, so the two items' code spans hold the code GFM read in
+ *  the item before the key, in order, no more and no less: where the split falls inside one, its
+ *  two parts join to exactly its code. */
+export function expectWordsKept(before: string, after: string): void {
+  const held = runsRead(before);
+  const split = runsRead(after);
+  expect(split).toHaveLength(held.length + 1);
+  let index = 0;
+  while (index < held.length - 1 && Bun.deepEquals(held[index], split[index])) index++;
+  const [first, second] = [split[index], split[index + 1]];
+  const words = (runs: readonly Run[]) => runs.map(([each]) => each).join("");
+  const literal = (each: string) => each.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const joined = `^${literal(words(first))}[ \\t\\n]*${literal(words(second))}$`;
+  expect(words(held[index])).toMatch(new RegExp(joined));
+  const code = (runs: readonly Run[]) => runs.filter(([, marks]) => marks.includes("inlineCode"));
+  const parts: Run[] = [...code(first), ...code(second)];
+  // A code span the split falls inside reads as one span before the key and two after it, the
+  // last of the item before the split and the first of the new item.
+  const at = code(first).length - 1;
+  if (at >= 0 && code(held[index]).length < parts.length) {
+    parts.splice(at, 2, [`${parts[at][0]}${parts[at + 1][0]}`, parts[at][1]]);
+  }
+  expect(code(held[index])).toEqual(parts);
+}
+
+/** Expects the newline key at the `|` of `before` to write `after`, with the caret at the `|`
+ *  there; GFM to read the items `runs` in it (`itemRuns`) and `typed` once `Zed` is typed at the
+ *  caret; and the two items the key leaves to hold the words of the item it split
+ *  (`expectWordsKept`). */
+export function expectSplitWords(
+  before: string,
+  after: string,
+  runs: ItemRuns,
+  typed: ItemRuns
+): void {
+  const caret = after.indexOf("|");
+  const text = after.replace("|", "");
+  const source = before.replace("|", "");
+  expect(pressNewline(source, before.indexOf("|"))).toEqual({ caret, text });
+  expect(itemRuns(text)).toEqual(runs);
+  expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+  expectWordsKept(source, text);
+}
+
+/** `text` without its `‸`, and the caret where the `‸` stands. */
+export function marked(text: string) {
+  return { caret: text.indexOf("‸"), text: text.replace("‸", "") };
+}
+
+/** A place in a text's words: `offset` characters into the first paragraph, in document order,
+ *  whose words are `words`. */
+export type Place = readonly [words: string, offset: number];
+
+// Made at the first call, so a test that imports this file for its other helpers loads no editor.
+let engine: Promise<HeadlessProofEditor> | undefined;
+
+/** What the Proof editor's own Tab, or Shift+Tab where `outdent`, does (`listTabTransaction`) in
+ *  the document it opens `markdown` as, with the selection from `from` to `to`: the Markdown it
+ *  writes, `kept` where it takes the key and changes nothing, or undefined where it leaves the key
+ *  to the browser. */
+export async function editorTab(
+  markdown: string,
+  outdent: boolean,
+  from: Place,
+  to: Place = from
+): Promise<string | undefined> {
+  engine ??= createHeadlessProof();
+  const proof = await engine;
+  const doc = proof.parseMarkdown(markdown);
+  const position = ([words, offset]: Place) => {
+    let at: number | undefined;
+    doc.descendants((node, start) => {
+      if (at !== undefined) return false;
+      if (node.type.name === "paragraph" && node.textContent === words) at = start + 1 + offset;
+      return true;
+    });
+    if (at === undefined) throw new Error(`No paragraph holds ${words}`);
+    return at;
+  };
+  const selection = TextSelection.create(doc, position(from), position(to));
+  const state = EditorState.create({ doc, schema: proof.schema, selection });
+  const tab = listTabTransaction(state, outdent);
+  if (tab === undefined) return undefined;
+  return tab.docChanged ? proof.serializeMarkdown(tab.doc) : "kept";
 }

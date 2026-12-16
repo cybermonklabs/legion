@@ -1,0 +1,263 @@
+/**
+ * The newline key's one contract judges what each form reads as, not only its words: a hard break
+ * that ends an item's words before a line of markers alone, the item that a lift leaves empty
+ * after indented code, the marks, links, atoms, blanks and task state of a split item's words, the
+ * kind, delimiter and start of each list, the lifted item's new marker, and the bytes of every
+ * line the key does not write.
+ */
+
+import { expect, test } from "bun:test";
+
+import { gfmTree, itemWords, type TaskNode } from "../../__tests__/markdown-list-items";
+import type { SourceEdit } from "./textarea-list-edits";
+import { applyNewlineEdit, pressedNewline } from "./textarea-list-fixture";
+import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
+
+/** A node of the tree GFM reads, with a list's kind and start. */
+interface ListNode extends TaskNode {
+  readonly ordered?: boolean | null;
+  readonly start?: number | null;
+  readonly children?: readonly ListNode[];
+}
+
+/** A plan that splits the item whose marker starts at `item` inside or at the end of its words,
+ *  which start at `words`, with `edits`, and leaves the caret at `caret`. */
+function wordsSplit(
+  item: number,
+  words: number,
+  edits: readonly SourceEdit[],
+  caret: number,
+  bare = false
+): NewlinePlan {
+  return {
+    caret,
+    edits,
+    intent: { bare, box: false, item, kind: "split", lead: 0, start: false, words },
+  };
+}
+
+// Dispatch reads a backslash at the end of an item's words, before a line of markers alone that
+// the box reads as an empty sub-item, as a hard break that joins that line to the words: the
+// same reading before the key and after it. The key writes its form there, as it does after a
+// break of two trailing spaces, and throws nothing.
+for (const [text, carets, written] of [
+  ["- a\\\n  1.", [0, 1, 2], { caret: 5, text: "- \n- a\\\n  1." }],
+  ["- x\n- a\\\n  2)", [4, 5, 6], { caret: 9, text: "- x\n- \n- a\\\n  2)" }],
+  ["> - a\\\n>   1.", [2, 4], { caret: 9, text: "> - \n> - a\\\n>   1." }],
+  ["- w\\\n  * ", [0, 1, 2], { caret: 5, text: "- \n- w\\\n  * " }],
+  ["- w\\\n  + ", [0, 1, 2], { caret: 5, text: "- \n- w\\\n  + " }],
+  ["- w\\\n  1. ", [0, 1, 2], { caret: 5, text: "- \n- w\\\n  1. " }],
+  ["- w\\\n\t* ", [0, 1, 2], { caret: 5, text: "- \n- w\\\n\t* " }],
+  ["- [X] w\\\n    1)", [0, 1, 2, 3, 4, 5, 6], { caret: 13, text: "- [ ] \n- [X] w\\\n    1)" }],
+  // The marker line that this split empties stands right under Alpha's words, where Dispatch
+  // would read its `-` as Alpha's heading underline, so the key writes a blank line before it.
+  [
+    "- Alpha\n  - w\\\n    * ",
+    [8, 9, 10, 11, 12],
+    { caret: 18, text: "- Alpha\n\n  - \n  - w\\\n    * " },
+  ],
+  ["- w\\\n  * \n- x", [10, 11, 12], { caret: 15, text: "- w\\\n  * \n- \n- x" }],
+  ["- w\\\n  * \n- x", [13], { caret: 16, text: "- w\\\n  * \n- x\n- " }],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key splits an item whose words end in a backslash break above markers alone: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual(written);
+    });
+  }
+}
+
+// A split inside the words of the item above moves the item whose words end in the break into
+// the new item with its line of markers alone, which Dispatch keeps in those words.
+for (const [caret, written] of [
+  [3, { caret: 6, text: "- A\n- lpha\n  - w\\\n    * " }],
+  [4, { caret: 7, text: "- Al\n- pha\n  - w\\\n    * " }],
+  [5, { caret: 8, text: "- Alp\n- ha\n  - w\\\n    * " }],
+  [6, { caret: 9, text: "- Alph\n- a\n  - w\\\n    * " }],
+  [7, { caret: 10, text: "- Alpha\n- \n  - w\\\n    * " }],
+] as const) {
+  test(`the newline key splits the item above one whose words end in a backslash break: at ${caret}`, () => {
+    expect(pressedNewline("- Alpha\n  - w\\\n    * ", caret)).toEqual(written);
+  });
+}
+
+// Lifting the inner task of `- * [ ]` leaves the outer item empty right after indented code, where
+// Dispatch's readers still hold the code open and would read that item as words: the key changes
+// nothing there, and the caret stays.
+test("the newline key changes nothing where a lift leaves an item empty in open indented code", () => {
+  const text = "    code\n\n- * [ ]";
+  expect(pressedNewline(text, 13)).toEqual({ caret: 13, text });
+});
+
+// Each plan below writes a result whose plain words the box reads as the split item's, but which
+// reads otherwise: a list that starts at another number, a task where the words held a literal
+// box, a mark or a link lost, a blank lost or an NBSP dropped away from the split. The contract
+// writes none of them; the key's own plan for the same press passes.
+for (const [name, text, caret, plan, own] of [
+  [
+    "a list that starts at 1 where it started at 3",
+    "3. A\n4. B",
+    3,
+    {
+      caret: 7,
+      edits: [
+        { end: 1, start: 0, text: "1" },
+        { end: 3, start: 3, text: "\n2. " },
+      ],
+      intent: { bare: false, box: false, item: 0, kind: "split", lead: 0, start: true, words: 3 },
+    },
+    { caret: 7, text: "3. \n4. A\n4. B" },
+  ],
+  [
+    "a task read in words that held a literal box",
+    "- a [ ] b",
+    4,
+    wordsSplit(0, 2, [{ end: 4, start: 4, text: "\n- " }], 7),
+    { caret: 7, text: "- a \n- \\[ ] b" },
+  ],
+  [
+    "strong words that lose their mark",
+    "- **Bold text**",
+    8,
+    wordsSplit(0, 2, [{ end: 15, start: 2, text: "Bold\n- text" }], 9),
+    { caret: 13, text: "- **Bold**\n-  **text**" },
+  ],
+  [
+    "linked words that lose their link",
+    "- [one two](http://x.y)",
+    7,
+    wordsSplit(0, 2, [{ end: 23, start: 6, text: "](http://x.y)\n- two" }], 22),
+    { caret: 24, text: "- [one ](http://x.y)\n- [two](http://x.y)" },
+  ],
+  [
+    "a blank lost inside the new item's words",
+    "- foo bar baz",
+    6,
+    wordsSplit(
+      0,
+      2,
+      [
+        { end: 6, start: 6, text: "\n- " },
+        { end: 10, start: 9, text: "" },
+      ],
+      9
+    ),
+    { caret: 9, text: "- foo \n- bar baz" },
+  ],
+  [
+    "an NBSP dropped from the split item's words",
+    "- one\u00a0two three",
+    10,
+    wordsSplit(
+      0,
+      2,
+      [
+        { end: 6, start: 5, text: "" },
+        { end: 10, start: 10, text: "\n- " },
+      ],
+      12
+    ),
+    { caret: 13, text: "- one\u00a0two \n- three" },
+  ],
+] as const) {
+  test(`the newline contract refuses a split that reads otherwise: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow();
+    expect(pressedNewline(text, caret)).toEqual(own);
+  });
+}
+
+// A split that leaves an inline HTML tag alone on the split item's line keeps the tag as written:
+// the box then reads that line as an HTML block, as the editor's own stored Markdown does. The
+// block may hold that tag and nothing else.
+test("the newline contract writes a split that leaves an inline HTML tag alone on its line", () => {
+  const text = "- <b>tag</b> x";
+  const plan = wordsSplit(0, 2, [{ end: 5, start: 5, text: "\n- " }], 8);
+  expect(applyNewlineEdit(text, checkedNewline(text, plan, 5))).toEqual({
+    caret: 8,
+    text: "- <b>\n- tag</b> x",
+  });
+});
+
+for (const [name, caret, plan] of [
+  ["another tag", 5, wordsSplit(0, 2, [{ end: 5, start: 2, text: "<i>\n- " }], 8)],
+  ["words beside the tag", 8, wordsSplit(0, 2, [{ end: 8, start: 5, text: "\n  tag\n- " }], 15)],
+] as const) {
+  test(`the newline contract refuses an HTML block on the split item's line that holds ${name}`, () => {
+    expect(() => checkedNewline("- <b>tag</b> x", plan, caret)).toThrow();
+  });
+}
+
+// Every line outside the lines the key writes keeps its bytes, also inside an item that the key
+// moves where no column of it moves, and outside the blank lines that a list's end puts around the
+// emptied line. Neither plan below changes a reading: one rewrites a moved item's later line, one
+// loosens a later list.
+for (const [name, text, caret, plan] of [
+  [
+    "a later line of a moved item rewritten",
+    "- A\n  - k1\n    more\n  - k2",
+    3,
+    wordsSplit(
+      0,
+      2,
+      [
+        { end: 3, start: 3, text: "\n- " },
+        { end: 15, start: 11, text: "" },
+      ],
+      6,
+      true
+    ),
+  ],
+  [
+    "a blank line put in a later list",
+    "- Alpha\n- \n- Bravo\n\n1. x\n2. y",
+    10,
+    {
+      caret: 9,
+      edits: [
+        { end: 8, start: 8, text: "\n" },
+        { end: 10, start: 8, text: "" },
+        { end: 11, start: 11, text: "\n" },
+        { end: 25, start: 25, text: "\n" },
+      ],
+      intent: { blankLines: [8, 11, 25], item: 8, kind: "remove" },
+    },
+  ],
+] as const) {
+  test(`the newline contract refuses a plan that rewrites a line the key does not write: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow();
+  });
+}
+
+// The newline key lifts the empty last item of a sublist into its parent's list, with that list's
+// delimiter and the next number: later items keep their numbers, and CommonMark counts on, so Two
+// is the list's third item.
+test("the newline key lifts an empty sublist item into its parent's numbered list", () => {
+  const text = "1. One\n   - x\n   - \n2. Two";
+  const written = pressedNewline(text, 18);
+  expect(written).toEqual({ caret: 17, text: "1. One\n   - x\n2. \n2. Two" });
+  const list = (gfmTree(written.text) as ListNode).children?.[0];
+  expect([list?.ordered, list?.start, list?.children?.map(itemWords)]).toEqual([
+    true,
+    1,
+    ["One", "", "Two"],
+  ]);
+});
+
+test("the newline key lifts the inner empty item of a numbered chain line under words", () => {
+  expect(pressedNewline("- A\n\t1. -", 9)).toEqual({ caret: 16, text: "- A\n\n\t1.\n    2. " });
+});
+
+// A lift that keeps the lifted item's own marker, where the plan names the parent list's, reads as
+// a list of its own between the parent's items.
+test("the newline contract refuses a lift that writes another marker than its plan names", () => {
+  const text = "1. One\n   - x\n   - \n2. Two";
+  const plan: NewlinePlan = {
+    caret: 16,
+    edits: [{ end: 17, start: 14, text: "" }],
+    intent: {
+      item: 17,
+      kind: "lift",
+      moved: [{ at: 17, marker: "2.", to: { item: 0, kind: "beside" } }],
+    },
+  };
+  expect(() => checkedNewline(text, plan, 18)).toThrow();
+});

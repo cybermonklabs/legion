@@ -105,7 +105,7 @@ export function emptyItemPlan(
     if (lift === "unchanged") return "unchanged";
     if (lift !== undefined) {
       const { edits, moved } = lift;
-      const words = head.at + head.token.length + head.padding.length;
+      const words = head.wordsStart;
       const rest = text.slice(words, head.end);
       const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });

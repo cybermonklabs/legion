@@ -51,7 +51,7 @@ for (const [family, before, at, parent, depth, checked] of [
 // A task's box that ends its marker line before the item's words on the next line is kept too:
 // Enter on that line or at the start of those words writes a new unchecked empty task above the
 // item, whose lines stay as they were, and the caret ends at the start of its words (the nested
-// row is in `textarea-list-newline-empty.test.ts`). `|` marks the caret after the key.
+// row is in `textarea-list-newline-empty-line.test.ts`). `|` marks the caret after the key.
 for (const [before, carets, after, items, typed] of [
   [
     "- z\n- [ ]\n  more",

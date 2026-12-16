@@ -1,5 +1,6 @@
 import { boxBlocks, isEmptyItemChain, micromarkBlocks } from "./textarea-list-box-reading";
 import { placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
+import { taskBoxAt } from "./textarea-list-marker";
 import type { Failure, Named, Readings } from "./textarea-list-newline-intent";
 import {
   blockImages,
@@ -33,21 +34,33 @@ export function previousSibling(
 
 /** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
  *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
- *  opens with the box and holds words after it (`gfmTaskListItem`); none for a heading, which
- *  holds no task, and for any other block. */
+ *  opens with GFM's box (`taskBoxAt`) and holds words after it, on its line or the next
+ *  (`gfmTaskListItem`); none for a heading, which holds no task, and for any other block. */
 export function taskState(text: string, first: ReadBlock | undefined): string | undefined {
-  if (first?.kind !== "paragraph") return undefined;
-  const box = /^\[([ \txX])\](?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.exec(
-    text.slice(first.at, first.end)
-  );
-  return box === null ? undefined : box[1].toLowerCase() === "x" ? "x" : " ";
+  if (first?.kind !== "paragraph" || !taskBoxAt(text, first.at, "gfm")) return undefined;
+  const after = text.slice(first.at + 3, first.end);
+  if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(after)) return undefined;
+  return text[first.at + 1].toLowerCase() === "x" ? "x" : " ";
 }
 
-/** Whether `first`, an item's first block in a reading, holds a task's box alone: an empty task,
- *  whose task state check 2 does not compare, as both readings read its box as words until words
- *  follow. */
-export function boxAlone(first: ReadBlock | undefined): boolean {
-  return /^\[[xX]?\]$/.test(first?.words ?? "");
+/** Whether `first`, an item's first block in a reading of `text`, holds GFM's task box alone
+ *  (`taskBoxAt`): an empty task, whose task state check 2 does not compare, as both readings read
+ *  its box as words until words follow. */
+export function boxAlone(text: string, first: ReadBlock | undefined): boolean {
+  return (
+    first?.words !== undefined &&
+    taskBoxAt(text, first.at, "gfm") &&
+    first.words === text.slice(first.at, first.at + 3).replace(/\s/gu, "")
+  );
+}
+
+/** `block`'s words, those of a paragraph or a heading of `text`, with a backslash that ends its
+ *  source taken off: where the box's paragraph ends at that backslash, it reads it as a literal
+ *  one, and Dispatch, whose paragraph goes on past that line, reads it with the line break as a
+ *  hard break, which holds no words. */
+function wordsBeforeBreak(text: string, block: ReadBlock): string | undefined {
+  const breaks = /(?:^|[^\\])(?:\\\\)*\\$/.test(text.slice(block.at, block.end));
+  return breaks ? block.words?.slice(0, -1) : block.words;
 }
 
 /** Whether micromark's reading of `written`, which `edits` write from `text`, absorbs into `kept`,
@@ -60,7 +73,8 @@ export function boxAlone(first: ReadBlock | undefined): boolean {
  *  `before`'s micromark reading absorbed exactly those lines into a block of the same kind, which
  *  its box reading read as a paragraph ending right above them, so no paragraph becomes a heading
  *  and no heading a paragraph, and `kept`'s words are `own`'s, the intent's, then the words it
- *  absorbed there. */
+ *  absorbed there. A backslash that ends the box's paragraph is Dispatch's hard break there, on
+ *  both sides of the comparison (`wordsBeforeBreak`). */
 function absorbs(
   text: string,
   written: string,
@@ -102,12 +116,14 @@ function absorbs(
   );
   const wasOwn = before.box.find((block) => block.kind === "paragraph" && block.at === was?.at);
   const wasWords = was?.words;
-  const wasOwnWords = wasOwn?.words;
+  const wasOwnWords = wasOwn === undefined ? undefined : wordsBeforeBreak(text, wasOwn);
   if (wasOwn === undefined || wasWords === undefined || wasOwnWords === undefined) return false;
   if (text.indexOf("\n", wasOwn.end) + 1 !== from || !wasWords.startsWith(wasOwnWords)) {
     return false;
   }
-  return kept.words === `${own.words ?? ""}${wasWords.slice(wasOwnWords.length)}`;
+  return (
+    kept.words === `${wordsBeforeBreak(written, own) ?? ""}${wasWords.slice(wasOwnWords.length)}`
+  );
 }
 
 /** Where the line break that ends the line of the last character before `end` in `text` stands,
@@ -218,7 +234,7 @@ export function rawReadsNamed(
       quoted(read, rawQuotes) !== quoted(block, boxQuotes) ||
       (block.kind === "listItem" && words(kept) !== words(own) && !absorbed(own, kept)) ||
       (block.kind === "listItem" &&
-        !boxAlone(own) &&
+        !boxAlone(written, own) &&
         taskState(written, own) !== taskState(written, kept))
     );
   });

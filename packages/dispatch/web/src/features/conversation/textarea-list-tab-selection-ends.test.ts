@@ -209,7 +209,7 @@ for (const [before, from, to, after, items, ends] of [
     "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
     31,
     45,
-    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n   2. Delta\n2. Echo",
+    "1. Alpha\n   1. Bravo `code text`\n   2. Charlie\n   2. Delta\n2. Echo",
     [
       ["Alpha", null],
       ["Bravo code text", "Alpha"],
@@ -223,7 +223,7 @@ for (const [before, from, to, after, items, ends] of [
     "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
     31,
     58,
-    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n2. Delta\n2. Echo",
+    "1. Alpha\n   1. Bravo `code text`\n   2. Charlie\n2. Delta\n2. Echo",
     [
       ["Alpha", null],
       ["Bravo code text", "Alpha"],
@@ -237,7 +237,7 @@ for (const [before, from, to, after, items, ends] of [
     "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
     31,
     67,
-    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n2. Delta\n2. Echo",
+    "1. Alpha\n   1. Bravo `code text`\n   2. Charlie\n2. Delta\n2. Echo",
     [
       ["Alpha", null],
       ["Bravo code text", "Alpha"],
@@ -386,7 +386,7 @@ for (const { after, box, outdent, stops, text } of [
     text: "- One\n  - Two\n  - Three\n- Four",
   },
   {
-    after: "1. One\n1. Two\n   1. Three\n2. Four",
+    after: "1. One\n2. Two\n   1. Three\n2. Four",
     box: "",
     outdent: true,
     stops: ["Three", ". Three"],

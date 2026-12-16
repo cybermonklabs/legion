@@ -59,8 +59,9 @@ function holdsOffset(node: Block, offset: number): boolean {
 }
 
 /** Quotes need contexts even where they hold no list item: a marker the raw reader treats as
- *  words can still stand inside them. A line lookup stops at its first item without building a
- *  tree map. */
+ *  words can still stand inside them. A footnote's definition holds its blocks as a quote does,
+ *  with no `>` of its own, so it counts no quote. A line lookup stops at its first item without
+ *  building a tree map. */
 function* itemContexts(
   nodes: readonly Block[],
   query: { readonly line?: number; readonly offset?: number },
@@ -76,6 +77,9 @@ function* itemContexts(
       const outside = lineQuotes ?? (opensHere ? quotes : undefined);
       yield { depth: depth + 1, kind: "quote", node, parent: undefined, quotes: quotes + 1 };
       yield* itemContexts(node.children, query, undefined, quotes + 1, depth + 1, outside);
+    }
+    if (node.type === "footnoteDefinition") {
+      yield* itemContexts(node.children, query, undefined, quotes, depth + 1, lineQuotes);
     }
     if (node.type === "list") {
       for (let index = 0; index < node.children.length; index++) {
@@ -183,7 +187,12 @@ export function itemAt(nodes: readonly Block[], at: number): Item | undefined {
     if (start === undefined || end === undefined) continue;
     if (start > at || end < at) continue;
     if (node.type === "listItem" && start === at) return node;
-    if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
+    if (
+      node.type === "blockquote" ||
+      node.type === "footnoteDefinition" ||
+      node.type === "list" ||
+      node.type === "listItem"
+    ) {
       const found = itemAt(node.children, at);
       if (found !== undefined) return found;
     }
@@ -192,13 +201,15 @@ export function itemAt(nodes: readonly Block[], at: number): Item | undefined {
 }
 
 /** Each list item of `nodes`, in document order, and whether it stands in another item: a quote
- *  starts afresh, as `locate` counts an item's parent. */
+ *  or a footnote's definition starts afresh, as `locate` counts an item's parent. */
 function* itemsInItems(
   nodes: readonly Block[],
   inItem = false
 ): Generator<{ readonly item: Item; readonly nested: boolean }> {
   for (const node of nodes) {
-    if (node.type === "blockquote") yield* itemsInItems(node.children, false);
+    if (node.type === "blockquote" || node.type === "footnoteDefinition") {
+      yield* itemsInItems(node.children, false);
+    }
     if (node.type !== "list") continue;
     for (const item of node.children) {
       yield { item, nested: inItem };
@@ -220,9 +231,9 @@ export function itemLines(nodes: readonly Block[]): Map<number, boolean> {
 
 /** The first list item of `nodes`, from the outside in, that spans the line `line` and holds right
  *  among its own blocks one that `words` takes, given its index there and the line the item's
- *  marker stands on, and that block: through the quotes and lists that span the line, and into an
- *  item that holds no such block. Undefined where a block other than a quote, a list or an item
- *  spans the line first. */
+ *  marker stands on, and that block: through the quotes, footnote definitions and lists that span
+ *  the line, and into an item that holds no such block. Undefined where a block other than a
+ *  quote, a footnote's definition, a list or an item spans the line first. */
 export function itemBlockOnLine(
   nodes: readonly Block[],
   line: number,
@@ -232,7 +243,7 @@ export function itemBlockOnLine(
     const span = node.position;
     // Blocks side by side share no line: only the one that spans `line` can hold it.
     if (span === undefined || span.start.line > line || span.end.line < line) continue;
-    if (node.type === "blockquote" || node.type === "list") {
+    if (node.type === "blockquote" || node.type === "footnoteDefinition" || node.type === "list") {
       return itemBlockOnLine(node.children, line, words);
     }
     if (node.type !== "listItem") return undefined;
@@ -286,10 +297,17 @@ export function nestedItems(nodes: readonly Block[]): Set<number> {
 }
 
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
- *  deep, where a quote, a list and a list item each count one, as the Proof editor's
- *  `subtreeFits` counts them. */
+ *  deep, where a quote, a footnote's definition, a list and a list item each count one, as the
+ *  Proof editor's `subtreeFits` counts them. */
 export function fits(node: Block, depth: number): boolean {
-  if (node.type !== "blockquote" && node.type !== "list" && node.type !== "listItem") return true;
+  if (
+    node.type !== "blockquote" &&
+    node.type !== "footnoteDefinition" &&
+    node.type !== "list" &&
+    node.type !== "listItem"
+  ) {
+    return true;
+  }
   if (depth > maxBlockNesting) return false;
   for (const child of node.children) if (!fits(child, depth + 1)) return false;
   return true;

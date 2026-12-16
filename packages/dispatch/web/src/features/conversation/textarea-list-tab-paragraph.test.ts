@@ -6,16 +6,10 @@
  */
 
 import { expect, test } from "bun:test";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
-import { EditorState, listTabTransaction, TextSelection } from "@legion/proof-editor/testing";
 
 import { gfmTree, paragraphWords, type TaskNode } from "../../__tests__/markdown-list-items";
-import { applyEdit, pressNewline } from "./textarea-list-fixture";
+import { applyEdit, editorTab, type Place, pressNewline } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
-
-/** A place in a text's words: `offset` characters into the first paragraph, in document order,
- *  whose words are `words`. */
-type Place = readonly [words: string, offset: number];
 
 /** A node of the tree GFM reads, with a list's kind and start. */
 interface ListNode extends TaskNode {
@@ -39,37 +33,6 @@ function outline(node: ListNode): unknown[] {
     }));
     return { [block.ordered ? `numbered from ${block.start}` : "bullets"]: items };
   });
-}
-
-const engine = createHeadlessProof();
-
-/** What the Proof editor's own Tab, or Shift+Tab where `outdent`, does (`listTabTransaction`) in
- *  the document it opens `markdown` as, with the selection from `from` to `to`: the Markdown it
- *  writes, `kept` where it takes the key and changes nothing, or undefined where it leaves the key
- *  to the browser. */
-async function editorTab(
-  markdown: string,
-  outdent: boolean,
-  from: Place,
-  to: Place = from
-): Promise<string | undefined> {
-  const proof = await engine;
-  const doc = proof.parseMarkdown(markdown);
-  const position = ([words, offset]: Place) => {
-    let at: number | undefined;
-    doc.descendants((node, start) => {
-      if (at !== undefined) return false;
-      if (node.type.name === "paragraph" && node.textContent === words) at = start + 1 + offset;
-      return true;
-    });
-    if (at === undefined) throw new Error(`No paragraph holds ${words}`);
-    return at;
-  };
-  const selection = TextSelection.create(doc, position(from), position(to));
-  const state = EditorState.create({ doc, schema: proof.schema, selection });
-  const tab = listTabTransaction(state, outdent);
-  if (tab === undefined) return undefined;
-  return tab.docChanged ? proof.serializeMarkdown(tab.doc) : "kept";
 }
 
 /** The offset in `text` of `place`, where `words` first stand in it. */

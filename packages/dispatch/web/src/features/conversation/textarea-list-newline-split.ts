@@ -8,6 +8,7 @@ import {
   type Mark,
   relocatedClose,
   splitMarks,
+  trailingBreakAt,
   unitEdge,
 } from "./textarea-list-inline";
 import {
@@ -16,8 +17,8 @@ import {
   interruptsParagraph,
   type ListMarker,
   marker,
-  markerAt,
   markerLine,
+  newMarkerColumns,
   nextMarker,
   quotedBlankLine,
 } from "./textarea-list-marker";
@@ -26,7 +27,6 @@ import type { NewlineItem } from "./textarea-list-newline";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
 import { type LineOpenings, rowsOutsideTables } from "./textarea-list-newline-escapes";
 import type { NewlinePlan, SplitIntent } from "./textarea-list-newline-intent";
-import { TYPED_WORD } from "./textarea-list-newline-reader-check";
 import { markerLineBox, needsSpaceAt, openingWords } from "./textarea-list-place";
 import {
   type Block,
@@ -113,7 +113,7 @@ export interface SplitContext extends NewlineItem {
   readonly intent: SplitIntent;
   readonly newMarker: string;
   readonly oldWidth: number;
-  readonly newHead: ListMarker;
+  readonly newHead: Pick<ListMarker, "contentColumn" | "width">;
   readonly newWidth: number;
   /** Whether the split item's marker is the first on its line, which it then keeps as its own. */
   readonly ownLine: boolean;
@@ -157,25 +157,6 @@ export type SplitOutcome =
   | { readonly kind: "plan"; readonly plan: NewlinePlan }
   | undefined;
 
-/** Padding is measured in the line the new marker writes, inside the whole box's containers.
- *  The probe word makes the parser expose whether blanks are padding or code indentation. It is
- *  the word the one contract types at the caret the key leaves (`TYPED_WORD`): where the key
- *  writes the new marker line as read here and leaves the caret at its end, as at the end of the
- *  text, the contract reads this same text, and the source reads it once. */
-export function newMarkerReading(
-  text: string,
-  head: ListMarker,
-  lead: string,
-  token: string,
-  padding: string
-): ListMarker {
-  const line = `${lead}${token}${padding}${TYPED_WORD}`;
-  const source = `${text.slice(0, head.end)}\n${line}${text.slice(head.end)}`;
-  const read = markerAt(source, head.end + 1 + lead.length);
-  if (read === undefined) throw new Error("The new marker has no parser content column");
-  return read;
-}
-
 /** Where the run of lines that `paragraph`, a block of `item` that ends at `end`, opens with no
  *  blank line between ends: past a table GFM reads right under its last line, whose header row
  *  stood right under the paragraph's words and can then stand under the new item's first line
@@ -206,29 +187,35 @@ export function splitContext(
   located: NewlineItem,
   end: number
 ): SplitContext | undefined {
-  const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
-  const words = head.at + head.token.length + head.padding.length;
+  const { found, head, lead, nodes, offset, opensWords, paragraph, start, tree } = located;
+  const words = head.wordsStart;
   const table = text.slice(start, end).includes("|") ? tree : undefined;
   const nextToken = nextMarker(head.token);
   if (nextToken === undefined) return undefined;
   let token = nextToken;
+  const opening = openingWords(text, found.item, head);
+  const box = markerLineBox(text, head, opening !== undefined);
   let { marks, place } = splitMarks(
     text,
     nodes,
-    unitEdge(text, nodes, offset, lineEndAt(text, offset))
+    unitEdge(text, nodes, offset, lineEndAt(text, offset), box !== undefined)
   );
   let completed = completedBreakRun(text, nodes, place);
   if (completed !== undefined && completed.place !== place) {
     ({ marks, place } = splitMarks(text, nodes, completed.place));
     if (place !== completed.place) completed = undefined;
   }
-  const opening = openingWords(text, found.item, head);
   const blankMarkerLine = head.empty && place <= head.end;
-  const box = markerLineBox(text, head, opening !== undefined);
   const boxEnd = words + (box?.length ?? 0);
   const startOfWords =
     box === undefined ? boxEnd : Math.min(boxEnd, words + box.trimEnd().length + 1);
-  const keptBox = box !== undefined && (blankMarkerLine || place === opening);
+  // A task's box alone on its line followed by a hard break of spaces, as `[X]   ` over a later
+  // line, opens GFM's words with that break: a split at the marker line's end or on the next line
+  // stands after it, so the split item keeps the break, and its box with it, and the new box takes
+  // one space. A caret before that line's end stands at the start of the words, before the break.
+  const breakOpens =
+    !opensWords && completed !== undefined && box !== undefined && completed.start < boxEnd;
+  const keptBox = box !== undefined && (blankMarkerLine || (place === opening && !breakOpens));
   const inner = marks.at(-1);
   const closing = marks
     .map((mark) => (mark.code ? mark.close : relocatedClose(text, mark.wordsEnd, mark.end)))
@@ -251,7 +238,7 @@ export function splitContext(
   const emptyBox =
     box === undefined
       ? ""
-      : atEnd || keptBox || place <= boxEnd
+      : atEnd || keptBox || breakOpens || place <= boxEnd
         ? "[ ] "
         : `[ ]${box.slice(3) || " "}`;
   // A backslash right before the line's end is a hard break only where the words go on past the
@@ -268,7 +255,7 @@ export function splitContext(
   // start of its words, where it holds no box. GFM must read the empty item left there as that
   // item, not as a thematic break (`emptiedLine`).
   const emptied = box === undefined && !atEnd && place <= boxEnd;
-  const atStart = blankMarkerLine || place <= (opening ?? boxEnd);
+  const atStart = blankMarkerLine || (!breakOpens && place <= (opening ?? boxEnd));
   if (atStart && token.length > head.token.length) {
     const after = text.indexOf("\n", paragraphEnd) + 1;
     if (after > 0 && isEmptyItemChain(text, after)) token = head.token;
@@ -291,7 +278,7 @@ export function splitContext(
     bullet: leftLine.bullet,
   };
   const newMarker = `\n${lead}${token}${padding}`;
-  const newHead = newMarkerReading(text, head, lead, token, padding);
+  const newHead = newMarkerColumns(lead, token, padding);
   const ownLine = head.split === undefined;
   return {
     ...located,
@@ -380,7 +367,7 @@ export function splitAboveWords(text: string, context: SplitContext): SplitForm 
   const tokenEnd = head.at + head.token.length;
   const prefix = ownLine ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
-  const keepsPadding = newMarkerReading(text, head, lead, token, kept).width === oldWidth;
+  const keepsPadding = newMarkerColumns(lead, token, kept).width === oldWidth;
   if (keepsPadding) writtenWidth = oldWidth;
   const written = keepsPadding ? kept : padding;
   const above = ` ${emptyBox}\n${prefix}${token}${written}`;
@@ -603,7 +590,11 @@ function placeContinuation(
  *  GFM reads as no words: the link's words end at the caret and the new item starts after the
  *  link (`endWordsAt`). Where marks close before the caret, an unescaped backslash that ends their
  *  words gets a second one, so it escapes no closing delimiter, also at the end of the paragraph's
- *  last line, where a backslash is no hard break but a word (`closingPlace`).
+ *  last line, where a backslash is no hard break but a word (`closingPlace`). Outside every mark,
+ *  where the caret stands before or among two or more spaces that are a hard break, the editor's
+ *  caret stands before the break, and its new item's words open with it, which spaces cannot
+ *  write on a marker line: the key writes the break as a backslash and splits right before it, as
+ *  before a break written so (`join`, `trailingBreakAt`).
  *
  *  The lines the item reads lazily right after its marker line, which can fall out of the list
  *  after a new marker line with no words, move to the new item's content column inside its quotes
@@ -665,6 +656,12 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
     table,
     words,
   } = context;
+  if (inner === undefined) {
+    const spaces = trailingBreakAt(text, context.nodes, place);
+    if (spaces !== undefined) {
+      return { at: spaces.start, join: { ...spaces, text: "\\" }, kind: "join" };
+    }
+  }
   const edits: SourceEdit[] = [...leftLine.edits];
   let reopens: readonly SourceEdit[] = [];
   let closed = 0;

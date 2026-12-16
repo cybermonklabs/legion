@@ -2,6 +2,7 @@ import { boxBlocks } from "./textarea-list-box-reading";
 import type { NewlineEdit } from "./textarea-list-edits";
 import {
   blankStart,
+  followsParagraph,
   innerLead,
   interruptsParagraph,
   type ListMarker,
@@ -26,7 +27,7 @@ import type { Located } from "./textarea-list-tree";
 function opensSublist({ found, head }: { found: Located; head: ListMarker }, place: number) {
   const sublist = found.item.children[0];
   return (
-    head.at + head.token.length + head.padding.length === place &&
+    head.wordsStart === place &&
     sublist?.type === "list" &&
     sublist.children[0]?.position?.start.offset === place
   );
@@ -35,7 +36,10 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
 /** Where typing at `caret` writes the words of an item whose content opens, on its own marker
  *  line, with the marker of the first item of its sublist, as after the first `- ` of `- - Bravo`
  *  (`listTypingEdit`): the start of the caret's line, `start`, the start of those words, `place`,
- *  and the inner marker that stands there, `inner`. Undefined anywhere else. */
+ *  the inner marker that stands there, `inner`, and whether the outer item's line stands right
+ *  under a paragraph's words that its marker, once words follow it, cannot interrupt
+ *  (`underWords`, `interruptsParagraph`), as a number other than 1 cannot. Undefined anywhere
+ *  else. */
 function sublistOpening(text: string, caret: number) {
   const start = lineStart(text, caret);
   const end = text.indexOf("\n", start);
@@ -43,7 +47,7 @@ function sublistOpening(text: string, caret: number) {
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
   // Nomination reads the line alone; only the whole-box reading below admits its containers.
-  const place = Math.max(caret, candidate.at + candidate.token.length + candidate.padding.length);
+  const place = Math.max(caret, candidate.wordsStart);
   const next = markerAt(text, place);
   if (next?.at !== place) return undefined;
   // The item whose words start at the place, an inner one where three markers share the line.
@@ -73,7 +77,14 @@ function sublistOpening(text: string, caret: number) {
     }
   }
   const inner = markerAt(text, place, located.found.quotes);
-  return inner === undefined ? undefined : { inner, place, start };
+  if (inner === undefined) return undefined;
+  const { found, head } = located;
+  const above =
+    found.previous === undefined && found.before?.type === "paragraph"
+      ? found.before.position?.end.offset
+      : undefined;
+  const underWords = !interruptsParagraph(head) && followsParagraph(text, head, above);
+  return { inner, place, start, underWords };
 }
 
 /** What typing `data` at `caret` writes where the caret stands at the start of the words of an
@@ -87,10 +98,14 @@ function sublistOpening(text: string, caret: number) {
  *  quotes and at the column it stood at, the item's content column, so the sublist stays where it
  *  was (`innerLead`). Where the inner item cannot start right after the typed words' line
  *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
- *  writes one, so it stays an item. Each line of the words after their first goes in at the inner
- *  marker's column too, inside the line's quotes, and an empty one as the quotes alone, so every
- *  line of the words stays in the outer item and the inner item stays under it. The edit replaces
- *  nothing, so its undo gives back the text as it was. The caret ends after the words.
+ *  writes one, so it stays an item. Where the outer item's line stands right under a paragraph's
+ *  words that its marker, a number other than 1, cannot interrupt once the words are typed, a
+ *  blank line, inside the quotes, goes before that line too, as the editor writes one, so the
+ *  typed words stay that item's and do not join the paragraph above (`underWords`). Each line of
+ *  the words after their first goes in at the inner marker's column too, inside the line's
+ *  quotes, and an empty one as the quotes alone, so every line of the words stays in the outer
+ *  item and the inner item stays under it. The edit puts the text it replaces back as it was, so
+ *  its undo gives back the text as it was. The caret ends after the words.
  *
  *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
  *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
@@ -118,7 +133,7 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
   const opening = sublistOpening(text, caret);
   if (opening === undefined) return undefined;
   if (wordsStart === -1) return { caret, end: caret, start: caret, text: "" };
-  const { inner, place, start } = opening;
+  const { inner, place, start, underWords } = opening;
   const lead = innerLead(text, start, inner);
   const blankLine = quotedBlankLine(text, start, inner);
   const [first, ...later] = data.slice(wordsStart).split(/\r\n?|\n/);
@@ -127,10 +142,12 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
     first
   );
   const blank = interruptsParagraph(inner) ? "" : blankLine;
+  const from = underWords ? start : place;
+  const before = underWords ? `${blankLine}${text.slice(start, place)}` : "";
   return {
-    caret: place + words.length,
+    caret: from + before.length + words.length,
     end: place,
-    start: place,
-    text: `${words}\n${blank}${lead}`,
+    start: from,
+    text: `${before}${words}\n${blank}${lead}`,
   };
 }

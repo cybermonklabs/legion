@@ -1,11 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
-import {
-  EditorState,
-  listTabTransaction,
-  type ProseMirrorNode,
-  TextSelection,
-} from "@legion/proof-editor/testing";
+import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import {
@@ -13,6 +8,7 @@ import {
   applyNewlineEdit,
   COMMAND_ENGINES,
   type CommandEngine,
+  editorTab,
   expectMarked,
   markedBox,
   standInExecCommand,
@@ -55,20 +51,6 @@ async function typeInItem(doc: ProseMirrorNode, index: number, typed: string) {
 /** `typeInItem` in the document the Proof editor opens `markdown` as. */
 async function editorTyping(markdown: string, index: number, typed: string) {
   return typeInItem((await engine).parseMarkdown(markdown), index, typed);
-}
-
-/** `typeInItem` in the document the Proof editor opens `markdown` as after its own Tab
- *  (`listTabTransaction`) with the caret at the start of the first paragraph of the list item
- *  `index`, counted in document order. Tab moves that item into the item before it, which keeps
- *  every item's place in document order. */
-async function editorTabTyping(markdown: string, index: number, typed: string) {
-  const proof = await engine;
-  const doc = proof.parseMarkdown(markdown);
-  const selection = TextSelection.create(doc, firstParagraph(doc, index).at);
-  const state = EditorState.create({ doc, schema: proof.schema, selection });
-  const tab = listTabTransaction(state, false);
-  if (tab === undefined || !tab.docChanged) throw new Error(`Tab moves no list item ${index}`);
-  return typeInItem(tab.doc, index, typed);
 }
 
 // On a line of two markers the outer item's content opens with its sublist, and the document
@@ -255,7 +237,9 @@ for (const [before, tabbed, typed, items] of [
       });
     }
     expect(gfmItems(after.text)).toEqual(items);
-    const editor = await editorTabTyping(seed, 1, "Zed");
+    const moved = await editorTab(seed, false, ["", 0]);
+    if (moved === undefined || moved === "kept") throw new Error("Tab moves no list item 1");
+    const editor = await editorTyping(moved, 1, "Zed");
     expect(editor.empty).toBe(true);
     expect(gfmItems(editor.saved)).toEqual(items);
   });

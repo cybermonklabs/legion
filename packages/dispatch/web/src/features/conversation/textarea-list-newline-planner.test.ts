@@ -1,0 +1,168 @@
+import { expect, spyOn, test } from "bun:test";
+import * as markdown from "mdast-util-from-markdown";
+
+import { applyNewlineEdit, pressedNewline } from "./textarea-list-fixture";
+import { listNewlineEdit } from "./textarea-list-newline";
+import { listTypingEdit } from "./textarea-list-typing";
+
+// Where a split inside a code span would change its code, the caret takes the span's nearer edge,
+// counted from where the caret stands, and the split goes there; the start where both are as near.
+// A split changes the code where the span's code opens on the line after its fence and a task's
+// new box comes before the new item's part, which then opens on a line of its own, as the lazy
+// line under a quoted task does; where only blanks stand before the caret on a later line of the
+// span, its containers aside, and a backtick after them, or before it opens the code; and where the
+// caret's line ends inside the span. The end counts as an edge also where it stands on a later line
+// than the caret. `|` marks the caret after the key.
+for (const [before, carets, after] of [
+  ["> - [ ] ```\n    * * ```\n> - a\n", [17, 18], "> - [ ] ```\n    * * ```\n> - [ ] |\n> - a\n"],
+  [
+    "- [x] ```\n      ```\n      fenced\n      ```",
+    [10, 11, 12],
+    "- [ ] \n- [x] |```\n      ```\n      fenced\n      ```",
+  ],
+  [
+    "- [x] ```\n      ```\n      fenced\n      ```",
+    [13, 14, 15],
+    "- [x] ```\n      ```\n- [ ] |\n      fenced\n      ```",
+  ],
+  [
+    "> - [x] ab\n>       ```\n>       fenced\n>       ```",
+    [23],
+    "> - [x] ab\n> - [ ] |```\n>       fenced\n>       ```",
+  ],
+  [
+    "- [x] ab\n      ```\n      fenced\n      ```",
+    [31],
+    "- [x] ab\n      ```\n      fenced\n      ```\n- [ ] |",
+  ],
+  ["- abc `bcdefgh\n  i`", [14], "- abc `bcdefgh\n  i`\n- |"],
+  ["- a `bc\n  defghij`", [7], "- a \n- |`bc\n  defghij`"],
+  ["- a `bcd\n  `", [8], "- a \n- |`bcd\n  `"],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key in a code span it cannot split splits at its nearer edge: ${JSON.stringify(before)} at ${at}`, () => {
+      expect(pressedNewline(before, at)).toEqual({
+        caret: after.indexOf("|"),
+        text: after.replace("|", ""),
+      });
+    });
+  }
+}
+
+// An inline HTML tag that a split leaves alone on the split item's line stays as written, with no
+// backslash: no spelling keeps it inline there, and a backslash would show the tag as words.
+for (const [before, carets, after] of [
+  ["- <b>tag</b> x", [4, 5], "- <b>\n- |tag</b> x"],
+  ["1. <b>tag</b> x", [5], "1. <b>\n2. |tag</b> x"],
+  ["> - <b>tag</b> x", [6], "> - <b>\n> - |tag</b> x"],
+  ["- a\n  - <b>tag</b> x", [10], "- a\n  - <b>\n  - |tag</b> x"],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key leaves a tag alone on the split item's line as written: ${JSON.stringify(before)} at ${at}`, () => {
+      expect(pressedNewline(before, at)).toEqual({
+        caret: after.indexOf("|"),
+        text: after.replace("|", ""),
+      });
+    });
+  }
+}
+
+// A caret before or among the spaces of a hard break stands before the break, so the new item's
+// words open with it; spaces cannot write a break at the start of a marker line's words, so the
+// break goes there as a backslash. At the line's end the caret stands after the break, which the
+// split item keeps. A task whose words open with such a break after its box, alone on its line,
+// keeps the break, and the new task takes the words after it.
+for (const [before, at, after] of [
+  ["- Alpha beta  \n  next\n- Zed", 12, "- Alpha beta\n- |\\\n  next\n- Zed"],
+  ["- Alpha beta  \n  next\n- Zed", 13, "- Alpha beta\n- |\\\n  next\n- Zed"],
+  ["- Alpha beta  \n  next\n- Zed", 14, "- Alpha beta  \n  []()\n- |next\n- Zed"],
+  [
+    "1. \u2003lead\n\n   - [X]   \n         next",
+    21,
+    "1. \u2003lead\n\n   - [X]   \n     []()\n   - [ ] |next",
+  ],
+] as const) {
+  test(`the newline key at a hard break of spaces splits on the break's side the editor's caret stands: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+// GFM reads `[\t]` as an unchecked task's box where the tab takes one column, so the new item
+// after that task's words gets an empty box.
+test("the newline key after a task whose box holds a tab gives the new item an empty box", () => {
+  expect(pressedNewline("- [\t] a", 7)).toEqual({ caret: 14, text: "- [\t] a\n- [ ] " });
+});
+
+// A footnote's definition holds the list indented under it, so the newline key at the end of an
+// item there continues that list inside the definition.
+test("the newline key at the end of an item of a footnote's list continues that list", () => {
+  expect(pressedNewline("[^1]: Note\n\n    - a\n    - b", 27)).toEqual({
+    caret: 34,
+    text: "[^1]: Note\n\n    - a\n    - b\n    - ",
+  });
+});
+
+// Words typed into the outer item of a two-marker line under an item's words: where that outer
+// item is numbered other than 1, it cannot interrupt the words above once it holds words, so a
+// blank line, inside any quote, goes before its line as well as after the typed words. Numbered
+// 1, it interrupts them, and no blank line goes before it.
+for (const [before, at, after] of [
+  ["- Alpha\n  2. - ", 13, "- Alpha\n\n  2. Zed|\n\n     - "],
+  ["- Alpha\n  10. - ", 14, "- Alpha\n\n  10. Zed|\n\n      - "],
+  ["1. Alpha\n   2. - ", 15, "1. Alpha\n\n   2. Zed|\n\n      - "],
+  ["1. Alpha\n   10. - ", 16, "1. Alpha\n\n   10. Zed|\n\n       - "],
+  ["> - Alpha\n>   2. - ", 17, "> - Alpha\n>\n>   2. Zed|\n>\n>      - "],
+  ["> - Alpha\n>   10. - ", 18, "> - Alpha\n>\n>   10. Zed|\n>\n>       - "],
+  ["- Alpha\n  1. - ", 13, "- Alpha\n  1. Zed|\n\n     - "],
+] as const) {
+  test(`typing into the outer item of a two-marker line under words keeps it an item: ${JSON.stringify(before)} at ${at}`, () => {
+    const typing = listTypingEdit(before, at, "Zed");
+    expect(typing === undefined ? undefined : applyNewlineEdit(before, typing)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+/** Whether `probed`, a text the box's reading parsed, is `text` with lines put in that hold only
+ *  quotes, blanks and maybe a `#`: a probe of `text`, which reads no other text. */
+function probes(probed: string, text: string): boolean {
+  const lines = text.split("\n");
+  let next = 0;
+  for (const line of probed.split("\n")) {
+    if (next < lines.length && line === lines[next]) next++;
+    else if (!/^[> \t]*#?$/.test(line)) return false;
+  }
+  return next === lines.length && probed !== text;
+}
+
+/** The texts the newline key reads whole with the caret at `caret`, in order: each parse of the
+ *  box's reading, which takes the list's construct with the item columns it watches, but for a
+ *  probe of the text read before it (`probes`). */
+function textsRead(text: string, caret: number): string[] {
+  const read = spyOn(markdown, "fromMarkdown");
+  try {
+    listNewlineEdit(text, caret);
+    const texts: string[] = [];
+    for (const [value, options] of read.mock.calls) {
+      const watched = options?.extensions?.some(
+        (extension) => "document" in extension && extension.document?.[45] !== undefined
+      );
+      const source = String(value);
+      const last = texts.at(-1);
+      if (watched && (last === undefined || !probes(source, last))) texts.push(source);
+    }
+    return texts;
+  } finally {
+    read.mockRestore();
+  }
+}
+
+// A key press reads at most nine texts: the text, and each form the contract judges with and
+// without the word it types. The new marker's columns are read on its line alone.
+test("the newline key reads at most nine texts where the plain form moves later lines", () => {
+  expect(textsRead("- b\n      ===\n    1.", 3).length).toBeLessThanOrEqual(9);
+});

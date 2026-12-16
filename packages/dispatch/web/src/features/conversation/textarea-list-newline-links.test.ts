@@ -1,0 +1,393 @@
+/**
+ * The newline key at a link: the split at a line's end of a link that goes on past it, and the
+ * blanks at a split inside a link, which stay inside its brackets.
+ */
+
+import { expect, test } from "bun:test";
+
+import { itemRuns, pressNewline } from "./textarea-list-fixture";
+
+// At the end of a line, the browser's line break would leave a blank line in a link that goes on
+// past it, and GFM would read the link's brackets as words, so the key splits as the editor's
+// Enter does there. Where the link's words after the caret are nothing but spaces, tabs and the
+// line break, the editor holds that line break as a space of the link's words: the link closes at
+// the caret, and the new item holds the link over one space, opened again right before its
+// closing delimiter, which keeps its address and title, with the words that follow the link on
+// its line; the caret ends before that space, so the words typed there go in the link. Other
+// whitespace is words of the link, as the editor holds them: before the caret the link closes
+// after it, and after the line the link opens again before it. Where only spaces and tabs, which
+// CommonMark drops at a line's end, stand before the caret in the link's words, the editor's
+// caret stands before the link, and the new item takes it whole, but two or more spaces there are
+// a hard break, which the item keeps with the link closed after it. A full
+// reference link splits as a link does. `|` marks the caret, before the key and after it.
+for (const [before, after, runs] of [
+  [
+    "- [Bold|\n](https://x.y)",
+    "- [Bold](https://x.y)\n- [| ](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- Alpha\n- [Bold|\n](https://x.y)\n- Charlie",
+    "- Alpha\n- [Bold](https://x.y)\n- [| ](https://x.y)\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- [Bold |\n](https://x.y)",
+    "- [Bold](https://x.y)\n- [| ](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    '- [Bold|\n  ](https://x.y "T")',
+    '- [Bold](https://x.y "T")\n- [| ](https://x.y "T")',
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "9. [Bold|\n   ](https://x.y)\n   more",
+    "9. [Bold](https://x.y)\n10. [| ](https://x.y)\n    more",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [
+        null,
+        [
+          [" ", "link https://x.y"],
+          ["\nmore", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [x] [Bold|\n](https://x.y)",
+    "- [x] [Bold](https://x.y)\n- [ ] [| ](https://x.y)",
+    [
+      [true, [["Bold", "link https://x.y"]]],
+      [false, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\n\u00a0\n](https://x.y)",
+    "- [Bold](https://x.y)\n- |\n  [\u00a0\n  ](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0\n", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [\u00a0|\nBold](https://x.y)",
+    "- [\u00a0](https://x.y)\n- |\n  [Bold](https://x.y)",
+    [
+      [null, [["\u00a0", "link https://x.y"]]],
+      [null, [["Bold", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\u00a0|\nmore](https://x.y)",
+    "- [Bold\u00a0](https://x.y)\n- |\n  [more](https://x.y)",
+    [
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\n\u00a0more](https://x.y)",
+    "- [Bold](https://x.y)\n- |\n  [\u00a0more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [  |\nBold](https://x.y)",
+    "- [  \n  ](https://x.y)\n- [|Bold](https://x.y)",
+    [
+      [null, []],
+      [null, [["Bold", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\n](https://x.y) tail",
+    "- [Bold](https://x.y)\n- [| ](https://x.y) tail",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [
+        null,
+        [
+          [" ", "link https://x.y"],
+          [" tail", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [Bold|\n](https://x.y) - y",
+    "- [Bold](https://x.y)\n- [| ](https://x.y) - y",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [
+        null,
+        [
+          [" ", "link https://x.y"],
+          [" - y", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- **x [Bold|\n](https://x.y) y**",
+    "- **x [Bold](https://x.y)**\n- **[| ](https://x.y) y**",
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["Bold", "link https://x.y+strong"],
+        ],
+      ],
+      [
+        null,
+        [
+          [" ", "link https://x.y+strong"],
+          [" y", "strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - [Bold|\n> ](https://x.y)",
+    "> - [Bold](https://x.y)\n> - [| ](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\n][r]\n\n[r]: https://x.y",
+    "- [Bold][r]\n- [| ][r]\n\n[r]: https://x.y",
+    [
+      [null, [["Bold", "linkReference"]]],
+      [null, [[" ", "linkReference"]]],
+    ],
+  ],
+  [
+    "- [\u00a0|\nBold][r]\n\n[r]: https://x.y",
+    "- [\u00a0][r]\n- |\n  [Bold][r]\n\n[r]: https://x.y",
+    [
+      [null, [["\u00a0", "linkReference"]]],
+      [null, [["Bold", "linkReference"]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key at the end of a line splits a link that goes on past it: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+    expect(itemRuns(after.replace("|", ""))).toEqual(runs);
+  });
+}
+
+// Every blank at a split inside a link stays inside its brackets, at both edges, ordinary spaces
+// and tabs included: the link closes after the blanks before the caret and opens again before the
+// blanks after it, and the caret ends after the link's opening bracket, before those blanks. A
+// mark inside the link closes before the blanks and opens after them, as it cannot close after a
+// blank or open before one; a mark that goes on past the caret's line opens again there. A line
+// break that the split takes the place of is the split point, not blanks the link keeps, and so
+// are the spaces and tabs CommonMark drops around it. `|` marks the caret, before the key and
+// after it.
+for (const [before, after, runs] of [
+  [
+    "- Alpha\n- [Bold\u00a0|\n  \u00a0more](https://x.y)\n- Charlie",
+    "- Alpha\n- [Bold\u00a0](https://x.y)\n- |\n  [\u00a0more](https://x.y)\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n- [Bold\u00a0\n  |\u00a0more](https://x.y)\n- Charlie",
+    "- Alpha\n- [Bold\u00a0](https://x.y)\n- [|\u00a0more](https://x.y)\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0more](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\u00a0|more](https://x.y)",
+    "- [Bold\u00a0](https://x.y)\n- [|more](https://x.y)",
+    [
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link |text](https://x.y)",
+    "- [link ](https://x.y)\n- [|text](https://x.y)",
+    [
+      [null, [["link ", "link https://x.y"]]],
+      [null, [["text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link| text](https://x.y)",
+    "- [link](https://x.y)\n- [| text](https://x.y)",
+    [
+      [null, [["link", "link https://x.y"]]],
+      [null, [[" text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link\t|text](https://x.y)",
+    "- [link\t](https://x.y)\n- [|text](https://x.y)",
+    [
+      [null, [["link\t", "link https://x.y"]]],
+      [null, [["text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0|more**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\u00a0more**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- [|\u00a0**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [**Bold |more**](https://x.y)",
+    "- [**Bold** ](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          [" ", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0\nmore](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0\nmore](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0\nmore", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\u00a0\nmore**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- [|\u00a0\n**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0\n", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [Bold \n  |more](https://x.y)",
+    "- [Bold](https://x.y)\n- [|more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0\n  |more**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0|\nmore**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- |\n  [**more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\n\u00a0more**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- |\n  [\u00a0**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps the whitespace at a split inside a link in its brackets: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+    expect(itemRuns(after.replace("|", ""))).toEqual(runs);
+  });
+}

@@ -1,6 +1,6 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import { composeEdits, editedText, type NewlineEdit, placeAfter } from "./textarea-list-edits";
-import { type ListMarker, marker, markerLine } from "./textarea-list-marker";
+import { type ListMarker, marker, markerLine, taskBoxAt } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
 import { escapeLineOpenings } from "./textarea-list-newline-escapes";
@@ -39,7 +39,9 @@ import { blockEnd, type Located } from "./textarea-list-tree";
 /** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
  *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`), where
  *  its marker line starts (`start`), the block of its words that holds the caret's line
- *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`), and
+ *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`),
+ *  whether it stood on a marker line that holds none of those words, before that line's end,
+ *  where it stands at their very start, before a hard break they open with (`opensWords`), and
  *  the box's reading of the text (`tree`). */
 export interface NewlineItem {
   readonly found: Located;
@@ -49,6 +51,7 @@ export interface NewlineItem {
   readonly paragraph: Block | undefined;
   readonly nodes: readonly Inline[];
   readonly offset: number;
+  readonly opensWords?: boolean;
   readonly tree: readonly Block[];
 }
 
@@ -57,18 +60,19 @@ export interface NewlineItem {
  *  (`itemPlace`). Where that line holds none of the item's words, a task's box aside, and the
  *  item's first paragraph opens on a later line (`openingWords`), every caret on it stands at the
  *  start of that paragraph, where the editor's caret enters the item, and the key acts as it does
- *  there. On a later line of one of its paragraphs, lazy or indented, a line that only looks like
- *  a marker included, on the first line of its first paragraph where its marker line holds nothing
- *  after the marker (`continuedLine`), and on the first line of a later paragraph that it holds
- *  right among its own blocks (`laterParagraph`), the caret stands in that paragraph's words, as
- *  the Proof editor's does: the editor holds the line break, with the quotes and indent after it,
- *  as one space of the words, so a caret in those quotes and indent stands at the start of the
- *  line's words. Undefined on any other line: on a line that is no list item line
- *  (`blockLines`), a line of a heading, a quote, a table or code inside the item, its marker line
- *  included where that block starts there. The key reads the whole text as the box reads it
- *  (`boxBlocks`), tables included, so a line of markers alone under an item's words holds the
- *  empty items the box reads there, and each item stands in the item the box puts it in and ends
- *  where the box ends it. */
+ *  there, but for a caret at that line's end, which stands after a hard break the words open with,
+ *  as at the end of any line a hard break ends. On a later line of one of its paragraphs, lazy or
+ *  indented, a line that only looks like a marker included, on the first line of its first
+ *  paragraph where its marker line holds nothing after the marker (`continuedLine`), and on the
+ *  first line of a later paragraph that it holds right among its own blocks (`laterParagraph`),
+ *  the caret stands in that paragraph's words, as the Proof editor's does: the editor holds the
+ *  line break, with the quotes and indent after it, as one space of the words, so a caret in those
+ *  quotes and indent stands at the start of the line's words. Undefined on any other line: on a
+ *  line that is no list item line (`blockLines`), a line of a heading, a quote, a table or code
+ *  inside the item, its marker line included where that block starts there. The key reads the
+ *  whole text as the box reads it (`boxBlocks`), tables included, so a line of markers alone
+ *  under an item's words holds the empty items the box reads there, and each item stands in the
+ *  item the box puts it in and ends where the box ends it. */
 function newlineItem(text: string, caret: number): NewlineItem | undefined {
   const caretLine = lineStart(text, caret);
   const candidate = markerLine(text, caretLine);
@@ -92,7 +96,12 @@ function newlineItem(text: string, caret: number): NewlineItem | undefined {
   const located = caretLineItem(text, caretLine, caret, tree);
   if (located === undefined) return undefined;
   const opening = openingWords(text, located.found.item, located.head);
-  if (opening !== undefined) return newlineItem(text, opening);
+  if (opening !== undefined) {
+    const opened = newlineItem(text, opening);
+    return opened === undefined || caret >= candidate.end
+      ? opened
+      : { ...opened, opensWords: true };
+  }
   const offset = itemPlace(text, located.head, caret);
   const paragraph = located.found.item.children[0];
   return { ...located, offset, paragraph, start: caretLine, tree };
@@ -149,24 +158,24 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
  *  of its paragraphs, lazy or indented (`newlineItem`), as the Proof editor's Enter does at the
  *  same place, where the editor has no place before the item's words (`itemPlace`), nor in a later
  *  line's quotes and indent, and none in the blanks after them, and where a caret inside a
- *  construct the list keys keep whole stands at its nearer edge, or before it where it goes on past
- *  the caret's line (`unitEdge`). The item is the one whose words the caret stands in, an inner
- *  item where markers share its marker line (`caretLineItem`). It splits the item: the next item of
- *  its list, with the item's indent and kind of marker, takes what follows the caret and every
- *  later line the item held (`splitContext` and its branches). An empty item, one that holds
- *  nothing beyond its marker line, is `emptyItemPlan`'s. Any other empty item that holds blocks
- *  splits, with a new empty item before it, as the editor's Enter splits it: also where it is the
- *  last of its sublist, and where a line of markers alone right under an item's words, which the
- *  box reads as a chain of empty items where micromark reads words, supplies it, since the editor
- *  holds such an item where its own Tab wrote that line, and the text cannot show which line Tab
- *  wrote. The plan names its intent (`NewlineIntent`), and the one contract judges it and its other
- *  forms (`checkedNewline`). A list item line is a line of the item's own paragraph only:
- *  undefined on a line of a heading, a quote, a table or code inside the item, its marker line
- *  included where that block starts there, as `- # Title`, `- > a b`, `- ```js` or `- | a | b |`
- *  (`blockLines`): there the newline is the browser's own, as outside a list. Undefined too after
- *  item 999999999, the largest number CommonMark reads, and where the split of a mark, with more
- *  than spaces and tabs after the caret on its line, would leave the mark nothing but blanks on
- *  one side. */
+ *  construct the list keys keep whole stands at its nearer edge, or, but in a code span, before it
+ *  where it goes on past the caret's line (`unitEdge`). The item is the one whose words the caret
+ *  stands in, an inner item where markers share its marker line (`caretLineItem`). It splits the
+ *  item: the next item of its list, with the item's indent and kind of marker, takes what follows
+ *  the caret and every later line the item held (`splitContext` and its branches). An empty item,
+ *  one that holds nothing beyond its marker line, is `emptyItemPlan`'s. Any other empty item that
+ *  holds blocks splits, with a new empty item before it, as the editor's Enter splits it: also
+ *  where it is the last of its sublist, and where a line of markers alone right under an item's
+ *  words, which the box reads as a chain of empty items where micromark reads words, supplies it,
+ *  since the editor holds such an item where its own Tab wrote that line, and the text cannot show
+ *  which line Tab wrote. The plan names its intent (`NewlineIntent`), and the one contract judges
+ *  it and its other forms (`checkedNewline`). A list item line is a line of the item's own
+ *  paragraph only: undefined on a line of a heading, a quote, a table or code inside the item, its
+ *  marker line included where that block starts there, as `- # Title`, `- > a b`, `- ```js` or
+ *  `- | a | b |` (`blockLines`): there the newline is the browser's own, as outside a list.
+ *  Undefined too after item 999999999, the largest number CommonMark reads, and where the split of
+ *  a mark, with more than spaces and tabs after the caret on its line, would leave the mark
+ *  nothing but blanks on one side. */
 function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
@@ -174,21 +183,24 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
   if (head.empty && end <= head.end) return emptyItemPlan(text, start, found, head);
-  const words = head.at + head.token.length + head.padding.length;
-  // A task's box, `[ ]` or `[x]`, with words right after it, as in `[x]Zed`, as plain text: the
-  // paragraph opens with a text node that starts with it, while a box that opens a link, as in
-  // `[x](a)`, is the link's words. GFM reads it as words, and right after it the editor's Enter
-  // makes the item the task the box asks for, with the words after the box as its own, rather than
-  // split it (`taskFromBox` in the Proof editor), so the key puts in the space after which GFM
-  // reads a task's words, and the caret goes after it, where the editor's caret stands. `[X]` asks
-  // for none there, so the key splits the words, as anywhere else.
+  const words = head.wordsStart;
+  // A task's box as the Proof editor's own keys make one (`taskBoxAt`), with words right after it,
+  // as in `[x]Zed`, as plain text: the paragraph opens with a text node that starts with it, while
+  // a box that opens a link, as in `[x](a)`, is the link's words. GFM reads it as words, and right
+  // after it the editor's Enter makes the item the task the box asks for, with the words after the
+  // box as its own, rather than split it (`taskFromBox` in the Proof editor), so the key puts in
+  // the space after which GFM reads a task's words, and the caret goes after it, where the
+  // editor's caret stands. Any other box asks for none there, so the key splits the words, as
+  // anywhere else.
   const firstNode = nodes[0];
   const firstStart = firstNode?.position?.start.offset;
   const asksTask =
     firstNode?.type === "text" &&
     firstStart !== undefined &&
     firstStart === words &&
-    /^\[[ x]\][^ \t]/.test(text.slice(words, head.end));
+    taskBoxAt(text, words, "editor") &&
+    words + 3 < head.end &&
+    /[^ \t]/.test(text[words + 3]);
   if (asksTask && offset === words + 3) {
     return {
       caret: words + 4,

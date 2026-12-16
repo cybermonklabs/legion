@@ -91,7 +91,7 @@ function runTop(
 
 /** The starts of the lines of `text` from the one that holds `from` through the one that holds
  *  `to`. */
-function linesBetween(text: string, from: number, to: number): number[] {
+export function linesBetween(text: string, from: number, to: number): number[] {
   const lines: number[] = [];
   for (let at = lineStart(text, from); at <= to; ) {
     lines.push(at);
@@ -188,7 +188,9 @@ function absorbedLines(
     const under = text.indexOf("\n", words.end) + 1;
     if (kept === undefined || under === 0 || !isEmptyItemChain(text, under)) continue;
     const opens = block?.kind === "listItem" && box.find((each) => each.holder === block) === words;
-    if (opens && !boxAlone(words) && taskState(text, words) !== taskState(text, kept)) continue;
+    if (opens && !boxAlone(text, words) && taskState(text, words) !== taskState(text, kept)) {
+      continue;
+    }
     const to = lineBreakAfter(text, kept.end);
     const end = lineEndAt(text, kept.end);
     const rewritten = edits.some(

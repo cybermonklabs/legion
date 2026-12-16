@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import { gfmTree, itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
 import { listTabEdit } from "./textarea-list-tab";
 
 /** List items in order, each with its own words (its first paragraph's text, "" when it opens with
@@ -28,12 +25,7 @@ function markdownTree(markdown: string): Tree {
       (child): Tree =>
         child.type === "listItem" ? [[itemWords(child), items(child)]] : items(child)
     );
-  return items(
-    fromMarkdown(markdown, {
-      extensions: [gfmTaskListItem()],
-      mdastExtensions: [gfmTaskListItemFromMarkdown()],
-    })
-  );
+  return items(gfmTree(markdown));
 }
 
 /** The item tree of a Proof document; a task's box is an attribute, so no words either. */

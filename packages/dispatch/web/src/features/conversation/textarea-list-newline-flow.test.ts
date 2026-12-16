@@ -1,3 +1,8 @@
+/**
+ * The newline key after a task's words, where it makes an empty task apart from the later
+ * paragraph, and on items near a lone marker line or the box's code.
+ */
+
 import { expect, test } from "bun:test";
 import {
   blockWords,
@@ -6,16 +11,7 @@ import {
   gfmTree,
   itemWords,
 } from "../../__tests__/markdown-list-items";
-import { listNewlineEdit } from "./textarea-list-newline";
-
-function newline(text: string, caret: number) {
-  const edit = listNewlineEdit(text, caret);
-  if (edit === undefined) throw new Error("The list newline key was not taken");
-  return {
-    text: text.slice(0, edit.start) + edit.text + text.slice(edit.end),
-    caret: edit.caret,
-  };
-}
+import { pressedNewline } from "./textarea-list-fixture";
 
 // Construct the empty task with the newline key after a task's words, as the live editor does.
 // A second newline and the words typed next must not join two paragraph words into `Zedmore`.
@@ -40,8 +36,8 @@ for (const [before, expected] of [
   ],
 ] as const) {
   test(`an editor-created empty task keeps typed words apart from its later paragraph: ${JSON.stringify(before)}`, () => {
-    const first = newline(before, before.indexOf("Alpha") + "Alpha".length);
-    const second = newline(first.text, first.caret);
+    const first = pressedNewline(before, before.indexOf("Alpha") + "Alpha".length);
+    const second = pressedNewline(first.text, first.caret);
     const typed = second.text.slice(0, second.caret) + "Zed" + second.text.slice(second.caret);
     expect(gfmItems(typed)).toEqual(expected);
     expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
@@ -73,7 +69,7 @@ for (const [before, expected] of [
   ],
 ] as const) {
   test(`the newline key after a task's words keeps the new task's box apart from its later paragraph: ${JSON.stringify(before)}`, () => {
-    const first = newline(before, before.indexOf("Alpha") + "Alpha".length);
+    const first = pressedNewline(before, before.indexOf("Alpha") + "Alpha".length);
     const typed = first.text.slice(0, first.caret) + "Zed" + first.text.slice(first.caret);
     expect(gfmItems(typed)).toEqual(expected);
     expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
@@ -116,7 +112,7 @@ for (const [before, caret, after, afterCaret] of [
   ],
 ] as const) {
   test(`the newline key splits words that a lone marker line stands under: ${JSON.stringify(before)} at ${caret}`, () => {
-    expect(newline(before, caret)).toEqual({ caret: afterCaret, text: after });
+    expect(pressedNewline(before, caret)).toEqual({ caret: afterCaret, text: after });
   });
 }
 
@@ -131,6 +127,6 @@ for (const [caret, after, afterCaret] of [
   [55, "   - a\n      - 1.\n    -\n       code\n   1)\n\t- 1.\n   1. a\n   2. \n  # h", 62],
 ] as const) {
   test(`the newline key splits an item after an empty item that follows the box's code: at ${caret}`, () => {
-    expect(newline(afterBoxCode, caret)).toEqual({ caret: afterCaret, text: after });
+    expect(pressedNewline(afterBoxCode, caret)).toEqual({ caret: afterCaret, text: after });
   });
 }

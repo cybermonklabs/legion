@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
 
+import { commonMarkTree } from "../../__tests__/markdown-list-items";
 import { listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
@@ -54,7 +54,7 @@ test("a fresh ordered sublist is a CommonMark list starting at one", () => {
   const edit = listTabEdit(before, before.indexOf("Target") + 3, false);
   if (edit === undefined) throw new Error("No list edit");
   const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
-  const list = fromMarkdown(after).children[0];
+  const list = commonMarkTree(after).children[0];
   expect(list.type).toBe("list");
   if (list.type !== "list") throw new Error("Not a list");
   expect(list.children[0].children[1]).toMatchObject({ ordered: true, start: 1, type: "list" });
@@ -62,7 +62,7 @@ test("a fresh ordered sublist is a CommonMark list starting at one", () => {
 
 for (const [before, nested, after] of [
   ["- Parent\n- ", "- Parent\n  - ", "- Parent\n- "],
-  ["9. Parent\n10. ", "9. Parent\n   1. ", "9. Parent\n1. "],
+  ["9. Parent\n10. ", "9. Parent\n   1. ", "9. Parent\n10. "],
   ["- [ ] Parent\n- [ ] ", "- [ ] Parent\n  - [ ] ", "- [ ] Parent\n- [ ] "],
   ["> - Parent\n> - ", "> - Parent\n>   - ", "> - Parent\n> - "],
 ] as const) {

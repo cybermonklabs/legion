@@ -1,7 +1,7 @@
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 
 import { sourceLine } from "./textarea-list-box-reading";
-import { type Block, type Inline, lineEndAt } from "./textarea-list-reading";
+import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 
 /**
  * Where the list keys put a caret or a selection's end inside an item's words, as the Proof editor
@@ -167,11 +167,36 @@ function codeReads(mark: Mark, words: string): boolean {
   return stripsSpace(code) === padded;
 }
 
+/** The code GFM reads in the source of a code span from `from` to `to`: each line of it after its
+ *  first, and its first where `from` starts a line, without what its containers, its quotes and
+ *  its item's content column, take from that line's start (`codePlace` in
+ *  `textarea-list-code-span.ts` reads a span's lines so too). */
+function codeBetween(text: string, from: number, to: number): string {
+  const lines: string[] = [];
+  for (let at = from; at <= to; ) {
+    const start = at === lineStart(text, at) ? Math.max(at, sourceLine(text, at).contentStart) : at;
+    const end = Math.min(to, lineEndAt(text, at));
+    lines.push(text.slice(Math.min(start, end), end));
+    const next = text.indexOf("\n", at);
+    if (next === -1 || next >= to) break;
+    at = next + 1;
+  }
+  return lines.join("\n");
+}
+
 /** Whether the newline key's split of the code span `mark` at `offset`, inside its words, would
- *  change the code: where a part does not read as its code alone (`codeReads`), and where the
- *  marker line ends inside the span with no more of its words on the line, since the editor
- *  keeps that line break in the code, which the line after a new marker would not start with. */
-function codeSplitChanges(text: string, mark: Mark, offset: number): boolean {
+ *  change the code: where a part does not read as its code alone (`codeReads`, `codeBetween`);
+ *  where the line the split stands on ends inside the span with no more of its words on the line,
+ *  since the editor keeps that line break in the code, which the line after a new marker would
+ *  not start with; where only blanks stand before the split on a later line of the span and a
+ *  backtick right after them, which the new item's part would open with or end with; and where
+ *  the code opens on the line after the opening delimiter, a line ending CommonMark strips, and
+ *  the new item's part would not open its words bare (`bare`), as after a task's new box or
+ *  another mark's opening delimiter: the key opens that part again with the delimiter and the line
+ *  ending, so the rest of the split's line goes on a line of its own, outside the item's
+ *  containers, where it can read as another block. */
+function codeSplitChanges(text: string, mark: Mark, offset: number, bare: boolean): boolean {
+  if (!bare && /[\r\n]/.test(mark.open)) return true;
   const lineEnd = text.indexOf("\n", offset);
   if (
     lineEnd !== -1 &&
@@ -180,8 +205,16 @@ function codeSplitChanges(text: string, mark: Mark, offset: number): boolean {
   ) {
     return true;
   }
-  const before = text.slice(mark.wordsStart, offset);
-  return !codeReads(mark, before) || !codeReads(mark, text.slice(offset, mark.wordsEnd));
+  const lineFrom = lineStart(text, offset);
+  if (
+    lineFrom > lineStart(text, mark.start) &&
+    /^[ \t]*$/.test(text.slice(sourceLine(text, lineFrom).contentStart, offset)) &&
+    /^[ \t]*`/.test(text.slice(offset, lineEndAt(text, offset)))
+  ) {
+    return true;
+  }
+  const before = codeBetween(text, mark.wordsStart, offset);
+  return !codeReads(mark, before) || !codeReads(mark, codeBetween(text, offset, mark.wordsEnd));
 }
 
 /** A backslash and the ASCII punctuation character it escapes, or a character reference as
@@ -193,18 +226,20 @@ const ESCAPE_OR_REFERENCE =
   /\\[!-/:-@[-`{-~]|&(?:([0-9A-Za-z]{1,31})|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/g;
 
 /** The start and end of the construct of the words `nodes` around `offset` that the list keys keep
- *  whole, as one unit: one the Proof editor has no place inside, a picture, an inline HTML tag,
- *  an escape or a character reference, which the editor holds as the one character it stands
- *  for; one whose parts the editor writes as links of their own, which the box would have to
- *  write anew, an autolink written `<address>`, a bare web address, or a collapsed `[words][]` or
- *  shortcut `[words]` reference link, whose words are its label; and a code span whose split
- *  there would change its code (`codeSplitChanges`). Undefined where `offset` stands in none, at
- *  its edges included. */
+ *  whole, as one unit, and whether it is a code span (`code`): one the Proof editor has no place
+ *  inside, a picture, an inline HTML tag, an escape or a character reference, which the editor
+ *  holds as the one character it stands for; one whose parts the editor writes as links of their
+ *  own, which the box would have to write anew, an autolink written `<address>`, a bare web
+ *  address, or a collapsed `[words][]` or shortcut `[words]` reference link, whose words are its
+ *  label; and a code span whose split there would change its code (`codeSplitChanges`), where its
+ *  part after the split would open the new item's words bare (`bare`) or not. Undefined where
+ *  `offset` stands in none, at its edges included. */
 function unitAround(
   text: string,
   nodes: readonly Inline[],
-  offset: number
-): readonly [number, number] | undefined {
+  offset: number,
+  bare: boolean
+): { readonly start: number; readonly end: number; readonly code: boolean } | undefined {
   for (const node of nodes) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
@@ -216,15 +251,18 @@ function unitAround(
         const until = at + found[0].length;
         if (offset >= until) continue;
         const named = found[1];
-        if (named === undefined || decodeNamedCharacterReference(named) !== false)
-          return [at, until];
+        if (named === undefined || decodeNamedCharacterReference(named) !== false) {
+          return { code: false, end: until, start: at };
+        }
       }
       return undefined;
     }
     if (node.type === "inlineCode") {
       const mark = markOf(text, node);
       const inWords = mark !== undefined && mark.wordsStart < offset && offset < mark.wordsEnd;
-      return inWords && codeSplitChanges(text, mark, offset) ? [start, end] : undefined;
+      return inWords && codeSplitChanges(text, mark, offset, bare)
+        ? { code: true, end, start }
+        : undefined;
     }
     if (
       node.type === "image" ||
@@ -233,26 +271,29 @@ function unitAround(
       (node.type === "linkReference" && node.referenceType !== "full") ||
       (node.type === "link" && text[start] !== "[")
     ) {
-      return [start, end];
+      return { code: false, end, start };
     }
-    return "children" in node ? unitAround(text, node.children, offset) : undefined;
+    return "children" in node ? unitAround(text, node.children, offset, false) : undefined;
   }
   return undefined;
 }
 
 /** Where the caret stands for `offset` in the words `nodes`: inside a construct the list keys
- *  keep whole (`unitAround`), at its nearer edge, its start where both are as near or where its
- *  end lies past `lineEnd`; anywhere else, at `offset`. */
+ *  keep whole (`unitAround`), at its nearer edge, its start where both are as near, and at its
+ *  start where it is no code span and its end lies past `lineEnd`; anywhere else, at `offset`.
+ *  Where `afterBox`, a split there gives the new item a task's box before its words. */
 export function unitEdge(
   text: string,
   nodes: readonly Inline[],
   offset: number,
-  lineEnd = Number.POSITIVE_INFINITY
+  lineEnd = Number.POSITIVE_INFINITY,
+  afterBox = false
 ): number {
-  const unit = unitAround(text, nodes, offset);
+  const unit = unitAround(text, nodes, offset, !afterBox);
   if (unit === undefined) return offset;
-  const [start, end] = unit;
-  return offset - start <= end - offset || end > lineEnd ? start : end;
+  const { code, end, start } = unit;
+  if (!code && end > lineEnd) return start;
+  return offset - start <= end - offset ? start : end;
 }
 
 /** Where the words typed at `offset`, the start of an item's words `nodes`, take the marks the
@@ -443,4 +484,22 @@ export function completedBreakRun(
   if (spellings.length === 0) return undefined;
   const place = sourceLine(text, end).contentStart;
   return at > place ? undefined : { place, spellings, start };
+}
+
+/** The hard break written as two or more spaces that ends the line `at` stands on, one of the
+ *  inline `nodes`, where `at` stands before those spaces or among them: where its spaces start
+ *  and where its line ends. The Proof editor's caret stands before that break there. Undefined
+ *  anywhere else, and for a backslash break, whose source stands after `at` in the words. */
+export function trailingBreakAt(
+  text: string,
+  nodes: readonly Inline[],
+  at: number
+): { readonly start: number; readonly end: number } | undefined {
+  for (const node of nodes) {
+    const start = node.position?.start.offset;
+    if (node.type !== "break" || start === undefined || start > at) continue;
+    const end = lineEndAt(text, start);
+    if (at < end && /^[ \t]+$/.test(text.slice(start, end))) return { end, start };
+  }
+  return undefined;
 }

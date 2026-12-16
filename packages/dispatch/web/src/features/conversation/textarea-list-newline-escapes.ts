@@ -1,7 +1,7 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { codeSpanAt, newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
-import { markerAt } from "./textarea-list-marker";
+import { lineColumn, markerAt, taskBoxAt } from "./textarea-list-marker";
 import type { SplitContext, SplitForm } from "./textarea-list-newline-split";
 import { markerLineBox } from "./textarea-list-place";
 import {
@@ -42,21 +42,27 @@ function blockKinds(markdown: string): string[] {
  *  (`packages/envoy/internal/dispatch/pmdoc/escape.go`). It goes before a bullet, a run of one to
  *  six `#`, or the `.` or `)` after a number, each followed by a space, a tab or the line's end,
  *  which open a list or a heading there, and before a `>`, which opens a quote
- *  (`needsInlineEscape`). It goes before a task's box, which GFM reads as the item's, and before
- *  the colons of a directive, which Dispatch reads as a block or refuses (`browserLineReason`).
- *  It goes before the first character of a reference definition, a thematic break, a code fence
- *  or an HTML block, which CommonMark reads in the whole line, `marker` included, the new item's
- *  marker and padding that go before the words on their line: `- --` is a break, though `--`
- *  alone is words (`lineStartOf`, `lineReadsAsText`). The writer's line ends with no spaces or
- *  tabs, which CommonMark drops there. Undefined where GFM reads the words as they stand. */
-export function blockSyntaxEscape(words: string, marker = ""): number | undefined {
+ *  (`needsInlineEscape`). It goes before a task's box that GFM reads as the item's, where the
+ *  words start at `column` of their line (`taskBoxAt`), and before the colons of a directive,
+ *  which Dispatch reads as a block or refuses (`browserLineReason`). It goes before the first
+ *  character of a reference definition, a thematic break, a code fence or an HTML block, which
+ *  CommonMark reads in the whole line, `marker` included, the new item's marker and padding that
+ *  go before the words on their line: `- --` is a break, though `--` alone is words
+ *  (`lineStartOf`, `lineReadsAsText`). The writer's line ends with no spaces or tabs, which
+ *  CommonMark drops there. Undefined where GFM reads the words as they stand. */
+export function blockSyntaxEscape(
+  words: string,
+  marker = "",
+  column = lineColumn(marker, marker.length)
+): number | undefined {
   const line = words.replace(/[ \t]+$/, "");
   if (/^(?:[-+*]|#{1,6})(?:[ \t]|$)|^>/.test(line)) return 0;
   const number = /^\d+(?=[.)](?:[ \t]|$))/.exec(line);
   if (number !== null) return number[0].length;
-  // A task's box (`taskCheckboxText`), a directive's `:::` with more after it, `::name`, and
-  // `:name` on a line that holds a `{` (`unsupportedDirectiveReason`).
-  if (/^\[[ xX]\](?:[ \t]|$)|^:::.|^::[\w-]/.test(line)) return 0;
+  if (taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(3))) return 0;
+  // A directive's `:::` with more after it, `::name`, and `:name` on a line that holds a `{`
+  // (`unsupportedDirectiveReason`).
+  if (/^:::.|^::[\w-]/.test(line)) return 0;
   if (/^:[\w-]/.test(line) && line.includes("{")) return 0;
   if (!/^[-*_`~<[]/.test(line)) return undefined;
   return escapeChangesBlocks(`${marker}${words}`, marker.length) ? 0 : undefined;
@@ -106,7 +112,7 @@ function interruptingWordsEscape(
   const lead = text.slice(head.at, start);
   const line = text.slice(start, lineEndAt(text, start));
   if (underWords && !emptyItemChain(`${lead}${line}`)) return undefined;
-  const escapeAt = blockSyntaxEscape(line, lead);
+  const escapeAt = blockSyntaxEscape(line, lead, lineColumn(text, start));
   return escapeAt !== undefined && escapeChangesBlocks(`${lead}${line}`, lead.length + escapeAt)
     ? start + escapeAt
     : undefined;
@@ -143,6 +149,16 @@ function leftLineEscape(
   const at = words + (/^\d+(?=[.)])/.exec(line)?.[0].length ?? 0);
   if (!lazy && emptyItemChain(`${line}${closing}`)) return at;
   return escapeChangesBlocks(`${text.slice(0, cut)}${closing}`, at) ? at : undefined;
+}
+
+/** Whether the words from `words` to `cut`, blanks after it aside, are one inline HTML tag of the
+ *  words `nodes`. */
+function tagAlone(text: string, nodes: readonly Inline[], words: number, cut: number): boolean {
+  const end = words + text.slice(words, cut).replace(/[ \t]+$/, "").length;
+  return nodes.some(
+    ({ position, type }) =>
+      type === "html" && position?.start.offset === words && position.end.offset === end
+  );
 }
 
 /** The edits that keep the words opening at `at` from reading as block syntax, where
@@ -239,7 +255,10 @@ function paragraphOpeningWords(
       for (let at = lineStart(text, Math.max(start, from)); ; ) {
         const words = sourceLine(text, at).contentStart;
         const slice = text.slice(words, lineEndAt(text, at));
-        if (/^[-+*#=_>`~<|:[\d]/.test(slice) && !/^\[[ xX]\](?:[ \t]|$)/.test(slice)) {
+        if (
+          /^[-+*#=_>`~<|:[\d]/.test(slice) &&
+          !(taskBoxAt(text, words, "gfm") && /^(?:[ \t]|$)/.test(slice.slice(3)))
+        ) {
           const literal = block.children.some(
             (node) =>
               node.type === "text" &&
@@ -334,16 +353,18 @@ export function escapeLineOpenings(
     context;
   const { joinedEnd, openings, reopens } = form;
   let lineCaret = caret;
+  const opening = openings.newWords;
   const newWords =
-    openings.newWords === undefined
+    opening === undefined
       ? []
       : openingSyntaxEdits(
           text,
           nodes,
-          openings.newWords.at,
+          opening.at,
           blockSyntaxEscape(
-            text.slice(openings.newWords.at, lineEndAt(text, openings.newWords.at)),
-            openings.newWords.marker
+            text.slice(opening.at, lineEndAt(text, opening.at)),
+            opening.marker,
+            lineColumn(editedText(text, edits), placeAfter(edits)(opening.at))
           )
         );
   const escapes = [...form.escapes, ...newWords];
@@ -359,8 +380,13 @@ export function escapeLineOpenings(
     edits.sort((a, b) => a.start - b.start);
   }
   const { left } = openings;
+  // No Markdown spelling keeps an inline HTML tag alone at a line's start as inline HTML, a
+  // backslash would turn it into visible words, and the editor's own writer stores it there as it
+  // stands, so a tag the split leaves alone on its line stays as written.
+  const leftTag =
+    left !== undefined && left.closing === "" && tagAlone(text, nodes, left.words, left.cut);
   const leftAt =
-    left === undefined
+    left === undefined || leftTag
       ? undefined
       : leftLineEscape(text, left.words, left.cut, left.closing, left.lazy);
   if (leftAt !== undefined) {
@@ -413,7 +439,7 @@ export function escapeLineOpenings(
         (edit.start === words && edit.end === words && edit.text === "\\")
     );
   for (const { at: words, markers } of openingWords) {
-    if (covered(words)) continue;
+    if (covered(words) || (leftTag && words === left.words)) continue;
     const at = placeAfter(edits)(words);
     const transferredMarkers = markers && !aboveWords && lineStart(text, words) > splitLine;
     if (

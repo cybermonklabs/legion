@@ -344,8 +344,8 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "1. - ",
     5,
-    "1.\n- ",
-    5,
+    "1.\n2. ",
+    6,
     [
       ["", null, 1, null],
       ["", null, 1, null],
@@ -358,8 +358,8 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- 1. ",
     5,
-    "-\n1. ",
-    5,
+    "-\n- ",
+    4,
     [
       ["", null, 1, null],
       ["", null, 1, null],

@@ -16,18 +16,13 @@ import {
   relocatedClose,
   splitMarks,
 } from "./textarea-list-inline";
-import { contentIndent } from "./textarea-list-marker";
+import { contentIndent, newMarkerColumns } from "./textarea-list-marker";
 import {
   blockSyntaxEscape,
   type LineOpenings,
   rowsOutsideTables,
 } from "./textarea-list-newline-escapes";
-import {
-  newMarkerReading,
-  type SplitContext,
-  type SplitForm,
-  wordsAfterLine,
-} from "./textarea-list-newline-split";
+import { type SplitContext, type SplitForm, wordsAfterLine } from "./textarea-list-newline-split";
 import { lineEndAt, lineStart, lineView, sourceLead } from "./textarea-list-reading";
 
 /** The newline key's split inside an item's words, the one branch of the split that neither stands
@@ -266,7 +261,7 @@ export function splitInWords(
   const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
   const padded =
     box === undefined && linkAt === -1 && paddingEnd > 0
-      ? newMarkerReading(text, head, lead, token, `${padding}${blanks.slice(0, paddingEnd)}`)
+      ? newMarkerColumns(lead, token, `${padding}${blanks.slice(0, paddingEnd)}`)
       : undefined;
   const keepsBlanks = padded !== undefined && padded.width > newWidth;
   if (keepsBlanks) writtenWidth = padded.width;

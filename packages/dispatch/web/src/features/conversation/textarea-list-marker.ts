@@ -1,3 +1,5 @@
+import { TEXTAREA_BLOCK_EXTENSIONS } from "@legion/proof-editor/textarea-block-reading";
+
 import { sourceLine } from "./textarea-list-box-reading";
 import {
   type Item,
@@ -5,12 +7,46 @@ import {
   lineView,
   type PrefixPiece,
   type Probe,
+  readEvents,
   type SourceLine,
   sourceLead,
 } from "./textarea-list-reading";
 
-/** A list item's marker on its line as the box reads it, its columns, and what goes before a new
- *  marker of its list. */
+/** A list item's marker on its line as the box reads it, its columns, what goes before a new
+ *  marker of its list, and the task's box that can open its words. */
+
+/** A task's box as each of two readers reads one (`taskBoxAt`). `gfm`: as GFM, and so a reader of
+ *  the stored text and the Proof editor's own reading of Markdown, read one: `[`, then a space,
+ *  `x`, `X`, or a tab that takes exactly one column there, then `]`, since micromark's task
+ *  tokenizer takes a tab only where it reaches the next column. `editor`: as the Proof editor's own
+ *  keys make a task of one typed in an item's words (`taskFromBox` in
+ *  `packages/proof-editor/src/outliner-actions.ts`), `[ ]` and `[x]` alone. */
+export type TaskBox = "gfm" | "editor";
+
+/** The column `at` stands at in its line of `text`, each tab reaching the next multiple of four,
+ *  as CommonMark counts a line's columns from its start whatever containers hold it. */
+export function lineColumn(text: string, at: number): number {
+  let column = 0;
+  for (let index = lineStart(text, at); index < at; index++) {
+    column = text[index] === "\t" ? column + 4 - (column % 4) : column + 1;
+  }
+  return column;
+}
+
+/** Whether `text` holds a task's box at `at`, as `box` reads one (`TaskBox`), where `at` stands at
+ *  `column` of its line: the column it stands at in `text`, or that of the place a key writes the
+ *  box at. */
+export function taskBoxAt(
+  text: string,
+  at: number,
+  box: TaskBox,
+  column = lineColumn(text, at)
+): boolean {
+  if (text[at] !== "[" || text[at + 2] !== "]") return false;
+  const state = text[at + 1];
+  if (state === " " || state === "x") return true;
+  return box === "gfm" && (state === "X" || (state === "\t" && column % 4 === 2));
+}
 
 /** The marker `piece` of `line`, read inside its first `quotes` quotes. */
 function readMarker(
@@ -30,11 +66,12 @@ function readMarker(
   let blanks = index;
   while (blanks > 0 && line.pieces[blanks - 1].kind === "space") blanks--;
   const earlier = before.pieces.some((part) => part.kind === "list");
+  const rest = text.slice(paddingEnd, line.end);
   return {
     at: piece.start,
     baseColumn,
     contentColumn: piece.column + piece.width,
-    empty: /^(?:\[[ x]\][ \t]*)?$/.test(text.slice(paddingEnd, line.end)),
+    empty: rest === "" || (taskBoxAt(text, paddingEnd, "editor") && /^\[.\][ \t]*$/.test(rest)),
     end: line.end,
     indent: piece.column - baseColumn,
     indentEnd: piece.start - line.start,
@@ -46,26 +83,29 @@ function readMarker(
       : undefined,
     token: piece.bytes,
     width: piece.width,
+    wordsStart: paddingEnd,
   };
 }
 
 /** An item's marker on its line, as the box reads it (`sourceLine`): where it starts (`at`) and
- *  its line ends (`end`), the marker itself (`token`) and the blanks after it (`padding`), the
- *  item's first `quotes` quotes, where they end in the line (`prefixEnd`), the column there
- *  (`baseColumn`) and whether the last takes no blank (`needsQuoteSpace`), the columns from there
- *  to the marker (`indent`), where the marker starts in its line (`indentEnd`), the columns from
- *  the marker to the item's content (`width`) and that content's column (`contentColumn`), as the
- *  parser sets them, and, where another item's marker comes before it on the line, where the
- *  blanks before it start and the quotes, written with spaces for the rest, that go before it on
- *  a line of its own (`split`). */
+ *  its line ends (`end`), the marker itself (`token`), the blanks after it (`padding`) and where
+ *  they end, where the item's words or its task's box start (`wordsStart`), the item's first
+ *  `quotes` quotes, where they end in the line (`prefixEnd`), the column there (`baseColumn`) and
+ *  whether the last takes no blank (`needsQuoteSpace`), the columns from there to the marker
+ *  (`indent`), where the marker starts in its line (`indentEnd`), the columns from the marker to
+ *  the item's content (`width`) and that content's column (`contentColumn`), as the parser sets
+ *  them, and, where another item's marker comes before it on the line, where the blanks before it
+ *  start and the quotes, written with spaces for the rest, that go before it on a line of its own
+ *  (`split`). */
 export interface ListMarker {
   readonly at: number;
   readonly baseColumn: number;
   readonly contentColumn: number;
-  /** Whether the line holds nothing after its marker but maybe a task's box alone, `[ ]` or `[x]`:
-   *  the empty item, or the empty task, that the Proof editor's own keys make there. `[X]` alone
-   *  asks for no task in the editor (`taskFromBox`), which holds it as the item's words; GFM reads
-   *  it as a task's box only before words on the next line (`openingWords`). */
+  /** Whether the line holds nothing after its marker but maybe a task's box alone, as the Proof
+   *  editor's own keys make one (`taskBoxAt`, `editor`): the empty item, or the empty task, that
+   *  those keys make there. `[X]` alone asks for no task in the editor, which holds it as the
+   *  item's words; GFM reads it as a task's box only before words on the next line
+   *  (`openingWords`). */
   readonly empty: boolean;
   readonly end: number;
   readonly indent: number;
@@ -76,6 +116,7 @@ export interface ListMarker {
   readonly split?: { readonly start: number; readonly prefix: string };
   readonly token: string;
   readonly width: number;
+  readonly wordsStart: number;
 }
 
 /** The first marker of the line that starts at `start`, where only its first `quotes` quotes and
@@ -104,6 +145,29 @@ export function markerAt(
   const line = sourceLine(text, at);
   const piece = line.pieces.find((part) => part.kind === "list" && part.start === at);
   return piece === undefined ? undefined : readMarker(text, line, piece, quotes);
+}
+
+/** The columns from a new marker `token`, with `padding` after it, to its item's content
+ *  (`width`), and that content's column (`contentColumn`), as the parser sets them, on a new line
+ *  after `lead`, the quotes and indent a key writes before it, which hold no tab: the line with a
+ *  word after the padding, read alone, which reads no other text. Each run of spaces in `lead` is
+ *  shortened by whole tab stops, so no indent reads as code alone, while each tab of the padding
+ *  reaches the column it reaches after the whole `lead`, and so do the columns that make the
+ *  padding the item's or code's. */
+export function newMarkerColumns(
+  lead: string,
+  token: string,
+  padding: string
+): Pick<ListMarker, "contentColumn" | "width"> {
+  const short = lead.replace(/ +/g, (run) => " ".repeat(run.length % 4));
+  const line = `${short}${token}${padding}x`;
+  const { events, widths } = readEvents(line, TEXTAREA_BLOCK_EXTENSIONS.extensions);
+  for (const [kind, prefix] of events) {
+    if (kind !== "enter" || prefix.type !== "listItemPrefix") continue;
+    const width = prefix.start.offset === short.length ? widths.get(prefix) : undefined;
+    if (width !== undefined) return { contentColumn: lead.length + width, width };
+  }
+  throw new Error("The new marker has no parser content column");
 }
 
 /** The marker of `item`, read on its own line inside `quotes` quotes: undefined where another
@@ -161,7 +225,7 @@ export function nextMarker(token: string): string | undefined {
 
 /** Whether the marker `head` reads ends its line, with only spaces or tabs after it. */
 export function blankStart(head: ListMarker): boolean {
-  return head.at + head.token.length + head.padding.length === head.end;
+  return head.wordsStart === head.end;
 }
 
 /** All keys use the parser's content column, including for a marker with no words. */
