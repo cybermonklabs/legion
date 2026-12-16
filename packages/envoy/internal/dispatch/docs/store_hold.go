@@ -27,11 +27,11 @@ import (
 // unstored update the frame can hold; it may list more, which delays the frame and never lets it
 // out early.
 //
-// One snapshot covers a batch. The snapshot notes the outbox's tail, the last frame queued at that
-// moment: ygo built every frame up to that tail before the snapshot, so once the snapshot's
-// updates are appended every one of those frames may go out. A burst of frames therefore waits for
-// one store, not one each, and the number of snapshots a second follows the store's rate rather
-// than ygo's frame rate.
+// One snapshot covers a batch. Just before it takes the snapshot, the writer notes the outbox's
+// tail, the last frame queued at that moment: ygo built every frame up to that tail before the
+// snapshot, so once the snapshot's updates are appended every one of those frames may go out. A
+// burst of frames therefore waits for one store, not one each, and the number of snapshots a
+// second follows the store's rate rather than ygo's frame rate.
 //
 // An awareness frame carries no document text (spec R4), and a websocket ping or pong carries
 // none either, so each goes out at once even while an earlier frame waits. A websocket close frame
@@ -372,8 +372,11 @@ func (h *storeHold) awaitStore(frame heldFrame) bool {
 		h.closeSocket("the frames this document socket holds for the store passed its bound")
 		return true
 	}
-	classes := h.service.unstoredSnapshot(h.room, live)
+	// The tail is read before the snapshot: a commit is logged before ygo relays it, so every
+	// frame queued by now holds only commits the snapshot's drain of the log will find, where a
+	// frame queued after the drain could hold a commit it missed.
 	tail := h.tail()
+	classes := h.service.unstoredSnapshot(h.room, live)
 	if len(classes) == 0 {
 		h.clear(tail)
 		return true
