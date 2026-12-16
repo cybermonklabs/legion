@@ -239,6 +239,7 @@ go_test(
         "handoff_tasks_test.go",
         "handoff_test.go",
         "hash_gate_test.go",
+        "head_failed_sources_test.go",
         "held_for_children_lines_test.go",
         "held_merge_close_test.go",
         "held_task_test.go",

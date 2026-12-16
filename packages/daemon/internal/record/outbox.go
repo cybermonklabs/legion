@@ -148,6 +148,10 @@ const (
 	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
 	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
+	// OutboxKindTaskCancel carries out the workflow core's cancel_task (TaskCancel): it pushes the
+	// archival tag of the cancelled task's head, reads it back, and then commits the cancellation
+	// (R16, INFRA-3570).
+	OutboxKindTaskCancel OutboxKind = "task_cancel"
 )
 
 // OutboxLane is which executor of an issue runs a kind. An issue's rows run on six lanes side by
@@ -199,7 +203,10 @@ const (
 // write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
 // ahead of the status write of its close.
 // It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
-// starts no role or workflow move.
+// starts no role or workflow move, and task_cancel, which pushes a cancelled task's archival tag to
+// GitHub, reads it back and commits the cancellation in the record (TaskCancel): a push that fails
+// or a tag that conflicts makes that row run again on its backoff, and on this lane it holds no
+// start, stop, status write or notice of the issue behind it.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -237,7 +244,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
-	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindTaskCancel},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 }
@@ -4088,6 +4095,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskCancel:
+		value := TaskCancel{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindDesignChanges:
 		value := DesignNewsReconcile{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4675,6 +4688,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
 				value.ID, value.Generation, value.Number, value.Head)
+		}
+	case TaskCancel:
+		if err := validCancellation(value.Task, value.WorkID, value.Repository, value.Head, value.Reason); err != nil {
+			return fmt.Errorf("a task_cancel row: %w", err)
 		}
 	case MergeForwardMessage:
 		if _, known := mergeForwardRoles[value.Step]; !known {

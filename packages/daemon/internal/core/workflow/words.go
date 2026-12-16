@@ -143,9 +143,9 @@ func noInputDefectWords(issue, task string, place int64, role, summary string) s
 }
 
 // doneInputsDefectWords is the defect a failure of step place (role) of task records where each task
-// it failed is done (defectOf): summary is the failure's.
+// it failed is on main, done and merged on its own (defectOf): summary is the failure's.
 func doneInputsDefectWords(issue, task string, place int64, role, summary string, failed []string) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done, so no return takes its work back.",
+	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done and merged on its own, so no return takes its work back.",
 		place, role, task, issue, strings.Join(failed, ", "), summary)
 }
 

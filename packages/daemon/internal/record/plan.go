@@ -73,6 +73,11 @@ const (
 	TaskDone    TaskState = "done"
 	TaskStopped TaskState = "stopped"
 	TaskLeft    TaskState = "left"
+	// TaskCancelled is a task the workflow core cancelled (its cancel_task, R16's cancellation):
+	// it ended with no merge and no pass, and its pushed head is kept under an archival tag that
+	// its disposition names (TaskDisposition). Only the commit of that disposition writes it
+	// (Store.CancelTask), once the tag reaches the head on its repository (INFRA-3570).
+	TaskCancelled TaskState = "cancelled"
 )
 
 // RunningOrHeld says whether state is running (TaskRunning) or held (TaskHeld): a held task stands

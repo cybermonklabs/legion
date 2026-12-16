@@ -98,6 +98,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b.2"},
+		// The cancellation of a task the workflow core cancelled, which keeps its head under its
+		// archival tag (R16).
+		TaskCancel{Generation: 3, Task: "join", WorkID: "6f1c2a4e-8b3d-4c7e-9a2f-1d5e6b7c8a90", Repository: "acme/widgets",
+			Head: strings.Repeat("a", 40), Reason: "task join of LEGION-208 failed at its head, and every task it reads is on main."},
 		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
 			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
@@ -417,7 +421,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
+		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindTaskCancel,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
@@ -547,6 +551,10 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		// The cancellation of a task the core cancelled pushes its archival tag, reads it back and
+		// commits the cancellation in the record (TaskCancel): it launches no role and hands none a
+		// task, so the pause lets it run.
+		OutboxKindTaskCancel: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",

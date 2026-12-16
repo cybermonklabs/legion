@@ -683,10 +683,11 @@ func (st *stepping) waitAttestation(ti int) {
 }
 
 // returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed to that input's last implementation step, telling the tasks
-// that need the input and counting a review round on the input where round says the return counts
-// one, and holds the task in its attestation wait until the inputs pass again; false where the task
-// returns as any step does.
+// work of each input its failure failed that may go back (returnInputs: returnable, with an
+// implementing place) to that input's last implementation step, telling the tasks that need each
+// failed input and counting a review round on a returned input where round says the return counts
+// one or the input was done, and holds the task in its attestation wait until the inputs pass
+// again; false where the task returns as any step does.
 func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -704,15 +705,8 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
-	for _, id := range failed {
-		input, _ := taskOf(st.s.Tasks, id)
-		place := lastImplementation(input)
-		if input.State != TaskPassed || place == 0 {
-			continue
-		}
-		st.returnInput(id, place, FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead,
-			ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}, round, carried, "")
-	}
+	st.returnInputs(failed, FailedInput{Task: t.ID, Place: t.At, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body},
+		round, carried, "")
 	return true
 }
 

@@ -134,12 +134,13 @@ func (e *Engine) ciFailedAt(ctx context.Context, tx pgx.Tx, pr record.PullReques
 }
 
 // ciFailureRaises says whether a failed CI check at the head of task's own pull request raises the
-// core's head_failed{ci}: for a task that implements nothing, which no step of its own can fix. A
-// task that implements is told the checks (tellChecks) and its worker decides, while R7a's CI fix
-// run for it waits for Main's ruling (INFRA-3570, 2026-12-15): the core already returns such a task
-// to its first implementation step, so the wide rule is this predicate answering true.
+// core's head_failed{ci}: for every task, as Main ruled (INFRA-3570, 2026-12-15). A task that
+// implements nothing returns its inputs or is cancelled; a task that implements returns to its first
+// implementation step, and the core's start there, carrying the failing checks, is R7a's CI fix run.
+// The rule that the settlement's wake starts no claim the core owes a start for waits for the
+// owner's proof, so the wake is unchanged and starts beside it until then.
 func ciFailureRaises(stored record.StoredPlan, task string) bool {
-	return !stored.Implements(task)
+	return true
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is

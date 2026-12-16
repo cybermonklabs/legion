@@ -4725,6 +4725,15 @@ type Store interface {
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
+	// CancelTask commits a cancellation the daemon's task_cancel row made once its archival tag
+	// reached the head (R16, INFRA-3570): the task's disposition and the task cancelled, in tx. It
+	// answers false, writing nothing, for a task that is not running, passed or held.
+	CancelTask(ctx context.Context, tx pgx.Tx, d TaskDisposition) (bool, error)
+	// TaskDisposition is the disposition a cancellation of task committed, nil for none.
+	TaskDisposition(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (*TaskDisposition, error)
+	// CancelWorkID is the work id a cancellation of task holds already: a queued task_cancel row's,
+	// with queued true where that row keeps head, else its disposition's, else "".
+	CancelWorkID(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) (workID string, queued bool, err error)
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error

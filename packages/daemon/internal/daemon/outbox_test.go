@@ -2313,6 +2313,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCloseRead:        false,
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
+		// A task's cancellation pushes its archival tag to GitHub and commits the cancellation in the
+		// record, publishing no role message.
+		record.OutboxKindTaskCancel: false,
 		// Records write the history of work to Dispatch, not to a role.
 		record.OutboxKindStepRecord: false,
 		record.OutboxKindPlanRecord: false,

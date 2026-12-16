@@ -1623,6 +1623,12 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			return
 		case 1:
 			t.State = workflow.TaskDone
+			// Now and then the done input merged on its own, so its work is on main: a fail of such inputs
+			// alone records a defect of the issue (defectOf); a done input with no merge of its own goes back.
+			if r.IntN(2) == 0 {
+				t.Line = append(t.Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)})
+				t.At = 2
+			}
 		}
 		add(t, entry)
 		g.s.Rows = append(g.s.Rows, workflow.Row{Task: id, Place: 1, Role: workflow.Implementer, Claim: claim, Commit: head,
@@ -2189,7 +2195,7 @@ var stepRules = []string{
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
 	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
-	"a defect recorded for a step that attests no task", "a defect recorded for a fail of done inputs only",
+	"a defect recorded for a step that attests no task", "a defect recorded for a fail of inputs on main only",
 	"stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
 	"work point of no owed task",
@@ -2281,8 +2287,8 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				switch {
 				case strings.Contains(f.Defect.Why, "The step attests no task"):
 					seen["a defect recorded for a step that attests no task"] = true
-				case strings.Contains(f.Defect.Why, "Each of them is done"):
-					seen["a defect recorded for a fail of done inputs only"] = true
+				case strings.Contains(f.Defect.Why, "Each of them is done and merged on its own"):
+					seen["a defect recorded for a fail of inputs on main only"] = true
 				}
 			}
 		}

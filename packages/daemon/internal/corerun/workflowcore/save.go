@@ -170,13 +170,22 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // move past the task's last step is kept for the apply's settle, which starts each task it made
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
+// row, and the step moves it nowhere. Nor is a task the core cancelled written here: its row stands as
+// it stood until the cancel_task carrier's row commits the cancellation with its archival tag
+// (cancelTask, record.Store.CancelTask, R16 of INFRA-3570).
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
+			continue
+		}
+		// A task the core cancelled keeps its row as it stood, its state, place, heads, join and wait,
+		// until the cancel_task carrier's row has pushed its archival tag, read it back and committed
+		// the cancellation (record.Store.CancelTask, R16 of INFRA-3570): the record holds no
+		// cancellation without its tag.
+		if task.State == workflow.TaskCancelled {
 			continue
 		}
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {

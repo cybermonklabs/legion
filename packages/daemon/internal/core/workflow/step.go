@@ -401,8 +401,9 @@ func failedFix(t Task) bool {
 // work back, and whether it is one: t implements nothing, its step attests (Attests), and either its
 // run attests no input (attestedInputs: the issue's run does not attest, or the step reads no task
 // that implements) and the report names no step, or each input the failure failed (failedInputs) is
-// done. Each is recorded as a defect of the issue, which starts its next change (R22), and the task
-// goes on. A step that does not attest falls to returnPlace, and runs again itself.
+// on main (onMain: done, with its own merge). Each is recorded as a defect of the issue, which
+// starts its next change (R22), and the task goes on. A step that does not attest falls to
+// returnPlace, and runs again itself.
 func defectOf(s State, t Task, returnTo int64) (string, bool) {
 	step, ok := stepAt(t, t.At)
 	if implements(t) || !ok || !step.Attests {
@@ -415,7 +416,7 @@ func defectOf(s State, t Task, returnTo int64) (string, bool) {
 	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 	failed := failedInputs(s, t, t.At, entry.Entry)
 	for _, id := range failed {
-		if input, ok := taskOf(s.Tasks, id); !ok || !isDone(input) {
+		if input, ok := taskOf(s.Tasks, id); !ok || !onMain(input) {
 			return "", false
 		}
 	}

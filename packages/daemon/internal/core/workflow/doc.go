@@ -595,18 +595,20 @@
 // move on does. So every fail has a place to return to, and no task stops.
 // To record a defect: T implements nothing, its step attests (Attests), and either its run attests
 // no input and r names no step to return to, or each input its failure failed (its evidence of the
-// step's entry and T's join attempt) is done. record_defect names T, T's place and the defect's
-// words (the step, its role and the failure's Summary, and the done inputs it failed); then T moves
-// on as a pass would (To move on), with no wait for attestation, and its run ends failed, returning
-// nowhere. record_defect opens, closes and moots nothing. A step that does not attest records no
-// defect: it runs again.
+// step's entry and T's join attempt) is on main (done, with its own merge). record_defect names T,
+// T's place and the defect's words (the step, its role and the failure's Summary, and the inputs it
+// failed, each done and merged on its own); then T moves on as a pass would (To move on), with no
+// wait for attestation, and its run ends failed, returning nowhere. record_defect opens, closes and
+// moots nothing. A step that does not attest records no defect: it runs again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
-// "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
-// implementing place, running, its Pass raised, a review round counted on it where the return
-// counts one (To count a review round, ended at the place it left, read on its own pull request),
-// and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
-// failed. A failure that failed no input returns nothing.
+// "attestation-input-told" so it is told once), and an input that stands passed, or is done with no
+// merge of its own (its work reaches main only through the tasks that read it), and has a step that
+// implements is moved to its last implementing place, running, its Pass raised, a review round
+// counted on it where the return counts one or it was done (To count a review round, ended at the
+// place it left, read on its own pull request), and that place entered moved back, with no
+// phase-finished notice and its owe_task carrying why it failed. An input on main stays as it is. A
+// failure that failed no input returns nothing.
 // A move on, a return and a recorded defect each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
