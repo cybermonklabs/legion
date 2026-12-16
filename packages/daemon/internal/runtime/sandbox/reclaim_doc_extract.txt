@@ -1,4 +1,4 @@
-# A copy of the two path lists in the reclaim paragraph of docs/kubernetes.md — the paragraph
+# A copy of the two path lists in the reclaim paragraph of docs/kubernetes/configuration.md — the paragraph
 # that runs from "The remedy for a volume the trimmer cannot bring down is manual" to
 # "As for the rest:" — each list in the guide's own order, the paths alone and none of the prose
 # that argues for them.

@@ -101,7 +101,8 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 // what ended a claim, stored on the claim (Claim.FailureCause, Claim.PendingCause), and served as
 // `failure.cause` and `pendingCause`. Many prompt outcomes share prompt_retires_exhausted.
 // Other outcome-derived causes come from failureCause. The provider classifier reads the refusal
-// code separately to identify a policy hold (classifyProviderError).
+// code separately (classifyProviderError): it tells a refusal that clears, `cyber_policy` among
+// them, from a failure that ends the claim.
 type FailureCause string
 
 const (
@@ -128,11 +129,12 @@ const (
 	// earlier daemon failed can carry it for a run of refused turns that reached the launch failure
 	// limit, which fails no claim now (turnOutcome); the sentence beside the word says which it was.
 	CauseProviderError FailureCause = "provider_error"
-	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or Oh My Pi held a
-	// request after such a refusal (Oh My Pi's class `cyber_policy`). No live path writes it: such
-	// a refusal clears (classifyProviderError), since the turn goes on in the same session on the
-	// next model of the chain and only the refused model's cooldown, which no prompt ends, decides
-	// when the session goes back to it. A daemon before this one failed claims under it and stored
+	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or an Oh My Pi before
+	// the pinned one held a request after such a refusal (Oh My Pi's class `cyber_policy`). No live
+	// path writes it: such a refusal clears (classifyProviderError), and the task goes to the same
+	// session again on the ladder. Within the refused turn the pinned Oh My Pi goes on to a model of
+	// another family where one is left; it cools no route for the refusal itself and keeps nothing
+	// of it past that turn. A daemon before this one failed claims under it and stored
 	// them as `provider_error` with claims.held_for beside it; migration
 	// 20261205174728_release_cyber_policy_holds released them, and each reads back as failed under
 	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
