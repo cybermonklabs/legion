@@ -788,10 +788,10 @@
       "id": "issue-link-read-row",
       "role": "moved-wait",
       "wait": "link-read-row",
-      "title": "a pull request's owed merge window read (pull_request_link_reads), which an issue write that changes its links upserts last in its transaction: a try at the head (lock_timeout 1 ms) whose refusal rolls the write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "title": "a pull request's owed merge window read (pull_request_link_reads), which an issue write that changes its links upserts last in its transaction: a try at the head (lock_timeout 1 ms) whose refusal rolls the write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again; and the owe after a refresh a link change overtook, a try that leaves a held row for the pull request's next event",
       "kinds": [],
       "statements": ["\\binsert\\s+into\\s+pull_request_link_reads\\b"],
-      "frames": ["api.writeIssue"]
+      "frames": ["api.writeIssue", "delivery.Attributor.tryOweWindowReads"]
     },
     {
       "id": "github-snippet-cache",

@@ -2243,7 +2243,7 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 		return nil
 	}
 	_, err := pool.TryExec(ctx, leaveHeadsUnreadStatement, repos, numbers)
-	if headRowRefused("leave-linked-heads-unread", err, "pulls", len(repos)) {
+	if headRowRefused("leave-linked-heads-unread", err, "pulls", pullNames(repos, numbers)) {
 		return nil
 	}
 	if err != nil {
@@ -2269,6 +2269,15 @@ func linkedPulls(urls []string) (repos []string, numbers []int64) {
 		numbers = append(numbers, number)
 	}
 	return repos, numbers
+}
+
+// pullNames names each pull request repos[i] and numbers[i] name as repo#number, in their order.
+func pullNames(repos []string, numbers []int64) []string {
+	names := make([]string, len(repos))
+	for i, repo := range repos {
+		names[i] = repo + "#" + strconv.FormatInt(numbers[i], 10)
+	}
+	return names
 }
 
 // leaveHeadsUnread leaves unread the open or merged head row of each pull request repos[i] and
