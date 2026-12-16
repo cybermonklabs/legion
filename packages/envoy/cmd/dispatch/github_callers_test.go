@@ -104,10 +104,10 @@ import (
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
-//     (mergecancel.Worker.Pass). Its first call, the installation lookup of the read token's mint
-//     (readToken, through ReadToken), stands for its reads, its write token's mint (writeToken,
-//     through WriteToken) and its force-cancels, all on the pass's context (Worker.work,
-//     pass.startHold).
+//     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
+//     pass reads it. Its first call, the installation lookup of the read token's mint (readToken,
+//     through ReadToken), stands for its reads, its write token's mint (writeToken, through
+//     WriteToken) and its force-cancels, all on the pass's context (Worker.work, pass.startHold).
 //   - merge_bot: delivery/merge_bot_reads.go and mergebot/mergebotgithub's reads.go,
 //     completed_attempts.go and removal_event.go, from the merge bot's reads
 //     (mergebotgithub.Reads, as newMergeBot builds them), each of which tags its own context
@@ -488,6 +488,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				HeadSHA: fmt.Sprintf("%040d", 1), BaseRef: "main", BaseSHA: fmt.Sprintf("%040d", 2), IssuedAt: now,
 			}, now); err != nil {
 				t.Fatalf("record the merge-group event: %v", err)
+			}
+			if _, err := mergecancel.RecordRun(t.Context(), database.Pool, mergecancel.RunRecord{
+				Repo: "acme/cancelled", Workflow: "ci.yaml", ID: 1, Attempt: 1, Event: "merge_group",
+				HeadBranch: strings.TrimPrefix(mergecancel.QueueRefPrefix, "refs/heads/") + "main/pr-1-cancelled",
+				HeadSHA:    fmt.Sprintf("%040d", 1), Status: "in_progress", UpdatedAt: now,
+			}, now); err != nil {
+				t.Fatalf("record the asking run: %v", err)
 			}
 			worker := &mergecancel.Worker{DB: database.Pool, GitHub: client, Entries: cancelBoot.MergeGroupCancels}
 			worker.Pass(t.Context())
