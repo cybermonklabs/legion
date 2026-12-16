@@ -119,6 +119,16 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
+	hidden, err := s.sessionContentHidden(r, sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		// Answered as a stop of a session no one runs, which no stop reaches either.
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
 
 	deadline := clock.Now().Add(stopAnswerWait)
 	press := s.readPressTime(ctx, deadline)
@@ -173,6 +183,16 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		response.Withdrawn = &withdrawn
 	}
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// sessionContentHidden is agentSessionHidden for the caller of r, under the viewer its handler
+// holds the rows it answers to (heldViewer).
+func (s *server) sessionContentHidden(r *http.Request, sessionID string) (bool, error) {
+	viewer, _, err := s.heldViewer(r)
+	if err != nil {
+		return false, err
+	}
+	return s.agentSessionHidden(r.Context(), viewer, sessionID)
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,15 +29,26 @@ type userIssueState struct {
 // holds one for, by issue key.
 type userState map[string]userIssueState
 
+// getUserState answers GET /api/v1/me/state: the caller's state of each issue, of the issues the
+// caller sees.
 func (s *server) getUserState(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	statement, args := `
 		select issue_key, pinned, last_read_seq, dismissed, seq
 		from user_issue_state where login = $1 order by issue_key
-	`, actor.ID)
+	`, []any{actor.ID}
+	if sees != nil {
+		statement, args = issueMarksHeldQuery, []any{actor.ID, nil, access.VisibilityArgument(*sees)}
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -91,7 +103,9 @@ type userStateStaleError struct {
 // read mark and the asks they dismissed, each field the body names, against the seq the body
 // may give as its precondition. It runs in the two phases every write route runs in: a read
 // phase holding no transaction id, which takes the project's owner lock and reads the row under
-// it, and a write phase of the row's upsert and the event's append, back to back.
+// it, and a write phase of the row's upsert and the event's append, back to back. A key no issue
+// holds, and the key of an issue the caller does not see, are 404 ISSUE_NOT_FOUND, the issue
+// mark's refusal under /api/v2 (markTargetMissing), and write nothing.
 func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	var input userIssueStateInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -100,6 +114,11 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
@@ -112,7 +131,19 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if input.Dismissed != nil {
 		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
 	}
-	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
+	key := r.PathValue("key")
+	if sees != nil {
+		hidden, err := markTargetHidden(r.Context(), s.deps.Store.Pool, *sees, "issue", key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if hidden {
+			s.writeHandlerError(w, r, markTargetMissing("issue", key))
+			return
+		}
+	}
+	value, err := s.writeUserIssueState(r.Context(), actor, key, input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
 		code, status := refusalPair(r, apicode.StateStale)
@@ -178,12 +209,12 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
 	// take (projectOwner, events' lockEventOwner), and a route that waited for that lock holding
 	// an id - which the row's `select ... for update` assigned before anything was judged - holds
-	// back every reader's snapshot for as long as it waits. A key no issue row holds is the error
-	// the insert's foreign key raised when that insert came first, and is answered as it was.
+	// back every reader's snapshot for as long as it waits. A key no issue row holds is refused
+	// here, before anything is written.
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, fmt.Errorf("user state names %s, which no issue row holds", key)
+			return userIssueState{}, model.Event{}, markTargetMissing("issue", key)
 		}
 		return userIssueState{}, model.Event{}, err
 	}
@@ -293,11 +324,18 @@ const agentStateCutoffSkew = time.Minute
 // read; `pinned` is every session the viewer pinned. A pinned session with neither a mark nor an
 // unread reply is named by `pinned` alone, which is why the join is three ways and not two.
 // Parameters are the fragment's own (unreadDirectRepliesArgs): the pin
-// is keyed on the canonical login, $1, as the read mark is.
-const userAgentStatesQuery = `
+// is keyed on the canonical login, $1, as the read mark is. userAgentStatesHeldQuery is the read
+// of a caller that does not see every row, which binds its viewer at $4: it counts only the
+// replies under a root that viewer may read (access.MessageClause), as the conversation window
+// lists only those roots (listAgentMessages), and answers only the sessions it sees
+// (access.SessionClause). Each is its replies, its sessions and its order: the held read tests
+// the replies it counts after the first and the sessions it answers after the second.
+const (
+	userAgentStatesReplies = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+		select session_id, count(*)::int as unread from unread_direct_replies`
+	userAgentStatesSessions = ` group by session_id
 	),
 	pinned as (
 		select session_id, pinned_at from user_agent_pin
@@ -308,16 +346,35 @@ const userAgentStatesQuery = `
 	       coalesce(unread.unread, 0), pinned.pinned_at
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)`
+	userAgentStatesOrder = `
 	order by 1
 `
+	userAgentStatesQuery = userAgentStatesReplies + userAgentStatesSessions + userAgentStatesOrder
+)
+
+var userAgentStatesHeldQuery = userAgentStatesReplies + ` where exists (select 1 from messages held_root
+			where held_root.id = unread_direct_replies.root_id and ` + access.MessageClause("held_root", "$4") + `)` +
+	userAgentStatesSessions + `
+	where ` + access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4") +
+	userAgentStatesOrder
 
 // loadUserAgentStates runs userAgentStatesQuery for login, narrowed to sessionID when it is
-// not nil. The read mark, the pin and the viewer's own direct messages are matched on the
-// canonical login, so one person is one viewer however their identity source spells them; the
-// Clear (user_agent_state, migration 0033) is keyed on the raw actor id.
-func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
+// not nil, and userAgentStatesHeldQuery, held to sees, where sees is not nil. The read mark, the
+// pin and the viewer's own direct messages are matched on the canonical login, so one person is
+// one viewer however their identity source spells them; the Clear (user_agent_state, migration
+// 0033) is keyed on the raw actor id. Each statement is named where it is sent, so the guard over
+// a keyed write's bare statements (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks)
+// reads both: PUT /api/v1/me/agents/{session_id}/state answers through this read.
+func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string, sees *model.Viewer) (userAgentStates, error) {
+	args := unreadDirectRepliesArgs(login, sessionID)
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, args...)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStatesHeldQuery, append(args, access.VisibilityArgument(*sees))...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -338,12 +395,19 @@ func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionI
 	return states, rows.Err()
 }
 
+// getUserAgentState answers GET /api/v1/me/agents/state: the caller's state of each agent's
+// conversation, of the sessions the caller sees.
 func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	states, err := s.loadUserAgentStates(r.Context(), actor.ID, nil)
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	states, err := s.loadUserAgentStates(r.Context(), actor.ID, nil, sees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -402,10 +466,16 @@ func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 // nothing it did not show), and/or the pin that puts the session in the sidebar's Agents list
 // (pinned), announces the write to the viewer's other tabs unless it was only replies already
 // read by id or passed by the read mark (one the Clear hides is neither), and answers with the
-// session's whole state.
+// session's whole state. A session the caller does not see is written nothing, and its write is
+// answered as the same write to a session the caller holds no record of (unseenAgentState).
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var input userAgentStateInput
@@ -413,12 +483,29 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	write, err := parseUserAgentStateInput(s.clock().Now(), r.PathValue("session_id"), input)
+	session := r.PathValue("session_id")
+	write, err := parseUserAgentStateInput(s.clock().Now(), session, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write)
+	if sees != nil {
+		hidden, err := markTargetHidden(r.Context(), s.deps.Store.Pool, *sees, "agent", session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if hidden {
+			state, err := unseenAgentState(s.clock().Now(), session, write)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, state)
+			return
+		}
+	}
+	state, err := s.writeUserAgentState(r.Context(), actor, session, write, sees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -431,8 +518,8 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 // back where it wrote nothing, and the session's whole state read once it has ended. It writes
 // several of the person's mark rows - the Clear, the read mark, the pin, the replies read by id
 // and the prune - in an order of its own, so it takes the person's marks lock first
-// (lockPersonMarks).
-func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
+// (lockPersonMarks). The state it answers is held to sees, where it is not nil.
+func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite, sees *model.Viewer) (userAgentState, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return userAgentState{}, err
@@ -464,7 +551,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		}
 		s.publish(ctx, event)
 	}
-	states, err := s.loadUserAgentStates(ctx, actor.ID, &sessionID)
+	states, err := s.loadUserAgentStates(ctx, actor.ID, &sessionID, sees)
 	if err != nil {
 		return userAgentState{}, err
 	}
@@ -478,6 +565,40 @@ type userAgentStateWrite struct {
 	clearedBefore, readThrough *time.Time
 	readReplies                []string
 	pinned                     *bool
+}
+
+// unseenAgentState is what a write of the caller's state on the conversation of a session it does
+// not see answers, which writes nothing: what the same write answers on a session the caller holds
+// no record of. Such a session wrote no message, so a reply read by id is refused as none of its
+// own, the first in the write's order, as writeUserAgentStateIn's check refuses it; otherwise the
+// state is the write's own Clear, read mark and pin, each as the write stores it - a cutoff no
+// later than now, to the microsecond Postgres keeps - and no unread reply.
+func unseenAgentState(now time.Time, session string, write userAgentStateWrite) (userAgentState, error) {
+	if len(write.readReplies) > 0 {
+		return userAgentState{}, foreignReplyRefusal(write.readReplies[0], session)
+	}
+	now = now.Truncate(time.Microsecond)
+	stored := func(cutoff *time.Time) *string {
+		if cutoff == nil {
+			return nil
+		}
+		at := cutoff.Truncate(time.Microsecond)
+		if at.After(now) {
+			at = now
+		}
+		return new(timestampValue(at))
+	}
+	state := userAgentState{ClearedBefore: stored(write.clearedBefore), ReadThrough: stored(write.readThrough)}
+	if write.pinned != nil && *write.pinned {
+		state.PinnedAt = new(timestampValue(now))
+	}
+	return state, nil
+}
+
+// foreignReplyRefusal is the refusal of reply, read by id on the conversation of session, as no
+// message that session wrote.
+func foreignReplyRefusal(reply, session string) error {
+	return errorf(apicode.InvalidState, "read_replies: %s is not a message session %s wrote", reply, session)
 }
 
 // parseUserAgentStateInput reads input as a write onto the conversation of sessionID, refusing
@@ -593,8 +714,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			limit 1
 		`, readReplies, sessionID).Scan(&foreign)
 		if err == nil {
-			return false, errorf(apicode.InvalidState,
-				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
+			return false, foreignReplyRefusal(foreign, sessionID)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return false, err

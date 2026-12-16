@@ -161,6 +161,10 @@ func listedWhere(document string, version int, issue string) string {
 // deleted: of the documents read, only the root's terms.md can be deleted, since a spec and a
 // Verification document are never deletable (documentNotDeletableRefusal).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
+	// Every reader's judgment is one judgment: the walk binds no viewer, so the terms of every
+	// issue under the root are read, named and refused by whoever asks, and the rule a request
+	// meets does not depend on who reads it. What a reader is answered is held to that reader
+	// where the answer is made (specFormAnswerFor), the root's own key and terms.md included.
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)

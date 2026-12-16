@@ -216,7 +216,8 @@ type LiveEnded struct {
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
 // agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
 // lost, so the frames a session published until the connection came back never reached it, or
-// whose session stopped listening while the view held its frames for a replay that cannot come.
+// whose session stopped listening while the view held its frames for a replay that cannot come;
+// and a delivery view whose socket's caller came to see otherwise (deliveryHub.End).
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection
@@ -229,11 +230,11 @@ func liveEnded(sub, reason string) LiveEnded {
 }
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
+// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, RESTRICTED_MEMBER, the board's INVALID_PROJECT,
+// PROJECT_NOT_FOUND and LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own
+// (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED,
+// SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a
+// frame Dispatch could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`
@@ -328,13 +329,22 @@ type deliveryLiveClasses struct {
 	// unownedP0 is whether the view shows the unowned P0 list, so a write of a P0 issue moves it
 	// even where its own population does not name the issue.
 	unownedP0 bool
+	// openOnly is the pattern, under a version's prefix, of the matching GET route where that route
+	// serves no restricted member (sightOpenOnly), whose refusal such a member is sent
+	// (refusedToSight); empty for a kind whose route holds the row its path names to its caller
+	// (sightPath), which the kind's read holds instead.
+	openOnly string
+	// shared is whether every subscriber the kind serves shares one view whatever it sees: its body
+	// names no issue, no session and no project, so no sight narrows it (sighted).
+	shared bool
 	// parse reads a subscribed view's own fields into its spec, or refuses it: what the matching
 	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
 	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
 	// read its kind holds and answers the body, which the caller encodes by these classes. It
 	// records its compute, from its last database read to its answer, in into.times.compute, and
-	// the caller times the rest of the call as the recompute's read (deliveryRecomputeTimes).
+	// the caller times the rest of the call as the recompute's read (deliveryRecomputeTimes). A
+	// view read under a viewer (deliveryLiveSpec.viewer) answers only what that viewer sees.
 	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
@@ -352,6 +362,7 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		out:         []string{"freshness"},
 		reads:       viewReadsDelivery,
 		unownedP0:   true,
+		openOnly:    "/delivery/timeline",
 		parse:       parseDeliveryWindowView,
 		read:        (*deliveryHub).readDeliveryView,
 	},
@@ -362,6 +373,7 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		out:         []string{"computed_at", "freshness"},
 		reads:       viewReadsDelivery,
 		unownedP0:   true,
+		openOnly:    "/delivery/measures",
 		parse:       parseDeliveryWindowView,
 		read:        (*deliveryHub).readDeliveryView,
 	},
@@ -371,10 +383,12 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 			"days": nil, "pr_checks": nil, "staging_e2e": nil, "staging_apply": nil, "production_apply": nil,
 			"merge_to_production": nil, "opened_to_merge": nil, "targets": nil,
 		},
-		out:   []string{"computed_at", "freshness"},
-		reads: viewReadsDelivery,
-		parse: parsePipelineLiveView,
-		read:  (*deliveryHub).readPipelineView,
+		out:      []string{"computed_at", "freshness"},
+		reads:    viewReadsDelivery,
+		openOnly: "/delivery/pipeline",
+		shared:   true,
+		parse:    parsePipelineLiveView,
+		read:     (*deliveryHub).readPipelineView,
 	},
 	// The Legion board is one project's small, whole picture, so every field of it but its
 	// computed_at and its issues is sent whole: its fourteen columns are a fixed order rather than

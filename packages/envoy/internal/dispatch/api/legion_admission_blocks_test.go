@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,4 +69,21 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	}
 	assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
 	assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+
+	// The read lists the projects its caller sees (sightFiltered, viewerSeesProject): the owner of
+	// the private project reads all three above, and a full member not on its list reads the other
+	// two, never the private one, as a project no setting names.
+	const outsider = "admission-outsider@example.com"
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, outsider)
+	if outside.Code != http.StatusOK {
+		t.Fatalf("list admission blocks as %s once %s is private: %d %s", outsider, privateTestProject, outside.Code, outside.Body.String())
+	}
+	var listed []string
+	for _, entry := range decodeStrict[legionAdmissionBlocksResponse](t, outside).Projects {
+		listed = append(listed, entry.Project)
+	}
+	if want := []string{brokerTestProject, "EMPTY"}; !slices.Equal(listed, want) {
+		t.Errorf("admission blocks as %s once %s is private list %v, want %v", outsider, privateTestProject, listed, want)
+	}
 }

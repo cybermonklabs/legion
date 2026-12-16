@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -175,6 +177,27 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A viewer that does not see every row sends to no session it may not see. access.SessionClause
+	// passes such a viewer no session that neither Dispatch (session_projects) nor the listener holds
+	// a record of, so a hidden session and one nobody holds meet the same refusal, and nothing is
+	// stored.
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if held {
+		session := r.PathValue("session_id")
+		unseen, err := sendTargetsUnseen(r.Context(), s.deps.Store.Pool, viewer, []string{session})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if unseen[session] {
+			s.writeHandlerError(w, r, errorf(apicode.MessageInput, "no session %s to send to", session))
+			return
+		}
+	}
 	// Only the browser's own Send has a transcript row to correlate. Take the key from
 	// the claim, not the body or a header the keyed-write layer did not accept.
 	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
@@ -189,6 +212,30 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+}
+
+// sendTargetsUnseen is each of sessions that viewer may not see (access.SessionClause), as it
+// stands now whatever cut ctx reads at: the sessions a send to one session and a broadcast answer as
+// sessions nobody holds.
+func sendTargetsUnseen(ctx context.Context, q queryer, viewer model.Viewer, sessions []string) (map[string]bool, error) {
+	unseen := map[string]bool{}
+	if len(sessions) == 0 {
+		return unseen, nil
+	}
+	rows, err := q.Query(asof.WithoutCut(ctx), `select target.id from unnest($1::text[]) as target (id) where not `+
+		access.SessionClause("target.id", "$2"), sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the caller may not send to: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var session string
+		if err := rows.Scan(&session); err != nil {
+			return nil, fmt.Errorf("read which sessions the caller may not send to: %w", err)
+		}
+		unseen[session] = true
+	}
+	return unseen, rows.Err()
 }
 
 // noteAgentSend uses the attempts already in the response, in attempt order. A failed,
@@ -1105,6 +1152,31 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
+	// A viewer that does not see every row reads no conversation whose root it may not read
+	// (access.MessageClause), even by the id of a reply it may read, as when the root's node states
+	// no parties yet. Such a viewer meets the sight gate's 404 for an id no message has
+	// (holdToSight), so it is answered that 404 here, in the gate's own code and words.
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	if held {
+		seen, err := threadRootSeen(r.Context(), s.deps.Store.Pool, viewer, rootID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		if !seen {
+			var route apiRoute
+			if mounted, ok := mountedRoute(r.Context()); ok {
+				route = *mounted
+			}
+			code, noun := sightNotFound(route)
+			writeError(w, r, code, noun+" not found")
+			return messageRead{}, false
+		}
+	}
 	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1135,6 +1207,41 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	}
 	return read, true
 }
+
+// threadRootSeen reports whether viewer may read the message id (access.MessageClause) as it stands
+// now, whatever cut ctx reads at; false for an id no message has. A message on an issue is read by
+// its issue's project (access.IssueProjectClause), which viewer's own list of projects answers, so
+// only a message of no issue is judged by threadRootClause, whose session rule functions cost its
+// planner more than the whole read of the thread otherwise does.
+func threadRootSeen(ctx context.Context, q queryer, viewer model.Viewer, id string) (bool, error) {
+	ctx = asof.WithoutCut(ctx)
+	var onIssue bool
+	var project string
+	err := q.QueryRow(ctx, threadRootIssue, id).Scan(&onIssue, &project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the issue of message %s: %w", id, err)
+	}
+	if onIssue {
+		return viewer.All || slices.Contains(viewer.Sees, project), nil
+	}
+	var seen bool
+	if err := q.QueryRow(ctx, threadRootClause, id, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return false, fmt.Errorf("read whether the caller may read message %s: %w", id, err)
+	}
+	return seen, nil
+}
+
+// threadRootIssue is threadRootSeen's read of the message $1: whether it stands on an issue, and
+// that issue's project, empty where no issue row holds it, which no viewer sees.
+const threadRootIssue = `select m.issue_key is not null, coalesce(i.project_key, '')
+	from messages m left join issues i on i.key = m.issue_key where m.id = $1::uuid`
+
+// threadRootClause is threadRootSeen's judgment of the message $1 for the viewer bound at $2.
+var threadRootClause = `select exists (select 1 from messages m where m.id = $1::uuid and ` +
+	access.MessageClause("m", "$2") + `)`
 
 // threadReplacedSession applies the same listener and principal check as a reply.
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
@@ -1187,8 +1294,9 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 }
 
 // hydrateMessageThreadRows reads each side table once for all roots: the roots' deliveries,
-// the replies at every depth, and the blocks those messages answer, as visible to who.
-func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
+// the replies at every depth, held to sees where it is not nil (loadMessageReplyChains), and the
+// blocks those messages answer, as visible to who.
+func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, sees *model.Viewer, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
 	rootIDs := make([]string, len(roots))
 	for index, root := range roots {
 		rootIDs[index] = root.ID
@@ -1197,7 +1305,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 	if err != nil {
 		return nil, nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
+	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs, sees)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1210,7 +1318,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 // hydrateMessageThreads shapes the batch in one display-tree reader, which fetches the trees
 // and stores back any that were missing.
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, nil, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -1344,6 +1452,51 @@ const agentConversationRootsCTE = `
 			  on unread.root_id = c.id
 		)`
 
+// agentConversationWindow is GET /api/v1/agents/{session_id}/messages's statement over
+// agentConversationRootsCTE (listAgentMessages), and agentConversationWindowHeld the same for a
+// viewer that does not see every row, bound at $4: it ranks only the roots that viewer may read
+// (access.MessageClause, each conversation judged once: judgedConversations), so neither the 50
+// nor the unread term counts a conversation it may not.
+var (
+	agentConversationWindow     = agentConversationWindowOf("", "")
+	agentConversationWindowHeld = agentConversationWindowOf(",\n\t\t"+judgedConversations(`select distinct `+
+		access.MessagePartiesSQL("roots.id")+` as parties from roots where issue_key is null`, "$4"),
+		" where "+access.MessageClauseOver("roots", judgedConversation(access.MessagePartiesSQL("roots.id")), "$4"))
+)
+
+// agentConversationWindowOf is the window's statement with judged, more of its CTEs after roots,
+// and visible, a condition on the roots it ranks, after its from.
+func agentConversationWindowOf(judged, visible string) string {
+	return agentConversationRootsCTE + judged + `,
+		ranked as (
+			select *, row_number() over (order by moved desc, id desc) as rank from roots` + visible + `
+		)
+		select ` + messageColumns + `, unread
+		from ranked
+		where rank <= 50 or unread
+		order by moved desc, id desc
+	`
+}
+
+// judgedConversations names `conversations`: each set of parties partiesQuery selects (as
+// parties, once each), with whether the viewer bound at viewerParam may read that conversation
+// (access.PartyClause). It is materialized, so each conversation is judged once, however many of
+// the statement's rows it holds; judgedConversation reads the verdict back for one row, for
+// access.MessageClauseOver or access.DocumentClauseOver. partiesQuery selects the parties of every
+// row whose rule is its conversation's: a row it leaves out is judged by no verdict, and passes no
+// viewer.
+func judgedConversations(partiesQuery, viewerParam string) string {
+	return `conversations as materialized (
+			select parties, ` + access.PartyClause("conversation.parties", viewerParam) + ` as readable
+			from (` + partiesQuery + `) conversation
+		)`
+}
+
+// judgedConversation is the verdict judgedConversations holds for the parties partiesExpr names.
+func judgedConversation(partiesExpr string) string {
+	return `(select readable from conversations where conversations.parties is not distinct from ` + partiesExpr + `)`
+}
+
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1354,6 +1507,11 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
 	// newest one the Agents page opens on is the one that last moved, not the one last started.
 	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
@@ -1362,15 +1520,11 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
-		ranked as (
-			select *, row_number() over (order by moved desc, id desc) as rank from roots
-		)
-		select `+messageColumns+`, unread
-		from ranked
-		where rank <= 50 or unread
-		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	query, args, sees := agentConversationWindow, unreadDirectRepliesArgs(actor.ID, &sessionID), (*model.Viewer)(nil)
+	if held {
+		query, args, sees = agentConversationWindowHeld, append(args, access.VisibilityArgument(viewer)), &viewer
+	}
+	result, err := s.readAgentConversations(r.Context(), actor, sees, query, args, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1379,9 +1533,10 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 // readAgentConversations reads roots and their unread verdicts in query order, then hydrates and
-// shapes their threads in one batch for both route versions, with the request key of each message
-// of who's own (sendRequestKeys).
-func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
+// shapes their threads in one batch for both route versions, each thread's replies held to sees
+// where it is not nil (loadMessageReplyChains), with the request key of each message of who's own
+// (sendRequestKeys).
+func (s *server) readAgentConversations(ctx context.Context, who model.Actor, sees *model.Viewer, query string, args []any, trees bool) ([]agentConversationRead, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1402,7 +1557,7 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 		return nil, err
 	}
 	rows.Close()
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, sees, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -1541,8 +1696,14 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 // loadMessageReplyChains reads, for each seed message, every message transitively replying to
 // it, oldest first, in one recursive query; each reply carries its own deliveries. A seed with
 // no replies maps to an empty (never nil) slice. Seeds must not be replies of one another: a
-// reply is grouped under exactly one seed.
-func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string) (map[string][]model.Message, error) {
+// reply is grouped under exactly one seed. For a sees that is not nil the walk takes only the
+// replies that viewer may read (messageReplyChainsHeld).
+//
+// The held walk's session rule costs several times running the walk to plan, and PostgreSQL never
+// picks its generic plan on its own, so it would plan it afresh on every read. The batch takes the
+// generic plan from the first run, which the connection keeps, for the batch's own implicit
+// transaction alone, as attachAskReadFields does.
+func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string, sees *model.Viewer) (map[string][]model.Message, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
 		chains[id] = []model.Message{}
@@ -1550,18 +1711,22 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil
 	}
-	rows, err := q.Query(ctx, `
-		with recursive replies as (
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
-			from messages where in_reply_to = any($1::uuid[])
-			union all
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
-		)
-		select `+messageColumns+`, seed_id::text
-		from replies
-		order by created_at, id
-	`, seedIDs)
+	var rows pgx.Rows
+	var held pgx.BatchResults
+	var err error
+	if sees == nil {
+		rows, err = q.Query(ctx, messageReplyChains, seedIDs)
+	} else {
+		batch := &pgx.Batch{}
+		batch.Queue(heldReplyWalkPlan)
+		batch.Queue(messageReplyChainsHeld, seedIDs, access.VisibilityArgument(*sees))
+		held = q.SendBatch(ctx, batch)
+		defer held.Close()
+		if _, err := held.Exec(); err != nil {
+			return nil, err
+		}
+		rows, err = held.Query()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1580,6 +1745,11 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 		return nil, err
 	}
 	rows.Close()
+	if held != nil {
+		if err := held.Close(); err != nil {
+			return nil, err
+		}
+	}
 	// A reply in the thread may itself have been delivered (a human's follow-up on a targeted
 	// thread); its attempts belong to the chain a reader sees.
 	deliveries, err := s.loadMessageDeliveries(ctx, q, replyIDs)
@@ -1593,3 +1763,49 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	return chains, nil
 }
+
+// heldReplyWalkPlan is what loadMessageReplyChains's batch sets before the held walk.
+const heldReplyWalkPlan = `set local plan_cache_mode = force_generic_plan`
+
+// messageReplyChains is loadMessageReplyChains's statement: every message transitively replying
+// to one of the seeds $1, with its seed.
+const messageReplyChains = `
+		with recursive replies as (
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+			from messages where in_reply_to = any($1::uuid[])
+			union all
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+			from messages m join replies r on m.in_reply_to = r.id
+		)
+		select ` + messageColumns + `, seed_id::text
+		from replies
+		order by created_at, id
+	`
+
+// messageReplyChainsHeld is messageReplyChains for a viewer that does not see every row, bound at
+// $2: it answers only the replies that viewer may read (access.MessageClause), so a reply it may
+// not read is left out with every reply under it, and no reply it reads names one it may not as
+// the message it answers. It walks every reply with the messages above it (path), judges each
+// once, and leaves out each reply whose path holds one it may not read. The clause is planned once,
+// and each conversation the replies are in is judged once (judgedConversations), however many
+// replies it holds.
+var messageReplyChainsHeld = `
+		with recursive walk as (
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id, array[id] as path
+			from messages where in_reply_to = any($1::uuid[])
+			union all
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, walk.seed_id, walk.path || m.id
+			from messages m join walk on m.in_reply_to = walk.id
+		),
+		replies as materialized (
+			select walk.*, ` + access.MessagePartiesSQL("walk.id::text") + ` as parties from walk
+		),
+		` + judgedConversations(`select distinct parties from replies where issue_key is null`, "$2") + `,
+		hidden as materialized (
+			select replies.id from replies where not ` + access.MessageClauseOver("replies", judgedConversation("replies.parties"), "$2") + `
+		)
+		select ` + messageColumns + `, seed_id::text
+		from replies
+		where not exists (select 1 from hidden where hidden.id = any(replies.path))
+		order by created_at, id
+	`

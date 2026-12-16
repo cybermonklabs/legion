@@ -44,14 +44,15 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor.Recorded(), true
 }
 
-// actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
-// credential that does not resolve is refused as actingReader refuses it, and a viewer that
-// cannot be read is a failed read.
+// actingViewer is actingReader beside what the request's caller may read now: the viewer the
+// sight gate resolved and carried (viewerOf), else access.Resolve over the live credential
+// optionalActor resolved, which Recorded drops. The recorded actor is what a read compares an
+// item's author with (refs' visibility registry), and the viewer is the projects the credential
+// reads (access.ProjectClause), so a read that binds both answers no item its author keeps to
+// themselves and no item of a project the caller may not read. The viewer is read with no cut
+// (viewerOf), so a read at a past time holds its items to today's access. A credential that does
+// not resolve is refused as actingReader refuses it, and a viewer that cannot be read is a failed
+// read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -105,10 +106,14 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerOf(r, caller)
 }
 
-// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
-// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
-// other callers of Resolve read present projects even under a cut.
+// viewerOf resolves the caller's present access: the viewer the sight gate resolved for r's caller
+// and carried on its context (viewerFrom), else access.Resolve over caller. WithoutCut keeps the
+// pool from binding the resolution query to a past cut; VisibleProjectsSQL also names
+// public.projects explicitly so other callers of Resolve read present projects even under a cut.
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
+	if viewer, held := viewerFrom(r.Context()); held {
+		return viewer, nil
+	}
 	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
 }
 

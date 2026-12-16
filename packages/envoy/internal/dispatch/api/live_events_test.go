@@ -704,6 +704,18 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 
 func (stream *gatedStream) Holds(string) bool { return false }
 
+// Taken answers at once: SendWait hands each frame on before it returns.
+func (stream *gatedStream) Taken(context.Context) error { return nil }
+
+func (stream *gatedStream) Viewer() model.Viewer { return *model.ServerViewer }
+
+// Moved is a nil channel: the server's own viewer never moves.
+func (stream *gatedStream) Moved() <-chan struct{} { return nil }
+
+func (stream *gatedStream) Refresh(context.Context, *model.Event) error { return nil }
+
+func (stream *gatedStream) Caller() model.Actor { return model.Actor{} }
+
 // next is the next frame the subscription sent. Its one bound is the test binary's deadline less
 // testwait's margin.
 func (stream *gatedStream) next(t *testing.T, what string) any {

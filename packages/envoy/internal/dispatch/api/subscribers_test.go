@@ -902,8 +902,9 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 // personal token holding the person scope, sending no body, removes it as its person. An issue of
 // a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
 // else, whichever session it names and whichever it removes, with nothing removed, while the
-// project's owner removes a subscription there as before, and so does a personal token holding the
-// person scope that lists no project, on both versions, each removal reaching the listener.
+// project's owner removes a subscription there as before. A personal token holding the person
+// scope that lists no project does not see that project either, so its removal there answers it
+// the same 404 on both versions, with nothing removed.
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -913,6 +914,14 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	seedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
+	// Production places a session in each project it acts in, and marks the pairs filled; the three
+	// whose removals the test reads back from TEST's events are placed there, so a reader of TEST
+	// sees them named.
+	seedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	for _, session := range []string{"planner", "watcher", "reviewer"} {
+		seedExec(t, database, "place "+session+" in TEST",
+			`insert into session_projects (session_id, project_key) values ($1, 'TEST') on conflict do nothing`, session)
+	}
 	topic := issueSubscriberBase(key) + ".>"
 	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
 	envoyURL, listener := newFakeListener(t, map[string][]string{
@@ -1012,19 +1021,21 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
 	}
 
-	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
-		target := "/api/" + removal.version + "/issues/" + hiddenKey + "/subscribers/" + removal.session
+	// The person's own token listing no project does not see the private project (access.Resolve:
+	// a person-scope token sees what its own list lets it see, never everything its person sees),
+	// so its removal there is answered as the shared token's is, 404 ISSUE_NOT_FOUND with nothing
+	// removed: the sight gate holds a write to the row its path names to what its caller sees.
+	before := hiddenRemovals()
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/planner"
 		taken := agentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
-		if taken.Code != http.StatusNoContent {
-			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 204",
+		if code, _ := refusalOf(t, taken); taken.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
+			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
 				target, taken.Code, taken.Body.String())
 		}
-		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
-			return call.sessionID == removal.session && slices.Equal(call.topics, []string{hiddenTopic})
-		}) {
-			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v",
-				target, removal.session, listener.unsubscribeCalls())
-		}
+	}
+	if calls := hiddenRemovals() - before; calls != 0 {
+		t.Fatalf("the refused removals of a token listing no project at %s reached the listener %d times, want none", hiddenKey, calls)
 	}
 }
 

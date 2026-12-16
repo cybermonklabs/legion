@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -33,11 +34,14 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's.
+// its resume decoded as a delivery view's, with the viewer of the socket's caller as it subscribes
+// (deliveryLiveSpec.sighted). A subscription that names no viewer, which only the hub's own
+// callers make, is read as one whose viewer sees every row.
 type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
 	Resume *DeliveryLiveResume
+	Viewer *model.Viewer
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -59,13 +63,21 @@ type deliverySubscription struct {
 // and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
 // first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
 // ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
+// A restricted member is refused a kind whose GET route serves none before its view is read
+// (refusedToSight), and every other view is the one subscribers who see alike share
+// (deliveryLiveSpec.sighted).
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
-	spec, refusal := parseDeliveryLiveView(frame.View)
+	refusal := refusedToSight(frame.View.Kind, frame.Viewer)
+	var spec deliveryLiveSpec
+	if refusal == nil {
+		spec, refusal = parseDeliveryLiveView(frame.View)
+	}
 	if refusal != nil {
 		refusal.Sub = frame.Sub
 		conn.Send(*refusal)
 		return false
 	}
+	spec = spec.sighted(frame.Viewer)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -145,6 +157,22 @@ func (h *deliveryHub) Close(conn deliveryLiveConn) {
 	}
 	for id := range h.generation.conns[conn] {
 		h.dropLocked(conn, id)
+	}
+}
+
+// End drops every sub conn holds and sends each its ended frame, for reason: the socket's caller
+// came to see otherwise, so each view it held was keyed and read under a sight it no longer has.
+// The page subscribes each again, and the subscribe keys it by the sight the socket holds then.
+// Nothing more of a view a sub held reaches conn: the hub sends only under the lock this holds.
+func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.generation == nil {
+		return
+	}
+	for id := range h.generation.conns[conn] {
+		h.dropLocked(conn, id)
+		conn.Send(liveEnded(id, reason))
 	}
 }
 
@@ -384,7 +412,8 @@ type deliverySub struct {
 
 // deliveryLiveSpec is a subscribed view, resolved: its kind, its window (a preset's length in days,
 // or a custom range), its query without from and to, a pipeline view's pinned at, a Legion view's
-// project, a legion_issue view's issue, and the canonical key identical views share.
+// project, a legion_issue view's issue, the viewer it is read under, and the canonical key
+// identical views share.
 type deliveryLiveSpec struct {
 	kind     string
 	preset   int
@@ -398,7 +427,10 @@ type deliveryLiveSpec struct {
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
-	key   string
+	// viewer is the viewer whose sight the key holds and the view's read holds its answer to
+	// (sighted); nil for a view every reader that sees every row shares.
+	viewer *model.Viewer
+	key    string
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

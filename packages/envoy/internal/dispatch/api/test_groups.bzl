@@ -321,6 +321,7 @@ NO_DATABASE = [
     "TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0",
     "TestTheSearchSplitFindsEveryArmOfACapturedPlan",
     "TestTheSearchTriggerShapeReadsTheRowsItAllows",
+    "TestTheSessionMemoryKeepsTheSessionsSeenLast",
     "TestTheShadowComparisonKeepsAgreementAndUnknownVerdictsDistinct",
     "TestTheShadowDayDiagnosesUnknownOutcomesWithoutChangingValidity",
     "TestTheShadowOfADayFailsForEachReasonItCannotStand",

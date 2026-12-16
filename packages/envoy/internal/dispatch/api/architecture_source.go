@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -20,14 +21,16 @@ import (
 // remove and refresh sources as people do, and a bearer save or removal names its session in
 // actor.
 
-// listArchitectureSources answers every source of every project, by project and then in the
-// order each project's sources were added. Its /api/v2 route is one project's list, so its
-// /api/v1 answer links each project it holds (dispatch://INFRA-4071/spec R3.1).
+// listArchitectureSources answers every source of every project the caller sees
+// (access.ProjectClause), by project and then in the order each project's sources were added. Its
+// /api/v2 route is one project's list, so its /api/v1 answer links each project it holds.
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
+	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where `+access.ProjectClause("project_key", "$1")+` order by project_key, id`,
+		access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

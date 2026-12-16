@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -127,6 +128,12 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
+	// PrivateWatch answers whether any project is private, one read for each access change the
+	// process hears of, which a live socket asks before it reads again a caller whose viewer sees
+	// every row (refreshSightLocked): while none is private, it reads no caller. cmd/dispatch
+	// builds it and gives the document service the same one; nil answers that one is, so each
+	// caller is read as with no watch.
+	PrivateWatch *access.PrivateWatch
 	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
 	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
@@ -238,7 +245,8 @@ type Deps struct {
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
-	// pings its page and sends it a heartbeat frame.
+	// pings its page, sends it a heartbeat frame and resolves what its caller sees again
+	// (watchSight).
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -281,7 +289,9 @@ type Deps struct {
 	LiveSocketClock clock.Clock
 	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
 	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
-	// the one before it is written (clock.Ticker). Nil is clock.Real(), as a deployment leaves it;
+	// the one before it is written (clock.Ticker), and the resolution of what its caller sees that
+	// each heartbeat asks for (watchSight), whose reads' ages it measures too (livePings). Nil is
+	// clock.Real(), as a deployment leaves it;
 	// only a test sets another, a clocktest fake it moves a heartbeat at a time. It is neither Clock
 	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
 	// has its sockets pinged on the wall clock.
@@ -420,6 +430,13 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the names the answer hold reads: the sessions the
+	// store knows, and what each sight it has answered sees of the sessions and persons that have
+	// appeared in an answer (answer_names.go). cmd/dispatch registers one on the listener hub, so
+	// a write that moves a decision drops it. Nil, which every test rig and every other binary
+	// leaves it, keeps nothing: each answer reads its names again and takes every session-shaped
+	// string for a candidate, which is slower and answers the same.
+	AnswerNames *AnswerNames
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -476,6 +493,8 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
+	// PrivateWatch is the watch of whether any project is private (Deps.PrivateWatch).
+	PrivateWatch *access.PrivateWatch
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
@@ -583,6 +602,9 @@ type DepsInput struct {
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the answer hold's names; see Deps.AnswerNames. Nil
+	// keeps nothing.
+	AnswerNames *AnswerNames
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -664,6 +686,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
+		PrivateWatch:             input.PrivateWatch,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
@@ -708,6 +731,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Logger:                   input.Logger,
 
+		AnswerNames:                  input.AnswerNames,
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
@@ -774,6 +798,7 @@ type server struct {
 	serverResultsState
 	serverQuestionsState
 	serverIssueMapsState
+	serverSessionsState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -879,6 +904,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		AccessChanged: s.accessChanged,
 	}
 }
 
@@ -928,6 +954,11 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// AccessChanged asks every open live socket to resolve what its caller sees again now
+	// (accessChanged), as the process hears an access change announced (store.AccessChangedChannel,
+	// events.SessionAccessChannel) or its listener connects again. Move Deps.PrivateWatch first. It
+	// never waits, so the process's shared listener calls it on its own goroutine.
+	AccessChanged func()
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
@@ -1191,6 +1222,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
+	if refused := sightClassRefusals(routes); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
+	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
@@ -1244,6 +1281,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// What that cookie's person sees the service judges itself: a room whose document the
+		// person does not see answers as one nobody holds, and an open socket whose person no
+		// longer reads its room closes (docs.Service.AccessChanged).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
@@ -1380,6 +1420,17 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
+		// The sight gate, just outside the project check: for a caller that does not see every
+		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
+		// one answer before the project check reads either, since that check answers a row of
+		// another project and a missing row differently. The session, login and sign-in checks
+		// outside answer first, as they do for a missing row (sight.go). Just inside it, the answer
+		// hold, outside the keyed layer and every check inside the gate, so every answer of those
+		// - a keyed replay, a refusal, the handler's own - is held to what its caller sees of the
+		// sessions, persons and projects it names, the gate having carried the viewer it reads
+		// (answer_hold.go).
+		handler = s.holdAnswers(handler)
+		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1393,6 +1444,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
+	} else {
+		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
+		// whole id the handler reads (sight.go), with the answer hold just inside it, as a write's.
+		handler = s.holdAnswers(handler)
+		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
@@ -1476,7 +1532,9 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves).
+// its heartbeat resolves that same credential again (callerStillResolves). What the socket sends
+// it holds to its caller's viewer itself, which it resolves again for as long as it is open
+// (serveLiveSocket, watchSight), so no sight gate stands in front of it.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},

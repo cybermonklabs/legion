@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -54,11 +55,16 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
+	// One watch of whether any project is private serves the document sockets and the live sockets
+	// alike, so an access change costs the process one read of it (access.PrivateWatch): the
+	// listener's handlers move it before telling either (startStoreLoops).
+	privateWatch := access.NewPrivateWatch(database.Pool)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
-		Store:       database,
-		Events:      broker,
-		Identity:    requestIdentity,
-		BuildCommit: buildCommit,
+		Store:        database,
+		Events:       broker,
+		Identity:     requestIdentity,
+		BuildCommit:  buildCommit,
+		PrivateWatch: privateWatch,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
@@ -82,6 +88,7 @@ func (startup *startupState) prepareServices() {
 	startup.requestIdentity = requestIdentity
 	startup.broker = broker
 	startup.documentService = documentService
+	startup.privateWatch = privateWatch
 	startup.specForm = specForm
 }
 
@@ -154,6 +161,11 @@ func (startup *startupState) configureRuntime() {
 	// (textversions.Run, in prepareServer) and the BM25 counts fill (api.RunBM25CountsFill, in
 	// startStoreLoops) pause on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
+	// The answer hold's memory of the names it reads. It is made here, where the API's
+	// dependencies are built, and registered on the listener hub once that exists
+	// (configureWakes), which is the only place a hub's handlers may be registered: until then it
+	// keeps nothing and every answer reads its names again.
+	answerNames := api.NewAnswerNames()
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -167,6 +179,7 @@ func (startup *startupState) configureRuntime() {
 		Store:          database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
+		PrivateWatch:   startup.privateWatch,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
 		Events:         broker,
@@ -179,6 +192,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		AnswerNames:    answerNames,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -235,6 +249,7 @@ func (startup *startupState) configureRuntime() {
 	// startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.answerNames = answerNames
 	startup.met = met
 }
 

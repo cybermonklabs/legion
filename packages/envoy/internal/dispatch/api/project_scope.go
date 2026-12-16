@@ -76,7 +76,8 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// project-scoped. What every caller sees, a credential that names no project included, is the
+// sight gate's to hold, just inside this check on a write and on every read (sight.go).
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -178,26 +179,39 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
+// the project of /projects/{key}, and the artifact, ask, comment, message or check result of
+// /<kind>/{id}, each with anything under it, and the session of the upload into its conversation,
+// /agents/{session_id}/artifacts, under /api/v1, under /api/v2 or with no version prefix, as a
+// routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf column, and
+// mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"):
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case addresses(pattern, "/comments/{id}"):
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case addresses(pattern, "/messages/{id}"):
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
+		// The conversation's own files, its upload and its list: each is held to the rule that
+		// reads those files (sightStatements). Each of a session's other routes holds the session
+		// to its caller in its own handler (sightFiltered).
+		return projectPathSession
 	}
 	return projectPathNone
 }

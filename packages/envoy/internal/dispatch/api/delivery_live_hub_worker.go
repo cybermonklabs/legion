@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
@@ -52,7 +54,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	}
 }
 
-// runDue recomputes, or narrows, the view that is due earliest, and is false when none is due.
+// runDue recomputes, or narrows, the view that is due earliest, and is false when none is due. A
+// view read under a viewer (deliveryLiveSpec.viewer) is read again at its expiry rather than
+// narrowed: only a read holds a population to what its viewer sees, which can have moved since.
 func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -69,7 +73,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	switch {
 	case due == nil:
 		return false
-	case cause == deliveryCauseExpiry:
+	case cause == deliveryCauseExpiry && due.spec.viewer == nil:
 		h.expire(g, due)
 	default:
 		h.recompute(g, due, cause)
@@ -268,6 +272,16 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // each issue event decides is recorded (p0Heard) and applied over what the read finds, since the
 // read may have passed an issue's row before its event committed. A view that shows no such list
 // reads none: the set decides the marks of those views alone (showsIssue).
+//
+// The change position and the open P0 issues are the server's own reads, which every view's marks
+// share and no one viewer's sight may narrow. A view read under a viewer (deliveryLiveSpec.viewer)
+// runs its kind's read on a context that carries that viewer (viewerKey), as a route's handler runs
+// behind the sight gate (requestViewer), so each helper a route and the hub share holds what it
+// reads as it does for that route's caller; the kind's read holds the rest to that viewer itself.
+// Its encoded body then passes the answer hold under that viewer (holdAnswer), as a route's JSON
+// answer to the same caller passes it (holdAnswers). A body the hold changed is encoded again from
+// the held bytes and revised by their encoding, a Legion board's issues entries too: the board's
+// own revisions are of the values it built, which the hold may have blanked.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -304,10 +318,14 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		}
 	}
 	now := h.clock.Now()
+	viewed := ctx
+	if spec.viewer != nil {
+		viewed = context.WithValue(ctx, viewerKey{}, *spec.viewer)
+	}
 	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
 	// is its reads; the hub's lock and note between the position and the call time as neither.
 	started = time.Now()
-	body, err := classes.read(h, ctx, spec, now, &read)
+	body, err := classes.read(h, viewed, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err
@@ -315,6 +333,20 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	started = time.Now()
 	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
 	read.times.encode = time.Since(started) - read.times.revision
+	if err != nil || spec.viewer == nil {
+		return read, err
+	}
+	started = time.Now()
+	held, changed, err := h.server.holdAnswer(ctx, *spec.viewer, !spec.viewer.Open && !spec.viewer.All, "", read.body.body)
+	read.times.read += time.Since(started)
+	if err != nil || !changed {
+		return read, err
+	}
+	started = time.Now()
+	var revising time.Duration
+	read.body, revising, err = encodeDeliveryBody(spec.kind, json.RawMessage(held))
+	read.times.revision += revising
+	read.times.encode += time.Since(started) - revising
 	return read, err
 }
 
@@ -322,14 +354,26 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 // intake recorded it, and its stored facts closed at now, the moment the body is answered as of.
 // It reads no delivery settings — its own are the project's Legion setting, and a deployment that
 // configured one and not the other still shows the board. A project that does not exist is
-// loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
+// loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it, and a project the
+// view's viewer does not see is refused in the same code and words before its Legion setting or
+// state is read, as the route's sight gate refuses both alike. The cards of a viewer's view are
+// held to what it sees (legionBoardCardsSeenBy) between the read and the compute, as the route
+// holds them.
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
 	}
+	if spec.viewer != nil && !viewerSeesProject(*spec.viewer, spec.project) {
+		return nil, errProjectNotFound()
+	}
 	board, err := h.server.readLegionBoard(ctx, spec.project, now)
 	if err != nil {
 		return nil, err
+	}
+	if spec.viewer != nil {
+		if err := h.server.legionBoardCardsSeenBy(ctx, *spec.viewer, board); err != nil {
+			return nil, err
+		}
 	}
 	computing := time.Now()
 	// Every issue the daemon reports, so an event about one marks the view (dirtyIssueLocked); a
@@ -350,11 +394,15 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 // LEGION_NOT_CONFIGURED. It names no issue in read.issues: no Dispatch event moves the body, which
 // only its project's notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
 // It times no compute: the route's read builds the body inside its one transaction, so the whole
-// of it is the recompute's read stage.
+// of it is the recompute's read stage. An issue of a project the view's viewer does not see is
+// refused as a key no issue holds is, as the route's sight gate answers both alike.
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	answer, err := h.server.readLegionIssue(ctx, spec.issue)
 	if err != nil {
 		return nil, err
+	}
+	if spec.viewer != nil && !viewerSeesProject(*spec.viewer, answer.Project) {
+		return nil, errorf(apicode.NotFound, "not found")
 	}
 	return answer, nil
 }
@@ -388,7 +436,9 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 
 // readDeliveryView is a timeline or measures view's read: the delivery settings, the population
 // of its window and facets, and, where that population is labeled, the ancestors of every issue
-// it names.
+// it names. A view read under a viewer holds the population to that viewer
+// (deliveryPopulationSeenBy) between the read and the compute, as the GET routes hold it, so what
+// the view names and marks itself by is what its viewer sees.
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -401,6 +451,11 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	}
 	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
+	}
+	if spec.viewer != nil {
+		if read.pop, err = h.server.deliveryPopulationSeenBy(ctx, *spec.viewer, read.pop); err != nil {
+			return nil, err
+		}
 	}
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}

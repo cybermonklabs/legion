@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,16 +48,26 @@ type projectDefaultAssigneeUpdated struct {
 
 // listProjectDefaultAssignees answers every project with the person it defaults to, by project
 // key: the Settings page's one read. Every project is listed, because every project names a
-// default, and no project at all is an empty list, never null.
+// default, and no project at all is an empty list, never null. A caller that does not see every
+// project reads the projects it sees (projectDefaultAssigneesHeldQuery).
 func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	statement, arguments := `
 		select key, default_assignee
 		from projects
 		order by key
-	`)
+	`, []any(nil)
+	if held {
+		statement, arguments = projectDefaultAssigneesHeldQuery, []any{access.VisibilityArgument(viewer)}
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -72,6 +83,15 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 	}
 	WriteJSON(w, http.StatusOK, defaults)
 }
+
+// projectDefaultAssigneesHeldQuery is listProjectDefaultAssignees's read for a caller that does
+// not see every project, $1 its viewer: the projects it sees (access.ProjectClause).
+var projectDefaultAssigneesHeldQuery = `
+		select key, default_assignee
+		from projects
+		where ` + access.ProjectClause("key", "$1") + `
+		order by key
+	`
 
 // projectDefaultAssigneeInput is the body of PUT /api/v1/projects/{key}/default-assignee.
 type projectDefaultAssigneeInput struct {

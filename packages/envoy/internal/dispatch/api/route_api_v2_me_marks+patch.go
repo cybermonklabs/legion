@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/me/marks", Auth: authAny, Versions: onlyV2,
+		Sight: sightFiltered,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +
@@ -14,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"every item written in one transaction, so a refusal of any item writes none of them; or " +
 			"the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched " +
 			"against the priority the thread's issue resolves to: its own, else that of the nearest issue above it " +
-			"that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a " +
+			"that has one, as the row's resolved_priority says, and " + hiddenPriorityText + ", so it matches none), " +
+			"urgency (low, med, high, blocking, none), project (a " +
 			"key, none), issue or artifact}, each " +
 			"absent list meaning every value - with set read_through, marking read the unread threads it narrows " +
 			"to whose newest reply is at or before read_through, an agent reply marked read by id; dismissed_through, " +

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -626,8 +627,9 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 // answerIssueListV2 answers one page of the issues of projects - every project where it names
 // none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
-// /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
-// to a credential that resolves.
+// /api/v1 runs with the filters of /api/v2 (issueListFiltersV2), each of a project the caller sees
+// where it does not see every row (listingTextsV2Held). The caller has already been held to a
+// credential that resolves.
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
@@ -636,6 +638,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			return
 		}
 		login = actor.ID
+	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
@@ -675,6 +682,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys}
+	texts := listingTextsV2
+	if sees != nil {
+		texts, arguments = listingTextsV2Held, append(arguments, access.VisibilityArgument(*sees))
+	}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
@@ -687,7 +698,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
-				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset}, sees)
 				if !ok {
 					return
 				}
@@ -697,11 +708,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	listQuery := texts.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, sees)
 	if !ok {
 		return
 	}
@@ -734,14 +745,21 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
+	// A caller that does not see every row has the children read beside its progress, whose count
+	// of them counts those it sees (holdIssueRead).
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
+		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children") || sees != nil && wants("progress"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
-	})
+	}, sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
@@ -749,6 +767,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if sees != nil {
+		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, &parts.issue, &parts.progress, &parts.blocks, &parts.children); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	answer := issueReadV2{Issue: parts.issue}
 	if readsArtifacts {
@@ -1098,7 +1122,8 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1111,7 +1136,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, err := s.readIssueChecks(r.Context(), viewer, key, query.At, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

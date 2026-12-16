@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -50,6 +52,11 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -60,7 +67,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	response, err := s.readMyAnswers(r, caller, sees, limit, offset, filters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -71,10 +78,23 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
-// of the whole list as the page's rows carry it, so a page past the end carries none.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+// of the whole list as the page's rows carry it, so a page past the end carries none. Where sees is
+// not nil it reads only the rows on asks that viewer sees, and a root filter naming an issue it
+// does not see holds no row, as a root no issue holds.
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, sees *model.Viewer, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+	hidden, err := s.hiddenHistoryRoot(r, sees, filters)
+	if err != nil {
+		return displaymodel.MyAnswersResponse{}, err
+	}
+	if hidden {
+		return displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}, nil
+	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
+	if sees != nil {
+		args = append(args, access.VisibilityArgument(*sees))
+		where += " and " + access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", fmt.Sprintf("$%d", len(args)))
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -191,6 +211,15 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
+	if sees != nil {
+		roots := make([]*string, len(response.Rows))
+		for index := range response.Rows {
+			roots[index] = &response.Rows[index].Root
+		}
+		if err := withoutHiddenRoots(r.Context(), s.deps.Store.Pool, *sees, roots); err != nil {
+			return displaymodel.MyAnswersResponse{}, err
+		}
+	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
 	// stored texts the table holds the trees of. The reply is a comment, so its body is read in
@@ -210,4 +239,37 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	reader.resolve()
 	return response, nil
+}
+
+// hiddenHistoryRoot reports whether filters' root names an issue that sees (nil for a caller that
+// sees every row) does not see, whose tree a history read then answers no row of, as it answers
+// none for a root no issue holds.
+func (s *server) hiddenHistoryRoot(r *http.Request, sees *model.Viewer, filters historyFilters) (bool, error) {
+	if sees == nil || filters.root == "" {
+		return false, nil
+	}
+	hidden, err := hiddenIssueKeys(r.Context(), s.deps.Store.Pool, *sees, []string{filters.root})
+	return hidden[filters.root], err
+}
+
+// withoutHiddenRoots leaves out each of roots, a history row's root issue, that names an issue
+// viewer does not see (hiddenIssueKeys): a row the caller sees names no issue of a project it does
+// not see, though its tree climbs into one.
+func withoutHiddenRoots(ctx context.Context, q queryer, viewer model.Viewer, roots []*string) error {
+	keys := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if *root != "" {
+			keys = append(keys, *root)
+		}
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, viewer, keys)
+	if err != nil {
+		return err
+	}
+	for _, root := range roots {
+		if hidden[*root] {
+			*root = ""
+		}
+	}
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -100,10 +101,19 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // Origins are the server's origins the caller reads with, whose dashboard URLs a candidate's first
 // line is cut around as references (FirstLine); an index-time resolver, which keeps no first line,
 // has none.
+//
+// Sees is what the caller sees (access.Resolve), where a candidate it does not see is none: an ask
+// or a comment by its issue or its document, or the conversation of the file it is on
+// (access.ItemOwnerClause), a message by its issue or its parties (access.MessageClause), and a
+// document, or a block by its document, by the document's project or its conversation
+// (access.DocumentClause). So a prefix of a row the caller does not see alone matches nothing, and
+// one it shares with a row the caller sees names that row. Nil holds no candidate to a viewer: the
+// index-time resolver's, and a caller that sees every row.
 type Viewer struct {
 	Human   bool
 	Session string
 	Origins text.Origins
+	Sees    *model.Viewer
 }
 
 // Scope is where ResolvePrefix looks.
@@ -195,13 +205,13 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Origins, viewer.Sees)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
-		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins, viewer.Sees)
 	case "block":
-		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins, viewer.Sees)
 	}
 	return nil, nil
 }
@@ -247,7 +257,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
 // (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins, sees *model.Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -269,7 +279,9 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		query += ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	query += args.andVisible(who, kind, `item.id::text`) + ` order by item.id limit ` + prefixLimit
+	query += args.andVisible(who, kind, `item.id::text`) + args.andHeldTo(sees, func(bound string) string {
+		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
+	}) + ` order by item.id limit ` + prefixLimit
 	rows, err := q.Query(ctx, query, args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s an id prefix names: %w", table, err)
@@ -313,7 +325,9 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	if scope.IssueKey != "" {
 		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
 	}
-	candidates += args.andVisible(who, "message", `m.id::text`) + ` order by m.id limit ` + prefixLimit
+	candidates += args.andVisible(who, "message", `m.id::text`) + args.andHeldTo(viewer.Sees, func(bound string) string {
+		return access.MessageClause("m", bound)
+	}) + ` order by m.id limit ` + prefixLimit
 	threads, inConversation := "", "false"
 	if !viewer.Human && viewer.Session != "" {
 		threads = `,
@@ -397,7 +411,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
 // A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins, sees *model.Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -409,7 +423,9 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 	if scope.IssueKey != "" {
 		query += ` and a.issue_key = ` + args.param(scope.IssueKey)
 	}
-	query += args.andVisible(who, "artifact", `a.ref_key`) + ` order by a.id limit ` + prefixLimit
+	query += args.andVisible(who, "artifact", `a.ref_key`) + args.andHeldTo(sees, func(bound string) string {
+		return access.DocumentClause("a", bound)
+	}) + ` order by a.id limit ` + prefixLimit
 	rows, err := q.Query(ctx, query, args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an id prefix names: %w", err)
@@ -448,16 +464,18 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins, sees *model.Viewer) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
 	var args queryArgs
 	document, written := args.param(scope.Document), args.param(strings.ToLower(prefix))
+	// The document's own clause, bound once: whichever of the two reads below runs reads it.
+	held := args.andHeldTo(sees, func(bound string) string { return access.DocumentClause("a", bound) })
 	query := `select d.block_id, d.excerpt, ` + documentColumns("a") + `
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
-		where a.ref_key = ` + document + ` and starts_with(lower(d.block_id), ` + written + `)` +
+		where a.ref_key = ` + document + ` and starts_with(lower(d.block_id), ` + written + `)` + held +
 		args.andVisible(who, "block", `d.node_id`) + `
 		order by d.block_id limit ` + prefixLimit
 	if scope.Version > 0 {
@@ -470,7 +488,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 				where b.artifact_id = a.id and b.version <= ` + version + ` and starts_with(lower(b.block_id), ` + written + `)
 				order by b.block_id, b.version desc
 			) t
-			where a.ref_key = ` + document + ` and t.text is not null
+			where a.ref_key = ` + document + ` and t.text is not null` + held + `
 			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ` + version + `)` +
 			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + `
 			order by t.block_id limit ` + prefixLimit
@@ -550,6 +568,16 @@ func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 		return ""
 	}
 	return ` and ` + a.visible(who, kind, address)
+}
+
+// andHeldTo is the clause that holds a candidate row to what the caller sees (Viewer.Sees), the
+// viewer bound among the query's arguments (access.VisibilityArgument) at the placeholder clause
+// takes, and "" where sees is nil, which binds nothing.
+func (a *queryArgs) andHeldTo(sees *model.Viewer, clause func(viewerParam string) string) string {
+	if sees == nil {
+		return ""
+	}
+	return ` and ` + clause(a.param(access.VisibilityArgument(*sees)))
 }
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex

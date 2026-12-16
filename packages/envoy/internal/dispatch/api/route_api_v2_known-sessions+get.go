@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/known-sessions", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents/known"),
+		Sight: sightFiltered,
+		Read:  declaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, so a page links a dispatch://agent/<session "+
 			"id> reference only where that conversation exists, an ended session's included, "+
@@ -22,7 +23,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"offset; {items, total, limit, offset}, total the sessions found. No id, more than %d, a value that is "+
 			"no session id, or one longer than %d bytes, the longest session id a reference in text names, is 400 "+
 			"INVALID_QUERY naming the parameter. Every authenticated caller reads it: a session's record belongs "+
-			"to no project.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
+			"to no project. A session the caller does not see, one that acted in a private project the caller is "+
+			"not on, has no row.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
 		Handler:  s.listKnownSessionsV2,
 		Resource: "known-sessions", Kind: kindCollection,

@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,7 +114,8 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // silence, a request that ends while it waits on the shared fetch answers 503 saying so, and a
 // failed read of the stored copy answers as the database's error. Once the process is shutting
 // down, a list the drain still serves asks the listener on its own request instead, since the
-// shared fetch runs on the process's lifetime and can no longer answer.
+// shared fetch runs on the process's lifetime and can no longer answer. The caller is listed
+// only the sessions it sees (seenRosterSessions).
 //
 // The copy carries the unresponsive sessions as well as the live ones, each row with its own
 // `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
@@ -133,6 +137,9 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	}
 	listed, ok := s.rosterSessions(w, r)
 	if !ok {
+		return nil, false
+	}
+	if listed, ok = s.seenRosterSessions(w, r, listed); !ok {
 		return nil, false
 	}
 	if len(listed) == 0 {
@@ -212,6 +219,56 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
+// seenRosterSessions is the sessions of the roster the caller of r sees (access.SessionClause), in
+// the roster's order: a session that acted in a private project the caller does not see is not
+// listed, and the answer hold answers it as no answer's writer (answer_hold.go). A viewer that
+// sees every row is answered the roster itself, with no read. The roster is every read's, so the
+// sessions kept are a copy.
+func (s *server) seenRosterSessions(w http.ResponseWriter, r *http.Request, sessions []envoy.Session) ([]envoy.Session, bool) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return nil, false
+	}
+	if viewerSeesEveryRow(viewer) || len(sessions) == 0 {
+		return sessions, true
+	}
+	ids := make([]string, len(sessions))
+	for index, session := range sessions {
+		ids[index] = session.SessionID
+	}
+	seen, err := sessionsSeenBy(r.Context(), s.deps.Store.Pool, viewer, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	kept := make([]envoy.Session, 0, len(seen))
+	for _, session := range sessions {
+		if seen[session.SessionID] {
+			kept = append(kept, session)
+		}
+	}
+	return kept, true
+}
+
+// sessionsSeenBy is which of the sessions ids names viewer sees, by access.SessionClause, in one
+// statement.
+func sessionsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, ids []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `select asked.id from unnest($1::text[]) as asked (id) where `+access.SessionClause("asked.id", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	seen := make(map[string]bool, len(held))
+	for _, id := range held {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
 // agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
 // invalidate a page's state read. LastSeen is null while live and preserves the listener's last
 // registration time when unresponsive. open_asks and last_activity change with work; tmux_place
@@ -250,6 +307,9 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, ok := s.rosterSessions(w, r)
 	if !ok {
+		return
+	}
+	if sessions, ok = s.seenRosterSessions(w, r, sessions); !ok {
 		return
 	}
 	ids := make(map[string]struct{}, len(query.ID))

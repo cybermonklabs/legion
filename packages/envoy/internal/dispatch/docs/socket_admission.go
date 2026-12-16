@@ -163,13 +163,12 @@ func (c schemaSwitchClose) CloseCode() (int, string) {
 	return documentSchemaCloseCode, contracts.DocumentSchemaCloseReason
 }
 
-// holdDocumentSocket records a live document socket, so the schema switch can close it, and
-// returns what the socket's end runs to forget it. The key is the record's own address, so two
-// sockets of one room are two records.
-func (s *Service) holdDocumentSocket(close context.CancelCauseFunc) (release func()) {
-	held := &close
-	s.documentSockets.Store(held, close)
-	return func() { s.documentSockets.Delete(held) }
+// holdDocumentSocket records a live document socket, so the schema switch can close it and an
+// access change can ask it to read its room again, and returns what the socket's end runs to
+// forget it. The key is the record itself, so two sockets of one room are two records.
+func (s *Service) holdDocumentSocket(socket *documentSocket) (release func()) {
+	s.documentSockets.Store(socket, struct{}{})
+	return func() { s.documentSockets.Delete(socket) }
 }
 
 // refuseSwitchedAdmission closes a socket whose admission a schema switch overtook: the switch
@@ -203,10 +202,9 @@ func (s *Service) CloseDocumentSockets() int {
 	s.schemaSwitches.Add(1)
 	reason := fmt.Sprintf("the installed block schema is version %d", pmdoc.SchemaVersion())
 	closed := 0
-	s.documentSockets.Range(func(_, value any) bool {
-		// holdDocumentSocket is the one writer of this map and stores a
-		// context.CancelCauseFunc every time, so the value is one.
-		value.(context.CancelCauseFunc)(schemaSwitchClose{reason: reason})
+	s.documentSockets.Range(func(key, _ any) bool {
+		// holdDocumentSocket stores every entry of this map, keyed by a *documentSocket.
+		key.(*documentSocket).close(schemaSwitchClose{reason: reason})
 		closed++
 		return true
 	})
@@ -228,11 +226,11 @@ func socketRoom(r *http.Request) string {
 // resolve is refused 401, except a person whose lapsed confirmation the sign-in issuer could not
 // renew (identity.ErrSignInUnavailable), who is still signed in and is refused 503
 // SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A socket's admission
-// resolves the caller and reads the document's issue once each, here, and hands both to ygo's
-// authorization of the same request (authorize) on the connection's state; a warm room's schema
-// verdict is the one its commit note recorded (residentVerdict), so admitting a socket to a
-// warm room walks no rooms and renders nothing, and a cold one renders its document once
-// (admitDocument).
+// resolves the caller and reads the document's issue and the live fleet once each, here, and hands
+// them to ygo's authorization of the same request (authorize) on the connection's state; a warm
+// room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
+// socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
+// once (admitDocument).
 //
 // A socket is held to the document's count of deletes once the document is found live, before it
 // takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
@@ -240,6 +238,21 @@ func socketRoom(r *http.Request) string {
 // page that sends none is admitted as before; a resident room instance that is behind the
 // document's count, or that has dropped an update the gate refused, is closed, and the socket
 // with it, so that it connects again to a room loaded from the store.
+//
+// A socket's person is let in only to a document they see (personSeesDocument), read before
+// anything else of the document, so a document they do not see is answered as a room nobody
+// holds: 404, with the body a room no document holds gets, and with no answer before it that tells
+// the two apart. Once admitted, the socket goes on only while its person still sees the room: each
+// access change (AccessChanged) asks again, and so does the schema admission's re-check every live
+// window while the viewer the socket was last judged under does not see every row
+// (recheckSocketsHeldToRows); a room they no longer see closes the socket with
+// contracts.DocumentAdmissionRevokedCloseCode (recheckOnAccessChange). An access change heard
+// while the admission runs found the socket not yet held, so its ask reached nothing: the admission
+// reads the count of access changes before its first read of what the person sees, and before each
+// answer it gives after that one - a delete's, a retirement's, a failed room's, a cap's, the
+// schema's, a schema switch's - and once the socket is held, before ygo sends anything of the room,
+// a count that moved reads what the person sees again (refuseLost), and a room they no longer see
+// is answered 404 as a room nobody holds.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -298,6 +311,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
+	sight := admissionSight{changes: s.accessChanges.Load()}
+	if s.refuseUnseen(w, r, actor.ID, room, &sight) {
+		return
+	}
 	// A document its delete marked reads as one whose row has gone (issueOpen), so no room of it
 	// opens here: its browser is answered not found until the document's restore.
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
@@ -313,17 +330,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// documentDeletedCloseCode, and a room instance that is behind the document's count of deletes
 	// or has dropped an update is closed and kept from the socket (admitDeleteFence), before
 	// anything else is taken for it.
-	fence, refused := s.admitDeleteFence(w, r, room)
+	fence, refused := s.admitDeleteFence(w, r, actor.ID, room, &sight)
 	if refused {
 		return
 	}
 	// A retired document takes no new text (RetireDocument), so no socket opens on it: its
 	// retirement closed every room of it, and a browser that comes back is refused here, before
 	// anything reserves a room for it.
-	if s.refuseRetired(w, r, room) {
+	if s.refuseRetired(w, r, actor.ID, room, &sight) {
 		return
 	}
-	if err := s.awaitRoomRecovery(r.Context(), room); err != nil {
+	recovery := s.awaitRoomRecovery(r.Context(), room)
+	if s.refuseLost(w, r, actor.ID, room, &sight) {
+		return
+	}
+	if recovery != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -351,6 +372,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}, fence: fence}
+	connection.admission.end.unjudged = func() {
+		s.log().Warn("dispatch: close a document socket whose frame waited on an access judgment past its write's deadline; the provider reconnects", "room", room)
+		cancel(errAccessUnjudged)
+	}
+	if s.afterFrameHeld != nil {
+		connection.admission.end.onHold = func() { s.afterFrameHeld(room) }
+	}
 	// Last of all, once the socket has ended: the close of a stale room the socket joined, whose
 	// own close frame the room's close must not overtake (closeSocketBehindRoom).
 	defer func() {
@@ -374,6 +402,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switches := s.schemaSwitches.Load()
 	withdraw, documentSince, err := s.admitDocument(ctx, room)
+	if err == nil {
+		defer withdraw()
+	}
+	if s.refuseLost(w, r, actor.ID, room, &sight) {
+		return
+	}
 	if errors.Is(err, ErrDocNewerContent) {
 		s.refuseNewerContent(w, r, room, err)
 		return
@@ -386,7 +420,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	defer withdraw()
 	connection.admission.documentSince = documentSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
 	if s.afterSocketAdmitted != nil {
@@ -394,9 +427,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The schema switch ends every socket this process holds on a schema it no longer serves
 	// through the same context a re-check closes it by, with a cause of its own
-	// (CloseDocumentSockets). ygo closes the peer when this context ends, with the close code
-	// the cause names.
-	defer s.holdDocumentSocket(cancel)()
+	// (CloseDocumentSockets), and so does a recheck that finds its person no longer sees the room
+	// (recheckOnAccessChange). ygo closes the peer when this context ends, with the close code the
+	// cause names.
+	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1), end: connection.admission.end}
+	socket.judged(sight.seesEveryRow, sight.open)
+	defer s.holdDocumentSocket(socket)()
+	if s.refuseLost(w, r, actor.ID, room, &sight) {
+		return
+	}
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
@@ -411,25 +450,203 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (documentRemoved, which closes a room GetDoc answers, so not one ygo is still loading). A
 	// room whose retirement it missed takes no version of the retired document: settlement writes
 	// none (settlement.commitVersion), and the room's text is kept in its stored updates.
-	if s.refuseRetired(w, r, room) {
+	if s.refuseRetired(w, r, actor.ID, room, &sight) {
 		return
 	}
+	// The live fleet is the last read before ygo: authorize decides the socket's writability from
+	// it (schemaAdmission.fleet) and reads nothing, so what the person sees is read after it, here,
+	// if an access change was heard during it or the retirement's read, and no read follows.
+	fleet, fleetErr := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
+	if s.refuseLost(w, r, actor.ID, room, &sight) {
+		return
+	}
+	if fleetErr != nil {
+		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", fleetErr)
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	connection.admission.fleet = fleet
+	socket.judged(sight.seesEveryRow, sight.open)
+	// A recheck cancels the socket's context only once ygo has upgraded it (upgradeWriter): ygo
+	// reads that context before the upgrade too, where its end would be answered with an HTTP
+	// refusal that tells the room from one nobody holds, rather than the close a recheck sends.
+	upgraded := make(chan struct{})
+	rechecked := make(chan struct{})
+	go func() {
+		defer close(rechecked)
+		s.recheckOnAccessChange(ctx, socket, upgraded)
+	}()
+	defer func() {
+		cancel(nil)
+		<-rechecked
+	}()
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
 	// directions (socket_end.go).
-	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+	answers := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}
+	s.srv.ServeHTTP(&upgradeWriter{
+		ResponseWriter: answers,
+		header:         answers.Header().Clone(),
+		service:        s,
+		request:        r,
+		socket:         socket,
+		sight:          &sight,
+		upgraded:       upgraded,
+	}, r.WithContext(ctx))
+}
+
+// upgradeWriter is the writer ygo answers a document socket's request through. ygo loads the room
+// before it answers, and that load reads the store, so an access change can be heard after the
+// admission's last read of what the person sees and before ygo's first answer: that first answer -
+// the upgrade (Hijack), which gorilla makes once the room has loaded and before it writes its 101,
+// or any HTTP refusal of ygo's - reads what the person sees again (judge, refuseLost), and a person
+// who no longer sees the room is answered exactly as a room nobody holds: the 404 is written
+// underneath with the response's headers as they stood when ygo was handed the request (header),
+// since ygo or gorilla may set headers of their own before the answer the judgment replaces;
+// every later write is dropped, so the answer stays the missing room's byte for byte, and the
+// upgrade is refused. With no change heard it reads nothing. upgraded closes once the upgrade has
+// taken the connection, from which point ygo answers with frames and no longer with an HTTP status.
+type upgradeWriter struct {
+	http.ResponseWriter
+	header   http.Header
+	service  *Service
+	request  *http.Request
+	socket   *documentSocket
+	sight    *admissionSight
+	upgraded chan struct{}
+	// decided is set by the first answer's judgment, and lost when it answered the request as a
+	// room nobody holds. ygo answers from the request's own goroutine, so neither needs a lock.
+	decided, lost bool
+}
+
+// errAnsweredAsMissing is the upgrade's refusal once judge has answered the request 404.
+var errAnsweredAsMissing = errors.New("the document socket's person no longer sees its room, which was answered as a room nobody holds")
+
+// judge answers whether the request was answered as a room nobody holds at its first answer.
+func (w *upgradeWriter) judge() bool {
+	if !w.decided {
+		w.decided = true
+		if w.service.accessChanges.Load() != w.sight.changes {
+			answer := w.Header().Clone()
+			resetHeader(w.Header(), w.header)
+			w.lost = w.service.refuseLost(w.ResponseWriter, w.request, w.socket.person, w.socket.room, w.sight)
+			if !w.lost {
+				resetHeader(w.Header(), answer)
+			}
+		}
+		if !w.lost {
+			w.socket.judged(w.sight.seesEveryRow, w.sight.open)
+		}
+	}
+	return w.lost
+}
+
+// resetHeader makes header hold exactly the fields of to.
+func resetHeader(header, to http.Header) {
+	clear(header)
+	for key, values := range to {
+		header[key] = values
+	}
+}
+
+func (w *upgradeWriter) WriteHeader(code int) {
+	if !w.judge() {
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *upgradeWriter) Write(p []byte) (int, error) {
+	if w.judge() {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.judge() {
+		return nil, nil, errAnsweredAsMissing
+	}
+	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		close(w.upgraded)
+	}
+	return conn, buffers, err
+}
+
+// Unwrap gives http.ResponseController the writer underneath.
+func (w *upgradeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// refuseUnseen answers a socket whose person does not see room (personSeesDocument) exactly as a
+// room nobody holds, 404, and one whose read fails 503, and answers whether it refused it. It
+// records on sight what the viewer it read is.
+func (s *Service) refuseUnseen(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
+	viewer, seen, err := s.personSeesDocument(r.Context(), person, room)
+	if err != nil {
+		s.log().Warn("dispatch: refuse a document socket: read whether its person sees the document", "room", room, "error", err)
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return true
+	}
+	if !seen {
+		http.Error(w, "document not found", http.StatusNotFound)
+		return true
+	}
+	sight.seesEveryRow, sight.open = viewer.SeesEveryRow(), viewer.Open
+	return false
+}
+
+// admissionSight is what a socket's admission last read of what its person sees: the count of
+// access changes (accessChanges) it read just before that read, and whether the viewer it read sees
+// every row and is open, which the socket records once held (documentSocket.judged).
+type admissionSight struct {
+	changes            uint64
+	seesEveryRow, open bool
+}
+
+// refuseLost reads what person sees again once an access change has been heard since sight was
+// read, and answers a person who no longer sees room 404, as a room nobody holds (refuseUnseen);
+// with no change heard it reads nothing. An open viewer sees every row while no project is
+// private, so for one it first asks the private watch, one read shared by every ask made after the
+// same announcement, and while no project is private reads nothing more. A change heard while a
+// read ran may postdate the snapshot it read, so it reads again until a read spans no change. Every
+// answer the admission gives after its first read of sight asks it first, from after the last read
+// or wait that answer depends on, since any answer but that 404 tells a document from a room nobody
+// holds, and so does the hand-over to ygo.
+func (s *Service) refuseLost(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
+	for {
+		changes := s.accessChanges.Load()
+		if changes == sight.changes {
+			return false
+		}
+		sight.changes = changes
+		if sight.open {
+			private, err := s.privateWatch.AnyPrivate(r.Context())
+			if err != nil {
+				s.log().Warn("dispatch: refuse a document socket: read whether any project is private", "room", room, "error", err)
+				http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+				return true
+			}
+			if !private {
+				sight.seesEveryRow = true
+				continue
+			}
+		}
+		if s.refuseUnseen(w, r, person, room, sight) {
+			return true
+		}
+	}
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired
 // (RetireDocument, documentRetired), before the upgrade, and answers whether it refused it. A read
-// that fails refuses it 404, as a document the admission cannot read is.
-func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
+// that fails refuses it 404, as a document the admission cannot read is, and so does a retired
+// document its person no longer sees (refuseLost).
+func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
 	retired, err := documentRetired(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return true
 	}
-	if retired {
+	if retired && !s.refuseLost(w, r, person, room, sight) {
 		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
@@ -600,20 +817,16 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 // socket read-only; a request no admission read the issue for is refused, as is a socket to a
 // failed room.
 //
-// It decides the admission ServeHTTP put on the socket's context and records it with the service,
-// so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion).
+// It decides the admission ServeHTTP put on the socket's context, against the live fleet ServeHTTP
+// read for it (schemaAdmission.fleet), so it reads nothing, and records it with the service, so a
+// re-check can close the socket again (schemaAdmissions); the answer to the socket's token is that
+// same admission (authorizeSchemaVersion).
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
 		return websocket.ConnectionConfig{}, false
 	}
 	room := socketRoom(r)
-	fleet, err := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
-	if err != nil {
-		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
-		return websocket.ConnectionConfig{}, false
-	}
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -630,7 +843,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = open && admission.fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its

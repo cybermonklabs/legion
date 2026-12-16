@@ -9,11 +9,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Auth: authAny,
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
+		Sight: sightFiltered,
+		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
 			"A successful probe returns an empty frames array. Dispatch does not store or cache the page. " +
-			"A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. " +
+			"A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER, and so is a session whose conversation the caller may not read. " +
+			"A relay failure is 503 STREAM_UNAVAILABLE. " +
 			"Like the live socket, this route does not accept read-only credentials.",
 		Handler:  s.getAgentStreamHistory,
 		Resource: "history", Kind: kindSingleton,

@@ -11,12 +11,16 @@ package api
 // whether the token is still live, never checking the proof the upgrade already spent.
 
 import (
+	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,6 +178,9 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
 // route does.
 //
+// A verified token's session is recorded before the request does anything else
+// (recordSessionToken).
+//
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
@@ -246,6 +253,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		return model.Actor{}, false, refusal
+	}
+	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
@@ -410,3 +420,133 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 // ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
+
+// sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
+// leaving first. A session it no longer remembers costs its next request one more tie and reach
+// write, each a statement that writes no row a table holds already, so the bound costs a little
+// work and never a wrong record. The sessions that present broker-issued tokens to one process
+// number a few hundred at once (the Legion pods and people's sessions), so 4096 holds every live
+// one several times over; an entry is a session id, a login and a few project keys, so the bound
+// keeps the memory to a few MiB.
+const sessionRecordsLimit = 4096
+
+// sessionRecord is what this process knows a row holds for one session: the person of the last
+// tie recordSessionToken wrote ("" before any), and the private projects
+// access.RecordListedReach answered it had a pair of. A row of either table is never removed, so
+// neither goes stale. A public project is never remembered: it may be made private before the
+// session's next request, which must then record it.
+type sessionRecord struct {
+	session string
+	person  string
+	reached map[string]struct{}
+}
+
+// sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
+// broker-issued token proved (serverSessionsState): a map of the sessions to their places in
+// order, the most recently seen first.
+type sessionRecords struct {
+	mu    sync.Mutex
+	order list.List
+	items map[string]*list.Element
+}
+
+// recordSessionToken records what caller, a verified broker-issued token, says of the session it
+// names, before the request does anything else, as the server's own record of a credential it
+// verified, whatever the caller sees:
+//
+//   - the tie of the session to the token's person (access.TieSession, session_owners), where the
+//     token names a person: a token that names a service and no person - a machine's, a read
+//     entry's, an account entry's naming no person, a job's - ties its session to nobody;
+//   - each private project of the token's list as one the session reached
+//     (access.RecordListedReach, session_reached_projects), for every such token but an
+//     approve-only one, whose grant drops the session's list.
+//
+// access.SessionContentClause reads both. It writes the tie where the token names a person other
+// than the one this process last tied the session to, and the reach where the list names a project
+// this process does not know a pair of (sessionRecord): a token that lists a public project asks
+// on each request. It remembers what a write answered only once every write returned, so a write
+// that failed is made again by the session's next request, and two concurrent first requests of
+// one session may both write. A server with no store has no database to record them in.
+//
+// A write that fails refuses the request, which every layer answers 500 as a caller that did not
+// resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
+// that went on without its tie or its reach would leave what its session read unbounded by the
+// person it acts for, or by a private project its token lists.
+func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+	if s.deps.Store == nil {
+		return nil
+	}
+	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
+	// login TieSession records.
+	session, person := caller.Session, caller.Person
+	records := &s.sessionRecords
+	records.mu.Lock()
+	var tied string
+	var reached map[string]struct{}
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		record := element.Value.(*sessionRecord)
+		tied, reached = record.person, record.reached
+	}
+	tie := person != "" && tied != person
+	reach := false
+	if !caller.ApproveOnly {
+		for _, project := range caller.Projects {
+			if _, ok := reached[project]; !ok {
+				reach = true
+				break
+			}
+		}
+	}
+	records.mu.Unlock()
+	if !tie && !reach {
+		return nil
+	}
+	pool := s.deps.Store.Pool
+	if tie {
+		if err := access.TieSession(ctx, pool, session, person); err != nil {
+			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+		}
+	}
+	var private []string
+	if reach {
+		var err error
+		if private, err = access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
+			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
+		}
+	}
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	record := records.remember(session)
+	if tie {
+		record.person = person
+	}
+	if len(private) > 0 && record.reached == nil {
+		record.reached = make(map[string]struct{}, len(private))
+	}
+	for _, project := range private {
+		record.reached[project] = struct{}{}
+	}
+	return nil
+}
+
+// remember is session's record, made where records holds none and moved to the front of the
+// order either way; a record made past sessionRecordsLimit drops the least recently seen one.
+// records.mu is held.
+func (records *sessionRecords) remember(session string) *sessionRecord {
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		return element.Value.(*sessionRecord)
+	}
+	if records.items == nil {
+		records.items = make(map[string]*list.Element)
+	}
+	record := &sessionRecord{session: session}
+	records.items[session] = records.order.PushFront(record)
+	if records.order.Len() > sessionRecordsLimit {
+		oldest := records.order.Back()
+		records.order.Remove(oldest)
+		delete(records.items, oldest.Value.(*sessionRecord).session)
+	}
+	return record
+}

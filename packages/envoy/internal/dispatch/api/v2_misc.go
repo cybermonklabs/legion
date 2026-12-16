@@ -22,13 +22,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 // The refusals of the objects a route of this file names in its path (dispatch://INFRA-4071/spec
@@ -73,8 +73,8 @@ var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnc
 // one.
 const sessionGroupText = "The Delivery page " +
 	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
-	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
-	"one project is refused, since a group belongs to none."
+	"agent but a restricted member writes one, a bearer naming its session in actor, and no event is appended; a " +
+	"credential scoped to one project is refused, since a group belongs to none. " + sessionGroupSightText
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
@@ -114,7 +114,7 @@ type sessionAnswersV2 struct {
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
-// /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
+// /api/v1/agents/{session_id}/answers reads (heldSessionAnswers), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -138,7 +138,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := s.heldSessionAnswers(r.Context(), viewer, held, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -178,7 +183,16 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[blockLinksV2Query](r)
 	who := s.requestReader(r)
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
+	documents, err := s.blockLinkDocuments(r.Context(), who, sees, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -441,10 +455,11 @@ type usersV2Query struct {
 // listUsersV2 answers GET /api/v2/users: one page of the people GET /api/v1/users lists whole
 // (signedInUsers), to every authenticated caller, as /api/v1 answers it.
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	users, err := s.signedInUsers(r.Context())
+	users, err := s.signedInUsers(r.Context(), viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -489,11 +504,21 @@ func (s *server) createSessionGroupV2(w http.ResponseWriter, r *http.Request) {
 	s.createDeliverySessionGroupFrom(w, r, v2Body[createDeliverySessionGroupInput](r))
 }
 
-// requireSessionGroupV2 answers whether the group id names exists, and where it does not writes 404
-// SESSION_GROUP_NOT_FOUND (requireHeldV2).
+// requireSessionGroupV2 answers whether the group id names exists for the caller, and where it
+// does not writes 404 SESSION_GROUP_NOT_FOUND (requireHeldV2). A group none of whose sessions the
+// caller sees (access.SessionClause) is one nobody holds to that caller, as the timeline leaves it
+// out (deliveryPopulationSeen) and the group writes answer it (delivery.UpdateSessionGroup,
+// delivery.DeleteSessionGroupAs).
 func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups where id = $1::uuid)`,
-		errorf(apicode.SessionGroupNotFound, "no session group %s", id))
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups g where g.id = $1::uuid
+		and (not exists (select 1 from delivery_session_group_members m where m.group_id = g.id)
+			or exists (select 1 from delivery_session_group_members m where m.group_id = g.id and `+access.SessionClause("m.session_id", "$2")+`)))`,
+		errorf(apicode.SessionGroupNotFound, "no session group %s", id), access.VisibilityArgument(viewer))
 }
 
 // deleteSessionGroupV2 answers DELETE /api/v2/session-groups/{id}: the delete DELETE

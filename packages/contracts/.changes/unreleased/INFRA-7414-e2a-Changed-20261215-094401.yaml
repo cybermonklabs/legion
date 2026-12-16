@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`)
+  follow the lists that now hold their rows to the caller: the `/api/v2` operations of the
+  project, issue and event lists, a session's messages, files and answers, broadcasts, asks, the
+  caller's threads, Inbox counts, answers and marks, block links and Define no longer list
+  `403 RESTRICTED_MEMBER`; the descriptions of the event log, the project default assignees, a
+  session's answers and a send to a session say what a caller that may not see a row is answered;
+  and the descriptions of the issue reads, lists, creates and PATCHes, the issue map, Mark all
+  read, the marks write and the caller's threads say that a priority from an issue the caller does
+  not see reads as null.
+time: 2026-12-15T09:44:01Z
+custom:
+  Issue: INFRA-7414

@@ -16,8 +16,23 @@ import (
 // The Delivery page's session groups (LEGION-682): a group is a stable id, a name and the agent
 // sessions it holds, and a pull request whose first session is a member shows the group as its
 // Parent agent (api/delivery.go). The timeline carries every group, so these routes only write.
-// Access is the delivery settings' rule, any signed-in person or agent (putDeliverySettings), and,
-// as there, no event is appended: a group has no project, issue or artifact to own one.
+// Access is the delivery settings' rule, any signed-in person or agent (putDeliverySettings) but a
+// restricted member, whom the sight gate refuses (sightOpenOnly), and, as there, no event is
+// appended: a group has no project, issue or artifact to own one. A write is held to what its
+// caller sees, as the timeline holds the groups (deliveryPopulationSeen): a session the caller
+// does not see is one it neither names nor changes, a group none of whose sessions it sees answers
+// as a group nobody holds, and a write answers no session the caller does not see
+// (delivery.CreateSessionGroup, UpdateSessionGroup and DeleteSessionGroupAs, through
+// sessionGroupWriter).
+
+// sessionGroupSightText is what the session-group writes of both versions say of a caller who
+// does not see every row (sessionGroupWriter), and of the one answer that is the same for it as
+// for every caller (delivery's refuseTakenName).
+const sessionGroupSightText = "A caller who does not see every row writes as if the sessions it does not see did " +
+	"not exist: it names, adds and removes none of them, a group holding none it sees answers as an id no group " +
+	"carries, a delete takes out only the sessions it sees, and the answer names none it does not see. A name " +
+	"another group holds is still 409 SESSION_GROUP_NAME_TAKEN, naming the name sent, where the caller sees none " +
+	"of that group's sessions: names are unique across the deployment."
 
 // createDeliverySessionGroupInput is the body of POST /api/v1/delivery/session-groups and of POST
 // /api/v2/session-groups (createSessionGroupV2).
@@ -56,6 +71,9 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	}
 	if len(sessions) == 0 {
 		writeError(w, r, apicode.SessionGroupInput, "sessions must name at least one session")
+		return
+	}
+	if actor.Viewer, ok = s.sessionGroupWriter(w, r); !ok {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -123,6 +141,9 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	if update.Remove, ok = sessionGroupSessions(w, r, "remove", input.Remove); !ok {
 		return
 	}
+	if actor.Viewer, ok = s.sessionGroupWriter(w, r); !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -154,11 +175,15 @@ func (s *server) deleteDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 // deleteDeliverySessionGroupAs deletes the path's group for the actor input names, the delete both
 // versions of the route make once each has read its body.
 func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Request, input actorInput) {
-	if _, ok := s.requireActor(w, r, input.Actor); !ok {
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	id, ok := sessionGroupID(w, r)
 	if !ok {
+		return
+	}
+	if actor.Viewer, ok = s.sessionGroupWriter(w, r); !ok {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -167,7 +192,7 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := delivery.DeleteSessionGroup(r.Context(), tx, id); err != nil {
+	if err := delivery.DeleteSessionGroupAs(r.Context(), tx, id, actor); err != nil {
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
@@ -176,6 +201,23 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// sessionGroupWriter is what the caller of a group write sees (callerViewer), which the write is
+// held to (actor.Viewer of the delivery package's group writes), or nil for a caller who sees every
+// row, whose writes are made and answered as they were before a project could be private, with no
+// read of what it sees. A viewer that cannot be read is a failed write, written to w, and ok is
+// false.
+func (s *server) sessionGroupWriter(w http.ResponseWriter, r *http.Request) (writer *model.Viewer, ok bool) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if viewerSeesEveryRow(viewer) {
+		return nil, true
+	}
+	return &viewer, true
 }
 
 // sessionGroupID is the {id} path value, refusing one that is not a uuid before it reaches the
@@ -220,7 +262,7 @@ func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case errors.Is(err, delivery.ErrSessionGroupNotFound):
 		writeError(w, r, apicode.SessionGroupNotFound, err.Error())
-	case errors.Is(err, delivery.ErrSessionGroupEmpty):
+	case errors.Is(err, delivery.ErrSessionGroupEmpty), errors.Is(err, delivery.ErrSessionGroupNoSessionSeen):
 		writeError(w, r, apicode.SessionGroupInput, err.Error())
 	case errors.As(err, &inGroup):
 		writeError(w, r, apicode.SessionInGroup, err.Error())

@@ -218,7 +218,16 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 // that sends a close, but ygo requests the last byte after it, this also discards the close reply.
 // The closing handshake then waits out ygo's five-second timeout unless EOF, a transport
 // error or server shutdown ends the read first, even if the filter had passed no payload yet.
-func (c *awarenessLimitConn) Read(p []byte) (int, error) {
+//
+// A read that fails ends the page's side of the connection, which stops the socket's end
+// (socketEnd.stop): ygo's teardown waits for its writer, and a frame of that writer waiting on an
+// access judgment would otherwise hold the teardown for as long as the judgment's read takes.
+func (c *awarenessLimitConn) Read(p []byte) (n int, err error) {
+	defer func() {
+		if err != nil {
+			c.end.stop()
+		}
+	}()
 	if c.abandoned {
 		return 0, c.discard()
 	}
@@ -287,6 +296,11 @@ func (c *awarenessLimitConn) readFrame() error {
 	}
 	payload := framePayloadLength(header[:length])
 	opcode := header[0] & 0x0f
+	if opcode == gws.CloseMessage {
+		// The page is leaving: gorilla answers its close from the read loop, and ygo's teardown
+		// then waits for its writer, which must not wait on an access judgment (socketEnd.stop).
+		c.end.stop()
+	}
 	final := header[0]&finalFrame != 0
 	starts := opcode == gws.BinaryMessage
 	// What this frame puts on out and through ends a message when it is the final frame of a data

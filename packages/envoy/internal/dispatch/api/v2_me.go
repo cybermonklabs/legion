@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -246,11 +247,16 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
+	answers, err := s.readMyAnswers(r, caller, sees, query.Limit, query.Offset, historyFilters{})
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
 		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
+		first, err = s.readMyAnswers(r, caller, sees, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
 	if err != nil {
@@ -448,14 +454,27 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 		select exists (select 1 from asks where id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	`, markTargetMissing("thread", id))
 }
 
 // requireMarkTarget answers whether a mark's target exists, and where it does not writes its
 // kind's 404 (dispatch://INFRA-4071/spec R7), or 400 INVALID_KIND for a kind that is none of the
 // kinds. An agent mark's target is a session, which keeps the answer /api/v1 gives it (R7): it is
-// not held to exist.
-func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
+// not held to exist. A target of any other kind that sees (nil for a caller that sees every row)
+// does not see is answered as one nobody holds, its kind's 404, before the target is read, so a
+// deleted document the caller does not see is no 410.
+func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, sees *model.Viewer, kind, id string) bool {
+	if sees != nil && kind != "agent" {
+		hidden, err := markTargetHidden(r.Context(), s.deps.Store.Pool, *sees, kind, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if hidden {
+			s.writeHandlerError(w, r, markTargetMissing(kind, id))
+			return false
+		}
+	}
 	switch kind {
 	case "issue":
 		return s.requireIssueV2(w, r, id)
@@ -512,28 +531,158 @@ func defaultMark(kind, id string) markV2 {
 // document's mark is left out while its delete marks the document, as every list of documents
 // leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
 // one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+//
+// Each kind's statement is its rows, which end where its order begins, and that order. Its held
+// form, which a caller that does not see every row reads (marksOf), binds the viewer at $3 and adds
+// the test of the mark's target between the two (markHeldBy): an issue by its project, a document
+// or a conversation's file by its project or its conversation, a thread as markThreadSight reads
+// it, a direct conversation's root as a message, and an ask by its issue, its document or the
+// conversation of its file.
 const (
-	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+	issueMarksRows = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+		where login = $1 and ($2::text is null or issue_key = $2) `
+	issueMarksOrder = `order by issue_key`
+	issueMarksQuery = issueMarksRows + issueMarksOrder
+
+	documentMarksRows = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
 		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
-		order by r.artifact_id`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
+		`
+	documentMarksOrder = `order by r.artifact_id`
+	documentMarksQuery = documentMarksRows + documentMarksOrder
+
+	threadMarksRows = `select thread_id::text, read_through, dismissed_at, version from user_threads
+		where login = $1 and ($2::text is null or thread_id::text = $2) `
+	threadMarksOrder = `order by thread_id`
+	threadMarksQuery = threadMarksRows + threadMarksOrder
+
+	messageMarksRows = `select message_id::text, dismissed_at from user_agent_thread_dismissed
+		where login = $1 and ($2::text is null or message_id::text = $2) `
+	messageMarksOrder = `order by message_id`
+	messageMarksQuery = messageMarksRows + messageMarksOrder
+
+	askMarksRows = `select ask_id::text, snoozed_until from user_ask_snooze
+		where login = $1 and ($2::text is null or ask_id::text = $2) `
+	askMarksOrder = `order by ask_id`
+	askMarksQuery = askMarksRows + askMarksOrder
 )
 
+var (
+	issueMarksHeldQuery = issueMarksRows +
+		markHeldBy(access.IssueProjectClause("user_issue_state.issue_key", "$3")) + issueMarksOrder
+	documentMarksHeldQuery = documentMarksRows + markHeldBy(`exists (select 1 from artifacts mark_document
+			where mark_document.id = r.artifact_id and `+access.DocumentClause("mark_document", "$3")+`)`) +
+		documentMarksOrder
+	threadMarksHeldQuery = threadMarksRows + markHeldBy(`coalesce((`+markThreadSight("user_threads.thread_id", "$3")+`
+			limit 1), false)`) + threadMarksOrder
+	messageMarksHeldQuery = messageMarksRows + markHeldBy(`exists (select 1 from messages mark_message
+			where mark_message.id = user_agent_thread_dismissed.message_id and `+access.MessageClause("mark_message", "$3")+`)`) +
+		messageMarksOrder
+	askMarksHeldQuery = askMarksRows + markHeldBy(`exists (select 1 from asks mark_ask
+			where mark_ask.id = user_ask_snooze.ask_id and `+access.ItemOwnerClause("mark_ask.issue_key", "mark_ask.artifact_id", "$3")+`)`) +
+		askMarksOrder
+)
+
+// markHeldBy is target, a test of a mark's row, as a held statement of marks adds it after its
+// rows' own tests and before its order.
+func markHeldBy(target string) string {
+	return "and " + target + "\n\t\t"
+}
+
+// markThreadSight is one row for the thread threadExpr names, of whether the viewer bound at
+// viewerParam sees it, and none where no thread has that id: an ask, by its issue, its document or
+// the conversation of its file (access.ItemOwnerClause), the root of a comment thread the same way,
+// and the root of a message thread as a message (access.MessageClause), the threads
+// requireThreadV2 finds.
+func markThreadSight(threadExpr, viewerParam string) string {
+	return `select ` + access.ItemOwnerClause("thread_ask.issue_key", "thread_ask.artifact_id", viewerParam) + ` as sees
+			from asks thread_ask where thread_ask.id = ` + threadExpr + `
+		union all
+		select ` + access.ItemOwnerClause("thread_comment.issue_key", "thread_comment.artifact_id", viewerParam) + `
+			from comments thread_comment
+			where thread_comment.id = ` + threadExpr + ` and thread_comment.ask_id is null and thread_comment.reply_to is null
+		union all
+		select ` + access.MessageClause("thread_message", viewerParam) + `
+			from messages thread_message where thread_message.id = ` + threadExpr + ` and thread_message.in_reply_to is null`
+}
+
+// The statements of whether the viewer bound at $2 sees the target $1 names, for the two mark kinds
+// the sight gate names no statement for: an agent mark's session by access.SessionClause, and a
+// thread as markThreadSight reads it, each no row for a target nobody holds. Each is named where
+// markTargetHidden sends it, rather than looked up by kind, so the guard over a keyed write's bare
+// statements (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads every one: the mark
+// writes send them on the pool.
+var (
+	markAgentSight = `select ` + access.SessionClause("$1::text", "$2")
+	markThreadSeen = markThreadSight("$1", "$2") + "\n\t\tlimit 1"
+)
+
+// markTargetHidden reports whether viewer does not see the target id names of a mark of kind: an
+// issue, a document or a conversation's file, a message and an ask by the gate's own statements
+// (sightIssueStatement and the ones beside it), a thread and an agent's session by the two above.
+// A target nobody holds, an id Postgres reads as no id of the kind, and a kind no mark has are not
+// hidden: each is answered as its own read answers it. The id is read in the spelling that read
+// reads it in, so a spelling only uuid.Parse reads, a urn:uuid: id, names the same row here as
+// there: a document's whole (parseArtifactID), every other as it is written.
+func markTargetHidden(ctx context.Context, q queryer, viewer model.Viewer, kind, id string) (bool, error) {
+	if kind == "document" {
+		if canonical, err := parseArtifactID(id); err == nil {
+			id = canonical
+		}
+	}
+	visibility := access.VisibilityArgument(viewer)
+	var row pgx.Row
+	switch kind {
+	case "issue":
+		row = q.QueryRow(ctx, sightIssueStatement, id, visibility)
+	case "agent":
+		row = q.QueryRow(ctx, markAgentSight, id, visibility)
+	case "document":
+		row = q.QueryRow(ctx, sightArtifactStatement, id, visibility)
+	case "thread":
+		row = q.QueryRow(ctx, markThreadSeen, id, visibility)
+	case "message":
+		row = q.QueryRow(ctx, sightMessageStatement, id, visibility)
+	case "ask":
+		row = q.QueryRow(ctx, sightAskStatement, id, visibility)
+	default:
+		return false, nil
+	}
+	var sees bool
+	if err := row.Scan(&sees); err != nil {
+		if unaddressed(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read whether the caller sees the %s %s: %w", kind, id, err)
+	}
+	return !sees, nil
+}
+
+// markTargetMissing is the 404 of a mark's target of kind that nobody holds, the one
+// requireIssueV2, requireArtifactV2, requireThreadV2, requireMessageV2 and requireAskV2 each
+// answer, and so the one a target the caller does not see answers.
+func markTargetMissing(kind, id string) error {
+	switch kind {
+	case "issue":
+		return errorf(apicode.IssueNotFound, "no issue %s", id)
+	case "document":
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
+	case "thread":
+		return errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
+	case "message":
+		return errorf(apicode.MessageNotFound, "no message has the id %s", id)
+	}
+	return askNotFoundV2(id)
+}
+
 // marksOf is the caller's stored marks of kind, on the one target only names or on every target
-// where it is nil, by target id. Each kind's marks are keyed on the login its /api/v1 routes key
-// them on: the issue state and the agent state on the actor's id, which actingPerson has already
-// made the canonical login, and the rest on the canonical login.
-func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]markV2, error) {
+// where it is nil, by target id, and only those whose target sees sees where it is not nil. Each
+// kind's marks are keyed on the login its /api/v1 routes key them on: the issue state and the
+// agent state on the actor's id, which actingPerson has already made the canonical login, and the
+// rest on the canonical login.
+func (s *server) marksOf(ctx context.Context, actor model.Actor, sees *model.Viewer, kind string, only *string) ([]markV2, error) {
 	if kind == "agent" {
-		states, err := s.loadUserAgentStates(ctx, actor.ID, only)
+		states, err := s.loadUserAgentStates(ctx, actor.ID, only, sees)
 		if err != nil {
 			return nil, err
 		}
@@ -544,30 +693,64 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 		return marks, nil
 	}
 	login := model.CanonicalLogin(actor.ID)
-	var rows pgx.Rows
-	var err error
-	switch kind {
-	case "issue":
-		rows, err = s.deps.Store.Pool.Query(ctx, issueMarksQuery, actor.ID, only)
-	case "document":
-		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, only)
-	case "thread":
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only)
-	case "message":
-		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
-	case "ask":
-		rows, err = s.deps.Store.Pool.Query(ctx, askMarksQuery, login, only)
-	default:
-		return nil, fmt.Errorf("no mark has the kind %q", kind)
+	if kind == "issue" {
+		login = actor.ID
 	}
+	rows, err := s.markRows(ctx, kind, login, only, sees)
 	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+		return nil, err
 	}
 	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markV2, error) { return scanMark(kind, row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
 	return marks, nil
+}
+
+// markRows sends the statement of kind's marks for login, on the one target only names or on every
+// target where it is nil, in its held form where sees is not nil. Each statement is named where it
+// is sent, rather than looked up by kind, so the guard over a keyed write's bare statements
+// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads every one of them.
+func (s *server) markRows(ctx context.Context, kind, login string, only *string, sees *model.Viewer) (pgx.Rows, error) {
+	pool := s.deps.Store.Pool
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		switch kind {
+		case "issue":
+			rows, err = pool.Query(ctx, issueMarksQuery, login, only)
+		case "document":
+			rows, err = pool.Query(ctx, documentMarksQuery, login, only)
+		case "thread":
+			rows, err = pool.Query(ctx, threadMarksQuery, login, only)
+		case "message":
+			rows, err = pool.Query(ctx, messageMarksQuery, login, only)
+		case "ask":
+			rows, err = pool.Query(ctx, askMarksQuery, login, only)
+		default:
+			return nil, fmt.Errorf("no mark has the kind %q", kind)
+		}
+	} else {
+		viewer := access.VisibilityArgument(*sees)
+		switch kind {
+		case "issue":
+			rows, err = pool.Query(ctx, issueMarksHeldQuery, login, only, viewer)
+		case "document":
+			rows, err = pool.Query(ctx, documentMarksHeldQuery, login, only, viewer)
+		case "thread":
+			rows, err = pool.Query(ctx, threadMarksHeldQuery, login, only, viewer)
+		case "message":
+			rows, err = pool.Query(ctx, messageMarksHeldQuery, login, only, viewer)
+		case "ask":
+			rows, err = pool.Query(ctx, askMarksHeldQuery, login, only, viewer)
+		default:
+			return nil, fmt.Errorf("no mark has the kind %q", kind)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+	}
+	return rows, nil
 }
 
 // scanMark reads one row of the statement of kind's marks.
@@ -616,9 +799,10 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 	return mark, nil
 }
 
-// markOf is the caller's mark of kind on id: the stored one, or its target's default state.
-func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string) (markV2, error) {
-	marks, err := s.marksOf(ctx, actor, kind, &id)
+// markOf is the caller's mark of kind on id: the stored one, or its target's default state, which
+// is an agent mark's on a session sees does not see (marksOf), as on one the caller marked nothing.
+func (s *server) markOf(ctx context.Context, actor model.Actor, sees *model.Viewer, kind, id string) (markV2, error) {
+	marks, err := s.marksOf(ctx, actor, sees, kind, &id)
 	switch {
 	case err != nil:
 		return markV2{}, err
@@ -629,12 +813,17 @@ func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string)
 }
 
 // listMarksV2 answers GET /api/v2/me/marks: one page of the caller's stored marks of the kind kind=
-// names, or of every kind, on the targets id= names, or on every target, by kind and then by id.
-// It reads what GET /api/v1/me/state and GET /api/v1/me/agents/state read, and each other kind's
-// table the same way.
+// names, or of every kind, on the targets id= names, or on every target, by kind and then by id,
+// each on a target the caller sees. It reads what GET /api/v1/me/state and GET
+// /api/v1/me/agents/state read, and each other kind's table the same way.
 func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[markListV2Query](r)
@@ -648,7 +837,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, id := range query.ID {
 			wanted[markTargetID(kind, id)] = true
 		}
-		of, err := s.marksOf(r.Context(), actor, kind, nil)
+		of, err := s.marksOf(r.Context(), actor, sees, kind, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -663,17 +852,23 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getMarkV2 answers GET /api/v2/me/marks/{kind}/{id}: the caller's mark of one kind on one object,
-// the target held to exist first, as GET /api/v1/me/documents/{id}/read answered a document's.
+// the target held to exist and to be one the caller sees first (requireMarkTarget), as GET
+// /api/v1/me/documents/{id}/read answered a document's.
 func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if !s.requireMarkTarget(w, r, kind, id) {
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	if !s.requireMarkTarget(w, r, sees, kind, id) {
+		return
+	}
+	mark, err := s.markOf(r.Context(), actor, sees, kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -682,17 +877,29 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchMarkV2 answers PATCH /api/v2/me/marks/{kind}/{id}: the write of the /api/v1 route of the
-// path's kind (writeMarks), answered with the mark as it then stands.
+// path's kind (writeMarks), answered with the mark as it then stands, or, for an agent mark on a
+// session the caller does not see, which it wrote nothing to, with the mark the same write leaves
+// on a session the caller holds no record of (planMarkWrite).
 func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	writes := []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}
+	if _, ok := s.writeMarks(w, r, actor, sees, writes); !ok {
+		return
+	}
+	if unseen := writes[0].unseen; unseen != nil {
+		WriteJSON(w, http.StatusOK, agentMark(id, *unseen))
+		return
+	}
+	mark, err := s.markOf(r.Context(), actor, sees, kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -731,7 +938,12 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			named[write.kind+"/"+write.id] = true
 			writes = append(writes, write)
 		}
-		if updated, ok = s.writeMarks(w, r, actor, writes); !ok {
+		sees, err := s.heldSight(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if updated, ok = s.writeMarks(w, r, actor, sees, writes); !ok {
 			return
 		}
 	case body.Set == nil:
@@ -746,9 +958,13 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // markWrite is one mark a request writes: its kind, its target's id and its kind's arm, decoded.
+// hidden is an agent mark's on a session the caller does not see, which writes nothing, and unseen
+// the state such a mark's write answers in place of one it wrote (planMarkWrite).
 type markWrite struct {
 	kind, id string
 	arm      any
+	hidden   bool
+	unseen   *userAgentState
 }
 
 // markItemWrite reads one item of PATCH /api/v2/me/marks in its kind's arm, as the decoder reads a
@@ -810,22 +1026,33 @@ type markStale struct {
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
 // writeMarks writes the marks writes name, under each kind's rules, and answers how many it
-// changed, or writes the refusal and answers false: every target is held to exist and every write
-// read before anything is written, and then every write runs in one transaction (writeMarksIn), so
-// a refusal of any of them - one the database makes among them, a reply id that is no message of
-// the session or a snooze already past by the database's clock - leaves every mark as it was.
-func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
-	for _, write := range writes {
-		if !s.requireMarkTarget(w, r, write.kind, write.id) {
+// changed, or writes the refusal and answers false: every target is held to exist and, where sees
+// is not nil, to be one that viewer sees (requireMarkTarget), and every write read before anything
+// is written, and then every write runs in one transaction (writeMarksIn), so a refusal of any of
+// them - one the database makes among them, a reply id that is no message of the session or a
+// snooze already past by the database's clock - leaves every mark as it was. An agent mark on a
+// session that viewer does not see writes nothing, and is refused or counted as the same write to
+// a session the caller holds no record of (planMarkWrite).
+func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, sees *model.Viewer, writes []markWrite) (int, bool) {
+	for index, write := range writes {
+		if !s.requireMarkTarget(w, r, sees, write.kind, write.id) {
 			return 0, false
+		}
+		if sees != nil && write.kind == "agent" {
+			hidden, err := markTargetHidden(r.Context(), s.deps.Store.Pool, *sees, write.kind, write.id)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return 0, false
+			}
+			writes[index].hidden = hidden
 		}
 	}
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 	}
 	var steps []markStep
-	for _, write := range writes {
-		step, ok := s.planMarkWrite(w, r, actor, write, &dismissals)
+	for index := range writes {
+		step, ok := s.planMarkWrite(w, r, actor, &writes[index], &dismissals)
 		if !ok {
 			return 0, false
 		}
@@ -1085,7 +1312,7 @@ func lockMarkProjects(ctx context.Context, tx pgx.Tx, login string, issues, asks
 // breaks them, and answers the step that makes it, nil where all it makes is a dismissal or a
 // restore, which it adds to dismissals. An issue's or an ask's id it adds there too, for its
 // project (lockMarkProjects).
-func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor model.Actor, write markWrite, dismissals *markDismissals) (markStep, bool) {
+func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor model.Actor, write *markWrite, dismissals *markDismissals) (markStep, bool) {
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
@@ -1117,6 +1344,18 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
+		}
+		if write.hidden {
+			// The session is answered as one the caller holds no record of: its write is refused
+			// or counted as such a write is, in its turn among the steps, and writes nothing.
+			unseen, refused := unseenAgentState(s.clock().Now(), write.id, parsed)
+			write.unseen = &unseen
+			return func(context.Context, pgx.Tx, markHeld) (int, []model.Event, error) {
+				if refused != nil {
+					return 0, nil, refused
+				}
+				return 1, nil, nil
+			}, true
 		}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)

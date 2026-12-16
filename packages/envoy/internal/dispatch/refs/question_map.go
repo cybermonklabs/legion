@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -229,7 +230,9 @@ func (m QuestionMapMeta) deleted() bool {
 //
 // It answers for who. A document who may not see has no question, as one no row holds has none,
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
-// a copied ask whose own document who may not see. A document its delete marked answers no
+// a copied ask whose own document who may not see. Under a context that holds a viewer
+// (WithViewer), the same holds of a document and an ask that viewer does not see
+// (access.DocumentClause, access.ItemOwnerClause). A document its delete marked answers no
 // question either, whoever reads it, and reads no copied ask: its caller refuses one who may see
 // by the mark (DeletedAt and DeletedBy, which api's artifactDeletedError reads). The asks this
 // transaction has queued are the writer's own, read by the index for no person.
@@ -358,6 +361,11 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
+	if sees := heldViewerOf(ctx, who); sees != nil {
+		seen := args.param(access.VisibilityArgument(*sees))
+		docVisible = `(` + docVisible + ` and ` + access.DocumentClause("a", seen) + `)`
+		askVisible += ` and ` + access.ItemOwnerClause("k.issue_key", "k.artifact_id", seen)
+	}
 	query := `
 		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
@@ -530,6 +538,13 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	}
 	// Built before the call that sends it, as documentQuestions' statement is.
 	var args queryArgs
+	askVisible := args.visible(who, "ask", `k.id::text`)
+	docVisible := args.visible(who, "artifact", `a.ref_key`)
+	if sees := heldViewerOf(ctx, who); sees != nil {
+		seen := args.param(access.VisibilityArgument(*sees))
+		askVisible = `(` + askVisible + ` and ` + access.ItemOwnerClause("k.issue_key", "k.artifact_id", seen) + `)`
+		docVisible = `(` + docVisible + ` and (a.id is null or ` + access.DocumentClause("a", seen) + `))`
+	}
 	query := `
 		select k.id::text,
 		       k.issue_key,
@@ -537,8 +552,8 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       a.project_key,
 		       coalesce(a.slug, ''),
 		       ` + documentRevisionSQL(`a.id`) + `,
-		       ` + args.visible(who, "ask", `k.id::text`) + `,
-		       ` + args.visible(who, "artifact", `a.ref_key`) + `
+		       ` + askVisible + `,
+		       ` + docVisible + `
 		from asks k
 		left join artifacts a on a.id = ` + copySourceDocument + `
 		where k.id = any(` + args.param(sources) + `::uuid[])`

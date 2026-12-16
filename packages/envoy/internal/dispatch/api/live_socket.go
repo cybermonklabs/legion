@@ -11,17 +11,22 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -31,6 +36,18 @@ import (
 // the socket starts each by its view's kind (live_subscriptions.go): a delivery view's goes to the
 // delivery hub (LEGION-690), and an events or agent view's runs on a goroutine of its own. The
 // socket writes every frame they send; it keeps no view state of its own.
+//
+// It keeps its caller and what that caller sees (model.Viewer), which the upgrade resolved
+// (requestViewer), and each of its views sends the page only what that viewer sees. It resolves
+// the viewer again on every heartbeat and every access notification (watchSight), at every
+// relayed event that can move what a caller sees (movesSight), and as each subscription starts
+// (subscribeLive); a resolution reads the database only where what the caller sees may have
+// moved: past an access change this process heard of, and while no project is private only the
+// one read of that the process shares (access.PrivateWatch), or, for a caller that does not see
+// every row, as a subscription starts and once its last read has aged, and every socket of one
+// caller shares a read past a change (refreshSightLocked). Once the caller sees otherwise
+// (sightMoved), every subscription of the socket ends (behind), events, agent and delivery views
+// alike, so the page subscribes each again and each is made again under the new viewer.
 //
 // It holds two queues. queue takes the hub's frames and the socket's own refusals, which never wait
 // (Send); stream takes the frames an events or agent subscription waits for room to queue
@@ -52,7 +69,8 @@ import (
 //   - 1008 (policy violation) once its caller no longer resolves (whileCallerResolves);
 //   - 1013 (try again later) when the page falls liveSocketQueue of the hub's frames behind;
 //   - 1009 (message too big) for a frame over liveSocketReadLimit, which gorilla writes;
-//   - 1011 (internal error) for a frame Dispatch cannot encode.
+//   - 1011 (internal error) for a frame Dispatch cannot encode, and once a read of what its caller
+//     sees fails (refreshSight).
 //
 // A page that answers no ping for two heartbeats, or whose connection fails, has gone or stopped
 // reading: its socket ends with no close frame, which the page reads as 1006.
@@ -101,8 +119,49 @@ type liveSocket struct {
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
 	// socket serves reads what the caller proved when it opened (holds).
 	credential *model.Credential
-	// queue holds the hub's frames and the socket's own refusals (Send).
-	queue chan any
+	// caller is the caller the upgrade resolved (optionalActor), whose viewer the socket resolves
+	// again (refreshSight).
+	caller model.Actor
+	// sight guards viewer, viewerEpoch, viewerAt and moved. viewer is what the caller sees as last
+	// resolved: every events and agent subscription reads under it, and every delivery view is keyed
+	// by it as it subscribes. A server with no store keeps model.ServerViewer, since it reads no row
+	// at all. viewerEpoch and viewerAt are the access epoch and the moment the read that answered it
+	// began at (liveViewerCache), which decide whether a resolution reads again
+	// (refreshSightLocked). moved closes once the socket takes a viewer that sees otherwise
+	// (sightMoved), which ends every subscription that started before it; a new channel stands for
+	// the viewer taken.
+	sight       sync.Mutex
+	viewer      model.Viewer
+	viewerEpoch uint64
+	viewerAt    time.Time
+	moved       chan struct{}
+	// refreshing orders the socket's resolutions of its caller, so each compares its answer with
+	// the viewer the one before it took, and a delivery view's subscribe with them, so the hub keys
+	// every view by the viewer the socket holds as the view subscribes (subscribeLive). A move of
+	// the viewer is whole under it: the viewer, sightGen, moved and the hub's end of the views.
+	refreshing sync.Mutex
+	// admit orders the writer's writes with a move of the viewer: the writer holds it across each
+	// frame's stale check and its write (writeAdmitted), and a move takes it to install the viewer,
+	// mark sightGen moving and close moved (takeSight). So once a move holds the new viewer, no frame
+	// read under the one before reaches the page. Nothing waits under it but a write, which has
+	// its deadline (liveSocketWriteWait); the hub's end of the views comes after it.
+	admit sync.Mutex
+	// sightGen counts each move of the socket's viewer twice: to an odd count as the move installs
+	// the viewer, and on to an even one once the hub has ended the views of the viewer before. Each
+	// frame on the queues carries the count it was read under, and the writer passes over a frame
+	// of an earlier count or of an odd one, but an ended frame or a refusal (stale): a hub frame
+	// sent while a move is ending the views is of a view the move ends, as no view subscribes while
+	// refreshing is held.
+	sightGen atomic.Uint64
+	// recheck holds at most one ask that the socket resolve its caller again (watchSight): the
+	// writer's at each heartbeat, and an access notification's (server.accessChanged).
+	recheck chan struct{}
+	// hubEnded holds at most one signal that a resolution had the hub end every delivery view the
+	// socket holds (refreshSightLocked), whose subs the read loop then lets go of (letGoOfHubEnded).
+	hubEnded chan struct{}
+	// queue holds the hub's frames and the socket's own refusals (Send), each with the generation
+	// it was sent under.
+	queue chan liveQueued
 	// stream holds the frames of the events and agent subscriptions (SendWait).
 	stream chan liveStreamFrame
 	// full closes the first time Send finds the queue full.
@@ -143,7 +202,8 @@ type liveSocket struct {
 	relayClock   clock.Clock
 	relayLatency *metrics.Histogram
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
-	// the read loop, then the cleanup once the loop has ended.
+	// the read loop, then the cleanup once the loop has ended. A delivery view's leaves it when the
+	// page unsubscribes or replaces it, or once the hub ended it (letGoOfHubEnded).
 	subs map[string]*liveSub
 	// ending counts the subscriptions stopping beside the read loop, which the socket waits for
 	// once it ends.
@@ -155,6 +215,39 @@ type liveSocket struct {
 	beforePick func(socket *liveSocket, takesStream bool)
 }
 
+// liveQueued is one frame on a socket's hub queue, with the sight generation it was sent under.
+type liveQueued struct {
+	frame any
+	gen   uint64
+}
+
+// stale reports whether the writer passes over frame, queued under sight generation gen: the
+// socket's viewer moved since, or was moving as the frame was sent, and the frame may carry what
+// the caller no longer sees. An ended frame and a refusal carry no row, and each tells the page to
+// subscribe again, so it goes out whatever its generation.
+func (socket *liveSocket) stale(frame any, gen uint64) bool {
+	if gen == socket.sightGen.Load() && gen%2 == 0 {
+		return false
+	}
+	switch frame.(type) {
+	case LiveEnded, LiveError:
+		return false
+	}
+	return true
+}
+
+// writeAdmitted writes frame, queued under sight generation gen, unless it is stale, holding admit
+// across the check and the write, so a move (takeSight) falls wholly before the check or after the
+// write. It answers false once the socket is done (writeFrame).
+func (socket *liveSocket) writeAdmitted(frame any, gen uint64) bool {
+	socket.admit.Lock()
+	defer socket.admit.Unlock()
+	if socket.stale(frame, gen) {
+		return true
+	}
+	return socket.writeFrame(frame)
+}
+
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
 	return &liveSocket{
@@ -162,11 +255,14 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		ctx:        ctx,
 		cancel:     cancel,
 		credential: credential,
-		queue:      make(chan any, liveSocketQueue),
+		queue:      make(chan liveQueued, liveSocketQueue),
 		stream:     make(chan liveStreamFrame, liveSocketStream),
 		full:       make(chan struct{}),
 		shut:       make(chan struct{}),
 		closed:     make(chan struct{}),
+		moved:      make(chan struct{}),
+		recheck:    make(chan struct{}, 1),
+		hubEnded:   make(chan struct{}, 1),
 		subs:       map[string]*liveSub{},
 		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
@@ -176,6 +272,279 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
 	return socket.credential.Holds(scope)
+}
+
+// currentSight is the viewer the socket holds now, and the channel that closes once the socket
+// takes one that sees otherwise.
+func (socket *liveSocket) currentSight() (model.Viewer, <-chan struct{}) {
+	socket.sight.Lock()
+	defer socket.sight.Unlock()
+	return socket.viewer, socket.moved
+}
+
+// takeSight installs next, read at epoch and at, as the viewer the socket holds. A move does so
+// under admit, and there marks the sight generation moving (odd) and closes moved, so the writer,
+// which checks and writes each frame under admit, writes no frame read under the viewer before
+// once next is held. The caller holds refreshing, and settles the generation once the hub has ended
+// the views of the viewer before (refreshSightLocked).
+func (socket *liveSocket) takeSight(next model.Viewer, epoch uint64, at time.Time, moved bool) {
+	if moved {
+		socket.admit.Lock()
+		defer socket.admit.Unlock()
+	}
+	socket.sight.Lock()
+	defer socket.sight.Unlock()
+	socket.viewer, socket.viewerEpoch, socket.viewerAt = next, epoch, at
+	if moved {
+		socket.sightGen.Add(1)
+		close(socket.moved)
+		socket.moved = make(chan struct{})
+	}
+}
+
+// startingSightLocked is the sight generation and the moved channel of a subscription that starts
+// now. The caller holds refreshing, under which a move is whole, so both are of one viewer: a
+// subscription never holds a moved channel still open beside a generation already passed over.
+func (socket *liveSocket) startingSightLocked() (uint64, <-chan struct{}) {
+	_, moved := socket.currentSight()
+	return socket.sightGen.Load(), moved
+}
+
+// sightAfresh is the within a subscription's start resolves with (refreshSightLocked): a caller
+// that does not see every row is read again whatever read of it there is, so each view starts on
+// what its caller sees as it starts, and one that sees every row is read only past an access change.
+const sightAfresh time.Duration = -1
+
+// livePings is the clock a live socket's heartbeat runs on (Deps.LiveSocketPingClock), on which
+// the age of a read of what a caller sees is measured too, so a heartbeat and the read it may take
+// in place of reading are judged on one clock.
+func (s *server) livePings() clock.Clock {
+	return cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
+}
+
+// refreshSight resolves the socket's caller again and takes the viewer it answers
+// (refreshSightLocked). event is the relayed event that asked, nil for a heartbeat, a notification
+// or a subscription's start; within says what a resolution may take in place of reading
+// (refreshSightLocked).
+func (s *server) refreshSight(ctx context.Context, socket *liveSocket, event *model.Event, within time.Duration) error {
+	socket.refreshing.Lock()
+	defer socket.refreshing.Unlock()
+	_, err := s.refreshSightLocked(ctx, socket, event, within)
+	return err
+}
+
+// refreshSightLocked is refreshSight with socket.refreshing held, answering the viewer it took.
+//
+// It reads only where what the caller sees may have moved. While no project is private, an open
+// viewer (one that is not a restricted member's) sees every row (R9), and only a project made
+// private takes that from it. So past an access change this process heard of (the epoch moved
+// since the socket's read), an open viewer asks the private watch first (Deps.PrivateWatch: one
+// read for each change, shared by the process), and while it answers none is private no caller is
+// read: a viewer that sees every row is kept as it is, at the new epoch, and one that saw less
+// because some project was private is widened here to see every row, as the last private project
+// turned public. Past an access change a restricted viewer, whose lists decide what it sees with
+// or without a private project, and an open one once a project is private, read what the caller
+// sees at the new epoch, one read for every socket of the caller (liveViewerCache). While the
+// epoch stands, a viewer that sees every row is kept as it is, and any other is read again once
+// its read is within old or older, taking a read of the caller that any socket began less than
+// within ago where there is one: the backstop for a change no notification told this process of.
+// A within of zero reads only past an access change; one below zero (sightAfresh) reads afresh
+// every viewer that does not see every row, past the watch's answer.
+//
+// A read that fails closes the socket (1011), unless ctx ended first: then what asked is ending
+// anyway.
+func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, event *model.Event, within time.Duration) (model.Viewer, error) {
+	socket.sight.Lock()
+	held, heldEpoch, heldAt := socket.viewer, socket.viewerEpoch, socket.viewerAt
+	socket.sight.Unlock()
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return held, nil
+	}
+	failed := func(err error) (model.Viewer, error) {
+		if ctx.Err() == nil {
+			s.log().Warn("dispatch: live socket closed: reading what its caller sees failed", "error", err)
+			socket.shutWith(gws.CloseInternalServerErr, "")
+		}
+		return model.Viewer{}, err
+	}
+	epoch, now := s.liveViewers.epoch.Load(), s.livePings().Now()
+	if heldEpoch != epoch && held.Open {
+		private, err := s.deps.PrivateWatch.AnyPrivate(asof.WithoutCut(ctx))
+		if err != nil {
+			return failed(err)
+		}
+		if !private {
+			if viewerSeesEveryRow(held) {
+				socket.sight.Lock()
+				socket.viewerEpoch = epoch
+				socket.sight.Unlock()
+				return held, nil
+			}
+			widened := held
+			widened.AnyPrivate = false
+			return s.takeViewer(socket, held, widened, epoch, now, event), nil
+		}
+	}
+	var since time.Time
+	switch {
+	case within < 0 && !viewerSeesEveryRow(held):
+		since = now
+	case heldEpoch != epoch:
+	case within <= 0 || viewerSeesEveryRow(held) || now.Sub(heldAt) < within:
+		return held, nil
+	default:
+		since = now.Add(-within)
+	}
+	read, err := s.liveViewers.viewer(ctx, socket.caller, epoch, since, now, 2*s.deps.StreamHeartbeat, func(ctx context.Context) (model.Viewer, error) {
+		return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, socket.caller)
+	})
+	if err != nil {
+		return failed(err)
+	}
+	return s.takeViewer(socket, held, read.viewer, read.epoch, read.at, event), nil
+}
+
+// takeViewer installs next, as of epoch and at, as the viewer the socket holds in place of held,
+// and answers it. A viewer that sees otherwise than held, past what event explains (sightMoved),
+// moves the socket's sight (takeSight): once the socket holds it, no frame read under what the
+// caller saw before reaches the page; moved closes, which ends every events and agent subscription
+// the socket runs (behind); and the hub ends every delivery view the socket holds (behind), so the
+// page subscribes each again. A delivery view ends too when only the part of the viewer its key
+// holds changed, since the hub shares a view among the subscribers of one key. The caller holds
+// refreshing.
+func (s *server) takeViewer(socket *liveSocket, held, next model.Viewer, epoch uint64, at time.Time, event *model.Event) model.Viewer {
+	moved := sightMoved(held, next, event)
+	socket.takeSight(next, epoch, at, moved)
+	if moved || deliverySightKey(held) != deliverySightKey(next) {
+		s.deliveryHub.End(socket, liveEndedBehind)
+		signal(socket.hubEnded)
+	}
+	if moved {
+		// The hub has dropped every view of the viewer before, under the lock it sends under, so a
+		// frame it sends from here on is of a view subscribed since: the generation settles.
+		socket.sightGen.Add(1)
+	}
+	return next
+}
+
+// letGoOfHubEnded drops the sub of every delivery view the socket holds once a resolution had the
+// hub end them (hubEnded), so none holds a place under the cap from here on. The hub ends every
+// delivery view the socket holds at once, under refreshing, and a delivery view's subscribe takes
+// the signal under refreshing before the hub takes the view (subscribeLive), so each delivery view
+// the socket holds while a signal waits is one the hub ended. Only the read loop calls it, which
+// alone touches subs.
+func (socket *liveSocket) letGoOfHubEnded() {
+	select {
+	case <-socket.hubEnded:
+	default:
+		return
+	}
+	for sub, held := range socket.subs {
+		if held.streamed == nil {
+			delete(socket.subs, sub)
+		}
+	}
+}
+
+// watchSight resolves the socket's caller again at each ask (recheck), on every heartbeat and on
+// every access notification, until the socket ends or a resolution fails, which closes it; a
+// heartbeat reads only as refreshSightLocked says, at most once a heartbeat for each caller. It
+// rides the writer's heartbeat rather than a timer of its own, so the server's clock holds one
+// heartbeat a socket, the caller check's (whileCallerResolves). It reads on a pool mark of its own,
+// beside the socket's read loop and its subscriptions.
+func (s *server) watchSight(socket *liveSocket) {
+	ctx := store.ForConcurrentWorker(socket.ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-socket.recheck:
+		}
+		err := s.refreshSight(ctx, socket, nil, s.deps.StreamHeartbeat)
+		if s.liveSightRechecked != nil {
+			s.liveSightRechecked(socket)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// accessChanged moves the access epoch and asks every open live socket to resolve its caller again
+// now (watchSight), so each caller of them is read once past the change. The process's shared
+// listener calls it (Background.AccessChanged) on its own goroutine, which must not wait, having
+// moved the private watch first (access.PrivateWatch.Moved), so no socket takes its answer from
+// before the change.
+func (s *server) accessChanged() {
+	s.liveViewers.epoch.Add(1)
+	for _, socket := range s.liveSockets.all() {
+		signal(socket.recheck)
+	}
+}
+
+// relayedSightMoves moves the private watch (Deps.PrivateWatch) and the access epoch before the
+// relay publishes a page that holds an event that can move what a viewer sees (movesSight), so each
+// events subscription that resolves its caller at that event (live_events.go) reads past it, one
+// read for every socket of the caller. A change of a project's access or of a group asks every open
+// socket too, as a notification does (accessChanged). A project.created asks none: the events view
+// that carries it resolves at the event, which tells a project a full member comes to see as it is
+// made from a change of what it sees (sightMoved), where a socket asked first would read the same
+// viewer with no event and end every subscription. Every other socket reads past it at its next
+// heartbeat or subscription.
+func (s *server) relayedSightMoves(page []relayedEvent) {
+	moves, asks := false, false
+	for _, event := range page {
+		if movesSight(event.Event.Type) {
+			moves = true
+			asks = asks || event.Event.Type != projectCreatedEvent
+		}
+	}
+	if !moves {
+		return
+	}
+	s.deps.PrivateWatch.Moved()
+	if asks {
+		s.accessChanged()
+		return
+	}
+	s.liveViewers.epoch.Add(1)
+}
+
+// sightMoved reports whether next sees otherwise than held, past what event explains. Two viewers
+// that each see every row see alike however many projects were made between them, since each new
+// project's events reach a feed from its project.created on. The project.created of the one
+// project a new set of projects adds moves nothing either: a full member comes to see a public
+// project as it is made, and that event is what tells the page the project is there.
+func sightMoved(held, next model.Viewer, event *model.Event) bool {
+	if viewerSeesEveryRow(held) && viewerSeesEveryRow(next) {
+		return false
+	}
+	if held.Open != next.Open || held.Person != next.Person || held.Session != next.Session ||
+		held.AnyPrivate != next.AnyPrivate || !slices.Equal(held.Lists, next.Lists) {
+		return true
+	}
+	if slices.Equal(held.Sees, next.Sees) {
+		return false
+	}
+	if event == nil || event.Type != projectCreatedEvent {
+		return true
+	}
+	// Sees is sorted (model.Viewer), so the one project added stands at the same place in both.
+	at, added := slices.BinarySearch(next.Sees, event.Project)
+	return !added || len(next.Sees) != len(held.Sees)+1 ||
+		!slices.Equal(next.Sees[:at], held.Sees[:at]) || !slices.Equal(next.Sees[at+1:], held.Sees[at:])
+}
+
+// The event types that can move what a viewer sees: a change of a project's access list, owner
+// or visibility, a change of an access group, and a new project.
+const (
+	projectAccessChangedEvent = "project.access_changed"
+	accessGroupChangedEvent   = "access_group.changed"
+	projectCreatedEvent       = "project.created"
+)
+
+func movesSight(eventType string) bool {
+	return eventType == projectAccessChangedEvent || eventType == accessGroupChangedEvent || eventType == projectCreatedEvent
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -193,12 +562,12 @@ func randomLiveSocketAge() time.Duration {
 	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
 }
 
-// Send queues frame for the page without blocking. A full queue answers false and closes the
-// socket with 1013, since a page that far behind reads a delta of what changed since sooner by
-// resuming than by reading every frame it missed.
+// Send queues frame for the page without blocking, under the sight generation it is sent in. A
+// full queue answers false and closes the socket with 1013, since a page that far behind reads a
+// delta of what changed since sooner by resuming than by reading every frame it missed.
 func (socket *liveSocket) Send(frame any) bool {
 	select {
-	case socket.queue <- frame:
+	case socket.queue <- liveQueued{frame: frame, gen: socket.sightGen.Load()}:
 		return true
 	default:
 		socket.fullOnce.Do(func() { close(socket.full) })
@@ -381,74 +750,84 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(gws.CloseTryAgainLater, "")
 			return
 		}
+		// Every frame from the queues goes out through the one write below (writeAdmitted), so none
+		// reaches the page by a path that skips the stale check.
+		var frame any
+		var gen uint64
 		if taken.from != nil && len(socket.queue) == 0 {
 			queued := taken
 			taken = liveStreamFrame{}
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			if !socket.writeFrame(queued.frame) {
+			frame, gen = queued.frame, queued.from.gen
+		} else {
+			// While a frame waits on the hub's queue, the stream waits, and so does a frame taken from
+			// it.
+			stream := socket.stream
+			if len(socket.queue) > 0 || taken.from != nil {
+				stream = nil
+			}
+			if socket.beforePick != nil {
+				socket.beforePick(socket, stream != nil)
+			}
+			select {
+			case <-readerDone:
 				return
-			}
-			continue
-		}
-		// While a frame waits on the hub's queue, the stream waits, and so does a frame taken from it.
-		stream := socket.stream
-		if len(socket.queue) > 0 || taken.from != nil {
-			stream = nil
-		}
-		if socket.beforePick != nil {
-			socket.beforePick(socket, stream != nil)
-		}
-		var frame any
-		select {
-		case <-readerDone:
-			return
-		case <-socket.full:
-			continue
-		case <-socket.shut:
-			socket.close(socket.shutCode, socket.shutReason)
-			return
-		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
-			return
-		case <-lifetime:
-			socket.close(gws.CloseServiceRestart, "")
-			return
-		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-			} else {
-				socket.close(gws.ClosePolicyViolation, "")
-			}
-			return
-		case <-ticker.C():
-			ticker.Took()
-			beat, err := socket.ping(pings)
-			if err != nil {
-				socket.endReads(0)
-				return
-			}
-			if !socket.writeFrame(beat) {
-				return
-			}
-			ticker.Next()
-			continue
-		case frame = <-socket.queue:
-		case queued := <-stream:
-			// The look above found the hub's queue empty, but a hub frame can arrive before the pick,
-			// and the pick then chooses between the two at random. One queued before this frame goes
-			// first, so this one waits until the hub's queue is empty.
-			if len(socket.queue) > 0 {
-				taken = queued
+			case <-socket.full:
 				continue
+			case <-socket.shut:
+				socket.close(socket.shutCode, socket.shutReason)
+				return
+			case <-aged:
+				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+				return
+			case <-lifetime:
+				socket.close(gws.CloseServiceRestart, "")
+				return
+			case <-ctx.Done():
+				if errors.Is(context.Cause(ctx), errCredentialExpired) {
+					socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+				} else {
+					socket.close(gws.ClosePolicyViolation, "")
+				}
+				return
+			case <-ticker.C():
+				ticker.Took()
+				signal(socket.recheck)
+				beat, err := socket.ping(pings)
+				if err != nil {
+					socket.endReads(0)
+					return
+				}
+				if !socket.writeFrame(beat) {
+					return
+				}
+				ticker.Next()
+				continue
+			case held := <-socket.queue:
+				frame, gen = held.frame, held.gen
+			case queued := <-stream:
+				if queued.taken != nil {
+					// A mark carries no frame: the stream is first in, first out, so every frame queued
+					// before it has gone out to the page or been passed over.
+					close(queued.taken)
+					continue
+				}
+				// The look above found the hub's queue empty, but a hub frame can arrive before the
+				// pick, and the pick then chooses between the two at random. One queued before this
+				// frame goes first, so this one waits until the hub's queue is empty.
+				if len(socket.queue) > 0 {
+					taken = queued
+					continue
+				}
+				if queued.from.stopped.Load() {
+					continue // its subscription has stopped, and what replaced it may already have written
+				}
+				frame, gen = queued.frame, queued.from.gen
 			}
-			if queued.from.stopped.Load() {
-				continue // its subscription has stopped, and what replaced it may already have written
-			}
-			frame = queued.frame
 		}
-		if !socket.writeFrame(frame) {
+		if !socket.writeAdmitted(frame, gen) {
 			return
 		}
 	}
@@ -482,14 +861,26 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
-// proved here is what each of its views is answered against (liveSocket.credential). The upgrade
-// keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
-// cookie.
+// proved here is what each of its views is answered against (liveSocket.credential). It keeps the
+// caller and the viewer resolved for it here, which it resolves again for as long as it is open
+// (watchSight). The upgrade keeps gorilla's same-origin check, so another site's page cannot open
+// the socket with a person's cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
+	// Stamped before the read, so a change counted while it runs is read again (refreshSightLocked).
+	pings := s.livePings()
+	epoch, resolvedAt := s.liveViewers.epoch.Load(), pings.Now()
+	r, viewer, resolved, err := s.requestViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	if !resolved && (s.deps.Store == nil || s.deps.Store.Pool == nil) {
+		viewer = *model.ServerViewer
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 	if signedIn && build == "" {
@@ -511,6 +902,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
+	socket.caller, socket.viewer, socket.viewerEpoch, socket.viewerAt = actor, viewer, epoch, resolvedAt
 	if retired {
 		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
 		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
@@ -531,7 +923,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	pongWait := 2 * s.deps.StreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
-	pings := cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
 	conn.SetPongHandler(func(payload string) error {
 		socket.receivePong(payload, pings.Now(), pongWait)
 		return nil
@@ -543,6 +934,14 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		defer socket.ended()
 		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, pings, aged.C(), readerDone)
 	}()
+	sightDone := make(chan struct{})
+	go func() {
+		defer close(sightDone)
+		s.watchSight(socket)
+	}()
+	// The writer's end ends the socket's context, and with it the watcher, which may still end the
+	// socket's delivery views; the socket lets go of nothing it holds before the watcher returns.
+	defer func() { <-sightDone }()
 
 	var readErr error
 	for {
@@ -551,6 +950,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 			readErr = err
 			break
 		}
+		// The subs of the delivery views the hub ended since the last frame go first, so each frees
+		// its place under the cap as the page reads its end.
+		socket.letGoOfHubEnded()
 		if kind != gws.TextMessage {
 			socket.Send(liveRefusal("", "INVALID_FRAME", "a frame is one JSON object in a text message"))
 			continue

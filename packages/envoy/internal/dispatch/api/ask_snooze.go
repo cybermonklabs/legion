@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,7 +95,8 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 // that announces it (askSnoozeEvent), for its caller to append: the work of PUT
 // /api/v1/me/asks/{id}/snooze and of an ask mark's write under /api/v2 once each has read the
 // moment. A moment that has passed is 400 SNOOZE_INPUT and an ask that does not exist 404
-// NOT_FOUND, each writing nothing.
+// NOT_FOUND, each writing nothing, and so is an ask of a project the viewer ctx carries does not
+// see (ctxHidesProject).
 func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string, snoozedUntil time.Time) (time.Time, *model.Event, error) {
 	// A snooze that has already passed would fold nothing away, so it is refused. "Passed" is
 	// judged against the database's now(), in the statement that reads the ask: each process's
@@ -118,7 +120,7 @@ func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, 
 	if !future {
 		return time.Time{}, nil, errorf(apicode.SnoozeInput, "snoozed_until must be in the future")
 	}
-	if project == nil {
+	if project == nil || ctxHidesProject(ctx, *project) {
 		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
@@ -186,10 +188,14 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 // is the state the caller asked for, so it is no refusal, and it announces nothing.
 func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string) (*model.Event, error) {
 	// The ask's project's owner lock before the row, as snoozeAskIn takes it. An ask that does not
-	// exist holds no snooze to end.
+	// exist holds no snooze to end, and neither, to its caller, does an ask of a project the viewer
+	// ctx carries does not see (ctxHidesProject).
 	var project *string
 	if err := tx.QueryRow(ctx, `select (`+askProjectRead+`)`, askID).Scan(&project); err != nil || project == nil {
 		return nil, err
+	}
+	if ctxHidesProject(ctx, *project) {
+		return nil, nil
 	}
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
 		return nil, err
@@ -233,6 +239,13 @@ const askProjectRead = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where a.id = $1`
+
+// ctxHidesProject reports whether the viewer ctx carries does not see every row and does not see
+// project, so a row of that project is one nobody holds to it.
+func ctxHidesProject(ctx context.Context, project string) bool {
+	viewer, _ := viewerFrom(ctx)
+	return viewerHidesRows(ctx) && !slices.Contains(viewer.Sees, project)
+}
 
 // readAskProject is the project of the ask id, read on q as askProjectRead's whole statement: ""
 // for an ask on no project, and pgx.ErrNoRows where no ask has the id. A person's Rewrite

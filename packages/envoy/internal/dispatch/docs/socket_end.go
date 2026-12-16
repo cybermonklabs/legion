@@ -5,13 +5,15 @@ import (
 	"context"
 	"net"
 	"sync"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 )
 
-// A document socket ends in one of four ways, each of which ends a context: a re-check's revoke
-// and a schema switch cancel the socket's own context (revokeUnless, CloseDocumentSockets), and
-// the API's heartbeat cancels the request's context when the credential the socket was opened with
+// A document socket ends in one of five ways, each of which ends a context: a re-check's revoke,
+// a schema switch and an access recheck that finds its person no longer sees its document cancel
+// the socket's own context (revokeUnless, CloseDocumentSockets, recheckOnAccessChange), and the
+// API's heartbeat cancels the request's context when the credential the socket was opened with
 // expires (whileCallerResolves, errCredentialExpired, which closes with the admission-revoked code
 // too) or no longer resolves (which closes with no frame). From that moment the page is owed no
 // more of the document, and the room takes nothing more from it. ygo acts on the end from the
@@ -51,6 +53,14 @@ import (
 // upgrader makes in one write before any frame (processHeaderConn reads the same), and goes out
 // as it is.
 //
+// While an access judgment asked of the socket is unanswered (documentSocket.ask,
+// recheckOnAccessChange), a frame other than a close waits before it is decided, and is then
+// decided as above: let out when the judgment kept the room, dropped when it took it, since such a
+// judgment ends the socket's own context before it answers. A frame whose header was admitted
+// before the judgment was asked lets out the rest of its payload. No frame waits past its write's
+// deadline: one still waiting then is dropped and the socket closed as unjudged, with the
+// admission-revoked code, so the page reconnects and is judged again.
+//
 // Reads: the awareness filter asks it twice for each message the page sends (refusesMessage).
 // It asks as each data frame arrives that could begin a message of gorilla's, whatever message the
 // filter holds open, and a message begun after the end reaches ygo as nothing at all
@@ -84,11 +94,102 @@ type socketEnd struct {
 	// parts is decide's answer, reused from one write to the next: a connection takes one write
 	// at a time (socketEndConn), which clears it once it is done with it.
 	parts [][]byte
+	// judging counts the access judgments asked of the socket and not answered yet (hold,
+	// release). While one is, a frame other than a close waits (awaitJudgments), so no document
+	// data overtakes a judgment that may close the socket; judged wakes it. stopped is set once the
+	// connection is ending (stop), which wakes such a frame too, and drops it.
+	judging int
+	judged  sync.Cond
+	stopped bool
+	// writeDeadline is the deadline gorilla set for the write in hand (socketEndConn.SetWriteDeadline),
+	// ygo's per-write bound, and no frame waits on a judgment past it: a frame still waiting then
+	// is dropped, the connection stops, and unjudged closes the socket. ygo's teardown waits for its
+	// writer, and some of the ways a read loop ends - a frame gorilla refuses, among them - reach no
+	// other path that stops the end, nor any hook of ygo's before that wait.
+	writeDeadline time.Time
+	unjudged      func()
+	// onHold, set by a test, runs as a frame begins to wait for a judgment.
+	onHold func()
 }
 
 // newSocketEnd is the end of the socket served on own, a child of request.
 func newSocketEnd(own, request context.Context) *socketEnd {
-	return &socketEnd{own: own, request: request}
+	e := &socketEnd{own: own, request: request}
+	e.judged.L = &e.mu
+	return e
+}
+
+// hold counts one access judgment asked of the socket (documentSocket.ask).
+func (e *socketEnd) hold() {
+	e.mu.Lock()
+	e.judging++
+	e.mu.Unlock()
+}
+
+// release answers one judgment hold counted and wakes a frame waiting on it. A judgment that took
+// the room from the socket's person cancels the socket's context before it releases, so the frame
+// it wakes is dropped.
+func (e *socketEnd) release() {
+	e.mu.Lock()
+	e.judging--
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// wake wakes a frame waiting on a judgment to read the socket's contexts again: the recheck that
+// answers judgments has stopped, which it does once the socket's context has ended. It takes the
+// lock so that a frame that read the contexts as live is already waiting when it wakes it.
+func (e *socketEnd) wake() {
+	e.mu.Lock()
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// stop marks the connection as ending - the page's side of it ended (a read failed, or the page
+// sent its close, awarenessLimitConn) or ygo closed it (socketEndConn.Close) - and wakes a frame
+// waiting on a judgment, which is then dropped, as is every frame but a close after it. ygo's
+// teardown waits for its writer before it closes the connection, so a frame that went on waiting
+// for a judgment whose read has stalled would hold the socket's handler for as long as that read.
+func (e *socketEnd) stop() {
+	e.mu.Lock()
+	e.stopped = true
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// awaitJudgments waits while a judgment is unanswered and the socket has neither ended nor
+// stopped, but not past the write's deadline (writeDeadline), where it stops the connection and
+// closes the socket as unjudged; e.mu is held.
+func (e *socketEnd) awaitJudgments() {
+	var expiry *time.Timer
+	for held := false; e.judging > 0 && !e.stopped; {
+		e.noteEnd()
+		if e.ended {
+			break
+		}
+		if !e.writeDeadline.IsZero() {
+			left := time.Until(e.writeDeadline)
+			if left <= 0 {
+				e.stopped = true
+				if e.unjudged != nil {
+					e.unjudged()
+				}
+				break
+			}
+			if expiry == nil {
+				expiry = time.AfterFunc(left, e.wake)
+			}
+		}
+		if !held && e.onHold != nil {
+			held = true
+			e.onHold()
+		}
+		e.judged.Wait()
+	}
+	if expiry != nil {
+		expiry.Stop()
+	}
+	e.noteEnd()
 }
 
 // noteEnd marks the socket ended once either context has, keeping the count of the frames let
@@ -156,6 +257,9 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 		if len(e.header) < frameHeaderLength(e.header) {
 			continue
 		}
+		if e.header[0]&0x0f != gws.CloseMessage {
+			e.awaitJudgments()
+		}
 		e.passing = e.admits(e.header[0])
 		if !e.passing {
 			whole = false
@@ -177,9 +281,9 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 }
 
 // admits decides the frame whose header begins with first: every frame before the end, and after
-// it a close frame alone.
+// it, or once the connection is ending (stop), a close frame alone.
 func (e *socketEnd) admits(first byte) bool {
-	return !e.ended || first&0x0f == gws.CloseMessage
+	return !e.ended && !e.stopped || first&0x0f == gws.CloseMessage
 }
 
 // socketEndConn is a document socket's connection under ygo's writes: each write puts on the
@@ -205,4 +309,20 @@ func (c *socketEndConn) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// SetWriteDeadline records the deadline gorilla sets before each write it makes, which bounds how
+// long a frame of that write waits on a judgment (socketEnd.writeDeadline), and sets it underneath.
+func (c *socketEndConn) SetWriteDeadline(t time.Time) error {
+	c.end.mu.Lock()
+	c.end.writeDeadline = t
+	c.end.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+// Close stops the end (stop) before it closes the connection, so ygo's teardown waits on no
+// judgment.
+func (c *socketEndConn) Close() error {
+	c.end.stop()
+	return c.Conn.Close()
 }

@@ -124,7 +124,9 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 
 // One approval request on a document with no request open costs at most twenty-three round trips,
 // counted as the issue read's are (roundTrips): one for each statement it runs on its own and one
-// for each batch, whatever that batch holds. The budget is a ceiling, and the enumeration below
+// for each batch, whatever that batch holds, beside the sight gate's one resolve of the caller's
+// viewer before the handler, which the count requires once and leaves out (withoutViewerResolve),
+// as it leaves out the sign-in lookup. The budget is a ceiling, and the enumeration below
 // is where it goes today: the first eight read the coverage the answer reports, before the
 // request's transaction opens (approvalCoverage); the thirteen after them are the transaction
 // itself, and all but two of those are reads: this route's writes are queued and sent as one
@@ -214,7 +216,7 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	counter.take()
 
 	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)
-	counted := counter.take()
+	counted := withoutViewerResolve(t, counter.take())
 	if response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}

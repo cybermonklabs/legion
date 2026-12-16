@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -182,6 +183,9 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
+	// PrivateWatch is the watch of whether any project is private, which cmd/dispatch shares
+	// between the API and the document service. See api.DepsInput.
+	PrivateWatch *access.PrivateWatch
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
@@ -273,6 +277,9 @@ type AppContextOptions struct {
 	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See
 	// api.Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
+	// AnswerNames is this process's memory of the answer hold's names, which cmd/dispatch
+	// registers on its listener hub; nil keeps nothing. See api.Deps.AnswerNames.
+	AnswerNames *api.AnswerNames
 	// DevSignIn mounts GET /auth/_dev/signin, which issues the session cookie for any person
 	// named with no sign-in issuer exchange, and makes the whole router refuse a request whose Host
 	// is not the dashboard origin. cmd/dispatch sets it from DISPATCH_DEV_SIGNIN behind its boot
@@ -367,6 +374,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		Docs:                     opts.Docs,
+		PrivateWatch:             opts.PrivateWatch,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,
@@ -408,6 +416,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
 
+		AnswerNames:                  opts.AnswerNames,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
 	if err != nil {
@@ -877,10 +886,26 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App. The App reads
+// every repository it is installed on for whoever asks, and no project's access list governs a
+// repository, so a restricted member, who sees only the projects whose lists name them, is refused
+// 403 RESTRICTED_MEMBER, and every other person is served as before.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
+	}
+	if database := r.ctx.apiDeps.Store; database != nil {
+		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		if err != nil {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			return
+		}
+		if restricted {
+			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
+			return
+		}
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }

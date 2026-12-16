@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -91,9 +92,20 @@ type startupState struct {
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
 
+	// liveSocketsAccessChanged is the API server's Background.AccessChanged, bound once prepareServer
+	// builds the server; the shared listener's access-change handlers, registered before it, call it
+	// through here (startStoreLoops).
+	liveSocketsAccessChanged atomic.Pointer[func()]
+	// privateWatch is the process's one watch of whether any project is private, which the
+	// document service and the API share (prepareServices).
+	privateWatch *access.PrivateWatch
+
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
+	// answerNames is the answer hold's memory of its names, which configureRuntime makes for the
+	// API's dependencies and configureWakes registers on the listener hub.
+	answerNames *api.AnswerNames
 
 	recordGitHubRead    githubreads.Recorder
 	gitHubReadCopy      *githubreads.Copy

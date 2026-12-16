@@ -16,7 +16,10 @@ import (
 // The effective cap is 0 unless those checks require merge-window.
 // A plan that lists nothing is still a 200, its refused saying why.
 // A repository the window does not serve in this process
-// (Deps.MergeWindowRepos) is 404 NOT_FOUND, naming it, and reads nothing. It writes nothing.
+// (Deps.MergeWindowRepos) is 404 NOT_FOUND, naming it, and reads nothing. It writes nothing. Its
+// entries are a repository's pull requests in GitHub's merge queue, which GitHub guards, and name
+// no project's row, so the sight gate serves it to every caller but a restricted member
+// (sightOpenOnly) and it holds nothing to keep from one.
 func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

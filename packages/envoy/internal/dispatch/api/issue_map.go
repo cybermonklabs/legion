@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -23,6 +27,17 @@ import (
 // layoutIssueMap groups loops of lifted dependencies without dropping or reversing arrows. This
 // read serves no history.
 
+// issueMapWalkStatement is the walk of the map's tree, and issueMapWalkHeldStatement its form for
+// a caller that does not see every row, $3 its viewer: that walk takes no issue of a project the
+// caller does not see (access.ProjectClause), so it steps below none, and the cards, their counts
+// and the walk's bound hold the tree as it would stand without them.
+var (
+	issueMapWalkStatement     = issueMapWalk("")
+	issueMapWalkHeldStatement = issueMapWalk(` and ` + access.ProjectClause("i.project_key", "$3"))
+)
+
+// issueMapWalk writes the walk, each issue it takes meeting seen beside its parent ("" for none).
+//
 // The limit on the outer read stops the recursive walk without sorting or aggregating its
 // whole result. Carrying the row's values through the walk avoids a second read of each issue.
 // Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
@@ -31,11 +46,12 @@ import (
 // Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
 // across every work-table row instead of using issues_parent_key to find each parent's children.
 // OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
-var issueMapWalkStatement = `
+func issueMapWalk(seen string) string {
+	return `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 		       ` + issueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1
+		from issues i where i.parent_key = $1 and i.key <> $1` + seen + `
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
@@ -43,7 +59,7 @@ var issueMapWalkStatement = `
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 			       ` + issueClaimColumns + `, i.updated_at
-			from issues i where i.parent_key = s.key
+			from issues i where i.parent_key = s.key` + seen + `
 			offset 0
 		) i on true
 		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
@@ -51,6 +67,7 @@ var issueMapWalkStatement = `
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
 	       ` + issueClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
+}
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
@@ -76,8 +93,13 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	ctx, key := r.Context(), r.PathValue("key")
-	rows, err := s.readIssueMap(ctx, key)
+	rows, err := s.readIssueMap(ctx, key, sees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -92,8 +114,12 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
-// Materialize the reads before returning so layout and response writes hold no connection.
-func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
+// Materialize the reads before returning so layout and response writes hold no connection. Where
+// sees is not nil, the viewer of a caller that does not see every row, the walk takes the issues of
+// the projects it sees alone (issueMapWalkHeldStatement), and the map leaves out every link to an
+// issue sees does not see, and each card's priority that comes from such an issue with that
+// issue's key (keptPriority), before the layout orders the cards by it.
+func (s *server) readIssueMap(ctx context.Context, key string, sees *model.Viewer) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
 	// must not leave a card in its old lane with the priority or links of its new tree.
@@ -114,7 +140,11 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return err
 	})
-	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
+	walk, walkArguments := issueMapWalkStatement, []any{key, s.issueMapWalkLimit + 1}
+	if sees != nil {
+		walk, walkArguments = issueMapWalkHeldStatement, append(walkArguments, access.VisibilityArgument(*sees))
+	}
+	first.Queue(walk, walkArguments...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode
 			var claim claimScan
@@ -180,6 +210,24 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
+	}
+	if sees != nil {
+		named := slices.Collect(maps.Keys(outsideKeys))
+		for index := range nodes {
+			named = withNamedKeys(named, nodes[index].PriorityFrom)
+		}
+		hidden, err := hiddenIssueKeys(ctx, tx, *sees, named)
+		if err != nil {
+			return issueMapRows{}, err
+		}
+		links = slices.DeleteFunc(links, func(link issueMapLink) bool { return hidden[link.Target] })
+		for index := range nodes {
+			node := &nodes[index]
+			node.ResolvedPriority, node.PriorityFrom = keptPriority(node.ResolvedPriority, node.PriorityFrom, hidden)
+		}
+		for hiddenKey := range hidden {
+			delete(outsideKeys, hiddenKey)
+		}
 	}
 	outside := map[string]issueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {

@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -176,6 +177,12 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// PrivateWatch answers whether any project is private, one read shared by every ask made after
+	// the same announcement (access.PrivateWatch). An access change's recheck asks it for a socket
+	// whose person's last viewer saw every row, and while no project is private reads nothing more
+	// for that socket (stillReads). Nil answers that some project may be, so every recheck resolves
+	// its person's viewer.
+	PrivateWatch *access.PrivateWatch
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -544,6 +551,14 @@ type Service struct {
 	// closes it (holdDocumentSocket). Nil outside tests; tests run a switch there, the gap the
 	// count of switches covers (schemaSwitches).
 	afterSocketAdmitted func(room string)
+	// afterAccessRecheck runs once a document socket's recheck (recheckOnAccessChange) has read
+	// whether its person still sees its room, before it closes a socket whose person does not. Nil
+	// outside tests; tests wait on it for a recheck that leaves its socket open.
+	afterAccessRecheck func(room string)
+	// afterFrameHeld runs, under the socket's end's lock, as a frame ygo writes to a document
+	// socket begins to wait for an access judgment asked of that socket (socketEnd.awaitJudgments).
+	// Nil outside tests; tests use it to know a frame is held before they let the judgment go on.
+	afterFrameHeld func(room string)
 	// afterSocketPreload runs in a cold document socket's admission (ServeHTTP) once it has offered
 	// the durable state it loaded to the room's load (offerPreload), and before it hands the socket
 	// to ygo. Nil outside tests; tests use it to hold two cold sockets of one room until both have
@@ -676,10 +691,24 @@ type Service struct {
 	roomSlots     roomSlots
 	residentRooms atomic.Int64
 	connections   atomic.Int64
-	// documentSockets holds the close of every document socket this process is serving, keyed by
-	// the record the socket holds (holdDocumentSocket): the schema switch closes them all
-	// (CloseDocumentSockets), and each socket forgets its own as it ends.
+	// documentSockets holds every document socket this process is serving, keyed by the record the
+	// socket holds (holdDocumentSocket): the schema switch closes them all (CloseDocumentSockets),
+	// an access change asks each to read its room again (AccessChanged), each live window asks
+	// those held to rows (recheckSocketsHeldToRows), and a socket leaves it as it ends or as a
+	// recheck closes it (recheckOnAccessChange).
 	documentSockets sync.Map
+	// accessChanges counts AccessChanged's calls. A socket's admission reads it before it reads what
+	// its person sees and again once the socket is held, and reads what the person sees again before
+	// anything of the room is sent when a call between the two moved it, since that call found no
+	// socket to ask (ServeHTTP).
+	accessChanges atomic.Uint64
+	// recheckRounds counts the rounds of rechecks asked, AccessChanged's and each live window's
+	// (recheckSocketsHeldToRows); a recheck reads it as it takes its ask.
+	recheckRounds atomic.Uint64
+	// recheckViewers is what each person with an open document socket sees, resolved once per round
+	// for all of that person's sockets (recheckViewer).
+	recheckViewers recheckViewers
+	privateWatch   *access.PrivateWatch
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
 	// held, so a switch between the two, whose close found nothing to close, closes the socket
@@ -1225,6 +1254,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		privateWatch:      deps.PrivateWatch,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -481,7 +482,9 @@ var agentArtifactListAuthority = authorityRule{
 // listAgentArtifactsV2 answers GET /api/v2/agents/{session_id}/artifacts: the files and images of
 // one conversation, the list GET /api/v1/agents/{session_id}/artifacts reads and the row GET
 // /api/v1/agents/{session_id}/artifacts/{slug} reads. The list form, which names no slug, admits
-// the callers GET /api/v1/agents/{session_id}/artifacts admits.
+// the callers GET /api/v1/agents/{session_id}/artifacts admits. For a viewer that does not see
+// every row it holds only the files that viewer may read (access.DocumentClause), so a slug of one
+// it may not answers as a slug nobody holds.
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentArtifactsV2Query](r)
 	if query.Slug == "" {
@@ -496,8 +499,16 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var list artifactList
 	list.where("session_id = " + list.argument(session))
+	if held {
+		list.where(access.DocumentClause("artifacts", list.argument(access.VisibilityArgument(viewer))))
+	}
 	if query.Slug != "" {
 		list.where("slug = " + list.argument(query.Slug))
 	}
@@ -890,6 +901,11 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// The reads bind the author's rule alone; what the caller sees holds their rows too.
+		if outgoing, err = seenOutgoing(r.Context(), s.deps.Store.Pool, outgoing); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		items = make([]artifactReferenceV2, len(outgoing))
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
@@ -901,6 +917,10 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 	} else {
 		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.RefKey, s.deps.Origins)
 		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

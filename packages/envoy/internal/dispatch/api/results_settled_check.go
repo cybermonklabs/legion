@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -88,6 +89,11 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	}
 	if caller != "" {
 		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	}
+	// A caller whose viewer does not see every row resolves no check of a project it does not see,
+	// whatever its credential names (viewerHidesRows): such a check is one no row holds.
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+		found = slices.DeleteFunc(found, func(match matchedCheck) bool { return !slices.Contains(viewer.Sees, match.project) })
 	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)

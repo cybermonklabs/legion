@@ -88,16 +88,20 @@ type schemaAdmissionKey struct {
 }
 
 // schemaAdmission is one document socket's admission: what its page presented, the documentSince
-// it was admitted against, whether it was admitted writable, and the cancel of the socket's own
-// context, which ygo serves it on. revoked is set once a re-check has closed the socket
-// (revokeUnless). It travels on the socket's own context (connectionState), which is how the
-// answer to that socket's token finds it and no other's.
+// it was admitted against, the live fleet ServeHTTP read for it, whether it was admitted writable,
+// and the cancel of the socket's own context, which ygo serves it on. revoked is set once a
+// re-check has closed the socket (revokeUnless). It travels on the socket's own context
+// (connectionState), which is how the answer to that socket's token finds it and no other's.
 type schemaAdmission struct {
 	key           schemaAdmissionKey
 	page          schemaPage
 	documentSince int
-	writable      bool
-	revoked       bool
+	// fleet is what ServeHTTP read of the live processes before its last read of what the
+	// socket's person sees, so authorize, which ygo calls after that, decides writability from it
+	// and reads nothing: no read follows that one before the upgrade.
+	fleet    schemaFleet
+	writable bool
+	revoked  bool
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
@@ -173,7 +177,9 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 // the fleet no longer admits, until ctx ends (recheckSchemaAdmissions). A roll that follows the
 // manifest's rule never changes a decision, so editors do not flip; a process that creates what an
 // open page cannot represent, or that cannot read what it creates, ends that page's edits within
-// a window.
+// a window. Each window also asks every socket whose person's viewer does not see every row to
+// read its room again (recheckSocketsHeldToRows), so an access change whose notification this
+// process did not hear closes the sockets it took a room from within a window too.
 func (s *Service) RunSchemaAdmission(ctx context.Context) {
 	ticker := time.NewTicker(processes.LiveWindow)
 	defer ticker.Stop()
@@ -185,6 +191,7 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 			if err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
 				s.log().Warn("dispatch: re-check the document sockets' schema admission", "error", err)
 			}
+			s.recheckSocketsHeldToRows()
 		}
 	}
 }

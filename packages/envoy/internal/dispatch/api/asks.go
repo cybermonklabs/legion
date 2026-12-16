@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -953,12 +955,32 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
 	// (decision 12 of INFRA-4620's plan).
 	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())
+	}
+	// A caller that does not see every row binds its viewer last: the scope keeps the asks it may
+	// read (inboxAskSeenBy), and a priority that comes from an issue it does not see is none to it,
+	// as the Inbox holds them.
+	scope := `
+				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)`
+	resolved, source := refs.IssuePriorityResolved, refs.IssuePrioritySource
+	if held {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen := `$` + strconv.Itoa(len(args))
+		scope = ` (` + scope + `)
+				and ` + inboxAskSeenBy(seen)
+		resolved, source = issuePrioritySeenBy(seen)
 	}
 	var asOf time.Time
 	var openedSince bool
@@ -967,16 +989,14 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
 	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
 	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	err = s.deps.Store.Pool.QueryRow(r.Context(), `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
+			where`+scope+`
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
@@ -993,8 +1013,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				a.created_at,
 				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
 				i.priority,
-				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
+				`+resolved+` as resolved_priority,
+				`+source+` as priority_from,
 				-- The issue's assignee is not necessarily the person the question reaches.
 				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
 				-- recipient or project default. Inbox rows carry the pair the same way.
@@ -1232,7 +1252,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A follower the caller does not see is no row of the thread, as the followers route answers
+	// it (followersSeenBy).
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
+	if err == nil {
+		followers, err = followersSeenBy(s, r, followers, func(follower model.AskFollower) string { return follower.SessionID })
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

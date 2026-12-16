@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -135,6 +136,13 @@ func (startup *startupState) startStoreLoops() {
 	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
+	// session_projects holds the projects each session acted in once its fill has written
+	// session_projects_filled's row (access.FillSessionProjects); the trigger on events records the
+	// pair of each act inserted since its migration, by any build. The fill runs once, in one
+	// transaction under its own lock, beside the boot and the serving, which it never holds up:
+	// until it commits, a viewer of a deployment that holds a private project reads no session but
+	// its own (access.SessionClause), which fails closed.
+	go fillSessionProjects(store.WithTransactionTracking(ctx), database.Pool, sessionProjectsFillRetry)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -147,6 +155,28 @@ func (startup *startupState) startStoreLoops() {
 	// open until documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
+	// Every open document socket and live socket of this process hears an access change
+	// (store.AccessChangedChannel, events.SessionAccessChannel) through these handlers on the hub's
+	// own connection: each document socket reads its room again (docs.Service.AccessChanged), and
+	// each live socket resolves what its caller sees again (api.Background.AccessChanged). The API
+	// server is built after the hub runs (prepareServer), so its half is bound through
+	// liveSocketsAccessChanged. Both also run after each LISTEN, since a change announced while the
+	// hub had no connection reached nobody; while some project is private, each socket's heartbeat
+	// and the document sockets' re-check are the backstop for one this process missed all the same.
+	// The process's private watch is moved first, so neither takes an
+	// answer from before the change (access.PrivateWatch). All only signal or forget, since a handler
+	// runs on the hub's goroutine and must not block.
+	liveSocketsAccessChanged, privateWatch := &startup.liveSocketsAccessChanged, startup.privateWatch
+	accessChanged := func() {
+		privateWatch.Moved()
+		documentService.AccessChanged()
+		if recheck := liveSocketsAccessChanged.Load(); recheck != nil {
+			(*recheck)()
+		}
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { accessChanged() })
+	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
+	listenerHub.OnConnected(accessChanged)
 	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered in serve), and one

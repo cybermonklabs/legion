@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,8 +13,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -70,8 +73,10 @@ const (
 // comment list its watermark (commentListETag) - and, for both, the trees variant, the display
 // parser version and the build (listETag), so a deploy of any kind and a caller that changes its
 // header both land on keys of their own. Beside it the key names the route and its owner, which
-// the ETag of neither list carries, and the content coding the caller takes, which decides whether
-// the entry holds the compressed form or the plain one.
+// the ETag of neither list carries, the content coding the caller takes, which decides whether
+// the entry holds the compressed form or the plain one, and the sight of the caller whose answer
+// it is (listAnswerSight), so an answer made for one viewer is handed to no viewer who sees other
+// projects.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
@@ -81,6 +86,7 @@ type listAnswerKey struct {
 	route string
 	owner string
 	etag  string
+	sight string
 	gzip  bool
 }
 
@@ -134,7 +140,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 // answer alone would let a caller keep three-byte lists under keys of a megabyte until the
 // process died, with the cache counting kilobytes.
 func listAnswerEntrySize(key listAnswerKey, body listAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)) + listAnswerEntryBytes
+	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)+len(key.sight)) + listAnswerEntryBytes
 }
 
 // answered is how many answers this cache has written since the process started.
@@ -244,15 +250,46 @@ func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {
 }
 
 // listAnswerKeyFor is the entry key of one list answer: the route and the owner the request
-// names, the answer's own ETag, and whether this caller takes gzip, which decides which form of
-// the answer it is sent and which form the entry holds.
+// names, the answer's own ETag, the sight of the request's caller (listAnswerSight), and whether
+// this caller takes gzip, which decides which form of the answer it is sent and which form the
+// entry holds.
 func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey {
 	return listAnswerKey{
 		route: route,
 		owner: owner,
 		etag:  etag,
+		sight: listAnswerSight(r.Context()),
 		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
 	}
+}
+
+// listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
+// a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
+// otherwise a hash of the viewer as every clause binds it (access.VisibilityArgument): its person,
+// its session, whether it is open, the projects it sees, whether any project is private and the
+// projects its credential lists. So two viewers share an answer only where each clause reads them
+// alike. A request that carries no viewer (viewerFrom) keys its answer apart from every viewer's.
+func listAnswerSight(ctx context.Context) string {
+	viewer, held := viewerFrom(ctx)
+	switch {
+	case !held:
+		return unresolvedAnswerSight
+	case viewerSeesEveryRow(viewer):
+		return ""
+	}
+	return viewerSightKey(viewer)
+}
+
+// unresolvedAnswerSight names, among the sights an answer can be kept or sealed under, the one of
+// a caller whose viewer could not be read: it is of no viewer, so it is shared by no viewer.
+const unresolvedAnswerSight = "unresolved"
+
+// viewerSightKey names what one viewer sees, for an answer kept or sealed under it: a hash of the
+// viewer as every clause binds it (access.VisibilityArgument). Two viewers share a key only where
+// each clause reads them alike.
+func viewerSightKey(viewer model.Viewer) string {
+	digest := sha256.Sum256(access.VisibilityArgument(viewer))
+	return hex.EncodeToString(digest[:])
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's

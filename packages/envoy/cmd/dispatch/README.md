@@ -344,6 +344,49 @@ The call leaves out each issue of a private project that the credential does not
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
+The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+Every route states a sight class, and the server refuses to start with a route that states none.
+It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A check result is also held to the project of the issue its check belongs to.
+  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; the lists of projects, project default assignees, issues and events; a session's messages, files read by slug, and answers; broadcasts; asks, the Inbox and its counts and writes; the caller's threads, answers, reviews, marks and read states; block links; and Define; or each member of a batch read runs its own route's gate.
+  The list of a session's files is `sightPath`: its path names the session, and the gate holds it to the rule that reads the session's conversation.
+  A caller that sees every row runs each statement as before.
+  A row of a project the caller does not see is left out of every page, total and count, and an id or a key that names one answers as one nobody holds.
+  A caller that does not see every row is answered `400 MESSAGE_INPUT`, and nothing is stored, for a send to a session it may not see, one nobody holds among them.
+  A row the caller sees leaves out the rows it names that the caller does not see: an issue's `blocked_by`, `needs`, `parent`, `priority_from` and `blocks`, its children and the issue map's cards, and the names an event's payload holds.
+
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+  The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+  So do the creates whose path names no row: an issue and a project.
+  Issue create and the answerer request also hold the project their body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+
+- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+A kept comment list or event feed is keyed by the projects its caller sees.
+
+The two sockets beside the table hold what they send to the viewer of the caller that opened them, read once at the upgrade and again only as an access change asks: on each access change the process hears (`store.AccessChangedChannel`, `events.SessionAccessChannel`) or relays (a project's access, an access group, a new project), and after each reconnect of the listener that hears them.
+One read serves every open socket of a caller, and each access change costs the process one read of whether any project is private (`access.PrivateWatch`), shared by both sockets: while none is, a caller whose viewer sees every row is not read again.
+While some project is private, a viewer that does not see every row is also read again as a live socket subscribes, and at most once per caller per heartbeat of the live socket and per re-check of the open document sockets (every live window of the server registry), which catch an access change the process did not hear.
+
+- `GET /ws/live`'s events view sends each event its caller sees, with the names of the rows it does not see left out of its payload, as `GET /api/v1/events/log` answers them; its replay reads as its caller under that viewer.
+  Its agent view, like `GET /api/v2/agents/{session_id}/stream/history`, answers a session whose conversation the caller may not read (`access.SessionContentClause`) as a session nobody holds, and asks again before the session's replay, before each batch of its frames and at each re-arm: a view of a session it may no longer read ends (`behind`), and a view answered as nobody holds ends once the caller may read the session, so the page subscribes again.
+  The history route asks again, under what the caller sees once the session's page arrives, before it sends the page.
+  Each delivery view is shared only by subscribers who see alike and is read as its route answers them: the timeline, the measures and the pipeline answer a restricted member `RESTRICTED_MEMBER`, and a project's Legion board or an issue's Legion view of a project the caller does not see answers as one nobody holds.
+  Once the caller sees otherwise, every subscription of the socket ends (`behind`), and the page subscribes each again under what it sees then.
+
+- `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, status, headers and body alike, and judges that again before each answer it gives up to the upgrade.
+  It closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again, and sends no document frame while such a judgment is pending.
+
+While no project is private and no member is restricted, neither socket reads a caller's viewer at a heartbeat, a subscribe, a re-check or an access change, and none reads a row to judge what it sends.
+
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
@@ -3420,6 +3463,8 @@ A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
 Postgres does not replay a notification sent while nothing listened, so the hub signals every loop after each successful LISTEN, the first included, and a change made while it was redialing (backing off 1 to 30 s) is caught up then.
+The answer hold's memory of the names it reads is registered on the same hub (`api.AnswerNames`, `api/answer_names.go`), on `dispatch_answer_names` and `dispatch_access_changed`: each write that moves what a caller sees of one session or one person drops what this process decided of that name, and each connection, the first included, drops everything it holds.
+The memory asks the hub to ping its connection after 2 s of quiet, not 30, and is trusted only within 8 s of the connection's last proven round trip (its LISTEN, a notification, a ping): while it has no connection, and past that window, the hold reads and keeps nothing, and every answer reads the names it holds again, which is slower and answers the same.
 
 **The GitHub intake** (`delivery.Intake`) checks each message's subject before it decodes anything:
 only `notifications.github.<owner>.<repo>.pr.<n>`, with nothing after the number or `.checks` after it, the settlement of the pull request's checks, of every repository, `notifications.github.<owner>.<repo>.workflow.<file>.<action>` and `notifications.github.<owner>.<repo>.push.branch.<branch>` can carry a kind it handles, with the merge window's `pr.<n>.review` and `merge_group` of a repository `DISPATCH_MERGE_WINDOW_REPOS` names, and every other subject
@@ -4474,10 +4519,10 @@ It logs `dispatch: the priority_members fill began` with its cursor and batch si
 A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
-Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Stored membership requires a reader that may read every row of `priority_members`.
-The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
-For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`) for a caller who sees every row.
+The reads use the walking statements before the fill finishes and at a cut (`as_of`).
+A caller who does not see every row reads the walk held to what it sees (`priorityReadSeenQuery`, `prioritySummarySeenQuery`) whatever the fill's record reads: the walk starts only from relations stated by issues of projects the caller sees and steps only to such issues, and the second fault's climb stops at an issue of a project the caller does not see, because `priority_members` does not record which issues above a member it is reached through.
+For a caller who sees every row, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
@@ -6051,6 +6096,27 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+
+### The projects each session acted in, and the person it acts for
+
+The session rule (`access.SessionClause`) reads the projects each session acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
+Only an act a credential proved places a session; an act whose session a request body named, or one stored before the proven mark existed, places nothing.
+A record of a project that names a session places it too, whatever proved the write.
+
+- The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
+
+- Each request under a broker-issued token ties its session to the token's person and records each private project of the token's list, before the request does anything else (`api`'s `recordSessionToken`).
+  A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
+  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the private projects a row records for it, so it writes a tie once; a token whose list names a public project asks on each request, so a project made private since is recorded at the session's next request.
+  A write that fails answers the request 500.
+
+- A record of a project that names a session places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`): the controller binding a project's daemon publishes (`project_controllers`, its `session` and its `published_session`), a role of an issue claimed for a session (`issue_role_holders`, `issue_role_session_holders`), the session that ran a check (`check_results`, `spec_check_results`) or a writing check (`writing_check_events`), and each session a delivered pull request names (`delivery_pull_requests`).
+  Without the pair, a reader of the project that is not an open member, such as a project-scoped credential, is told nothing of the session: the session rule passes a session to such a reader by its pairs alone.
+  The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.
+
+- The first boot fills `session_projects` from the proven acts of the events stored before the trigger, beside serving and in one transaction under its own lock (`access.FillSessionProjects`), and writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
+  It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded, and every later boot logs `dispatch: session_projects is filled already; the fill wrote nothing`.
+  A try that fails is logged at WARN and made again a minute later.
 
 ### Migration guardrails
 

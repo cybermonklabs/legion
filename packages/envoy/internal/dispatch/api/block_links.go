@@ -20,8 +20,17 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
 	query := r.URL.Query()
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), who, sees, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -35,16 +44,23 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 // blockLinkDocuments is the document nodes the from and the to of a block-links read name, in
-// that order, each read by blockLinksDocument as who may see it; a reference that names no
-// document is answered with notFound, which is NOT_FOUND under /api/v1 and ARTIFACT_NOT_FOUND
-// under /api/v2.
-func (s *server) blockLinkDocuments(ctx context.Context, who model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {
+// that order, each read by blockLinksDocument as who may see it, and for a sees that is not nil
+// held to what that viewer may read (access.DocumentClause, artifactReadableNow), so every link
+// the read answers is between two documents it may read; a reference that names no document, or
+// one it may not read, is answered with notFound, which is NOT_FOUND under /api/v1 and
+// ARTIFACT_NOT_FOUND under /api/v2.
+func (s *server) blockLinkDocuments(ctx context.Context, who model.Actor, sees *model.Viewer, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {
 	var documents [2]model.GraphNode
 	for index, param := range [2]string{"from", "to"} {
 		raw := strings.TrimSpace(raws[index])
 		document, found, err := s.blockLinksDocument(ctx, who, param, raw)
 		if err != nil {
 			return documents, err
+		}
+		if found && sees != nil {
+			if found, err = artifactReadableNow(ctx, s.deps.Store.Pool, *sees, document.ID); err != nil {
+				return documents, err
+			}
 		}
 		if !found {
 			return documents, errorf(notFound, "no document %s", raw)
