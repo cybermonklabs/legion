@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -147,13 +148,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
-		objectID, changeKey, digest := githubDeliveryIdentity(event, payload, body)
+		objectID, changeKey, digest, members := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
 		action, _ := payload["action"].(string)
 		headSHA, parent := githubDeliveryContext(event, payload)
-		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q head_sha=%q parent=%q",
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
 			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
-			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest,
+			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest, members,
 			githubLogBodyField(headSHA), githubLogBodyField(parent))
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
@@ -388,7 +389,7 @@ func githubDeliveryContext(event string, body map[string]any) (head, parent stri
 	return head, parent
 }
 
-func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest string) {
+func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest, members string) {
 	get := func(path ...string) string {
 		value, _ := githubIdentityValue(body, path...)
 		return value
@@ -433,12 +434,17 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 	case "installation":
 		object, change = get("installation", "id"), get("installation", "updated_at")
 	}
-	return object, change, githubPayloadDigest(raw)
+	digest, members = githubPayloadDigest(raw)
+	return object, change, digest, members
 }
 
 // githubPayloadDigest omits only the App-specific installation member. The
 // original byte spelling of everything else remains part of the comparison.
-func githubPayloadDigest(raw []byte) string {
+// members names each other top-level member with the first 8 bytes of the
+// SHA-256 of its value's bytes, so two App copies whose digests differ show
+// which member differs; it is empty where a name repeats, since such members
+// cannot be told apart by name.
+func githubPayloadDigest(raw []byte) (digest, members string) {
 	space := func(i int) int {
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
 			i++
@@ -495,57 +501,70 @@ func githubPayloadDigest(raw []byte) string {
 	i := space(0)
 	if i >= len(raw) || raw[i] != '{' {
 		sum := sha256.Sum256(raw)
-		return fmt.Sprintf("%x", sum)
+		return fmt.Sprintf("%x", sum), ""
 	}
 	hasher := sha256.New()
+	var named strings.Builder
+	seen := map[string]bool{}
 	cursor, previousComma, found := 0, -1, false
 	i = space(i + 1)
 	for i < len(raw) && raw[i] != '}' {
 		keyStart := i
 		keyEnd := stringEnd(i)
 		if keyEnd < 0 {
-			return ""
+			return "", ""
 		}
 		i = space(keyEnd)
 		if i >= len(raw) || raw[i] != ':' {
-			return ""
+			return "", ""
 		}
 		valueStart := space(i + 1)
 		end := valueEnd(valueStart)
 		if end < 0 {
-			return ""
+			return "", ""
 		}
 		next := space(end)
-		if keyEnd-keyStart <= 2+6*len("installation") {
-			var key string
-			err := json.Unmarshal(raw[keyStart:keyEnd], &key)
-			if err != nil {
-				return ""
+		var key string
+		if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
+			return "", ""
+		}
+		if key == "installation" {
+			if found {
+				return "", ""
 			}
-			if key == "installation" {
-				if found {
-					return ""
+			found = true
+			from, until := keyStart, end
+			if previousComma >= 0 {
+				from = previousComma
+			} else if next < len(raw) && raw[next] == ',' {
+				until = next + 1
+			}
+			_, _ = hasher.Write(raw[cursor:from])
+			cursor = until
+		} else if seen != nil {
+			if seen[key] {
+				seen = nil
+			} else {
+				seen[key] = true
+				sum := sha256.Sum256(raw[valueStart:end])
+				if named.Len() > 0 {
+					named.WriteByte(',')
 				}
-				found = true
-				from, until := keyStart, end
-				if previousComma >= 0 {
-					from = previousComma
-				} else if next < len(raw) && raw[next] == ',' {
-					until = next + 1
-				}
-				_, _ = hasher.Write(raw[cursor:from])
-				cursor = until
+				fmt.Fprintf(&named, "%s:%x", url.QueryEscape(key), sum[:8])
 			}
 		}
 		if next >= len(raw) || raw[next] == '}' {
 			break
 		}
 		if raw[next] != ',' {
-			return ""
+			return "", ""
 		}
 		previousComma = next
 		i = space(next + 1)
 	}
 	_, _ = hasher.Write(raw[cursor:])
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	if seen == nil {
+		return fmt.Sprintf("%x", hasher.Sum(nil)), ""
+	}
+	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
 }
