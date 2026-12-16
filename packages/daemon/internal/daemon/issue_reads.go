@@ -233,11 +233,30 @@ func mergeAnswerOwed(pr record.PullRequest) bool {
 // batch, a read a fact of the round asked for - are held in memory (queueMergeState,
 // queueBaseMergeStates), so a restart ends them and the start read takes their place. A read of
 // any other record repeats what the events brought, unless one was lost (readIssuesAtStart).
+// A record whose debt the workflow's reads fail to work out is logged and owed one, so one record
+// costs the start none of its reads; those reads run under a savepoint, which a statement the
+// database refuses aborts in place of tx, the listing's transaction. It answers an error only
+// where tx can be read no further: the savepoint could not be opened, released or rolled back.
 func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
 	if mergeAnswerOwed(pr) {
 		return true, nil
 	}
-	return w.engine.MergeStateReadOwed(ctx, tx, pr)
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("open the savepoint the start's debt of pull request %s#%d is read under: %w", pr.Repo, pr.Number, err)
+	}
+	owed, err := w.engine.MergeStateReadOwed(ctx, savepoint, pr)
+	if err == nil {
+		return owed, savepoint.Commit(ctx)
+	}
+	if ended := savepoint.Rollback(ctx); ended != nil {
+		return false, errors.Join(err, fmt.Errorf("roll back the savepoint of the start's debt of pull request %s#%d: %w", pr.Repo, pr.Number, ended))
+	}
+	if ctx.Err() == nil {
+		w.log.Warn("work out whether an open pull request's record owes the start a read; the start counts it owed and compares nothing of it",
+			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "error", err)
+	}
+	return true, nil
 }
 
 // issuePullRequest is the open pull request the per-issue read judges for key and task (task ""
@@ -650,16 +669,19 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 // startReads is what the start read's boot_read_summary line counts of its reads of the open pull
 // requests the record holds (readIssuesAtStart): read, those GitHub answered; failed, those whose
 // read failed or that a rate limit left unread; owed, those of read whose record owed the start a
-// read (startReadOwed); and recovered, those of read whose record owed none and lacked a fact
-// GitHub answered. A reader sums recovered over the starts of a stretch of days, and read and
-// failed say how much of the record those starts read.
+// read when it was listed or read (startReadOwed, countStartRead); and recovered, those of read
+// whose record owed none and lacked a fact GitHub answered. A reader sums recovered over the
+// starts of a stretch of days, and read and failed say how much of the record those starts read.
 type startReads struct {
 	read, failed, owed, recovered int
 }
 
 // countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
-// whether its record owed the start a read, and logs its recovered_by_boot_read line where it owed
-// none and lacked a fact GitHub answered. A read of a task's pull request, which looks the pull
+// whether its record owed the start a read as the listing read it, and logs its
+// recovered_by_boot_read line where it owed none and lacked a fact GitHub answered. A record that
+// owes one by the time it is read (mergeAnswerOwed of answer.held) counts as owed too: the stream's
+// replay runs beside the start read, and a push onto the base or a head move it applies after the
+// listing is a fact an event brought. A read of a task's pull request, which looks the pull
 // request up by its branch, is no read of a record (answer.held is the zero record), and counts
 // nothing.
 func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
@@ -669,7 +691,7 @@ func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer 
 	}
 	counted.read++
 	switch {
-	case owed:
+	case owed || mergeAnswerOwed(held):
 		counted.owed++
 		return
 	case len(answer.recovered) == 0:
