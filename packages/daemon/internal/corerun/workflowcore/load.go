@@ -147,7 +147,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
-		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren })
+		if i < 0 {
+			i = slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return atAcceptance(t) && signedOffRow(s, t) })
+		}
+		if i >= 0 {
 			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)
 		}
 	}
@@ -155,6 +159,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// atAcceptance says whether t runs at its owner's acceptance with no wait: the task a sign-off
+// moves, whose pull request, linked pull requests and implementer the load reads (subjectOf) as it
+// reads those of a report's task, since its move enters the step after the acceptance.
+func atAcceptance(t workflow.Task) bool {
+	return t.State == workflow.TaskRunning && t.Wait == "" && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Accepting
+}
+
+// signedOffRow says whether s holds t's acceptance row completed, the owner's sign-off as the load
+// presents it (signOffRows), so the settle's sign-off pass may move t.
+func signedOffRow(s workflow.State, t workflow.Task) bool {
+	return slices.ContainsFunc(s.Rows, func(r workflow.Row) bool { return r.Task == t.ID && r.Place == t.At && r.Completed != 0 })
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
