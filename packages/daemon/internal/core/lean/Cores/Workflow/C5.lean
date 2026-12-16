@@ -34,7 +34,7 @@ and every event:
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
   role is the role of the input task's step there (`C5Frames.RoleNamed`); asks it to rejoin, only at an event
   that runs the settle pass (`C5Frames.JoinedByEvent`; whom that pass rejoins, the settle statement fixes at a
-  `Settle` and the report statement at a report); takes its
+  `Settle` of a state whose task ids are distinct, and the report statement states at a report); takes its
   merge at a merging step of
   that role, or enters a merge place after the pull request merged into the issue base, each only where the
   event enters that task at that place; or where the event is a `head_failed` at that task's current head
