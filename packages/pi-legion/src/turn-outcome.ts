@@ -63,9 +63,10 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `prompt_result`'s `code`; this plugin reads none of the provider's words itself. The class wins
  * over the status, which says nothing the daemon can act on there: a gateway relays the refusal
  * as a 503 or a 400. The daemon fails nothing for that class, whatever the status: the refusal
- * ends only the turn that got it, the claim stays live in the same session, and the turn counts in
- * the claim's run of provider-error turns as every refusal that can clear does (`codeCyberPolicy`
- * and `classifyProviderError` in `packages/daemon/internal/supervise/providererror.go`, over the
+ * ends only the turn that got it, the claim stays live in the same session, and the turn is judged
+ * as every refusal that can clear is, so it counts in the claim's run of provider-error turns
+ * unless the clean report of a later turn reached the daemon first (`codeCyberPolicy` and
+ * `classifyProviderError` in `packages/daemon/internal/supervise/providererror.go`, over the
  * `cyber_policy` rule of `packages/daemon/internal/fault/provider.go`). A prompt's turn carries the
  * class too, and the daemon reads it there not at all: that prompt's result carries the same
  * class, and the daemon sends that prompt's task to the same session again on its provider-error
