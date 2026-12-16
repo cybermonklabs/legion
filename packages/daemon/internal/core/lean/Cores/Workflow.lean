@@ -57,7 +57,9 @@ import Cores.Workflow.Faults.SettleGateFaults
 import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.DoneInputs
 import Cores.Workflow.Faults.DoneInputsWait
+import Cores.Workflow.Faults.ReviewReportRefused
 import Cores.Workflow.Witnesses.MergedForwardReview
+import Cores.Workflow.Witnesses.EmptyFailedStays
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
@@ -71,6 +73,7 @@ import Cores.Workflow.Rows.ReturnRule
 import Cores.Workflow.Rows.ReturnWhole
 import Cores.Workflow.Faults.ReviewReturnSol
 import Cores.Workflow.Faults.ReviewReturnRefused
+import Cores.Workflow.Faults.ReviewModelSol
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.SettleDetermined
 import Cores.Workflow.Faults.GateReadAfterOthers

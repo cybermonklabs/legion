@@ -253,6 +253,9 @@ func TestLean_CaseRules_worker_rule(t *testing.T) {
 var r3WorkflowFaultsFailReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FailReturns",
 	"Workflow.Faults.FailReturns.return_facts",
 	"Workflow.Faults.FailReturns.returns_here_refuted",
+	"Workflow.Faults.FailReturns.no_inputs_facts",
+	"Workflow.Faults.FailReturns.no_inputs_defect_refuted",
+	"Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule",
 )
 
 func TestLean_Faults_FailReturns_return_facts(t *testing.T) {
@@ -261,6 +264,18 @@ func TestLean_Faults_FailReturns_return_facts(t *testing.T) {
 
 func TestLean_Faults_FailReturns_returns_here_refuted(t *testing.T) {
 	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.returns_here_refuted")
+}
+
+func TestLean_Faults_FailReturns_no_inputs_facts(t *testing.T) {
+	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.no_inputs_facts")
+}
+
+func TestLean_Faults_FailReturns_no_inputs_defect_refuted(t *testing.T) {
+	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.no_inputs_defect_refuted")
+}
+
+func TestLean_Faults_FailReturns_no_inputs_defect_refuted_rule(t *testing.T) {
+	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule")
 }
 
 var witnessesDoneInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DoneInputs",
@@ -280,6 +295,18 @@ func TestLean_Witnesses_DoneInputs_passed_input_still_waits(t *testing.T) {
 	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.passed_input_still_waits")
 }
 
+var witnessesEmptyFailedStays = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.EmptyFailedStays",
+	"Workflow.Witnesses.EmptyFailedStays.stays_with_done_inputs",
+	"Workflow.Witnesses.EmptyFailedStays.moves_when_an_input_passes_at_a_new_head")
+
+func TestLean_Witnesses_EmptyFailedStays_stays_with_done_inputs(t *testing.T) {
+	witnessesEmptyFailedStays.Check(t, "Workflow.Witnesses.EmptyFailedStays.stays_with_done_inputs")
+}
+
+func TestLean_Witnesses_EmptyFailedStays_moves_when_an_input_passes_at_a_new_head(t *testing.T) {
+	witnessesEmptyFailedStays.Check(t, "Workflow.Witnesses.EmptyFailedStays.moves_when_an_input_passes_at_a_new_head")
+}
+
 var faultsDoneInputsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneInputsWait",
 	"Workflow.Faults.DoneInputsWait.waits_differs",
 	"Workflow.Faults.DoneInputsWait.refutes",
@@ -295,6 +322,28 @@ func TestLean_Faults_DoneInputsWait_refutes(t *testing.T) {
 
 func TestLean_Faults_DoneInputsWait_refutes_rule(t *testing.T) {
 	faultsDoneInputsWait.Check(t, "Workflow.Faults.DoneInputsWait.refutes_rule")
+}
+
+var faultsReviewReportRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewReportRefused",
+	"Workflow.Faults.ReviewReportRefused.entry_task_kept",
+	"Workflow.Faults.ReviewReportRefused.bad_input_facts",
+	"Workflow.Faults.ReviewReportRefused.badInput_refuted",
+	"Workflow.Faults.ReviewReportRefused.badInput_refuted_rule")
+
+func TestLean_Faults_ReviewReportRefused_entry_task_kept(t *testing.T) {
+	faultsReviewReportRefused.Check(t, "Workflow.Faults.ReviewReportRefused.entry_task_kept")
+}
+
+func TestLean_Faults_ReviewReportRefused_bad_input_facts(t *testing.T) {
+	faultsReviewReportRefused.Check(t, "Workflow.Faults.ReviewReportRefused.bad_input_facts")
+}
+
+func TestLean_Faults_ReviewReportRefused_badInput_refuted(t *testing.T) {
+	faultsReviewReportRefused.Check(t, "Workflow.Faults.ReviewReportRefused.badInput_refuted")
+}
+
+func TestLean_Faults_ReviewReportRefused_badInput_refuted_rule(t *testing.T) {
+	faultsReviewReportRefused.Check(t, "Workflow.Faults.ReviewReportRefused.badInput_refuted_rule")
 }
 
 var witnessesMergedForwardReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedForwardReview",

@@ -354,6 +354,31 @@
       "test": "TestLean_workflow_obligation_kept_untaken_coverage"
     },
     {
+      "name": "Daemon.workflow_keeps_inv",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_keeps_inv"
+    },
+    {
+      "name": "Daemon.workflow_obligation_created_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_created_coverage"
+    },
+    {
+      "name": "Daemon.workflow_obligation_kept_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_kept_coverage"
+    },
+    {
+      "name": "Daemon.workflow_owner_told_at_check_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_owner_told_at_check_coverage"
+    },
+    {
+      "name": "Daemon.workflow_outage_item_holds_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_outage_item_holds_coverage"
+    },
+    {
       "name": "Daemon.Faults.WorkflowStart.free_point_ends_start_tells_no_one",
       "module": "Cores.Daemon.Faults.WorkflowStart",
       "test": "TestLean_free_point_ends_start_tells_no_one"
