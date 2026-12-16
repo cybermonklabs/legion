@@ -2144,6 +2144,49 @@ func TestAnAccountedHeadIsClaimedAndPublishedWhileItsReadRequestRenews(t *testin
 	}
 }
 
+// A head whose read a `status` webhook deferred (ReadDeferred) asks that read once a bridge holds a
+// run of it for a read (askForHeldRuns). A pull request's record the build before wrote at the head
+// (testdata/main-build/check-without-app-id.json) gives a run with no App, which the evidence record
+// holds. An answer that could not read the head (RecordUnreadable) bridges that record, a cause newer
+// than the answer's boundary, so it discharges nothing: the series owes the held run's read, no
+// longer deferred, and the answer writes the read request. The claim's and the publish's bridge name
+// the record's pull request, which ends the deferral by itself (settleDeferredRead); this answer's
+// bridge names none.
+func TestARunABridgeHoldsEndsAReadAStatusDeferred(t *testing.T) {
+	r := newBridgeRig(t)
+	head := cievidence.Head{Owner: mainBuildHead.owner, Repo: mainBuildHead.repo, SHA: mainBuildHead.sha}
+	asked := func() bool {
+		_, err := r.store.kv().WatchHandle().Get(t.Context(), cievidence.AskKey(head))
+		return err == nil
+	}
+	if err := r.store.RecordStatus(t.Context(), contracts.StatusObservation{
+		Owner: head.Owner, Repo: head.Repo, SHA: head.SHA, ID: "4051", Context: "ci/preview", State: "success",
+		CreatedAt: "2026-12-01T10:05:00Z", CreatorLogin: "preview-bot[bot]", CreatorID: "41", Webhook: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deferred, _, err := r.store.readEvidence(t.Context(), head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deferred.ReadDeferred || deferred.AskReason == "" || asked() {
+		t.Fatalf("the webhook's status left the series owing %q, deferred %t, a request written %t; want a read deferred and none asked",
+			deferred.AskReason, deferred.ReadDeferred, asked())
+	}
+	putRaw(t, r.store, mainBuildHead.key(), mainBuildFile(t, "check-without-app-id.json"))
+	if _, err := r.writer.RecordUnreadable(t.Context(), head, deferred.Seq, "GitHub answered 404 Not Found"); err != nil {
+		t.Fatal(err)
+	}
+	owed, _, err := r.store.readEvidence(t.Context(), head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !owed.hasHeldRun() || owed.ReadDeferred || owed.AskReason == "" || !asked() {
+		t.Fatalf("the answer that bridged the build before's record left a held run %t, the series owing %q, deferred %t, a request written %t; want the held run's read asked",
+			owed.hasHeldRun(), owed.AskReason, owed.ReadDeferred, asked())
+	}
+}
+
 // olderAnswer is the answer of a read of o's head at boundary: GitHub's run o, whole, read at the
 // rig's read time.
 func olderAnswer(o contracts.CIObservation, boundary uint64) cievidence.ReadAnswer {
