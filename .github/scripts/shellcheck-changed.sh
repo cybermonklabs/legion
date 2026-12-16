@@ -37,7 +37,9 @@ if [ -z "${BASE:-}" ]; then
 fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 2; }
 image=$(sed -n 's/^const ShellCheckImage = "\([^"]*\)"$/\1/p' "$pin")
-[[ $image =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
+# Either spelling of the package's host names it (ci_images.canonical_reference).
+named=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' .github/scripts "$image")
+[[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
 
 # shellcheck disable=SC2016 # the container's sh expands these
 check='for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'

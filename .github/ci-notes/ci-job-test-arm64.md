@@ -11,7 +11,7 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; and `go-envoy-infra`, on which the 1.2 GB infra restore runs only for a part that holds a test of the infra module.
+`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the 1.2 GB infra restore runs only for a part that holds a test of the infra module; and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
@@ -29,7 +29,7 @@ A step between them makes the module cache writable, since go-daemon's modules a
 ## Declared runtime inputs and the frozen rc
 
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
-`runtime-inputs services` records the job's service images and settings.
+`runtime-inputs services` records no service on an arm64 leg: the job's Postgres is read only by `external` tests, so its identity keys no test, and a test's key is the same on every arm64 leg.
 The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
 Runner executable and library bytes are declared by `runtime-inputs runner`.
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.

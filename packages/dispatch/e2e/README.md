@@ -214,6 +214,12 @@ not claim those checks ran.
 For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
 of CI that run its Bazel target must pass at the head to prove the change.
 
+When you add, remove or rename a spec, or change the imports of a harness or web module, write
+the import manifest again from the repository root with `bun packages/dispatch/e2e/browser-imports.ts`
+and commit `e2e/browser-imports.bzl`. Each spec group target declares its specs' import closure
+from it; a spec it does not name yet runs in its group with the whole harness as inputs, and
+`e2e/__tests__/browser-imports.test.ts` fails until the manifest is current.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
