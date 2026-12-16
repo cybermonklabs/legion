@@ -117,13 +117,15 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	})
 
 	restorer := model.Actor{Kind: "user", ID: "alice"}
+	// The restore keeps the count the delete raised, and its write is made at that count.
+	precondition := madeAtCurrent(t, parked.database, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
 			return err
 		}
 		_, err := service.ApplyOps(withLifecycleWrite(withOwnerVerified(ctx)), artifactID,
-			[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the restore.\n"}}, restorer, nil)
+			[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the restore.\n"}}, restorer, precondition)
 		return err
 	}); err != nil {
 		t.Fatalf("restore the document with a write of its own: %v", err)

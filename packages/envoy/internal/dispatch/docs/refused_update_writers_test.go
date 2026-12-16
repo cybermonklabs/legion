@@ -182,9 +182,12 @@ func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.
 			held.lift(t)
 
 			writer := model.Actor{Kind: "user", ID: "carol"}
+			// Made at the document's count once the refusal is lifted: 1 after the delete and
+			// restore, 0 for the closed issue.
+			precondition := madeAtCurrent(t, held.database, held.artifactID)
 			if err := joinedWrite(held.service, func(ctx context.Context) error {
 				_, err := held.service.ApplyOps(ctx, held.artifactID,
-					[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written once the refusal was lifted.\n"}}, writer, nil)
+					[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written once the refusal was lifted.\n"}}, writer, precondition)
 				return err
 			}); err != nil {
 				t.Fatalf("make a live write once the refusal was lifted: %v", err)

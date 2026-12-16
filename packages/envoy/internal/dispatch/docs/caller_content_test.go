@@ -61,6 +61,19 @@ func madeAt(deletes int64) *model.EditPrecondition {
 	return &model.EditPrecondition{DeleteCount: &deletes}
 }
 
+// madeAtCurrent is the precondition of a write made at the count of deletes the document
+// artifactID holds now: a write made after its delete and restore, which the comparison takes.
+func madeAtCurrent(t *testing.T, database *store.Store, artifactID string) *model.EditPrecondition {
+	t.Helper()
+	var deletes int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(max(delete_count), 0) from artifact_deletions where artifact_id = $1
+	`, artifactID).Scan(&deletes); err != nil {
+		t.Fatalf("read %s's count of deletes: %v", artifactID, err)
+	}
+	return madeAt(deletes)
+}
+
 // contentWrite is one of the four methods that store content a caller sent: how a document is
 // readied for it, and the call the caller's request makes.
 type contentWrite struct {
