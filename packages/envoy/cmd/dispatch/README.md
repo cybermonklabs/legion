@@ -2673,6 +2673,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/kubernetes.md`, "Rolling back the release that records each task's needs").
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  One removed member is the exception and is served without it, undeclared and ignored as any undeclared member is: `include_parent` on a status change, `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}`.
+  The page, the `dispatch` command and the `dispatch_issue_update` tool of `legion-envoy-v37.0.0` send it with every move of an issue's parents into work, so refusing it would refuse those status changes, and its one effect, moving the issues above into work, is what the parent-status rule now leaves to no writer: the call writes the status it asks for and no issue above moves (`TestIncludeParentIsAcceptedAndIgnored`).
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
