@@ -327,8 +327,8 @@ export function claudeBashOutput(content: readonly ModContentBlock[]): string | 
  * coordinates, so the view draws it as Claude Code's row; a note that joins the path and the
  * sizes shows its sizes alone, as that note.
  *
- * `pictureNote` reads a block forward, with `startsWith`, one `indexOf` and `endsWith`, and checks
- * the sizes digit by digit, so it reads a block in time that grows with its length and no faster.
+ * `pictureNote` reads a block with string searches and no regular expression, and checks the sizes
+ * digit by digit, so its time grows with the block's length and no faster.
  */
 const NOTE_OPEN = "[Image: "
 const BARE_PATH_OPEN = "[Image source: /"
@@ -374,7 +374,7 @@ function isSizes(text: string): boolean {
 /** One block's note: `path` for a note that names only the path, the sizes note to show for a
  *  note of the sizes (alone or joined with the path), or undefined for any other text. */
 function pictureNote(note: string): { readonly sizes: string } | "path" | undefined {
-  if (!note.endsWith("]") || note.indexOf("]") !== note.length - 1) return undefined
+  if (note.indexOf("]") !== note.length - 1) return undefined
   if (note.startsWith(BARE_PATH_OPEN))
     return note.length > BARE_PATH_OPEN.length + 1 ? "path" : undefined
   if (!note.startsWith(NOTE_OPEN)) return undefined
@@ -388,10 +388,10 @@ function pictureNote(note: string): { readonly sizes: string } | "path" | undefi
 }
 
 /**
- * What a row of Claude Code's picture notes shows: the notes of sizes alone, one per line, after
- * the notes that name a path are left out, so `""` where every note names one; or `undefined`
- * where any block is anything but a text block whose whole text is one of the notes, and the row
- * is no row of picture notes.
+ * What a row of Claude Code's picture notes shows: its notes of sizes, one per line, a note that
+ * joins the path and the sizes giving its sizes alone, so `""` where every note names only a
+ * path; or `undefined` where any block is anything but a text block whose whole text is one of
+ * the notes, and the row is no row of picture notes.
  *
  * `hs` at byte 257666393 writes every note of one prompt's pictures into one user row, a text
  * block per note, with `isMeta: true` and `turnCompanion: true`. The live `session.append`
