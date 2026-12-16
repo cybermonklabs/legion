@@ -50,7 +50,9 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":prompts"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

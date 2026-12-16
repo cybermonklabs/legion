@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":spec-check_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -168,12 +169,12 @@ filegroup(
     ],
 )
 
-# Job envoy-go-build: its step "Check that no CI file of this repository compares the spec files"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: `spec-check guard --root`
-# over this repository. guard reads every regular file under .github/workflows, .github/actions,
-# .github/scripts and scripts (guard.go, ciDirs), each of them whole in data, and follows no link,
-# so harness.sh runs it from the root of a copy of the runfiles, real files where the runfiles are
-# links. It exits 1 naming each line that names the comparison, and when it read no workflow.
+# Job test-x86_64: "Check that no CI file of this repository compares the spec files", as the step
+# runs it: `spec-check guard --root` over this repository. guard reads every regular file under
+# .github/workflows, .github/actions, .github/scripts and scripts (guard.go, ciDirs), each of them
+# whole in data, and follows no link, so harness.sh runs it from the root of a copy of the runfiles,
+# real files where the runfiles are links. It exits 1 naming each line that names the comparison,
+# and when it read no workflow.
 # keep
 harness_test(
     name = "guard_repository",
@@ -190,6 +191,25 @@ harness_test(
         "//.github/scripts:all_files",
         "//:github_workflows",
         "//scripts:tree",
+    ],
+    deadline = 600,
+    tags = ["x86_64"],
+)
+
+# Job test-x86_64: "Check this repository's spec files with the composite action" and "Read the
+# statement count the spec-file action hands to the job", as they run (spec-files.sh): the action's
+# check.sh in its run mode with this command as its binary, over .dispatch/spec with allow-empty,
+# then the count it hands the job, which must be a whole number. harness.sh runs it from the root of
+# a copy of the runfiles, which hold the action and every spec file.
+# keep
+harness_test(
+    name = "spec_files",
+    src = "spec-files.sh",
+    args = ["$(rootpath :spec-check)"],
+    data = [
+        ":spec-check",
+        "//:dispatch_spec",
+        "//.github/actions/spec-check:all_files",
     ],
     tags = ["x86_64"],
 )

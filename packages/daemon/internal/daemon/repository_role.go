@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -217,7 +216,7 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := github.Get(ctx, "/git/ref/heads/"+ghbranch.RefPath(branch), &head); err != nil {
+	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &head); err != nil {
 		return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
 	}
 	commit := head.Object.SHA

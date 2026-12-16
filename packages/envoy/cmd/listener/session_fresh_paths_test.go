@@ -22,7 +22,7 @@ import (
 // freshSessionRecord reads sessionID's selection record through admin, with its revision.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
+	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -160,7 +160,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	record, revision := freshSessionRecord(t, admin, sessionID)
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{}
@@ -184,7 +184,7 @@ func TestTheFreshSweepKeepsReplayAndItsCauseUntilACompleteScan(t *testing.T) {
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := testwait.Context(t)
-			store, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+			store, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -292,7 +292,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := context.Background()
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
 				t.Fatal(err)
 			}
 			delivery, _ := freshDelivery(t, uri)
@@ -311,7 +311,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			} else {
 				sweep.pass(ctx)
 			}
-			state, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).State(ctx)
+			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,7 +350,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin})
+		store := consumernames.NewKVStore(bus.ConnRequester{Conn: admin})
 		state, err := store.State(ctx)
 		if err != nil {
 			t.Fatal(err)

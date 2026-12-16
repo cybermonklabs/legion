@@ -16,10 +16,12 @@
 # The helper reads the job's start and the step's start off the process tree, as the Runner.Worker
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
-# starts when the case does. The last case reads the real one, on a GitHub runner only.
+# starts when the case does. The last case reads the real one, on a GitHub runner only, and never
+# under Bazel: ci-leg.sh prepare runs it alone (--runner-worker) on its step's shell.
 #
 # Run from anywhere: .github/scripts/gh-read.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:gh_read_test in a test-arm64 leg, whose prepare step runs the last
+# case.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -56,18 +58,18 @@ source "$script_dir/test-lib.sh"
 at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 
 # runner_worker_case reads the job's start off the real Runner.Worker. It holds only when
-# this harness runs on the step's own shell under that worker, not under a Bazel server.
-# The test job runs the full harness directly before its pool, so that invocation includes
-# this case. --runner-worker remains available for a focused invocation.
+# this harness runs on the step's own shell under that worker, not under a Bazel server, so
+# ci-leg.sh prepare runs it alone (--runner-worker) in the leg whose part holds
+# //.github/scripts:gh_read_test, first, early in the job.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job runs the full harness directly"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; ci-leg.sh prepare runs this case on its step's shell"
   else
-    # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
-    # running started less than 30 minutes ago and no later than now.
+    # ci-leg.sh prepare runs this case first, early in its leg's job, so the job started less than
+    # 30 minutes ago and no later than now.
     local now deadline
     now=$(date +%s)
     if deadline=$(JOB_TIMEOUT_MINUTES=30 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then

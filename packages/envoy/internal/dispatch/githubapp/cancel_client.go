@@ -92,11 +92,10 @@ func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*Canc
 	if app == nil || app.ClientID == "" || app.PEM == "" || app.ID <= 0 {
 		return nil, errors.New("the merge-group cancel App needs its client ID, its private key and its numeric App ID")
 	}
-	client, err := New(app, base, options...)
+	client, err := New(app, base, append(options, WithAppIDScope(app.ID))...)
 	if err != nil {
 		return nil, err
 	}
-	client.appScope = AppIDScope(app.ID)
 	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
 }
 

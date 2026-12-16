@@ -249,6 +249,52 @@ A read-only block keeps the keyboard focus it holds, its sideways scroll and the
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
+## GitHub line snippets
+
+A link to lines of a file on GitHub (`https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or one line `#La`) that is all its paragraph holds, alone or under bold, italic or strikethrough, draws those lines under a header, as GitHub draws such a link.
+The header names the repository, the path, the lines and the commit, and it is the link, which still opens GitHub.
+The lines are a code block of the file's language, coloured by the highlighter above.
+A link inside a sentence stays a link, and so does every link in a compact preview, which draws one run of inline text and no paragraph.
+A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link, and hides it while the paragraph is hidden, as a folded outline hides it.
+A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the place of the link and its emphasis, and the item, its box and its list stay as they were.
+
+The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`).
+The server checks the project filter and GitHub authority before it returns source.
+Private source also needs a verified browser principal, a linked GitHub account and a current reader proof.
+The route resolves branches, including names that contain `/`, and returns the resolved commit.
+Unavailable source stays a plain link without a page error.
+
+The client reads the repository id and remaining authority from the response headers.
+It measures that interval from request start, not response arrival.
+A late answer or missing or invalid metadata draws no source and supplies no reusable authority.
+The cache partitions source by the signed-in person, `principal_key`, GitHub user id and connection generation.
+The person is part of the key because the projects a person sees decide which repositories answer.
+A failed account read partitions as unlinked, so public source still draws.
+Commit answers expire with their authority.
+Branch answers and null answers also expire after one minute.
+Null answers can then recover from a temporary failure or a changed permission.
+
+A reader or connection change withdraws retained and in-flight source.
+Repository invalidation events withdraw matching source.
+An event with no repository ids, or an incomplete event replay, withdraws all source.
+Rendered bodies restore their original links.
+Proof widgets clear their owned contents without changing document nodes or editable DOM.
+Withdrawal does not send another snippet request.
+A later mount or paint can request source again.
+Tabs share account-change hints through `BroadcastChannel` and confirm the account state through Dispatch.
+
+### GitHub account in Settings
+
+Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconnect GitHub as the account state requires.
+Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
+A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
+Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
+It ends only that principal's connection, proofs and link flows in progress, and the server revokes that connection's access token alone at GitHub.
+It does not replace Dispatch sign-in.
+GitHub sends the browser back to the one registered callback, which relays the code in the address's fragment to `/auth/github/complete` at the origin where Connect was pressed.
+That relay page removes the fragment from the address and posts the code to the same origin, which proves the flow cookie, the PKCE verifier and the same verified person before it exchanges the code; a completed link returns the browser to Settings.
+The server refreshes an expired token pair on demand, one replica at a time, and a refresh GitHub refuses or whose answer is lost shows Reconnect GitHub.
+
 ## Development
 
 Run commands from this package:
@@ -275,6 +321,15 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+
+CI checks the same four programs as four Bazel targets that run at once, one for each program
+(`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
+`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
+references others reads their declarations, which `bun run typecheck:declarations` writes under
+`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
+references the app and the scripts). To check one program by hand, run
+`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
+program you changed).
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
@@ -381,7 +436,7 @@ cd ../envoy/deploy/compose
 docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 ```
 
-`e2e/seed.ts` empties its database before each scenario. Always set
+`e2e/reset.ts` empties its database before each scenario. Always set
 `PLAYWRIGHT_DATABASE_URL` to an isolated test database when using a deployed URL.
 
 ## Accessibility and visual review
@@ -406,12 +461,16 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table, a board's
-lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
-text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
-more entries than its cap, a
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
+reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
+its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
+it then waits for `waitForRouteSettled` and for the pinned faces. Then it runs `measureLayout`
+(`e2e/layout-measure.ts`) in the page: a page that
+scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a
+data table, a board's lanes or an issue map's own box, something cut off at a side with no
+ellipsis (a code block's text, a picture and a fixed
+layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
@@ -433,6 +492,8 @@ in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
+`e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
+size observer has seen the new width and the frame it queued has drawn.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360

@@ -85,6 +85,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -95,7 +96,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentStream:     agentStream,
 		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
+		identity:        principals,
 	})
+	// The database exists once the server does, and no request has been sent yet.
+	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {

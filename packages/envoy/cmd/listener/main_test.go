@@ -1147,7 +1147,7 @@ func TestSendHandler_AcceptsHumanSource(t *testing.T) {
 // (sessionDelivery.deleteConsumer), as it does on a listener whose session-consumer connection
 // never opened.
 func deregisterHandler(sessions *session.SessionRegistry) http.HandlerFunc {
-	return deleteSessionHandler(&listenerDeps{sessions: sessions}, logging.New("test"))
+	return deleteSessionHandler(holdRouteBounds(&listenerDeps{sessions: sessions}), logging.New("test"))
 }
 
 // A deregistration that names no client instance deletes the registration whoever wrote it, and
@@ -3930,10 +3930,11 @@ func uncancelled(handler durableHandler) natsgo.MsgHandler {
 }
 
 // startListenerSubscription creates or corrects the machine's durable consumer as the receive loop
-// does (ensureListenerDurable) and subscribes handler to the deliver subject the server holds for
-// it, for the tests that drive the durable without a lease and without a receive loop.
-func startListenerSubscription(client *bus.Client, consumer string, handler natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	info, err := ensureListenerDurable(context.Background(), client, consumer)
+// does (ensureListenerDurable), each request within ctx, and subscribes handler to the deliver
+// subject the server holds for it, for the tests that drive the durable without a lease and
+// without a receive loop.
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler natsgo.MsgHandler) (*natsgo.Subscription, error) {
+	info, err := ensureListenerDurable(ctx, client, consumer)
 	if err != nil {
 		return nil, err
 	}
@@ -4978,6 +4979,183 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 			if record.Level == "ERROR" || strings.HasPrefix(record.Msg, "self-health rebuild failed") {
 				t.Fatalf("the shutdown-cut rebuild logged %q: an ordered shutdown writes no ERROR", line)
 			}
+		}
+	})
+}
+
+// TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing is the shutdown that cancels the monitor
+// during a tick's work: during the tick's own probe, during a rebuild that the cancel cuts short
+// with no error, or during the probe right after a rebuild. A rebuild can return no error after
+// the cancel because its durable check reads a read the cancel cut as success
+// (durableReceiver.probe). What the monitor reads once the shutdown has begun is not the
+// listener's health: the shutdown cuts the reads, which run under the monitor's context, and goes
+// on to stop the caches' watchers and drain the connection once its wait for the monitor runs
+// out. So the monitor returns without probing again, logging the result, counting it or
+// terminating, as it does for a rebuild the shutdown cut with an error. The threshold is one, so a
+// counted failure would terminate; each row allows only the lines the monitor wrote before the
+// cancel, and names the probes it runs.
+func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name string
+		// probe is the monitor's probe, given the shutdown and its own 1-based number.
+		probe func(cancel func(), call int32) error
+		// rebuild is the monitor's rebuild, given the shutdown; nil for none.
+		rebuild func(cancel func()) func() error
+		probes  int32
+		allowed []string
+	}{
+		{
+			name: "the tick's probe",
+			probe: func(cancel func(), _ int32) error {
+				cancel()
+				return stuck
+			},
+			rebuild: func(func()) func() error { return nil },
+			probes:  1,
+		},
+		{
+			name:  "a rebuild the shutdown cut short with no error",
+			probe: func(func(), int32) error { return stuck },
+			rebuild: func(cancel func()) func() error {
+				return func() error { cancel(); return nil }
+			},
+			probes:  1,
+			allowed: []string{"self-health probe failed"},
+		},
+		{
+			name: "the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+		},
+		{
+			// A cut durable check reads as success (durableReceiver.probe), so a probe the
+			// shutdown cut can answer healthy too: no recovery is logged for it.
+			name: "a healthy answer of the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+					return nil
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var calls, terminates atomic.Int32
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						func() error { return row.probe(cancel, calls.Add(1)) },
+						func(error) bool { return true },
+						func() bool { return true },
+						row.rebuild(cancel),
+						func() { terminates.Add(1) },
+						monitorTestInterval,
+						1,
+					)
+				}()
+				testwait.Receive(t, "the monitor to return after the shutdown cut its probe", done)
+				if got := calls.Load(); got != row.probes {
+					t.Fatalf("probes = %d, want %d: the monitor probed after the shutdown began", got, row.probes)
+				}
+				if got := terminates.Load(); got != 0 {
+					t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+				}
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					if line == "" {
+						continue
+					}
+					var record struct {
+						Msg string `json:"msg"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if !slices.Contains(row.allowed, record.Msg) {
+						t.Fatalf("the shutdown-cut probe logged %q: an ordered shutdown logs no failed probe", line)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestRunSelfHealthMonitor_TakesNoTickOnceStopped: the monitor takes no tick once the shutdown has
+// cancelled it, so a stopping listener probes nothing more, and neither logs a failed probe nor
+// terminates for one. A tick's work that outlasts the interval leaves the next tick due at once
+// (clock.Ticker's Next), and select chooses at random between that tick and the stop. In each
+// trial the first probe fails terminally and the connected check after it holds until the
+// bubble's clock has passed the next tick and the test has cancelled the monitor; the threshold is
+// two, so a second probe would terminate.
+//
+// Control: take the tick without reading the monitor's context, and about half of the trials
+// probe again after the stop.
+func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const trials = 64
+		stuck := errors.New("durable consumer not found")
+		probedAfterStop, terminatedAfterStop := 0, 0
+		for range trials {
+			ctx, cancel := context.WithCancel(context.Background())
+			var probes, checks, terminates atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			connected := func() bool {
+				if checks.Add(1) == 1 {
+					close(held)
+					<-release
+				}
+				return true
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
+					func() error { probes.Add(1); return stuck },
+					func(error) bool { return true },
+					connected,
+					nil,
+					func() { terminates.Add(1) },
+					monitorTestInterval,
+					2,
+				)
+			}()
+			testwait.Receive(t, "the connected check after the first probe", held)
+			time.Sleep(2 * monitorTestInterval)
+			cancel()
+			close(release)
+			testwait.Receive(t, "the stopped monitor to return", done)
+			if probes.Load() > 1 {
+				probedAfterStop++
+			}
+			if terminates.Load() > 0 {
+				terminatedAfterStop++
+			}
+		}
+		if probedAfterStop > 0 || terminatedAfterStop > 0 {
+			t.Errorf("of %d monitors stopped while their next tick was due, %d probed again after the stop and %d terminated", trials, probedAfterStop, terminatedAfterStop)
 		}
 	})
 }

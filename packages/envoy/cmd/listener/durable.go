@@ -151,7 +151,8 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 // when the listener's policy cannot use the one there is, and the lookup's error when NATS cannot
 // say: in the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since the
 // read goes through the client's JetStream context, which waits for nothing and names that refusal
-// itself (bus.Client.JS), and in the fresh mode a refused or missing selection state too.
+// itself (bus.Client.JS), in the fresh mode a refused or missing selection state too, and ctx's
+// error once ctx has ended.
 func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
 	info, err := durableInfo(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {

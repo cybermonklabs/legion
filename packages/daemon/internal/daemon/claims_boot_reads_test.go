@@ -54,7 +54,7 @@ func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	}
 }
 
-// countReads is how many of reads can be the inventory line key.
+// countReads is how many of reads were sent by key's method.
 func countReads(reads []claimsRead, key string) int {
 	n := 0
 	for _, read := range reads {
@@ -66,10 +66,9 @@ func countReads(reads []claimsRead, key string) int {
 }
 
 // The stranded report names the claims main names, read in one statement of every claim of the
-// project (store.EveryClaimOfProjectTx, the inventory's project kind, through claims_project), over
-// the claims TestABootNamesTheClaimsNothingWillWake records beside the project's history of 10,000
-// retired claims of other issues and trees; no other statement of the report reads every claim of
-// the project or a page of them, and each is a line of the inventory.
+// project (store.EveryClaimOfProjectTx), over the claims TestABootNamesTheClaimsNothingWillWake
+// records beside the project's history of 10,000 retired claims of other issues and trees. The
+// trace checks the known project-wide and page-reading methods; SQL plans have separate tests.
 func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -298,7 +297,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 // The controller watch reads the daemon's own controller's claim by its token alone
 // (launchedController, store.ReadClaim): over the project's history of 10,000 retired claims of
 // other issues and trees, poisoned, and the controller's claim stored suspended with no process,
-// it answers that claim with no error, through one claims read of the inventory's token kind
+// it answers that claim with no error, through one claims read sent by store.ReadClaim
 // whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()

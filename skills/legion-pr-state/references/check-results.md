@@ -59,9 +59,11 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
 5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
    Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
+   A reviewer's deletion of the comment, doc and prompt lines that its prompt names (false, or restating the code, narrating the change, recording history or an incident, quoting a Dispatch issue or leaving a TODO) is a second commit that holds only those deletions.
    The tester first runs its checks at the original head.
-   Before passing the cleanup head, give an independent subagent the SHA, `git show <sha>` and every applicable non-CI `before_merge` check.
+   Before passing the cleanup head, give an independent subagent each cleanup commit's SHA and `git show <sha>`, and every applicable non-CI `before_merge` check.
    Ask whether behaviour changes and which checks the commit can affect.
+   For the deletion commit, ask whether it deletes anything else; that a reader or a role no longer reads a deleted line is no behaviour change.
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
    If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
@@ -76,7 +78,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
-   Keep each repository's protection and last-push-approval restrictions.
+   Keep each repository's protection and last-push-approval restrictions, read as part 2 of `skill://legion-pr-state` says.
 
 6. **Mark live checks only where compatible.**
    For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.

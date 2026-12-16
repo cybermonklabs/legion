@@ -70,11 +70,11 @@ func linkedPullRequestTerms() string {
 // https://github.com/<owner>/<repo>/pull/<n>, with the owner and the name held to GitHub's patterns
 // (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. PostgreSQL's and
 // Go's regular expressions read its text alike, so linkedPullRequestTerms matches it in SQL and
-// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. Each caller decides about case:
-// linkedPullRequestTerms matches a link as written, and LeaveLinkedHeadsUnread matches it
-// lowercased, as the attribution compares a link (attributionCandidates). A name of `.` or `..`
-// matches it and is no repository; each caller refuses those two names.
-const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
+// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. The scheme and host match without
+// case; the SQL read keeps the path's case, while LeaveLinkedHeadsUnread lowercases the whole URL
+// as attribution compares a link. A name of `.` or `..` matches it and is no repository; each
+// caller refuses those two names.
+const pullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written
@@ -165,4 +165,4 @@ var mergeInQuery = `
 		` + linkedHeadJoin + `
 		where lower(l.repo) = lower($2) and h.state = 'merged'
 	) merged
-	order by ` + newestMergeFirst
+	order by ` + NewestMergeFirst

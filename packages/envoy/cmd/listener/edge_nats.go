@@ -115,13 +115,19 @@ const edgeStreamMissingLine = "notification stream not held by the NATS server, 
 // connection or a timeout. connectListener finds them there too: the grant's refusal
 // (bus.ErrPublishDenied, nats.ErrPermissionViolation), and a read that did not answer
 // (natsConnectionError), which it tries again, and a credential still refused
-// (startCredentialRefused), which ends the start. The read's deadline is armed on c, the start's
-// clock, and shown to nats.go as one it can read (clock.WithShownTimeout): on the process's clock
-// it is the deadline itself, and on a test's fake, which keeps its own to itself, one that bounds
-// nothing, so the read ends where the test moves the fake.
+// (startCredentialRefused), which ends the start. A read lost at the drop waits for that
+// connection's reconnect or close before reading its last error: an authorization refusal can
+// arrive only at the reconnect handshake. This caller's wait holds nothing and stays within the
+// read's existing deadline on c, the start's clock, shown to nats.go as one it can read
+// (clock.WithShownTimeout): on the process's clock it is the deadline itself, and on a test's
+// fake, which keeps its own to itself, one that bounds nothing, so the read ends where the test
+// moves the fake.
 func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
 	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
+	conn := client.Connection()
+	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	switch {
 	case err == nil:
@@ -129,7 +135,13 @@ func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Durati
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return errEdgeStreamMissing
 	}
-	if last := client.Connection().LastError(); last != nil {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+		select {
+		case <-reconnected:
+		case <-ctx.Done():
+		}
+	}
+	if last := conn.LastError(); last != nil {
 		return fmt.Errorf("edge mode: read the %s stream: %w (the connection's last error: %w)", bus.Stream, err, last)
 	}
 	return fmt.Errorf("edge mode: read the %s stream: %w", bus.Stream, err)
