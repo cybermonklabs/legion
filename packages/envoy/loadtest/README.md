@@ -7425,6 +7425,29 @@ row after the release.
 | `reconcile-leave-unread`, `-stamp-read` | `head-row` | the reconcile's write after a read that leaves no carrying record, and its stamp of a head whose overflowed record carries it (the one record that carries a head beside a listener that writes no webhook mark), each a try | the stamp cleared; the stamp written |
 | `reconcile-head-link-read` (A3) | `head-link-read` | the reconcile's write of GitHub's answer, waiting at session level | its final check's read of the head seen on the lock's own backend (`Site.readWitness`, the read-witness site Verification v34 names), and the pass gone on past the lock |
 | `mark-head-checked` | `head-row` | the delivery reconcile's stamp of a head whose pull request GitHub no longer answers, a try (a boot whose delivery reconcile runs at its start) | the head stamped checked under the current attribution rule |
+| `stamp-refused-window-head` | `head-row` | the same stamp at a boot that also runs the merge window for the head's repository, which owes the window a read of an open head no issue is attributed to, a try | the head stamped, and the window's read of it owed |
+| `head-write` | `head-row` | the intake's write of a pull request's head from its envelope, waiting outside its transaction in tries | the envelope's close (`closed_at`) written on the row once it was free |
+| `leave-closed-heads-unread` | `head-row` | a push's mark of the open heads whose branch it deleted, a try (the same push delivered again after the release, `Site.afterRelease`) | the head left unread |
+| `leave-linked-heads-unread` | `head-row` | an issue PATCH's mark of the heads its changed links name, after its commit, a try; its line names each pull request (`pulls=`) | the link committed, and the pull request's next event (its merge, published after the release) written on the row |
+| `issue-link-reads` | `link-read-row`, the merge window's owed read of the pull request | an issue PATCH of its links on an intake with the merge window, whose owed read is a try in the write's transaction; a refusal rolls the write back, which waits for the row outside any transaction and writes again (`writer=issue-link-reads`) | the link and the read owed again under a new generation |
+| `leave-overtaken-head-unread` | `head-row`, the pull request's row under a second spelling | the mark unread of a refreshed pull request whose write a link change overtook, a try | the row read again and attributed to the linked issue |
+| `owe-overtaken-window-read` | `link-read-row`, staged due an hour out | the window's read owed again for that pull request, a try | the row read again and attributed to the linked issue |
+
+The A3 base drive runs with no role timer (Verification v34): the base waiter waits past 5 s and
+then reads its protected `SELECT` in the same virtual transaction, and the drive gives the
+transaction's length as its observed age. With the role's 5 s timer, the 25P04 ends the session
+before that read.
+
+The overtaken pair's tries run only after a refresh's write has committed, and only where a link
+change came between the read's last attribution and that write. So each of the two drives stages
+its refresh in two stages (`Site.overtake`). The site's own row (the second spelling's, or the owed
+read's) is held by the phase's holder, which the drive is judged by. A second holder
+(`Phase.second`) holds the refreshed row before the boot, so the refresh's write waits for it. Once
+a backend of the boot is seen waiting on the second holder, the drive commits the issue's link to
+the pull request and the second holder lets go. The write then lands with the attribution its read
+made, and its recheck finds the link. The loopback GitHub answers that pull request open, named by
+no title, body, branch or commit. It reads a repository's name without case, as GitHub does, since
+the refreshed row is the spelling that sorts first. The base arm is the same drive.
 
 Only the intake reads the CI bucket. The measured server runs with NATS off, so its check-states
 settle stores no expiry, and in a race for an issue's lease it nearly always wins. So the expiry
@@ -7461,12 +7484,17 @@ both reads.
 | --- | --- | --- |
 | `record-watch-write` | the CI record watch | the head row |
 | `reconcile-advance-expiry`, `-leave-expired`, `-give-up`, `-clear-expiry`, `-keep-expiry`, `-leave-unread`, `-stamp-read` | the CI reconcile pass (every 15 s) | the head row |
-| `mark-head-checked` | the delivery reconcile pass (every 15 s) | the head row |
+| `mark-head-checked`, `stamp-refused-window-head` | the delivery reconcile pass (every 15 s) | the head row |
+| `leave-closed-heads-unread` | the push's next delivery | the head row |
 | `meaning-owner-commit` | the embedding queue's commit | the issue's `embeddings` row |
 | `meaning-owner-window-write` | the comment's window write | its `comment_block_state` row |
 | `meaning-attach-try` | the meaning vector partition attach | the partitions of `meaning_vectors` |
 | `meaning-task-progress-try` | the task-progress publish | the issue's task counts and its counting rule |
 | `meaning-repair-try` | the owner repair | the issue's `meaning_vectors` rows |
+
+`leave-linked-heads-unread` and the overtaken pair have no further pass. Their refused work is
+left to the pull request's next event or read, not to a later pass of the same writer, so they
+have no pass to repeat.
 
 ### Additional distinct entry points
 

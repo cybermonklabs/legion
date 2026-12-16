@@ -1071,6 +1071,7 @@ const ROW_TABLES: Record<string, string> = {
   "publisher-hold-row": "duty_holds",
   "github-snippet-row": "github_repository_generations",
   "head-row": "pull_request_heads",
+  "link-read-row": "pull_request_link_reads",
 };
 
 /**
@@ -1414,6 +1415,10 @@ const HEAD_STATEMENTS: Record<string, string> = {
   // other writers at the head are tries that wait for nothing.
   "head-row":
     "update pull_request_heads set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open' returning coalesce(ci_gave_up_sha = head_sha, false)",
+  // The head's issue link write, whose try of the owed read's row waits for nothing; its write
+  // again waits for the row in tries outside any transaction (store.Pool.WaitForRefusedTry).
+  "link-read-row":
+    "insert into pull_request_link_reads (repo, number, generation, due_at) select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp() from owed order by repo, number on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at returning repo",
   "meaning-owner":
     "select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))",
 };
@@ -3322,6 +3327,14 @@ const BASE_SITE_STATEMENTS: Record<string, string> = {
     "update pull_request_heads set checked_at = $3, attribution_rule = $4 where repo = $1 and number = $2",
   "leave-closed-heads-unread":
     "update pull_request_heads set checked_at = null where lower(repo) = lower($1) and state = 'open' and checked_at is not null and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))",
+  "stamp-refused-window-head":
+    "with stamped as ( update pull_request_heads set checked_at = $3, attribution_rule = $4 where repo = $1 and number = $2 returning number, state, issue_key ), owed as ( insert into pull_request_link_reads (repo, number, generation, due_at) select lower($1), number, nextval('pull_request_link_read_generations'), clock_timestamp() + $5::interval from stamped where state = 'open' and issue_key is null on conflict (repo, number) do update set generation = excluded.generation returning repo ) select pg_notify($6, '') from owed",
+  "leave-linked-heads-unread":
+    "update pull_request_heads h set checked_at = null from unnest($1::text[], $2::bigint[]) as linked(repo, number) where lower(h.repo) = lower(linked.repo) and h.number = linked.number and h.state in ('open', 'merged') and h.checked_at is not null",
+  "leave-overtaken-head-unread":
+    "update pull_request_heads h set checked_at = null from unnest($1::text[], $2::bigint[]) as linked(repo, number) where lower(h.repo) = lower(linked.repo) and h.number = linked.number and h.state in ('open', 'merged') and h.checked_at is not null",
+  "owe-overtaken-window-read":
+    "with owed as ( select distinct lower(linked.repo) as repo, linked.number from unnest($1::text[], $2::bigint[]) as linked(repo, number) left join lateral ( select h.state from pull_request_heads h where lower(h.repo) = lower(linked.repo) and h.number = linked.number and h.state in ('open', 'merged') order by (h.state = 'open') desc limit 1 ) h on true where lower(linked.repo) in (select lower(w) from unnest($3::text[]) w) and (h.state is null or h.state = 'open') ), written as ( insert into pull_request_link_reads (repo, number, generation, due_at) select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp() from owed order by repo, number on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at returning repo ) select pg_notify($4, notified.repo), pg_notify($5, '') from (select distinct repo from written) notified",
   "record-watch-write":
     "with expiry as ( update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open' returning issue_key ) select check_states_owe_pull_request($1, $2) where $5::boolean",
   "check-states-expiry":
@@ -3426,9 +3439,13 @@ function baselineTransactions(): Tx[] {
     query,
   }));
   const waiters = sites().map((planned, n) => {
-    // The waiters stand in three slots of 7 s; the cursor's no-wait drive reads its request
-    // between its hold and its release, so its waiter takes the first slot wherever it stands.
-    const slot = planned.lock === "cursor" ? 0 : n % 3;
+    // The waiters stand in three slots of 7 s; the cursor's no-wait drive and each turned try's
+    // base drive read their request between the hold and the release (contentionVerdict), so
+    // their waiters take the first slot wherever they stand.
+    const noWait =
+      planned.lock === "cursor" ||
+      SITES.find((candidate) => candidate.id === planned.id)?.tries !== undefined;
+    const slot = noWait ? 0 : n % 3;
     // From 5000, clear of the drive's own sessions (LOCK_HOLD from 900, CACHE_STATE_PID 903)
     // however many sites the plan holds.
     return {
@@ -19786,7 +19803,12 @@ test("R14 3 cold restart: the start after a cold case's stop passes track_commit
 });
 
 test("R14 11: each NOWAIT writer's write again is read from the server's own line (api rowsHeldRewrite) and counted by writer in the refusal backlog", () => {
-  expect(NOWAIT_REWRITE_WRITERS).toEqual(["issue-title-patch", "comment-delete", "message-delete"]);
+  expect(NOWAIT_REWRITE_WRITERS).toEqual([
+    "issue-title-patch",
+    "comment-delete",
+    "message-delete",
+    "issue-link-reads",
+  ]);
   expect(NOWAIT_REWRITE_LINE).toBe("dispatch: a write found its rows held; writing it again");
   const line = (writer: string, owner: string, at: number) =>
     `time=${new Date(at / 1000).toISOString()} level=INFO msg="${NOWAIT_REWRITE_LINE}" writer=${writer} owner=${owner} error="lock not available (SQLSTATE 55P03)"`;
@@ -23595,11 +23617,17 @@ test("A-moves reconcile: each CI reconcile site holds its staged head's row, boo
 test("A-moves no-wait: every try site's drive runs a further pass with no new input, which fails where the work's recorded state changed, none was recorded, or the held row was written again", () => {
   const tried = SITES.filter((site) => site.tries !== undefined).map((site) => site.id);
   expect(tried.length).toBeGreaterThan(10);
+  // These leave their refused work to the pull request's next event or read, not to a later pass
+  // of the same writer, so they have no pass to repeat (README, "Drives of the A-moves waits").
   expect(
     SITES.filter((site) => site.tries !== undefined && site.further === undefined).map(
       (site) => site.id
     )
-  ).toEqual([]);
+  ).toEqual([
+    "leave-linked-heads-unread",
+    "leave-overtaken-head-unread",
+    "owe-overtaken-window-read",
+  ]);
   const c = {
     session: "s",
     login: "l",
@@ -23609,9 +23637,10 @@ test("A-moves no-wait: every try site's drive runs a further pass with no new in
   };
   for (const id of tried) {
     const further = SITES.find((site) => site.id === id)?.further;
-    const state = further?.state(c);
-    expect([id, /\bas state\b/.test(state?.sql ?? "")]).toEqual([id, true]);
-    expect([id, (further?.passMs ?? 0) >= 10_000]).toEqual([id, true]);
+    if (further === undefined) continue;
+    const state = further.state(c);
+    expect([id, /\bas state\b/.test(state.sql)]).toEqual([id, true]);
+    expect([id, further.passMs >= 10_000]).toEqual([id, true]);
   }
   // A reconcile site's further pass outlasts a whole pass of its intake.
   expect(SITES.find((site) => site.id === "reconcile-give-up")?.further?.passMs).toBe(20_000);
@@ -23745,4 +23774,256 @@ test("A-moves delivery push: a push deleting an open head's branch is told by it
   const proof = site.proof(c, null);
   if (!("sql" in proof)) throw new Error("the push's proof reads no row");
   expect(proof.sql).toContain("checked_at is null");
+});
+
+test("A-moves delivery links: a delivery write of head rows that names its pull requests is one refusal of each, and the merge window's stamp of a refused head boots the reconcile with the window and proves the owed read", () => {
+  const quoted = `time=2026-12-16T10:00:03Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=leave-linked-heads-unread sqlstate=55P03 pulls="[short-transactions/intake#200007 short-transactions/intake#200008]"`;
+  const bare = `time=2026-12-16T10:00:04Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=leave-linked-heads-unread sqlstate=55P03 pulls=[short-transactions/intake#200009]`;
+  expect(tryRefusals(`${quoted}\n${bare}`).map((one) => [one.site, one.owner])).toEqual([
+    ["leave-linked-heads-unread", "short-transactions/intake#200007"],
+    ["leave-linked-heads-unread", "short-transactions/intake#200008"],
+    ["leave-linked-heads-unread", "short-transactions/intake#200009"],
+  ]);
+  const site = SITES.find((candidate) => candidate.id === "stamp-refused-window-head");
+  if (site === undefined) throw new Error("no stamp-refused-window-head site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {
+      key: "P-1",
+      githubRepo: "short-transactions/lock-waits",
+      refusedNumber: "100002",
+      windowNats: "nats://127.0.0.1:4222",
+    },
+  };
+  expect([site.lock, site.rowKey?.(c), site.setup, site.tries?.site, site.tries?.owner(c)]).toEqual(
+    [
+      "head-row",
+      ["short-transactions/lock-waits", "100002"],
+      ["issue", "github-refused-window-head"],
+      "stamp-refused-window-head",
+      "short-transactions/lock-waits#100002",
+    ]
+  );
+  const env = site.request(c).env ?? {};
+  expect([
+    env.DISPATCH_MERGE_WINDOW_REPOS,
+    env.BASELINE_NATS_URL,
+    env.PGAPPNAME,
+    env.DISPATCH_TEST_RECONCILE_AT_START,
+  ]).toEqual([
+    "short-transactions/lock-waits",
+    "nats://127.0.0.1:4222",
+    "short-transactions-window-head",
+    "1",
+  ]);
+  const writer = (site.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+  expect(
+    writer.some((pattern) => pattern.test(BASE_SITE_STATEMENTS["stamp-refused-window-head"] ?? ""))
+  ).toBe(true);
+  const proof = site.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the window stamp's proof reads no row");
+  expect(proof.sql).toContain("from pull_request_link_reads l where l.repo = lower($1)");
+});
+
+test("A-moves delivery links: an issue's link to a pull request marks its held head through the intake and proves the pull request's next event after the release; on a window intake the link's owed read holds its row and proves the read owed again", () => {
+  const linked = SITES.find((candidate) => candidate.id === "leave-linked-heads-unread");
+  const reads = SITES.find((candidate) => candidate.id === "issue-link-reads");
+  if (linked === undefined || reads === undefined) throw new Error("no link sites");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {
+      key: "P-1",
+      intakeNumber: "200007",
+      publishSubject: "notifications.github.short-transactions.intake.pr.200007",
+      publishBody: "merged",
+      linkRead: "300001",
+      linkGeneration: "41",
+    },
+  };
+  expect([
+    linked.lock,
+    linked.rowKey?.(c),
+    linked.on,
+    linked.tries?.site,
+    linked.tries?.owner(c),
+    linked.afterRelease?.(c).body,
+  ]).toEqual([
+    "head-row",
+    ["short-transactions/intake", "200007"],
+    "intake",
+    "leave-linked-heads-unread",
+    "short-transactions/intake#200007",
+    "merged",
+  ]);
+  const patch = linked.request(c);
+  expect([
+    patch.method,
+    patch.path,
+    (patch.body as { external_links?: unknown }).external_links,
+  ]).toEqual([
+    "PATCH",
+    "/api/v1/issues/P-1",
+    [
+      {
+        url: "https://github.com/short-transactions/intake/pull/200007",
+        kind: "github_pull_request",
+      },
+    ],
+  ]);
+  const writer = (linked.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+  expect(
+    writer.some((pattern) => pattern.test(BASE_SITE_STATEMENTS["leave-linked-heads-unread"] ?? ""))
+  ).toBe(true);
+  const linkedProof = linked.proof(c, null);
+  if (!("sql" in linkedProof)) throw new Error("the link mark's proof reads no row");
+  expect([linkedProof.sql.includes("closed_at is not null"), linkedProof.params]).toEqual([
+    true,
+    [
+      "short-transactions/intake",
+      "200007",
+      "P-1",
+      "https://github.com/short-transactions/intake/pull/200007",
+    ],
+  ]);
+  expect([
+    reads.lock,
+    reads.rowKey?.(c),
+    reads.setup,
+    reads.on,
+    reads.tries,
+    reads.waitingApplication,
+  ]).toEqual([
+    "link-read-row",
+    ["short-transactions/intake", "300001"],
+    ["issue", "window-owed-read"],
+    "window-intake",
+    undefined,
+    undefined,
+  ]);
+  expect(rowHoldStatements("link-read-row", ["short-transactions/intake", "300001"])).toEqual([
+    {
+      sql: "select 1 from pull_request_link_reads where repo = $1 and number = $2 for update",
+      args: ["short-transactions/intake", "300001"],
+    },
+  ]);
+  const readsProof = reads.proof(c, null);
+  if (!("sql" in readsProof)) throw new Error("the owed read's proof reads no row");
+  expect([readsProof.sql.includes("r.generation > $5::bigint"), readsProof.params.at(-1)]).toEqual([
+    true,
+    "41",
+  ]);
+  const rewrite = `time=2026-12-16T10:00:05Z level=INFO msg="${NOWAIT_REWRITE_LINE}" writer=issue-link-reads owner=P-1 error="busy"`;
+  const [again] = tryRefusals(rewrite);
+  if (again === undefined) throw new Error("the link write's rewrite is no refusal");
+  expect([again.site, again.owner, admittedToB5(again, 0, Number.MAX_SAFE_INTEGER)]).toEqual([
+    "issue-link-reads",
+    "P-1",
+    false,
+  ]);
+});
+
+test("A-moves overtaken: each overtaken site holds its own row through the tries, stages its refresh in two stages under the window boot, and is told by its site and the refreshed pull request", () => {
+  const leave = SITES.find((candidate) => candidate.id === "leave-overtaken-head-unread");
+  const owe = SITES.find((candidate) => candidate.id === "owe-overtaken-window-read");
+  if (leave === undefined || owe === undefined) throw new Error("no overtaken sites");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {
+      key: "P-1",
+      githubRepo: "short-transactions/lock-waits",
+      overtakenRepo: "Short-transactions/lock-waits",
+      overtakenOther: "short-transactions/lock-waits",
+      overtakenNumber: "100004",
+      windowNats: "nats://127.0.0.1:4222",
+    },
+  };
+  expect([leave.lock, leave.rowKey?.(c), leave.setup, leave.reach]).toEqual([
+    "head-row",
+    ["short-transactions/lock-waits", "100004"],
+    ["issue", "github-overtaken-head", "overtaken-second-spelling"],
+    "boot",
+  ]);
+  expect([owe.lock, owe.rowKey?.(c), owe.setup]).toEqual([
+    "link-read-row",
+    ["short-transactions/lock-waits", "100004"],
+    ["issue", "github-overtaken-head", "overtaken-owed-read"],
+  ]);
+  for (const site of [leave, owe]) {
+    expect([site.overtake?.(c), site.request(c).env?.DISPATCH_MERGE_WINDOW_REPOS]).toEqual([
+      {
+        row: ["Short-transactions/lock-waits", "100004"],
+        issue: "P-1",
+        url: "https://github.com/short-transactions/lock-waits/pull/100004",
+      },
+      "short-transactions/lock-waits",
+    ]);
+    const writer = (site.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+    expect([
+      site.id,
+      writer.some((pattern) => pattern.test(BASE_SITE_STATEMENTS[site.id] ?? "")),
+    ]).toEqual([site.id, true]);
+    const proof = site.proof(c, null);
+    if (!("sql" in proof)) throw new Error(`${site.id}'s proof reads no row`);
+    expect([proof.sql.includes("and issue_key = $3"), proof.params]).toEqual([
+      true,
+      ["Short-transactions/lock-waits", "100004", "P-1"],
+    ]);
+  }
+  // The other's writer is not this one's: each drive's reach is its own try.
+  expect(
+    (owe.writer ?? []).some((pattern) =>
+      new RegExp(pattern, "i").test(BASE_SITE_STATEMENTS["leave-overtaken-head-unread"] ?? "")
+    )
+  ).toBe(false);
+  const lines = [
+    `time=2026-12-16T10:00:06Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=leave-overtaken-head-unread sqlstate=55P03 repository=Short-transactions/lock-waits pr=100004`,
+    `time=2026-12-16T10:00:07Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=owe-overtaken-window-read sqlstate=55P03 repository=Short-transactions/lock-waits pr=100004`,
+  ];
+  expect(tryRefusals(lines.join("\n")).map((one) => [one.site, one.owner])).toEqual([
+    [leave.tries?.site ?? "", leave.tries?.owner(c) ?? ""],
+    [owe.tries?.site ?? "", owe.tries?.owner(c) ?? ""],
+  ]);
+});
+
+test("A-moves no-wait base: a turned try's base drive is met by the pass's backend asking for the held lock while it is held, with no captured write of the call a 25P04 rolled back; with no such request it is not", () => {
+  for (const id of [
+    "leave-overtaken-head-unread",
+    "owe-overtaken-window-read",
+    "mark-head-checked",
+  ]) {
+    const n = sites().findIndex((planned) => planned.id === id);
+    const waiter = baselineTransactions().slice(R1_STATEMENTS.length)[n] as Tx;
+    const record = structuredClone(
+      wait(site(id), [waiter], "blocked waiter", "shared")
+    ) as unknown as WaitRecord;
+    record.arm = "base";
+    record.row_lock = null;
+    if (record.contention === null) throw new Error(`${id} has no contention record`);
+    record.contention.writes = [];
+    expect([id, contentionVerdict(record).verdict, contentionVerdict(record).problems]).toEqual([
+      id,
+      "waited",
+      [],
+    ]);
+    record.contention.requests = record.contention.requests.map((request) => ({
+      ...request,
+      query: "select 1",
+    }));
+    expect([id, contentionVerdict(record).verdict, contentionVerdict(record).problems]).toEqual([
+      id,
+      null,
+      [
+        "no read of pg_locks saw a request of the site's own statement that the holder blocked while it held",
+      ],
+    ]);
+  }
 });

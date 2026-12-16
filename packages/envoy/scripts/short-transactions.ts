@@ -4566,7 +4566,8 @@ type LockKind =
   | "head-row"
   | "github-snippet-cache"
   | "github-snippet-row"
-  | "github-account-row";
+  | "github-account-row"
+  | "link-read-row";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -4726,10 +4727,17 @@ export const MAIN_WAITS_REFUSAL =
  * The request writers that wait for their rows before BEGIN, take them NOWAIT with their write,
  * and write again on 55P03 until the request context ends (MainWaitsFix3): the issue title PATCH
  * (api writeIssueAgainOnStale, writeIssueRow), the comment delete (deleteCommentAs) and the message
- * delete (deleteMessageAs, deleteMessageAttempt). Each rewrite is a refusal the request itself
- * retries, so it leaves no backlog to follow; the refusal-backlog section counts them by writer.
+ * delete (deleteMessageAs, deleteMessageAttempt); and the issue link write whose owed merge window
+ * read found its row held (AMoves: QueueLinkedReads' try, then store.Pool.WaitForRefusedTry). Each
+ * rewrite is a refusal the request itself retries, so it leaves no backlog to follow; the
+ * refusal-backlog section counts them by writer.
  */
-export const NOWAIT_REWRITE_WRITERS = ["issue-title-patch", "comment-delete", "message-delete"];
+export const NOWAIT_REWRITE_WRITERS = [
+  "issue-title-patch",
+  "comment-delete",
+  "message-delete",
+  "issue-link-reads",
+];
 
 /**
  * The INFO line each NOWAIT_REWRITE_WRITERS writer logs each time its write found a row its hold
@@ -5041,9 +5049,10 @@ export const DELIVERY_HEAD_REFUSAL =
  * each issue it names), a NOWAIT writer's write again (NOWAIT_REWRITE_LINE, its site the writer it
  * names), the CI record watch's (RECORD_WATCH_REFUSAL, its owner the pull request), the CI
  * reconcile's (RECONCILE_HEAD_REFUSAL, its site the write it names, its owner the pull request),
- * and a delivery write of head rows (DELIVERY_HEAD_REFUSAL). A message may have several shapes,
- * one for each set of keys its owner is told by; a line yields the refusal of each shape whose
- * keys it holds.
+ * and a delivery write of head rows (DELIVERY_HEAD_REFUSAL, one refusal for each pull request its
+ * pulls= names, as `<repo>#<number>`, where it names them). A message may have several shapes, one
+ * for each set of keys its owner is told by; a line yields the refusal of each shape whose keys it
+ * holds.
  */
 export const REFUSAL_LINES: RefusalLine[] = [
   { msg: MAIN_WAITS_REFUSAL, site: { key: "site" }, owner: { key: "owner" } },
@@ -5057,6 +5066,7 @@ export const REFUSAL_LINES: RefusalLine[] = [
   { msg: RECONCILE_HEAD_REFUSAL, site: { key: "write" }, owner: { keys: ["repository", "pr"] } },
   { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "pr"] } },
   { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "branch"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { list: "pulls" } },
 ];
 
 /** tryRefusals reads every refusal line of a serving process's log (REFUSAL_LINES). */
@@ -5142,7 +5152,8 @@ type RowLockKind =
   | "publisher-hold-row"
   | "head-row"
   | "github-snippet-row"
-  | "github-account-row";
+  | "github-account-row"
+  | "link-read-row";
 const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
   "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
   "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
@@ -5189,6 +5200,14 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
   "github-account-row": {
     table: "github_connections",
     columns: ["issuer", "subject"],
+    mode: "update",
+  },
+  // A merge window's owed link read of a pull request, whose insert an issue write's link change
+  // tries (issue-link-reads). The merge window's park also holds the head link read lock, which no
+  // statement of that write takes, so the drive holds the row alone.
+  "link-read-row": {
+    table: "pull_request_link_reads",
+    columns: ["repo", "number"],
     mode: "update",
   },
 };
@@ -5583,6 +5602,11 @@ type SetupName =
   | "reconcile-head"
   | "reconcile-intake"
   | "github-refused-head"
+  | "github-refused-window-head"
+  | "window-owed-read"
+  | "github-overtaken-head"
+  | "overtaken-second-spelling"
+  | "overtaken-owed-read"
   | "intake-closed-push"
   | "intake-pull-request-row"
   | "intake-shipped"
@@ -5787,6 +5811,15 @@ interface Site {
    * watch's, A6).
    */
   afterRelease?: (c: SiteContext) => { subject: string; body: string };
+  /**
+   * A refresh a link change overtakes, staged in two stages (the overtaken pair): the second holder
+   * (Phase.second) takes the refreshed head's row before the request, so the refresh's write waits
+   * for it; once a backend of the waiting application is seen waiting on the second holder, the
+   * issue's link to the pull request is committed and the second holder lets go. The write then
+   * lands with the attribution its read made, and its recheck finds the link, under the hold of the
+   * site's own lock, which the drive is judged by.
+   */
+  overtake?: (c: SiteContext) => { row: string[]; issue: string; url: string };
   /**
    * How often the afterHold setups are staged again, from the hold until the proof is read: their
    * pass is one another process of the drive can take in the intended writer's place and end with
@@ -6092,6 +6125,12 @@ const INTAKE_RECONCILE_EVERY_S = 15;
 
 /** The application name of mark-head-checked's boot, whose delivery reconcile waits at main. */
 const MARK_HEAD_APPLICATION = "short-transactions-mark-head";
+
+/**
+ * The application name of stamp-refused-window-head's boot: mark-head-checked's delivery reconcile
+ * with the merge window for the refused head's repository, so the stamp also owes the window a read.
+ */
+const WINDOW_HEAD_APPLICATION = "short-transactions-window-head";
 
 /**
  * How often mark-head-checked's boot runs the delivery reconcile, a test process's setting: past
@@ -8429,6 +8468,139 @@ export const SITES: Site[] = [
       ),
   },
   {
+    id: "stamp-refused-window-head",
+    site: "delivery.stampRefusedWindowHead, the delivery reconcile's stamp of a head of a merge window repository whose pull request GitHub no longer answers, with the window's owed link read (delivery/pull_request_heads.go, Attributor.freshPullRequestHead): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the head and the read for its next pass",
+    lock: "head-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""],
+    setup: ["issue", "github-refused-window-head"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: [
+      "\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*\\$3,\\s*attribution_rule\\s*=\\s*\\$4\\b",
+    ],
+    tries: {
+      site: "stamp-refused-window-head",
+      owner: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    },
+    further: {
+      state: (c) => headRowStateOf(c.o.githubRepo ?? "", c.o.refusedNumber ?? ""),
+      passMs: (MARK_HEAD_RECONCILE_EVERY_S + 5) * 1000,
+    },
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: (c) =>
+      rowProof(
+        "the head the setup left unchecked and unattributed stamped checked under the current attribution rule, with the merge window's read of it owed, after the hold",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int
+           and h.checked_at is not null and h.attribution_rule > 0
+           and exists (select 1 from pull_request_link_reads l where l.repo = lower($1) and l.number = $2::bigint)`,
+        [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""]
+      ),
+  },
+  {
+    id: "leave-linked-heads-unread",
+    site: "delivery.Attributor.LeaveLinkedHeadsUnread, an issue write's mark of the heads its changed links name as unread, after its commit (api/issue_patch.go): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the row for its pull request's next event",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request", "intake-pull-request-row"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+h\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: {
+      site: "leave-linked-heads-unread",
+      owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    },
+    // The next event of the pull request: the envelope of its merge, which the setup prepared.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBody ?? "" }),
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key ?? ""}`,
+      as: "agent",
+      body: withActor(c, {
+        external_links: [{ url: intakePullURL(c), kind: "github_pull_request" }],
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue's link to the pull request committed, and the pull request's next event (its merge, published after the release) written on the head row the refused mark left as it was",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.closed_at is not null
+           and exists (select 1 from issue_external_links l where l.issue_key = $3 and lower(l.url) = lower($4))`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.key ?? "", intakePullURL(c)]
+      ),
+  },
+  {
+    id: "issue-link-reads",
+    site: "api.writeIssue, an issue write of its links on a server with the merge window, which owes the window a read of each pull request they name in the write's transaction (delivery.Attributor.QueueLinkedReads, store.WriteBatch.QueueTry): at main the transaction waits for the owed read's row, at the head the try's refusal rolls the write back, which waits for the row outside any transaction (store.Pool.WaitForRefusedTry) and writes again",
+    lock: "link-read-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.linkRead ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.linkRead ?? ""],
+    setup: ["issue", "window-owed-read"],
+    on: "window-intake",
+    eventual: true,
+    // No waiting application: at main the write's transaction is named dispatch-issue-patch, at
+    // the head its wait for the refused row runs on a connection of the intake's own name.
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key ?? ""}`,
+      as: "agent",
+      body: withActor(c, {
+        external_links: [{ url: linkReadPullURL(c), kind: "github_pull_request" }],
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue's link and the window's read of the pull request it names, owed again under a new generation, committed once the row was free",
+        `select 1 from issue_external_links l where l.issue_key = $1 and lower(l.url) = lower($2)
+           and exists (select 1 from pull_request_link_reads r where r.repo = lower($3) and r.number = $4::bigint
+             and r.generation > $5::bigint)`,
+        [
+          c.o.key ?? "",
+          linkReadPullURL(c),
+          INTAKE_REPO,
+          c.o.linkRead ?? "",
+          c.o.linkGeneration ?? "",
+        ]
+      ),
+  },
+  {
+    id: "leave-overtaken-head-unread",
+    site: "delivery.Attributor.tryOweWindowReads, the mark unread of the rows of a refreshed pull request whose write a link change overtook (delivery/pull_request_heads.go, Attributor.leaveUnreadIfOvertaken), in the delivery reconcile's stale-head refresh with the merge window, its try refused by the pull request's row under a second spelling: at main it waits for that row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the rows for the pull request's next read",
+    lock: "head-row",
+    key: (c) => `${c.o.overtakenOther ?? ""}#${c.o.overtakenNumber ?? ""}`,
+    rowKey: (c) => [c.o.overtakenOther ?? "", c.o.overtakenNumber ?? ""],
+    setup: ["issue", "github-overtaken-head", "overtaken-second-spelling"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+h\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: { site: "leave-overtaken-head-unread", owner: overtakenOwner },
+    overtake: overtakeOf,
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: overtakenProof,
+  },
+  {
+    id: "owe-overtaken-window-read",
+    site: "delivery.Attributor.tryOweWindowReads, the merge window's read owed again for a refreshed pull request whose write a link change overtook (delivery/pull_request_heads.go, Attributor.leaveUnreadIfOvertaken), in the delivery reconcile's stale-head refresh with the merge window, its try refused by the owed read's row: at main it waits for that row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the read as it was",
+    lock: "link-read-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.overtakenNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.overtakenNumber ?? ""],
+    setup: ["issue", "github-overtaken-head", "overtaken-owed-read"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: [
+      "\\bdo\\s+update\\s+set\\s+generation\\s*=\\s*excluded\\.generation,\\s*due_at\\s*=\\s*excluded\\.due_at\\b",
+    ],
+    tries: { site: "owe-overtaken-window-read", owner: overtakenOwner },
+    overtake: overtakeOf,
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: overtakenProof,
+  },
+  {
     id: "pr-close-record",
     site: "prclose.Closer.recordClose in the real delivery reconcile's close pass (prclose/records.go:306-307 at 7401925d)",
     lock: "owner",
@@ -10390,7 +10562,9 @@ function githubWaitServer(
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (request) => {
-      const path = new URL(request.url).pathname;
+      // GitHub reads a repository's name without case, and a refresh of a row stored under
+      // another spelling of it (the overtaken pair's) reads by that spelling.
+      const path = new URL(request.url).pathname.toLowerCase();
       let status = 200;
       let body: unknown;
       if (path === "/app") body = { id: 17, slug: "short-transactions" };
@@ -10428,6 +10602,31 @@ function githubWaitServer(
           base: { ref: "main", repo: { full_name: repo, archived: false } },
           user: { login: "short-transactions" },
           merge_commit_sha: sha,
+          additions: 1,
+          deletions: 0,
+          created_at: new Date(Date.now() - 3600000).toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      } else if (
+        c.o.overtakenNumber !== undefined &&
+        path === `/repos/${repo}/pulls/${c.o.overtakenNumber}`
+      ) {
+        // The overtaken pair's pull request: open, and named by no issue in its title, body,
+        // branch or commits, so only an issue's link can name it.
+        body = {
+          number: Number(c.o.overtakenNumber),
+          state: "open",
+          merged: false,
+          merged_at: null,
+          closed_at: null,
+          locked: false,
+          title: "A lock wait",
+          body: "",
+          html_url: `https://github.com/${repo}/pull/${c.o.overtakenNumber}`,
+          head: { sha: c.o.overtakenSha ?? "", ref: "lock-wait", repo: { full_name: repo } },
+          base: { ref: "main", repo: { full_name: repo, archived: false } },
+          user: { login: "short-transactions" },
+          merge_commit_sha: null,
           additions: 1,
           deletions: 0,
           created_at: new Date(Date.now() - 3600000).toISOString(),
@@ -10479,30 +10678,43 @@ function githubWaitServer(
 
 /**
  * Boot the real delivery loop using only the loopback fixture's throwaway App identity: the
- * deployed event's recorder, the pull request close's, or the stamp of a head GitHub refuses.
+ * deployed event's recorder, the pull request close's, or the stamp of a head GitHub refuses,
+ * alone or with the merge window for the head's repository (which needs NATS, c.o.windowNats).
  */
-function githubWaitBoot(c: SiteContext, kind: "deployed" | "close" | "mark-head"): SiteRequest {
+function githubWaitBoot(
+  c: SiteContext,
+  kind: "deployed" | "close" | "mark-head" | "window-head"
+): SiteRequest {
+  const stamp = kind === "mark-head" || kind === "window-head";
   return {
     method: "BOOT",
     path: {
       deployed: "boot deployed event recorder",
       close: "boot PR close recorder",
       "mark-head": "boot the stamp of a refused head",
+      "window-head": "boot the stamp of a refused head of a merge window repository",
     }[kind],
     as: "agent",
     env: {
       DISPATCH_TEST_HOOKS: "1",
       DISPATCH_TEST_RECONCILE_AT_START: "1",
-      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:
-        kind === "mark-head" ? `${MARK_HEAD_RECONCILE_EVERY_S}s` : "2s",
+      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: stamp ? `${MARK_HEAD_RECONCILE_EVERY_S}s` : "2s",
       DISPATCH_APP_CLIENT_ID: "short-transactions",
       DISPATCH_APP_PEM_B64: c.o.githubPEM ?? "",
       DISPATCH_GITHUB_API_BASE: c.o.githubURL ?? "",
       ...(kind === "close" ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
+      ...(kind === "window-head"
+        ? {
+            BASELINE_NATS_URL: c.o.windowNats ?? "",
+            DISPATCH_MERGE_WINDOW_REPOS: c.o.githubRepo ?? "",
+            DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+          }
+        : {}),
       PGAPPNAME: {
         deployed: "short-transactions-deployed",
         close: "short-transactions-pr-close",
         "mark-head": MARK_HEAD_APPLICATION,
+        "window-head": WINDOW_HEAD_APPLICATION,
       }[kind],
     },
   };
@@ -12130,6 +12342,8 @@ async function runPostWindowBounds(flags: Flags): Promise<number> {
 
 /** The application names of the lock-wait phase's own sessions. */
 const HOLDER_APPLICATION = "short-transactions-holder";
+/** The application name of the phase's second holder (Phase.second, Site.overtake). */
+const SECOND_HOLDER_APPLICATION = "short-transactions-second-holder";
 const WATCH_APPLICATION = "short-transactions-watch";
 const CONTENTION_APPLICATION = "short-transactions-contention";
 
@@ -12183,6 +12397,42 @@ function headRowStateOf(repo: string, number: string): { sql: string; params: st
     sql: "select to_jsonb(h)::text as state from pull_request_heads h where h.repo = $1 and h.number = $2::int",
     params: [repo, number],
   };
+}
+
+/** The URL of the pull request intake-pull-request staged, as an issue links it. */
+function intakePullURL(c: SiteContext): string {
+  return `https://github.com/${INTAKE_REPO}/pull/${c.o.intakeNumber ?? ""}`;
+}
+
+/** The URL of the pull request window-owed-read owes the merge window a read of. */
+function linkReadPullURL(c: SiteContext): string {
+  return `https://github.com/${INTAKE_REPO}/pull/${c.o.linkRead ?? ""}`;
+}
+
+/** The pull request of the overtaken pair (github-overtaken-head), as a refusal line names it. */
+function overtakenOwner(c: SiteContext): string {
+  return `${c.o.overtakenRepo ?? ""}#${c.o.overtakenNumber ?? ""}`;
+}
+
+/** The overtaken pair's two stages (Site.overtake): the refreshed row, and the overtaking link. */
+function overtakeOf(c: SiteContext): { row: string[]; issue: string; url: string } {
+  return {
+    row: [c.o.overtakenRepo ?? "", c.o.overtakenNumber ?? ""],
+    issue: c.o.key ?? "",
+    url: `https://github.com/${c.o.githubRepo ?? ""}/pull/${c.o.overtakenNumber ?? ""}`,
+  };
+}
+
+/**
+ * The overtaken pair's proof: the refreshed row read again after the hold and attributed to the
+ * issue whose link overtook the refresh, which its write had stored as naming none.
+ */
+function overtakenProof(c: SiteContext): SiteProof {
+  return rowProof(
+    "the overtaken head read again and attributed to the issue whose link overtook its refresh",
+    "select 1 from pull_request_heads where repo = $1 and number = $2::int and issue_key = $3",
+    [c.o.overtakenRepo ?? "", c.o.overtakenNumber ?? "", c.o.key ?? ""]
+  );
 }
 
 /**
@@ -13018,6 +13268,7 @@ const CAPTURE_ROW_TABLES = [
   "outbox_role_copy_expiries",
   "pull_request_heads",
   "github_repository_generations",
+  "pull_request_link_reads",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -14005,10 +14256,10 @@ interface ContentionPair {
  * succeeds (its contention drive, else its drive past 5 s): "separate" where the
  * virtualtransaction of every waiting request the holder blocked differs from that of the same
  * call's protected writes, "shared" where one is the same, so that wait stood inside the
- * protected transaction, and null where the evidence cannot say (problems). The cursor, the
- * no-wait site, has its own two (noWaitProblems): "no-wait" where no request waited on the held
- * row and its three invocations show the work deferred whole and done once, "waited" where a pass
- * asked for the held row and waited, as the base's does.
+ * protected transaction, and null where the evidence cannot say (problems). The no-wait sites, the
+ * cursor (noWaitProblems) and each turned try (Site.tries), have their own two: "no-wait" where
+ * no request waited on the held lock and the work was done after the release, "waited" where the
+ * pass asked for the held lock and waited, as the base's does.
  */
 interface ContentionVerdict {
   verdict: "separate" | "shared" | "no-wait" | "waited" | null;
@@ -14231,6 +14482,25 @@ export function contentionVerdict(
           : asked.length > 0
             ? "waited"
             : "no-wait",
+      pairs: [],
+      samples: evidence.samples,
+      max_gap_ms: evidence.max_gap_ms,
+      problems,
+    };
+  }
+  // At the base the same no-wait drive must show the pass's backend with an ungranted request of
+  // the site's own statement while the lock is held (Verification v34). The transaction's length is
+  // judged as for every moved wait: seen past 5 s and confirmed by R3, or cut at the role's 5 s.
+  // The work after the release is the proof's, whichever pass does it, so the drive asks for no
+  // captured write of the call that waited: a 25P04 rolls that call back.
+  if (turned?.tries !== undefined) {
+    const released = record.marks.find((mark) => mark.what === "released");
+    if (triedRequests(turned, requests, released).length === 0)
+      problems.push(
+        "no read of pg_locks saw a request of the site's own statement that the holder blocked while it held"
+      );
+    return {
+      verdict: problems.length > 0 || record.completion?.ok !== true ? null : "waited",
       pairs: [],
       samples: evidence.samples,
       max_gap_ms: evidence.max_gap_ms,
@@ -15065,6 +15335,11 @@ interface Phase {
   stats: SQL;
   /** The administrative login, on the run's copy, for explicitly recorded staged preconditions. */
   stage: SQL;
+  /**
+   * A second holder on the administrative login, for a drive whose lock is taken in two stages
+   * (Site.overtake): it holds the first stage while the phase's holder holds the site's own lock.
+   */
+  second: SQL;
   /** The contention sampler's own session, which reads pg_locks while a site's lock is held. */
   contention: ContentionWorker;
   sessions: RecipeSession[];
@@ -15345,6 +15620,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const watch = connect(database);
   const stats = connect(statistics);
   const stage = connect({ ...statistics, dbname: database.dbname });
+  const second = connect({ ...statistics, dbname: database.dbname });
   // The contention sampler writes the capture's watched backends (CAPTURE_WATCHED), a table the
   // administrative login made (installWriteCapture), so it runs on that login, on the run's copy.
   const contention = new ContentionWorker({ ...statistics, dbname: database.dbname });
@@ -15354,6 +15630,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       await nameSession(holder, "holder", HOLDER_APPLICATION),
       await nameSession(watch, "watch", WATCH_APPLICATION),
       await nameSession(stage, "stage", "short-transactions-staging"),
+      await nameSession(second, "stage", SECOND_HOLDER_APPLICATION),
       { ...(await contention.session()), role: "contention" as const },
     ];
     const named: { name: string }[] = await watch`select current_database() as name`;
@@ -15376,6 +15653,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       watch,
       stats,
       stage,
+      second,
       contention,
       sessions,
       database: file.database,
@@ -15419,6 +15697,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         holder: connect(database),
         watch: connect(database),
         stage: connect({ ...statistics, dbname: database.dbname }),
+        second: connect({ ...statistics, dbname: database.dbname }),
         contention: new ContentionWorker({ ...statistics, dbname: database.dbname }),
       };
       extraLanes.push(next);
@@ -15426,6 +15705,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         await nameSession(next.holder, "holder", HOLDER_APPLICATION),
         await nameSession(next.watch, "watch", WATCH_APPLICATION),
         await nameSession(next.stage, "stage", "short-transactions-staging"),
+        await nameSession(next.second, "stage", SECOND_HOLDER_APPLICATION),
         { ...(await next.contention.session()), role: "contention" as const },
       ].map((session) => ({ ...session, lane }));
       for (const key of ["aux", "auxStarts", "intake", "intakeStarts"] as const) {
@@ -15830,6 +16110,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         lane.holder.close(),
         lane.watch.close(),
         lane.stage.close(),
+        lane.second.close(),
         lane.contention.close(),
       ]);
     gate?.stop();
@@ -15839,6 +16120,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       watch.close(),
       stats.close(),
       stage.close(),
+      second.close(),
       contention.close(),
     ]);
   }
@@ -16884,11 +17166,16 @@ export async function setupSite(
         status: 200,
         detail: `staged: ${INTAKE_REPO}#${number}'s open head on ${branch}, checked; the push deleting ${branch} published under ${c.o.publishSubject}, twice`,
       });
-    } else if (name === "github-refused-head") {
+    } else if (name === "github-refused-head" || name === "github-refused-window-head") {
       // An open head of a pull request the loopback GitHub does not answer (a 404, the pull
       // request gone), never checked, so the delivery reconcile's stale-head refresh takes it up
       // first and, its read refused, stamps it checked (MarkPullRequestHeadChecked). It is stamped
       // as the CI reconcile stamps a head it gave up, so no CI pass writes it in the drive's place.
+      // Under a merge window for its repository the stamp also owes the window a read of an open
+      // head no issue is attributed to (stampRefusedWindowHead), so that head is staged with none.
+      const window = name === "github-refused-window-head";
+      if (window && phase.natsUrl === undefined)
+        throw new Error("the merge window's boot needs --nats-url");
       githubWaitServer(c, name, record, resources);
       const repo = c.o.githubRepo ?? "";
       const { sha } = stagedHead();
@@ -16896,14 +17183,90 @@ export async function setupSite(
       await phase.stage`
         insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
           checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
-        values (${repo}, ${number}, ${sha}, ${`refused-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+        values (${repo}, ${number}, ${sha}, ${`refused-${number}`}, 'main', 'open', ${window ? null : (c.o.key ?? "")},
           ${`${c.o.key} recipe`}, ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp(),
           null, ${sha}, ${sha}, 0)`;
       c.o.refusedNumber = String(number);
+      if (window) c.o.windowNats = phase.natsUrl ?? "";
       record.setup.push({
         name,
         status: 200,
-        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, a pull request the loopback GitHub answers 404`,
+        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, ${window ? "attributed to no issue, " : ""}a pull request the loopback GitHub answers 404`,
+      });
+    } else if (name === "github-overtaken-head") {
+      // An open head of a pull request no issue names in its title, body, branch or commits, never
+      // checked, so the delivery reconcile's stale-head refresh reads it from the loopback GitHub at
+      // the boot and writes it naming none; the drive links an issue of the repository to it while
+      // that write waits (Site.overtake), so the write's recheck finds the link. The boot runs the
+      // merge window for the repository (githubWaitBoot "window-head"), which needs NATS.
+      if (phase.natsUrl === undefined) throw new Error("the merge window's boot needs --nats-url");
+      githubWaitServer(c, name, record, resources);
+      const repo = c.o.githubRepo ?? "";
+      const { sha } = stagedHead();
+      const number = Number(c.o.githubNumber) + 2;
+      // Attribution holds an issue to a pull request only where the issue's repository is its.
+      await send(name, "PATCH", `/api/v1/issues/${c.o.key}`, "agent", withActor(c, { repo }));
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${repo}, ${number}, ${sha}, 'lock-wait', 'main', 'open', null, 'A lock wait',
+          ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp() - interval '1 minute',
+          null, ${sha}, ${sha}, 0)`;
+      c.o.overtakenNumber = String(number);
+      c.o.overtakenSha = sha;
+      c.o.overtakenRepo = repo;
+      c.o.windowNats = phase.natsUrl;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, named by no issue, a pull request the loopback GitHub answers open with no commits; ${c.o.key} moved to ${repo}`,
+      });
+    } else if (name === "overtaken-second-spelling") {
+      // The overtaken pull request's row under a second spelling of its repository's name. The
+      // refresh's write lands on the spelling that sorts first (storedHeadSpelling), so that row is
+      // the one left unchecked for the refresh to take up, and the other is checked and judged by
+      // a rule no version is past, so no pass reads it: only the mark unread tries it.
+      const repo = c.o.githubRepo ?? "";
+      const number = Number(c.o.overtakenNumber);
+      const sha = c.o.overtakenSha ?? "";
+      const spelling = caseSpelling(repo, 1);
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${spelling}, ${number}, ${sha}, 'lock-wait', 'main', 'open', null, 'A lock wait',
+          ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp() - interval '1 minute',
+          clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      const first: { repo: string }[] = await phase.stage`
+        select repo from pull_request_heads where lower(repo) = lower(${repo}) and number = ${number}
+        order by repo limit 1`;
+      const refreshed = first[0]?.repo ?? repo;
+      const held = refreshed === repo ? spelling : repo;
+      await phase.stage`
+        update pull_request_heads set checked_at = null, attribution_rule = 0
+        where repo = ${refreshed} and number = ${number}`;
+      await phase.stage`
+        update pull_request_heads set checked_at = clock_timestamp(), attribution_rule = 2147483647
+        where repo = ${held} and number = ${number}`;
+      c.o.overtakenRepo = refreshed;
+      c.o.overtakenOther = held;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the pull request's row under ${held}, checked, beside the unchecked row under ${refreshed}, the spelling that sorts first, which the refresh writes`,
+      });
+    } else if (name === "overtaken-owed-read") {
+      // The merge window's owed read of the overtaken pull request, due an hour out, so neither
+      // the window nor the refresh's write takes its row before the mark's try of it.
+      const owed: { generation: string }[] = await phase.stage`
+        insert into pull_request_link_reads (repo, number, generation, due_at)
+        values (lower(${c.o.githubRepo ?? ""}), ${Number(c.o.overtakenNumber)},
+          nextval('pull_request_link_read_generations'), clock_timestamp() + interval '1 hour')
+        returning generation::text`;
+      c.o.linkGeneration = owed[0]?.generation ?? "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the merge window's read of ${c.o.githubRepo}#${c.o.overtakenNumber} owed at generation ${c.o.linkGeneration}, due an hour out`,
       });
     } else if (name === "github-deployed" || name === "github-close") {
       githubWaitServer(c, name, record, resources);
@@ -18522,6 +18885,23 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged: the merge window's owed read of ${INTAKE_REPO}#${number}, which no head row answers, as an issue's PATCH of its link writes it on a server with DISPATCH_MERGE_WINDOW_REPOS (delivery.Attributor.QueueLinkedReads), because the server the phase drives runs no merge window and a server that does makes its complete pass at its boot, before any write of its own; waited ${waitedMs} ms for a reconcile period no process has served, because only a complete pass parks (readLinkedHeads) and a boot runs one only in such a period`,
+      });
+    } else if (name === "window-owed-read") {
+      // A pull request of INTAKE_REPO with no head row whose read the merge window owes and has
+      // parked, as a complete pass leaves it, which an issue's link to it owes again in the
+      // issue write's transaction on an intake with the window (QueueLinkedReads).
+      await intakeServer(phase, true);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const owed: { generation: string }[] = await phase.stage`
+        insert into pull_request_link_reads (repo, number, generation, due_at)
+        values (lower(${INTAKE_REPO}), ${number}, nextval('pull_request_link_read_generations'), 'infinity')
+        returning generation::text`;
+      c.o.linkRead = String(number);
+      c.o.linkGeneration = owed[0]?.generation ?? "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the merge window's parked read of ${INTAKE_REPO}#${number} at generation ${c.o.linkGeneration}, which no head row answers, as a complete pass parks it; an intake with DISPATCH_MERGE_WINDOW_REPOS=${INTAKE_REPO} serves the issue's PATCH`,
       });
     } else if (
       name === "window-facts-row" ||
@@ -21643,6 +22023,46 @@ export async function dropCommentWatermark(stage: SQL, issue: string): Promise<n
 }
 
 /**
+ * overtakeRefresh is Site.overtake's second stage, with the second holder holding the refreshed
+ * head's row: it waits, within limitS, for a backend of application to wait on the second holder,
+ * then commits the issue's link to the pull request on the staging session. It answers why it
+ * could not, or null; the second holder lets go either way, so the refresh's write goes on.
+ */
+async function overtakeRefresh(
+  phase: Phase,
+  application: string,
+  overtake: { issue: string; url: string },
+  limitS: number,
+  mark: (what: string) => Mark
+): Promise<string | null> {
+  try {
+    const own: { pid: number }[] = await phase.second`select pg_backend_pid() as pid`;
+    const pid = own[0]?.pid ?? 0;
+    const by = performance.now() + limitS * 1000;
+    for (;;) {
+      const waiting: { pid: number }[] = await phase.watch`
+        select a.pid from pg_stat_activity a
+        where a.datname = current_database() and a.application_name = ${application}
+          and ${pid}::int = any(pg_blocking_pids(a.pid))
+        limit 1`;
+      if (waiting.length > 0) break;
+      if (performance.now() >= by)
+        return `no backend of ${application} waited for the refreshed head's row the second holder held within ${limitS} s, so no link overtook a refresh`;
+      await Bun.sleep(phase.plan.poll_ms);
+    }
+    mark("refresh waits for the second holder");
+    await phase.stage`
+      insert into issue_external_links (issue_key, url, kind)
+      values (${overtake.issue}, ${overtake.url}, 'github_pull_request')`;
+    mark("overtaking link committed");
+    return null;
+  } finally {
+    await phase.second.unsafe("rollback");
+    mark("second holder released");
+  }
+}
+
+/**
  * driveSite drives one site: its setup, then the holder takes the site's lock, the real request
  * is sent, and for the cursor the newest event is read once that edit is answered, the event that
  * wakes the sweep. The watch then reads every poll_ms which transactions of the run's database
@@ -22269,7 +22689,32 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         row_writes: [],
       };
     }
+    const overtake = site.overtake?.(c);
+    if (overtake !== undefined) {
+      resources.cleanups.push(async () => {
+        await phase.second.unsafe("rollback").catch(() => undefined);
+      });
+      await phase.second.unsafe("begin");
+      let rows: unknown[] = [];
+      for (const statement of rowHoldStatements("head-row", overtake.row))
+        rows = await phase.second.unsafe(statement.sql, statement.args);
+      if (rows.length !== 1)
+        throw new Error(
+          `the second holder holds ${rows.length} head rows of ${overtake.row.join("#")}`
+        );
+      mark("second holder held");
+    }
     if (site.send !== "first" && site.gate === undefined) send();
+    if (overtake !== undefined) {
+      const failure = await overtakeRefresh(
+        phase,
+        site.waitingApplication ?? "",
+        overtake,
+        reachLimitS(plan, site.id, site.lock),
+        mark
+      );
+      if (failure !== null) record.failures.push(failure);
+    }
     if (site.afterHold?.includes("restore-gate")) {
       // The staged state is owed now, so the third-phase lock passes to the command's backend
       // before any server tick can take it (restore-gate, passRestoreGate).
