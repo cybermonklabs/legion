@@ -89,15 +89,18 @@ func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
 	}
 }
 
-// A running task takes a later version that changes its text alone, `serves`, which says what the
-// task is for, or `size`, the task's estimate: Legion carries out neither. Every other change of
-// its block, and its removal, is refused, with a reason that names the task and says that it runs.
-// So is a change of the block its `parent` names, from one requirement to another, and a parent
-// added or removed. A pin of the same parent (`@v<N>`) names a version of the same block and no
-// other block, so it changes nothing. A `needs` word added is refused wherever FromBlocks files it:
-// as a task of the version (Needs), as an element of it (ElementNeeds), or as a word that names
-// neither (Unresolved).
-func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
+// A running task takes a later version that changes its text, `serves`, which says what the task
+// is for, or `size`, the task's estimate: Legion carries out neither. It takes a change of each of
+// its steps after the one it stands at, and of who runs that step's next attempt in the same phase
+// (design row 2, R16): `implementer reviewer` standing at step 2 takes `implementer reviewer:r2`.
+// A change of a step that started, of the phase of the step it stands at, of any step where it
+// stands at no step (its retro), every other change of its block, and its removal, are refused,
+// with a reason that names the task and says that it runs. So is a change of the block its
+// `parent` names, from one requirement to another, and a parent added or removed. A pin of the
+// same parent (`@v<N>`) names a version of the same block and no other block, so it changes
+// nothing. A `needs` word added is refused wherever FromBlocks files it: as a task of the version
+// (Needs), as an element of it (ElementNeeds), or as a word that names neither (Unresolved).
+func TestARunningTaskTakesAChangeOfItsTextAndOfWhatHasNotStarted(t *testing.T) {
 	attributes := func(changes ...string) map[string]string {
 		held := map[string]string{"steps": "implementer reviewer", "serves": "dispatch://ACME-1/spec#b-r1"}
 		for i := 0; i < len(changes); i += 2 {
@@ -115,14 +118,20 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// held is the version in force, the plan held above where it holds no task.
-		held    Plan
-		next    Plan
+		held Plan
+		next Plan
+		// at is the step task a stands at, 1 where 0.
+		at      int
 		refused bool
 	}{
 		{name: "the text alone", next: planOf(t, 2, task(attributes(), "Text two."))},
 		{name: "serves alone", next: planOf(t, 2, task(attributes("serves", "dispatch://ACME-1/spec#b-r2"), "Text one."))},
 		{name: "size alone", next: planOf(t, 2, task(attributes("size", "2h"), "Text one."))},
-		{name: "the steps", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one.")), refused: true},
+		{name: "a step after the running one", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one."))},
+		{name: "the running step's agent", at: 2, next: planOf(t, 2, task(attributes("steps", "implementer reviewer:r2"), "Text one."))},
+		{name: "the running step's phase", at: 2, next: planOf(t, 2, task(attributes("steps", "implementer tester"), "Text one.")), refused: true},
+		{name: "a step that started", at: 2, next: planOf(t, 2, task(attributes("steps", "planner reviewer"), "Text one.")), refused: true},
+		{name: "a step at the retro", at: -1, next: planOf(t, 2, task(attributes("steps", "implementer reviewer tester"), "Text one.")), refused: true},
 		{name: "a need of a task of the version", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-b"), "Text one."),
 			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."}), refused: true},
 		{name: "a need of an element", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-e1"), "Text one."),
@@ -144,7 +153,14 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 			if from.Tasks == nil {
 				from = held
 			}
-			got := RunningChange(from, tc.next, "a")
+			at := tc.at
+			switch at {
+			case 0:
+				at = 1
+			case -1:
+				at = 0
+			}
+			got := RunningChange(from, tc.next, "a", at)
 			if !tc.refused {
 				if got != nil {
 					t.Fatalf("RunningChange = %+v, want the change taken", *got)

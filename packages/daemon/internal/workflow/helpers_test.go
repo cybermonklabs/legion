@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// personsTodo is a person's move of key to todo in the Dispatch dashboard: the event after the
+// one the record took last (stepRoot's sequence 1).
+func personsTodo(key string) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U"}
+}
+
+// loggedEngine is returnEngine logging into a buffer the test reads.
+func loggedEngine() (*Engine, *bytes.Buffer) {
+	engine := returnEngine()
+	logged := &bytes.Buffer{}
+	engine.log = slog.New(slog.NewTextHandler(logged, nil))
+	return engine, logged
+}
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
