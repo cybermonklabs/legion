@@ -556,7 +556,7 @@ func holdCutCase(t *testing.T, scenario string, crossing bool, every int, reader
 // TestASearchAtACutKeepsMainsWindowsAndAnswers copy, one_message_crosses_cap where crossing is set
 // and original where it is not: newCutReadsCorpus's corpus with its tie group
 // (cutReadsCorpusFilled), and on it the scenario's writes through a server of its own that stops
-// before the Fill returns (cutScenarioServer): in each scenario the ask of no issue
+// before the Fill returns (newStoppableTestServer): in each scenario the ask of no issue
 // (cutReadsDocumentAsk), then in one_message_crosses_cap the message whose windows cross the
 // window limit, and the cut after it (cutReadsCrossingFixture), and in original the issue rows
 // with no whole-issue event (cutReadsEventlessIssue), the comment edited after the updated_since
@@ -570,7 +570,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 		Fill: func(_ context.Context, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-			handler, served, stop := cutScenarioServer(t, testServerOptions{store: database, embedder: embedder})
+			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 			defer stop()
 			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 			if crossing {
@@ -584,28 +584,6 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			recordCutScenario(t, database, written)
 			return nil
 		}}
-}
-
-// cutScenarioServer is newStoppableTestServer's server, answering also the server itself, whose
-// detached work a scenario's writes wait for (awaitBackgroundWrites, safeHorizon): it runs on a
-// lifetime of its own, ended by stop, which then runs the steps newRegisteredTestServer leaves to
-// t's cleanups, once however often it is called, so the template holds no session of the server's
-// once its Fill returns.
-func cutScenarioServer(t *testing.T, options testServerOptions) (http.Handler, *server, func()) {
-	t.Helper()
-	lifetime, end := context.WithCancel(t.Context())
-	options.lifetime = lifetime
-	var steps []func()
-	handler, _, _, served := buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
-	var once sync.Once
-	return handler, served, func() {
-		once.Do(func() {
-			end()
-			for _, step := range slices.Backward(steps) {
-				step()
-			}
-		})
-	}
 }
 
 // cutScenarioWrites is what a scenario's Fill wrote (cutScenarioFilled): its cut, the ask of no
