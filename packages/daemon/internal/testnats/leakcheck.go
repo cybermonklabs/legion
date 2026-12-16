@@ -221,10 +221,10 @@ func opened(read func() ([]Connection, error), armed map[uint64]bool) ([]Connect
 // armServerLeakCheck records which connections a server t started for itself holds now, as read
 // lists them, and registers the check that reads them again when t ends: a connection absent now
 // and still open when the check stops waiting for it (settled) fails t, naming each by id and name.
-// Either kind of StartNkeyAuthorizedUsers calls it once the server answers and after the start
-// registered its removal or shutdown, so the check runs before that and after every cleanup t
-// registered later, its clients' closes among them. The server admits only the test's own nkey
-// users, so the fixture holds no client of it to see, as the shared check sees its reset's.
+// StartContainer and StartNkeyAuthorizedUsersInProcess call it once the server answers and after
+// the start registered its removal or shutdown, so the check runs before that and after every
+// cleanup t registered later, its clients' closes among them. The server is t's alone, so the
+// fixture holds no client of it to see, as the shared check sees its reset's.
 func armServerLeakCheck(t testing.TB, read func() ([]Connection, error)) {
 	t.Helper()
 	open, err := read()

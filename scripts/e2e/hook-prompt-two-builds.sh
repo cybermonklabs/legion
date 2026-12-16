@@ -30,8 +30,8 @@
 # 2 before the run takes or builds anything. The test is skipped without it, and a skipped test is
 # never read as a pass or a loss: each case reads the subtest's own `--- PASS` or `--- FAIL` line.
 # LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL are required and name a loopback JetStream
-# nats-server 2.15.3 or later, since a go test outside Bazel declares no nats-server release for
-# packages/daemon/internal/testnats to start. The test empties that server's streams.
+# nats-server 2.15.3 or later, since outside Bazel no nats_jetstream service gives
+# packages/daemon/internal/testnats a server. The test empties that server's streams.
 # Each case writes its `go test -v` output under TMPDIR; a failed run keeps the work directory.
 #
 # The three cases, in the order the run makes them:
@@ -251,7 +251,7 @@ for tool in go git tar grep jj; do
 done
 case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
   :)
-    refuse "set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL to a loopback JetStream nats-server 2.15.3 or later: a go test outside Bazel declares no nats-server release to start"
+    refuse "set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL to a loopback JetStream nats-server 2.15.3 or later: outside Bazel no nats_jetstream service gives the test one"
     ;;
   set:set)
     is_loopback_nats_url LEGION_TEST_NATS_URL nats ||

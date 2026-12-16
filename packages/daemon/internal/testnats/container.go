@@ -1,14 +1,14 @@
 // The container half of the fixture: a nats-server of a published release image, for a test of a
-// release itself (StartContainer) and for the pool of a target that names no nats_jetstream service
-// (newServer). The containers run through the Testcontainers NATS module in a helper process,
-// Envoy's internal/testnats/cmd/natsimage, which owns their start, its wait, their published ports,
-// their logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
+// release itself (StartContainer); the pool is the target's service and starts no container. The
+// containers run through the Testcontainers NATS module in a helper process, Envoy's
+// internal/testnats/cmd/natsimage, which owns their start, its wait, their published ports, their
+// logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
 // idle rig), so they link no testcontainers-go, whose package init each start would pay
 // (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on its
 // first container, calls it through Go's net/rpc (net/rpc/jsonrpc) over its standard input and
 // output, and closes its input at the end of Main. The helper removes every container it started
-// when its input ends, the pool's among them, also when this process is killed first, since its
-// input then closes with it.
+// when its input ends, also when this process is killed first, since its input then closes with
+// it, and those of starts still running then.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
 // in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
@@ -209,7 +209,7 @@ func imageHelperClient() (*rpc.Client, error) {
 
 // endImageHelper closes the client, which closes the image helper's input, if this test binary
 // started it, and waits within endTimeout for the helper to remove every container it still runs,
-// the pool's among them, and exit.
+// and exit.
 func endImageHelper() error {
 	imageHelper.mu.Lock()
 	cmd, client := imageHelper.cmd, imageHelper.client

@@ -50,7 +50,9 @@ SERVICES = {
     # nats-server 2.15.1 with no JetStream and no users, as CI's jobs ran their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS).
+    # (JOB_URLS). Those suites (pi-legion's, envoy-client's) are its users: they move onto it in
+    # their own change (#9792, INFRA-6469), which drops the job's NATS service for them; until then
+    # only //bazel/nats:server_test names it.
     "nats": struct(
         label = "//bazel/nats:server",
         env = {

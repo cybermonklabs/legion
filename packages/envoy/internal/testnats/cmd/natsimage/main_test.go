@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// roleEnv makes this test binary, started by one of its tests, play a part instead of running its
+// tests: "helper" runs this command's run with fakeStart over its standard input and output, and
+// "parent" starts a helper as a test binary does and calls Helper.Start on it, until it is
+// killed. dirEnv names the directory their markers are in.
+const (
+	roleEnv = "NATSIMAGE_TEST_ROLE"
+	dirEnv  = "NATSIMAGE_TEST_DIR"
+)
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(roleEnv) {
+	case "helper":
+		os.Exit(run(fakeStart(os.Getenv(dirEnv))))
+	case "parent":
+		os.Exit(runParent(os.Getenv(dirEnv)))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeStart is a starter with no Docker: a container is the file dir/container, which it writes
+// first, as Docker creates a container before the server in it is ready. It then writes
+// dir/starting and waits, ignoring ctx as a start already under way at Docker would, until the
+// test writes dir/proceed. Its termination removes dir/container.
+func fakeStart(dir string) starter {
+	return func(_ context.Context, _ StartArgs, _ *os.File) (StartReply, func() error, error) {
+		ctr := filepath.Join(dir, "container")
+		if err := os.WriteFile(ctr, nil, 0o644); err != nil {
+			return StartReply{}, nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "starting"), nil, 0o644); err != nil {
+			return StartReply{}, nil, errors.Join(err, os.Remove(ctr))
+		}
+		for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(dir, "proceed")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return StartReply{}, nil, errors.Join(errors.New("the test wrote no proceed"), os.Remove(ctr))
+			}
+		}
+		return StartReply{Container: "fake", URL: "nats://127.0.0.1:1", Monitor: "http://127.0.0.1:2"}, func() error { return os.Remove(ctr) }, nil
+	}
+}
+
+// pipes is a child's standard output and input as the one connection a net/rpc client uses.
+type pipes struct {
+	io.Reader
+	io.WriteCloser
+}
+
+// startHelper starts this binary as a helper in dir, as a test binary starts natsimage, and
+// answers it and an RPC client of it.
+func startHelper(dir string) (*exec.Cmd, *rpc.Client, error) {
+	helper := exec.Command(os.Args[0])
+	helper.Env = append(os.Environ(), roleEnv+"=helper", dirEnv+"="+dir)
+	helper.Stderr = os.Stderr
+	stdin, err := helper.StdinPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	stdout, err := helper.StdoutPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := helper.Start(); err != nil {
+		return nil, nil, err
+	}
+	return helper, jsonrpc.NewClient(pipes{stdout, stdin}), nil
+}
+
+// callStart calls Helper.Start on client, for a 2.15.3 server logging in dir.
+func callStart(client *rpc.Client, dir string) error {
+	return client.Call("Helper.Start", StartArgs{Release: "2.15.3", Log: filepath.Join(dir, "nats.log")}, &StartReply{})
+}
+
+// runParent is a test binary that starts a helper, records its process id in dir/helper.pid, and
+// calls Helper.Start; the test kills it while the start waits.
+func runParent(dir string) int {
+	helper, client, err := startHelper(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "parent: start the helper: %v\n", err)
+		return 2
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper.pid"), []byte(strconv.Itoa(helper.Process.Pid)), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "parent: %v\n", err)
+		return 2
+	}
+	err = callStart(client, dir)
+	fmt.Fprintf(os.Stderr, "parent: Start answered %v before the test killed this process\n", err)
+	return 2
+}
+
+// waitFor waits up to five minutes for path to exist, failing t naming why when it does not: each
+// child of this binary pays testcontainers-go's package init before it reaches the starter.
+func waitFor(t *testing.T, path, why string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %s never appeared", why, path)
+		}
+	}
+}
+
+// waitGone waits up to 30 s for path to be gone, failing t with message when it stays.
+func waitGone(t *testing.T, path, message string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(message)
+		}
+	}
+}
+
+// A test binary killed while a Start runs leaves no container: when the start ends, the helper's
+// reply goes to a pipe nobody reads, and the helper must still remove the container before it
+// exits. Without SIGPIPE ignored (run), that write kills the helper first and the container stays.
+func TestATestBinaryKilledDuringAStartLeavesNoContainer(t *testing.T) {
+	dir := t.TempDir()
+	parent := exec.Command(os.Args[0])
+	parent.Env = append(os.Environ(), roleEnv+"=parent", dirEnv+"="+dir)
+	parent.Stderr = os.Stderr
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if pid, err := os.ReadFile(filepath.Join(dir, "helper.pid")); err == nil {
+			if n, err := strconv.Atoi(string(pid)); err == nil {
+				_ = syscall.Kill(n, syscall.SIGKILL)
+			}
+		}
+	})
+	waitFor(t, filepath.Join(dir, "starting"), "the parent's Start never reached the helper's starter")
+	if err := parent.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = parent.Wait()
+	if err := os.WriteFile(filepath.Join(dir, "proceed"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, filepath.Join(dir, "container"), "the helper left its container behind after its test binary died during the start")
+}
+
+// A helper signalled while a Start runs waits for that start and removes its container, though
+// the start ends after the removal began: without that wait the helper exits first, and the
+// container the start made stays with no one to remove it.
+func TestASignalledHelperRemovesTheContainerOfAStartStillRunning(t *testing.T) {
+	dir := t.TempDir()
+	helper, client, err := startHelper(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = helper.Process.Kill() })
+	go func() { _ = callStart(client, dir) }()
+	waitFor(t, filepath.Join(dir, "starting"), "the Start never reached the helper's starter")
+	if err := helper.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	// The signal ends the helper's serving at once and starts its removal; the start ends after.
+	// Without the wait, the helper exits within this pause and leaves the container.
+	time.Sleep(500 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(dir, "proceed"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, filepath.Join(dir, "container"), "the signalled helper left the container of a start that ended after its removal began")
+	if err := helper.Wait(); err != nil {
+		t.Fatalf("the signalled helper exited with %v after removing the start's container", err)
+	}
+}
+
+// flakyTermination is a container's termination that fails its first fails calls and then
+// succeeds, counting each call.
+type flakyTermination struct {
+	fails, calls int
+}
+
+func (f *flakyTermination) terminate() error {
+	f.calls++
+	if f.calls <= f.fails {
+		return errors.New("the Docker daemon refused the removal")
+	}
+	return nil
+}
+
+// helperWith is a Helper holding one container, id, whose termination is term, and that
+// container's open log.
+func helperWith(t *testing.T, id string, term *flakyTermination) (*Helper, *os.File) {
+	t.Helper()
+	log, err := os.Create(filepath.Join(t.TempDir(), "nats.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	return &Helper{running: map[string]*running{id: {terminate: term.terminate, log: log}}}, log
+}
+
+// A container whose removal fails at Stop stays this process's, so removeAll removes it when the
+// process ends: with no reaper container, nothing else would. Its log stays open until then.
+func TestAContainerWhoseRemovalFailsIsRemovedAtTheEnd(t *testing.T) {
+	term := &flakyTermination{fails: 1}
+	h, log := helperWith(t, "c1", term)
+
+	var removed bool
+	err := h.Stop("c1", &removed)
+	if err == nil || removed || !strings.Contains(err.Error(), "c1") {
+		t.Fatalf("Stop after a failed removal answered removed=%v, %v; want an error naming c1", removed, err)
+	}
+	if _, ok := h.running["c1"]; !ok {
+		t.Fatal("Stop forgot c1 though its removal failed, so removeAll cannot see it")
+	}
+	if _, err := log.Stat(); err != nil {
+		t.Fatalf("Stop closed c1's log though its removal failed: %v", err)
+	}
+
+	if err := h.removeAll(); err != nil {
+		t.Fatalf("removeAll: %v", err)
+	}
+	if term.calls != 2 {
+		t.Fatalf("c1 was terminated %d times, want 2: the failed Stop, then removeAll", term.calls)
+	}
+	if len(h.running) != 0 {
+		t.Fatalf("removeAll left %v registered after removing it", h.running)
+	}
+	if _, err := log.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("c1's log is still open after its removal (write answered %v)", err)
+	}
+}
+
+// A container whose removal fails at removeAll too stays registered, and removeAll answers the
+// error naming it; one removed at Stop is not terminated again.
+func TestRemoveAllKeepsAndNamesAContainerItCouldNotRemove(t *testing.T) {
+	term := &flakyTermination{fails: 2}
+	h, _ := helperWith(t, "c1", term)
+	var removed bool
+	_ = h.Stop("c1", &removed)
+	err := h.removeAll()
+	if err == nil || !strings.Contains(err.Error(), "c1") {
+		t.Fatalf("removeAll after two failed removals answered %v; want an error naming c1", err)
+	}
+	if _, ok := h.running["c1"]; !ok {
+		t.Fatal("removeAll forgot c1 though its removal failed")
+	}
+
+	done := &flakyTermination{}
+	h2, _ := helperWith(t, "c2", done)
+	if err := h2.Stop("c2", &removed); err != nil || !removed {
+		t.Fatalf("Stop answered removed=%v, %v", removed, err)
+	}
+	if err := h2.removeAll(); err != nil || done.calls != 1 {
+		t.Fatalf("removeAll after a removed container answered %v with %d terminations, want nil and 1", err, done.calls)
+	}
+}
