@@ -128,10 +128,18 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 
 // bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
 // none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
-// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging. A daemon
+// on dispatch_token_broker whose environment names no broker of the test's own (AGENT_SECRETS_URL)
+// is given the machine identity it trades at the package's broker (sharedScratchBroker), which
+// every Dispatch of the package's tests reads its token back from.
 func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	// A nil environment is the test process's own, whose AGENT_SECRETS_URL, on a dev box, names
+	// the production broker.
+	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
+		o.environ = sharedScratchBroker().withDaemonIdentity(o.environment())
 	}
 	return o
 }
@@ -2679,7 +2687,8 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 	}
 }
 
-// workflowDispatchToken is the bearer the daemon of workflowConfig presents to Dispatch.
+// workflowDispatchToken is the bearer the panes of workflowConfig's daemon present to Dispatch
+// (dispatch_token_file): the daemon's own calls present the token it trades at the package's broker.
 const workflowDispatchToken = "dispatch-test-token"
 
 // workflowConfig is a Stage 3 configuration over natsURL and a Dispatch that lists no issues
@@ -2691,13 +2700,15 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 
 // workflowConfigOn is workflowConfig over the Dispatch board that board starts for the
 // configuration's project, in place of workflowConfig's own: a test that passes its own board here
-// starts no second one.
+// starts no second one. The daemon is on dispatch_token_broker, as every daemon that writes
+// Dispatch is: it trades its machine identity at the package's broker (bootEnviron), and its panes
+// present workflowDispatchToken.
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
 	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
 	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
-	cfg.DispatchURL = board(t, cfg.Project)
+	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch token: %v", err)

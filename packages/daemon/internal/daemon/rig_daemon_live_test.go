@@ -291,6 +291,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	// guard reads git through that same script again until its bound: the `jj log` with which the
 	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
 	o.paneLegion = local.legion
+	// The daemon trades its machine identity at the run's broker (brokerUrl, rig.sh's
+	// e2e/fake-broker.ts), which the run's Dispatch reads its token back from; the token file the
+	// trade presents is one the fake checks nothing of. The local runtime's panes keep the run's
+	// agent bearer (dispatchTokenFile) and are given none of this identity.
+	o.environ = append(tmuxBootEnviron(proof.cfg.StateDir),
+		"AGENT_SECRETS_URL="+req.BrokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+writeSecret(t, "machine-token", "rig-daemon-subject-token"))
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
@@ -350,15 +357,16 @@ func (l *rigDaemonLive) awaitMomentRole() {
 // rigLiveProof is newLiveProofOn over the run's NATS, natsURL: the stream the daemon consumes is
 // the run's own, which its Envoy listener has made already and may hold the run's messages, so it
 // is made only where it is missing. The daemon publishes its notices to the run's listener with the
-// run's Envoy bearer, and reads the run's Dispatch with the agent's bearer. natsURL can carry a
-// credential, so the test's own client dials it through natsauth.Connect, whose refusal and
+// run's Envoy bearer, and calls the run's Dispatch on dispatch_token_broker, with the token it
+// trades at the run's broker; the agent's bearer is its panes' (dispatch_token_file). natsURL can
+// carry a credential, so the test's own client dials it through natsauth.Connect, whose refusal and
 // failure name no part of the URL; testnats.Connect's failure would print it whole into the
 // output the run keeps.
 func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof {
 	t.Helper()
 	cfg := testConfig(t)
 	cfg.NatsURLs = []string{natsURL}
-	cfg.DispatchTokenFile = req.DispatchTokenFile
+	cfg.DispatchTokenFile, cfg.DispatchTokenBroker = req.DispatchTokenFile, true
 	cfg.EnvoyURL, cfg.EnvoyTokenFile = req.EnvoyURL, req.EnvoyTokenFile
 	p := liveProof{t: t, cfg: cfg, records: record.NewStore()}
 	conn, err := natsauth.Connect(cfg.NatsURLs, "", t.Name())

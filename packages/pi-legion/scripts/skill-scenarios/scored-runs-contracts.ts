@@ -1106,6 +1106,9 @@ export const RigDaemonRequest = z.strictObject({
   caseRepository: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
+  // The run's secrets broker (rig.sh's e2e/fake-broker.ts): the label daemon trades its machine
+  // identity there for its own Dispatch token, which the run's Dispatch reads back there.
+  brokerUrl: z.string(),
   envoyUrl: z.string(),
   // The run's Envoy bearer file. The run's listener takes no request without it: the label daemon
   // publishes its notices with it, and the real pane's Envoy plugin reads it as ENVOY_TOKEN_FILE.

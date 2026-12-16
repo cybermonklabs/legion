@@ -305,14 +305,15 @@ type liveDispatchWrite struct {
 }
 
 // newLiveDispatch is the board on a server of its own, closed with the test: a caller points its
-// configuration at url.
+// configuration at url. It answers the daemon's whoami for the token the package's broker minted
+// it (scratchBroker.answersWhoami).
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
 		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
-	server := httptest.NewServer(b)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL
 	return b
