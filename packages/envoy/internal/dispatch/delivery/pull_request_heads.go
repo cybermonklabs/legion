@@ -319,7 +319,7 @@ func markHeadNotStored(err error) error {
 // effectPullRequestHead) in the same transaction, before it writes anything, so a delivery seen
 // again writes nothing: not the head, its event, its branch commit, its lifetime or its former
 // head, and so none of the check-state marks those rows' triggers make, and it drops no row of
-// another case spelling (upsertHeadKeepingOneRow). A failed write records no claim, so its
+// another case spelling (rekeyAndDropHead). A failed write records no claim, so its
 // redelivery writes it all.
 //
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
@@ -353,7 +353,15 @@ func markHeadNotStored(err error) error {
 // The row written is the one the pull request is already stored under where one exists
 // (storedHeadSpelling): pull_request_heads keys a row by its repository as written, so a write
 // under `acme/widgets` lands on the row stored as `Acme/Widgets` rather than making a second row
-// of the same pull request.
+// of the same pull request. Where a row is also stored exactly as head.Repo, a second row under
+// another spelling stored before writes landed on a stored spelling, the write drops it
+// (rekeyAndDropHead): no write would refresh it, and the reconcile would offer it at every pass
+// (ListStalePullRequestHeads); dropped, it leaves one pull request one row and one attribution.
+// The drop takes the dropped row's lifetime bounds and former heads onto the surviving row first,
+// so the cascade of the delete takes no former head that is still a head of the open lifetime,
+// and it appends the move from the dropped row's issue to the surviving row's where the two
+// differ, before the write's own move. Drop and write are one transaction, so a failure leaves the
+// two rows as they were and the next write of either key drops the pair again.
 //
 // The write also keeps the pull request's current open lifetime and the heads that lifetime's
 // pushes replaced (pull_request_former_heads), in the same transaction (writeHeadLifetime):
@@ -430,10 +438,17 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	// surviving row's to this write's. Dropping after the write would compare the dropped row's
 	// issue with the issue this write had just given, and append this write's own move a second
 	// time. In this transaction a failure rolls both back, which leaves the two rows as they were:
-	// the next write of either key is handed the same pair and drops it again.
+	// the next write of either key is handed the same pair and drops it again. The drop locks the
+	// owners of its move and of this write's together (rekeyAndDropHead): this write's move is from
+	// the surviving row's issue, which the drop holds for no key update, to head.IssueKey or back to
+	// that issue, so the write's own LockOwners below takes no lock the drop's call did not.
 	var moved []model.Event
 	if repo != head.Repo {
-		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number)
+		var writes *string
+		if records {
+			writes = head.IssueKey
+		}
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number, writes)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -1080,26 +1095,6 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-// upsertHeadKeepingOneRow writes head (UpsertPullRequestHead), which drops the row the same pull
-// request is stored under exactly as head.Repo where that is not the row the write lands on. The
-// write lands on the first row stored for the pull request under its repository in any letter case
-// (storedHeadSpelling), so a second row under another spelling of the name, stored before writes
-// landed on a stored spelling, would be refreshed by no write and offered to the reconcile at every
-// pass (ListStalePullRequestHeads); dropped, it leaves one pull request one row and one
-// attribution, and the next write under its key lands on the row that stays.
-//
-// The drop takes the dropped row's lifetime bounds and former heads onto the surviving row first
-// (rekeyAndDropHead), so the cascade of the drop takes no former head that is still a head of the
-// open lifetime, and it appends the move of the pull request from the dropped row's issue to the
-// surviving row's where the two differ, before the write's own move
-// (upsertPullRequestHeadInTx). Drop and write are one transaction, so a failure leaves the two
-// rows as they were and the next write of either key drops the pair again; losing the surviving
-// row would leave the pull request unknown until another event arrived.
-func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
-	_, err := upsertPullRequestHead(ctx, pool, broker, head)
-	return err
-}
-
 // rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
 // heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
 // on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
@@ -1109,15 +1104,20 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 // the move of the pull request from the dropped row's issue to the surviving row's
 // (attributionMoveEvents), and answers the stored events for publication after the commit. It
 // locks both rows for no key update, in key order, and then the move's owners, before the delete,
-// the order a head write takes its row and its owners in. A nil broker appends nothing.
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+// the order a head write takes its row and its owners in. writes is the issue the head write the
+// drop runs in will append its own move on, or nil where it appends none: its owner is locked in
+// the same call as the drop's, since a transaction that locks several owners takes them all in one
+// call sorted by lock key (store.LockOwners), and a second call that took a new owner could wait
+// for it while holding an owner another writer's sorted call is waiting for. A nil broker appends
+// nothing.
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	var moved []model.Event
 	if broker != nil {
 		var err error
-		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number); err != nil {
+		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number, writes); err != nil {
 			return nil, err
 		}
 	}
@@ -1132,8 +1132,10 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 
 // dropMoveEvents appends, in tx, the move a drop of the head row (dropped, number) makes where it
 // credits another issue than the surviving row (survivingRepo, number), and answers the stored
-// events; none where the two credit one issue, or either row is gone.
-func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+// events; none where the two credit one issue, or either row is gone. It locks the move's owners
+// and that of writes, the issue the head write appends its own move on (rekeyAndDropHead), in one
+// call.
+func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `
 		select repo, issue_key, attribution_source, url from pull_request_heads
 		where number = $1 and repo in ($2, $3)
@@ -1167,7 +1169,11 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 	}
 	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
 		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
-	if err := broker.LockOwners(ctx, tx, moved...); err != nil {
+	owners := moved
+	if writes != nil {
+		owners = append(moved[:len(moved):len(moved)], model.Event{IssueKey: writes})
+	}
+	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, err
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -1347,7 +1353,7 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //   - pull_request_heads is two arms of a `union all`, the stored rows and each pull request's last
 //     laid row, its text columns read at their places, less the stored rows an answer lands on or
 //     drops. The writer drops the row stored exactly under each answer's repository where that is
-//     not the row it landed on (upsertHeadKeepingOneRow). The arms carry no predicate of their own,
+//     not the row it landed on (rekeyAndDropHead). The arms carry no predicate of their own,
 //     since PostgreSQL keeps a `union all` arm that has one as a subquery that a join cannot drive
 //     by an index (a linked read then scanned the whole table, 95 ms on 60,000 rows): with none, the
 //     stored arm takes the statement's predicates, its joins' among them, to the table's indexes.
@@ -2682,7 +2688,7 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // repoFull is the key ListStalePullRequestHeads read off the row: the token is minted for it, the
 // attribution holds the pull request's issue to it, and the row is written under it as it is
 // given, on the row stored under another spelling of it where one is, which drops the row under
-// repoFull (upsertHeadKeepingOneRow). The stamp stays on that key too, since that is the row the
+// repoFull (rekeyAndDropHead). The stamp stays on that key too, since that is the row the
 // batch must stop offering.
 //
 // broker is the reconcile's own, so a row this pass re-judges under a newer attribution rule
@@ -2778,7 +2784,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	if err := upsertHeadKeepingOneRow(ctx, pool, broker, *head); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
 		return FreshHead{}, false, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
@@ -3021,14 +3027,14 @@ func (a *Attributor) ReadCommitPulls(
 
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
 // holds, in order, under the repository its read was asked under, as it is given, on the row
-// stored under another spelling of it where one is (upsertHeadKeepingOneRow). Each write records
-// its attribution move through broker and a merge's branch answer with it
-// (UpsertPullRequestHead). It answers how many rows it wrote, and stops at the first write that
-// fails.
+// stored under another spelling of it where one is, which drops the row under that repository
+// (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
+// branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
+// the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
 	written := 0
 	for _, head := range pulls.Heads {
-		if err := upsertHeadKeepingOneRow(ctx, pool, broker, head); err != nil {
+		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
 			return written, err
 		}
 		written++
@@ -3149,7 +3155,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
-	return attributed.messages, upsertHeadKeepingOneRow(ctx, in.pool, in.events, PullRequestHead{
+	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,

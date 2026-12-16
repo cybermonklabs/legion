@@ -3,11 +3,14 @@ package delivery
 import (
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each move of a pull request's issue is appended once, on each issue it left and reached (one
@@ -725,7 +728,7 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 // TestDroppingALegacyDuplicateHeadRowRecordsTheMove: a pull request has a head row under each
 // spelling of its repository, stored before a write landed on one stored spelling, and the two
 // credit different issues. A write under the spelling that does not survive lands on the one that
-// does (storedHeadSpelling) and drops the other (upsertHeadKeepingOneRow). The issue the dropped
+// does (storedHeadSpelling) and drops the other (rekeyAndDropHead). The issue the dropped
 // row credited loses the pull request, so the drop appends the move from that issue to the
 // surviving row's, once.
 //
@@ -778,7 +781,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			before := m.moves()
 
 			written := time.Now()
-			if err := upsertHeadKeepingOneRow(m.ctx, m.pool, m.broker, PullRequestHead{
+			if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
 				Repo: dropped, Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
 				IssueKey: writes, AttributionSource: string(sourceBranch), AttributionComplete: true,
 				AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(tc.number), EventAt: &written, CheckedAt: &written,
@@ -811,6 +814,129 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			if move.Repo != survivor || move.Number != tc.number || creditedTo(move.From) != creditedTo(left) ||
 				creditedTo(move.To) != creditedTo(kept.IssueKey) || move.Reason == "" {
 				t.Fatalf("the drop's move = %+v, want %s#%d from %s to %s with a reason", move, survivor, tc.number, creditedTo(left), creditedTo(kept.IssueKey))
+			}
+		})
+	}
+}
+
+// TestADropBesideAnotherOwnerLockerDoesNotDeadlock: a write that drops a legacy second head row
+// appends on the dropped row's issue, the surviving row's and its own, and locks all three owners
+// in one call, sorted by lock key (store.LockOwners), as every writer that locks several owners
+// does. A drop that locked its own pair and the write that locked its pair later would hold the
+// dropped row's issue while it waited for its own; a second writer that locks those two in one
+// sorted call, as the walk of the stored rows does for a move of another pull request between
+// them, can hold the write's issue and wait for the dropped row's, and Postgres breaks that cycle
+// by aborting one (deadlock detected). Here the write pauses after the drop, a second transaction
+// locks the two issues in one call and queues behind it, and both then commit, with the chain
+// recorded once. Each case gives the two issues the other's role, so whichever way their lock keys
+// sort, one case has the second transaction take the write's issue first.
+func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number int
+		// swap gives the dropped row the issue the other case writes, and the write the other's.
+		swap bool
+	}{
+		{"one role for each issue", 2396, false},
+		{"the roles swapped", 2397, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			pull := &firstSourcePull{
+				title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+			}
+			m.merge(tc.number, pull)
+			stored := time.Now().Add(-time.Hour)
+			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				t.Fatalf("store the legacy head row: %v", err)
+			}
+			var survivor string
+			if err := m.pool.QueryRow(m.ctx, `select repo from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1 order by repo limit 1`,
+				tc.number).Scan(&survivor); err != nil {
+				t.Fatalf("read which spelling survives: %v", err)
+			}
+			dropped := "Acme/Gadgets"
+			if survivor == dropped {
+				dropped = "acme/gadgets"
+			}
+			kept := readHead(t, m.ctx, m.pool, survivor, tc.number).IssueKey
+			var others []string
+			for _, issue := range []string{m.issues.own, m.issues.bystander, m.issues.other} {
+				if !sameText(kept, &issue) {
+					others = append(others, issue)
+				}
+			}
+			if len(others) != 2 {
+				t.Fatalf("the surviving row is credited to %q; the test needs two other issues, found %v", creditedTo(kept), others)
+			}
+			left, writes := others[0], others[1]
+			if tc.swap {
+				left, writes = writes, left
+			}
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+				dropped, tc.number, left); err != nil {
+				t.Fatalf("credit the legacy head row to %s: %v", left, err)
+			}
+			before := m.moves()
+
+			pause := &pauseAfterQuery{sql: `select check_states_rekey_former_heads($1, $2, $3)`, paused: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(pause.release) })
+			t.Cleanup(release)
+			traced := storetest.Traced(t, m.pool, pause, nil)
+			written := make(chan error, 1)
+			go func() {
+				now := time.Now()
+				written <- UpsertPullRequestHead(m.ctx, traced, m.broker, PullRequestHead{
+					Repo: dropped, Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
+					IssueKey: &writes, AttributionSource: string(sourceBranch), AttributionComplete: true,
+					AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(tc.number), EventAt: &now, CheckedAt: &now,
+				})
+			}()
+			testwait.Receive(t, "the write to pause after its drop", pause.paused)
+
+			other, err := m.pool.Begin(m.ctx)
+			if err != nil {
+				t.Fatalf("open the second transaction: %v", err)
+			}
+			defer func() { _ = other.Rollback(m.ctx) }()
+			var pid uint32
+			if err := other.QueryRow(m.ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("read the second transaction's backend: %v", err)
+			}
+			locked := make(chan error, 1)
+			go func() {
+				locked <- m.broker.LockOwners(m.ctx, other, model.Event{IssueKey: &left}, model.Event{IssueKey: &writes})
+			}()
+			testwait.Until(t, "the second transaction to queue behind the paused write", func() (bool, bool) {
+				var waiting bool
+				if err := m.pool.QueryRow(m.ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting
+			})
+			release()
+			if err := testwait.Receive(t, "the write", written); err != nil {
+				t.Fatalf("the write under %s, with a second transaction locking %s and %s: %v", dropped, left, writes, err)
+			}
+			if err := testwait.Receive(t, "the second transaction's owner locks", locked); err != nil {
+				t.Fatalf("the second transaction's lock of %s and %s: %v", left, writes, err)
+			}
+			if err := other.Commit(m.ctx); err != nil {
+				t.Fatalf("commit the second transaction: %v", err)
+			}
+			want := map[string]int{}
+			for issue, count := range before {
+				want[issue] = count
+			}
+			want[left]++
+			want[creditedTo(kept)] += 2
+			want[writes]++
+			if got := m.moves(); !sameCounts(got, want) {
+				t.Fatalf("after the drop the issues carry %v attribution events, want %v: the chain %s to %s to %s, each move once",
+					got, want, left, creditedTo(kept), writes)
 			}
 		})
 	}

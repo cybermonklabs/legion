@@ -50,9 +50,10 @@
 -- would take one of the backfill's newest-first slots at every pass, so enough such rows would
 -- starve every older unread row. gone_since is when GitHub first answered gone since the last
 -- successful read; retry_after is when the backfill lists the row again, each wait as long as the
--- time gone so far, between 15 minutes and a day, so the waits double. Every write that read
--- GitHub (the backfill's store, a completion's inputs, a head write's copy, an edit's forget)
--- clears both. Both are nullable with no default, a change to the catalog alone.
+-- time gone so far, between 15 minutes and a day, so the waits double. The backfill's store, an
+-- edit's forget and a completion that carries inputs clear both; a head write's copy clears them
+-- only where it changes the row's issue, the only rows it writes. Both are nullable with no
+-- default, a change to the catalog alone.
 alter table delivery_pull_requests add column attribution_head_repo text,
   add column attribution_gone_since timestamptz,
   add column attribution_retry_after timestamptz;
