@@ -42,7 +42,6 @@ beforeAll(async () => {
   };
 });
 
-/** A git repository whose index holds `files`, each a path from its root and its text. */
 function repository(files: Record<string, string>): string {
   const root = scratch("repository");
   for (const [path, text] of Object.entries(files)) {
@@ -59,7 +58,6 @@ function repository(files: Record<string, string>): string {
   return root;
 }
 
-/** The check, run from `cwd`: its exit status and what it printed. */
 function check(cwd: string, extra: Record<string, string> = {}) {
   const result = Bun.spawnSync([process.execPath, SCRIPT], { cwd, env: { ...env, ...extra } });
   const stdout = result.stdout.toString();
@@ -120,7 +118,7 @@ test("a bare README.md names the nearest one above, and a ./ or ../ path its own
   expect(status).toBe(1);
 });
 
-test("a repeated heading's anchor carries GitHub's suffix", () => {
+test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
   const root = repository({
     [INFRA]: "# envoy-infra\n\n## gcp:Dispatch\n\n### Inputs\n\n## aws:Dispatch\n\n### Inputs\n",
     "packages/envoy/infra/gcp/dispatch.go": [
@@ -129,18 +127,21 @@ test("a repeated heading's anchor carries GitHub's suffix", () => {
       "// README.md#inputs-1 lists them.",
       "// README.md#inputs-2 lists none.",
       "// README.md#gcpdispatch says what it deploys.",
+      "// See README.md#inputs-1.",
+      "// README.md#gcpdispatch.nowhere names no heading.",
       "",
     ].join("\n"),
   });
   const { status, lines } = check(root);
   expect(lines).toEqual([
     `packages/envoy/infra/gcp/dispatch.go:4: cites #inputs-2 of ${INFRA}, which holds no such section`,
-    "doc-citations: 3 citations with a section of 1 documents, 1 stale",
+    `packages/envoy/infra/gcp/dispatch.go:7: cites #gcpdispatch.nowhere of ${INFRA}, which holds no such section`,
+    "doc-citations: 5 citations with a section of 1 documents, 2 stale",
   ]);
   expect(status).toBe(1);
 });
 
-test("a leading bold label is a section", () => {
+test("a paragraph's or list item's leading bold label is a section", () => {
   const root = repository({
     [BROKER]: [
       "# broker",
@@ -152,6 +153,9 @@ test("a leading bold label is a section", () => {
       "",
       "A line with **A buried label** inside it.",
       "",
+      "The first line of a paragraph.",
+      "**Not a label.** The second line of the same paragraph.",
+      "",
     ].join("\n"),
     "packages/envoy/cmd/cipherd/hold.go": [
       "package main",
@@ -159,31 +163,44 @@ test("a leading bold label is a section", () => {
       '// (README.md, "Restoring a lost hold row")',
       '// (README.md, "Request bodies.")',
       '// (README.md, "A buried label")',
+      '// (README.md, "Not a label")',
       "",
     ].join("\n"),
   });
   const { status, lines } = check(root);
   expect(lines).toEqual([
     `packages/envoy/cmd/cipherd/hold.go:5: cites "A buried label" of ${BROKER}, which holds no such section`,
-    "doc-citations: 3 citations with a section of 1 documents, 1 stale",
+    `packages/envoy/cmd/cipherd/hold.go:6: cites "Not a label" of ${BROKER}, which holds no such section`,
+    "doc-citations: 4 citations with a section of 1 documents, 2 stale",
   ]);
   expect(status).toBe(1);
 });
 
-test("backticks in a heading do not count", () => {
+test("backticks and inline HTML in a heading do not count", () => {
   const root = repository({
-    [INFRA]: "# envoy-infra\n\n## `envoy-infra buckets`\n\n### The `merge-window` check run\n",
+    [INFRA]: [
+      "# envoy-infra",
+      "",
+      "## `envoy-infra buckets`",
+      "",
+      "### The `merge-window` check run",
+      "",
+      "### The <code>merge-group</code> cancel",
+      "",
+    ].join("\n"),
     "packages/envoy/infra/buckets.go": [
       "package infra",
       "",
       '// (README.md, "envoy-infra buckets")',
       "// README.md#envoy-infra-buckets",
       '// (README.md, "The `merge-window` check run")',
+      '// (README.md, "The merge-group cancel")',
+      "// README.md#the-merge-group-cancel",
       "",
     ].join("\n"),
   });
   const { status, lines } = check(root);
-  expect(lines).toEqual(["doc-citations: 3 citations with a section of 1 documents, 0 stale"]);
+  expect(lines).toEqual(["doc-citations: 5 citations with a section of 1 documents, 0 stale"]);
   expect(status).toBe(0);
 });
 
@@ -292,14 +309,20 @@ test("a moved section's heading back in packages/dispatch/README.md fails", () =
   expect(status).toBe(1);
 });
 
-test("a governed document's own anchor links are checked", () => {
+test("a governed document's own anchor links and link definitions are checked", () => {
   const root = repository({
     [ENVOY]: [
       "# envoy",
       "",
       "## Here",
       "",
+      "## Café",
+      "",
       "See [here](#here) and [there](#nowhere).",
+      "",
+      "Also [café](#caf%C3%A9) and [ref].",
+      "",
+      "[ref]: #nowhere-by-reference",
       "",
       "```md",
       "[an example](#example)",
@@ -309,8 +332,31 @@ test("a governed document's own anchor links are checked", () => {
   });
   const { status, lines } = check(root);
   expect(lines).toEqual([
-    `${ENVOY}:5: cites #nowhere of ${ENVOY}, which holds no such section`,
-    "doc-citations: 2 citations with a section of 1 documents, 1 stale",
+    `${ENVOY}:7: cites #nowhere of ${ENVOY}, which holds no such section`,
+    `${ENVOY}:11: cites #nowhere-by-reference of ${ENVOY}, which holds no such section`,
+    "doc-citations: 4 citations with a section of 1 documents, 2 stale",
+  ]);
+  expect(status).toBe(1);
+});
+
+test("a possessive path names its section, and every section a path names is read", () => {
+  const root = repository({
+    [DISPATCH_SERVER]: "# Dispatch HTTP server\n\n## Tests\n\n## Builds\n",
+    "packages/envoy/x/a.go": [
+      "package x",
+      "",
+      `// the measurement cmd/dispatch/README.md's "Gone" gives`,
+      '// (cmd/dispatch/README.md, "Tests", "Gone two")',
+      '// cmd/dispatch/README.md, "Tests" and "Builds", says so',
+      '// `cmd/dispatch/README.md`\'s "Builds" too',
+      "",
+    ].join("\n"),
+  });
+  const { status, lines } = check(root);
+  expect(lines).toEqual([
+    `packages/envoy/x/a.go:3: cites "Gone" of ${DISPATCH_SERVER}, which holds no such section`,
+    `packages/envoy/x/a.go:4: cites "Gone two" of ${DISPATCH_SERVER}, which holds no such section`,
+    "doc-citations: 6 citations with a section of 1 documents, 2 stale",
   ]);
   expect(status).toBe(1);
 });
