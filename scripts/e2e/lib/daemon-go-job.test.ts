@@ -486,7 +486,7 @@ test("the client retries a Job read and reports missing evidence", () => {
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "kubectl"),
-    '#!/bin/bash\ncase "$*" in *--dry-run=server*) printf kueue.x-k8s.io/multikueue;; *"get job"*) if [ ! -f "$JOB_EVENTS" ]; then echo first > "$JOB_EVENTS"; echo temporary >&2; exit 1; fi; printf \'{"status":{"conditions":[{"type":"Complete","status":"True"}]}}\';; *"delete job"*) echo deleted >> "$JOB_EVENTS";; *) printf job;; esac\n',
+    '#!/bin/bash\ncase "$*" in *--dry-run=server*) printf kueue.x-k8s.io/multikueue;; *"get job"*"jsonpath="*) ;; *"get job"*) if [ ! -f "$JOB_EVENTS" ]; then echo first > "$JOB_EVENTS"; echo temporary >&2; exit 1; fi; printf \'{"status":{"conditions":[{"type":"Complete","status":"True"}]}}\';; *"delete job"*) echo deleted >> "$JOB_EVENTS";; *) printf job;; esac\n',
     { mode: 0o755 }
   );
   writeFileSync(
@@ -767,6 +767,202 @@ esac
   expect(await unblock.exited).toBe(0);
   expect(await proc.exited).toBe(143);
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
+});
+
+// A gcloud stand-in whose first $TRANSIENT calls fail as snapd fails a snap's gcloud before it
+// runs, and whose later calls answer a passing run of TestExample; $OTHER_FAILURE makes every call
+// fail with another error instead. Each call is counted in $CALLS.
+function transientGcloud(bin: string): void {
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+for arg; do last=$arg; done
+n=$(cat "$CALLS" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$CALLS"
+if [ "\${OTHER_FAILURE:-0}" = 1 ]; then echo 'ERROR: (gcloud.storage.cp) 403 Forbidden' >&2; exit 1; fi
+if [ "$n" -lt "$TRANSIENT" ]; then
+  echo 'internal error, please report: running "google-cloud-cli.gcloud" failed: transient scope not created in 10s' >&2
+  exit 46
+fi
+if [[ "$last" == gs://* ]]; then exit 0; fi
+case "$*" in
+  *"objects describe"*) echo 1;;
+  *verdict.tsv*) printf '1\\tTestExample\\tPASS\\t./internal/intake\\n' > "$last";;
+  *run.json*) echo '{"step_exit_codes":[0]}' > "$last";;
+  *step-1.log*|*step-1.stderr.log*) : > "$last";;
+  *artifacts.tar*) tar -C "$FIXTURE" -cf "$last" artifacts;;
+esac
+`,
+    { mode: 0o755 }
+  );
+}
+
+function transientRun(env: Record<string, string>) {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  const fixture = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(join(fixture, "artifacts"), { recursive: true });
+  writeFileSync(join(fixture, "artifacts/evidence.txt"), "evidence\n");
+  const created = join(dir, "created");
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *create*) echo created > "$CREATED"; printf job;;
+  *"get job"*) printf '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}';;
+esac
+`,
+    { mode: 0o755 }
+  );
+  transientGcloud(bin);
+  const calls = join(dir, "calls");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      FIXTURE: fixture,
+      CALLS: calls,
+      CREATED: created,
+      PATH: `${bin}:${process.env.PATH}`,
+      ...env,
+    }
+  );
+  return {
+    result,
+    calls: Number(readFileSync(calls, "utf8")),
+    created: existsSync(created),
+  };
+}
+
+test("a gcloud call snapd fails before it runs is made again, and the run goes on", () => {
+  const { result, calls } = transientRun({ TRANSIENT: "2" });
+  const stderr = result.stderr.toString();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("VERDICT pass");
+  expect(stderr).toContain("(try 1 of 5); trying again in 1s");
+  expect(stderr).toContain("(try 2 of 5); trying again in 2s");
+  expect(stderr).not.toContain("giving up");
+  // The tools upload failed twice and was made a third time; the run's other calls came after it.
+  expect(calls).toBeGreaterThan(3);
+});
+
+test("five such failures in a row give up, naming snapd's error, before any Job is made", () => {
+  const { result, calls, created } = transientRun({ TRANSIENT: "5" });
+  const stderr = result.stderr.toString();
+  expect(result.exitCode).toBe(3);
+  expect(calls).toBe(5);
+  expect(stderr).toContain(
+    'gcloud storage cp failed 5 times with snapd\'s "transient scope not created"; giving up'
+  );
+  expect(stderr).toContain("could not obtain a verdict");
+  expect(created).toBe(false);
+});
+
+test("any other gcloud failure is not made again", () => {
+  const { result, calls, created } = transientRun({ TRANSIENT: "0", OTHER_FAILURE: "1" });
+  expect(result.exitCode).toBe(3);
+  expect(calls).toBe(1);
+  expect(result.stderr.toString()).toContain("403 Forbidden");
+  expect(result.stderr.toString()).not.toContain("trying again");
+  expect(created).toBe(false);
+});
+
+// A signal during the verdict poll, a gcloud call made with its stderr dropped, runs cleanup under
+// that redirection; cleanup must still delete the Job and be heard saying so.
+test("an interrupt during the verdict poll still deletes the Job and is heard", async () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const release = join(dir, "release");
+  const polling = join(dir, "polling");
+  const deletes = join(dir, "deletes");
+  expect(Bun.spawnSync(["mkfifo", release]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["mkfifo", polling]).exitCode).toBe(0);
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *"delete job job"*) echo "$*" >> "$DELETES"; echo 'job.batch "job" deleted from builds namespace';;
+  *"get job"*) printf '{"status":{}}';;
+  *create*) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+case "$*" in
+  *"objects describe"*) echo 1;;
+  *verdict.tsv*) echo polling > "$POLLING"; read -r _ < "$RELEASE"; exit 1;;
+  *step-1.log*) exit 1;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const proc = Bun.spawn(
+    clientArgs(repo, [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ]),
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        RELEASE: release,
+        POLLING: polling,
+        DELETES: deletes,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    }
+  );
+  const stderr = new Response(proc.stderr).text();
+  // The fake's write to the polling fifo blocks until this read: the client is then in the poll.
+  const reached = Bun.spawn(["bash", "-c", 'cat "$1"', "_", polling], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(await reached.exited).toBe(0);
+  expect(await new Response(reached.stdout).text()).toBe("polling\n");
+  proc.kill("SIGTERM");
+  const unblock = Bun.spawn(["bash", "-c", 'printf "go\\n" > "$1"', "_", release], {
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  expect(await unblock.exited).toBe(0);
+  expect(await proc.exited).toBe(143);
+  expect(readFileSync(deletes, "utf8").trim().split("\n")).toEqual([
+    "--kubeconfig /example -n builds delete job job --ignore-not-found --wait=false",
+  ]);
+  expect(await stderr).toContain('job.batch "job" deleted from builds namespace');
 });
 
 test("the client downloads the step's artifacts to its output directory", () => {

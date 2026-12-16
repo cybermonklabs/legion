@@ -10,7 +10,7 @@ The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATAB
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The optional `namespace` defaults to `builds`.
-The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
+The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager as its current context.
 
 ```sh
 scripts/e2e/daemon-go-job.sh --ref HEAD \
@@ -59,4 +59,6 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
+Where gcloud is a snap, a call can fail before gcloud runs with snapd's `transient scope not created`; the client makes such a call again, after 1, 2, 3 and 4 seconds, five tries in all, and then fails naming that error.
+Any other gcloud failure is not retried.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

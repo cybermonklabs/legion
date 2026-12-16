@@ -69,14 +69,46 @@ if [ -z "$title" ] && command -v envoy >/dev/null; then
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
+# The client's own stderr. A signal that lands inside a call made with 2>/dev/null runs its trap,
+# and so cleanup, under that redirection; cleanup writes here instead, so what it says is seen.
+exec 4>&2
 mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
 work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
 job='' downloaded=false finished=false create_started=false
+# Where gcloud is a snap, it can fail before gcloud itself runs, when snapd cannot make the
+# process's systemd scope in time ("transient scope not created in 10s"), more often while many
+# gclouds start at once. Nothing of the call ran, so making it again is safe. gcloud_call runs
+# gcloud with its arguments, again after a pause when it fails that way, at most gcloud_tries
+# times, and answers gcloud's last exit status; any other failure is answered at once. gcloud's
+# standard error reaches the client's as it is written, and a copy of it is read for the error.
+gcloud_tries=5
+gcloud_call() {
+  local try=1 status err
+  err=$(mktemp "$work/gcloud-stderr.XXXXXX")
+  while :; do
+    status=0
+    # pipefail answers gcloud's status: tee's is 0.
+    { gcloud "$@" 2>&1 1>&3 3>&- | tee "$err" >&2; } 3>&1 || status=$?
+    if [ "$status" = 0 ] || ! grep -q 'transient scope not created' "$err"; then
+      rm -f "$err"
+      return "$status"
+    fi
+    if [ "$try" -ge "$gcloud_tries" ]; then
+      echo "daemon-go-job: gcloud $1 $2 failed $try times with snapd's \"transient scope not created\"; giving up" >&2
+      rm -f "$err"
+      return "$status"
+    fi
+    echo "daemon-go-job: gcloud $1 $2 failed with snapd's \"transient scope not created\" (try $try of $gcloud_tries); trying again in ${try}s" >&2
+    sleep "$try"
+    try=$((try + 1))
+  done
+}
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$?
   trap - EXIT
   trap '' INT TERM HUP
+  exec 2>&4
   if [ "$create_started" = true ] && [ -z "$job" ]; then
     # create_started is set before the fork, and the create's subshell is this shell's only
     # background child, so a bare wait finds it even when a signal ends the script just after the fork.
@@ -91,7 +123,7 @@ cleanup() {
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=${#steps[@]}; n++)); do
-      gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
+      gcloud_call storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
@@ -141,17 +173,17 @@ if [ "$dry" = false ]; then
     git --git-dir="$work/bundle.git" bundle create "$work/legion.bundle" refs/heads/input --not refs/heads/base
     unset GIT_ALTERNATE_OBJECT_DIRECTORIES
     bundle_sha=$(sha256sum "$work/legion.bundle" | cut -d ' ' -f1)
-    gcloud storage cp --if-generation-match=0 "$work/legion.bundle" "$input/legion.bundle"
-    bundle_gen=$(gcloud storage objects describe "$input/legion.bundle" --format='value(generation)')
+    gcloud_call storage cp --if-generation-match=0 "$work/legion.bundle" "$input/legion.bundle"
+    bundle_gen=$(gcloud_call storage objects describe "$input/legion.bundle" --format='value(generation)')
   fi
   if [ -n "$patch" ]; then
-    gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
-    patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
+    gcloud_call storage cp --if-generation-match=0 "$patch" "$input/change.patch"
+    patch_gen=$(gcloud_call storage objects describe "$input/change.patch" --format='value(generation)')
   fi
   tar -C "$here/lib" -cf "$work/tools.tar" daemon-go-job-run.sh report-port.sh
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
-  gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
-  tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
+  gcloud_call storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
+  tools_gen=$(gcloud_call storage objects describe "$input/tools.tar" --format='value(generation)')
 fi
 config=$(jq -cn --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson steps "$step_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:$steps,timeout:$timeout,race:$race,nats:$nats}' | base64 -w0)
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
@@ -180,7 +212,7 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     continue
   fi
   read_failures=0
-  if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; fi
+  if gcloud_call storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; fi
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
@@ -188,12 +220,12 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
     jq -r '.status.conditions[]? | select(.type == "Failed" and .status == "True") | "Job failed: \(.reason // "unknown"): \(.message // "")"' <<<"$state" >&2
-    if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if gcloud_call storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
-    if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if gcloud_call storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
+    if gcloud_call storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     echo 'Job ended before verdict' >&2
     exit 3
   fi
@@ -204,14 +236,14 @@ jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_
 awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
-gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
+gcloud_call storage cp "$output/run.json" "$out/run.json" || exit 3
 for ((n=1; n<=${#steps[@]}; n++)); do
-  gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
-  gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
+  gcloud_call storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
+  gcloud_call storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
-remote_archive_size=$(gcloud storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
+remote_archive_size=$(gcloud_call storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
 [[ $remote_archive_size =~ ^[0-9]+$ ]] && [ "$remote_archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB or has invalid size' >&2; exit 3; }
-gcloud storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
+gcloud_call storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
 archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
 mkdir -p "$out/artifacts"
@@ -222,7 +254,7 @@ echo "Job failed pods: $failed_pods"
 jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
-gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
+gcloud_call storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
