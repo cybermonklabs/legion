@@ -75,11 +75,11 @@
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
 # a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
+# `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
+# github.com itself, with the pinned host keys and with a copy of the script whose pinned key
+# GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
+# release-push-host-keys.test.sh's, a target of their own that reads the network, so this harness
+# reads none and its result is reused until one of its inputs changes.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
@@ -2171,63 +2171,6 @@ check "extract-built, a good build: the files hold the build's bytes" \
   "$(diff -r "$tars/land/dist" "$xa/packages/claude-envoy/dist" >/dev/null && diff -r "$tars/land/legion" "$xa/packages/claude-envoy/legion" >/dev/null && echo true || echo false)"
 check "extract-built, a good build: HEAD and the index as they were, the rest of the tree untouched" \
   "$(is "$(git -C "$xa" rev-parse HEAD)|$(git -C "$xa" diff --cached --name-only)|$(git -C "$xa" status --porcelain -- README.md)" "$xbase||")"
-
-echo
-echo "Case: push-tag holds GitHub's host keys and refuses any other"
-# These reach github.com over SSH with a throwaway key no repository trusts, so each push is
-# refused; what matters is which refusal. Without the network they are skipped, not counted.
-if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
-  github_push() {
-    local script=$1
-    shift
-    rm -rf "$pt/tmp" && mkdir "$pt/tmp"
-    set +e
-    out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=sjawhar/release-push-test-nonexistent \
-      DEPLOY_KEY="$(<"$work/deploy")" "$@" "$script" push-tag pkg-v1.0.1 2>&1)
-    rc=$?
-    set -e
-    left=$(find "$pt/tmp" -mindepth 1 | wc -l)
-  }
-  github_push "$release_push"
-  check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
-    "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
-  check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  mkdir -p "$pt/swapped/.github/scripts"
-  leak_rules_into "$pt/swapped"
-  ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
-  python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
-import re
-import sys
-
-source, target, other = sys.argv[1:]
-text = open(source).read()
-pinned = re.findall(r"(?m)^github\.com \S+ \S+$", text)
-assert len(pinned) == 3, pinned
-text = re.sub(r"(?m)^github\.com ssh-ed25519 \S+$", "github.com ssh-ed25519 " + other, text)
-text = re.sub(r"(?m)^github\.com (ecdsa-sha2-nistp256|ssh-rsa) \S+\n", "", text)
-open(target, "w").write(text)
-PY
-  chmod +x "$pt/swapped/.github/scripts/release-push.sh"
-  github_push "$pt/swapped/.github/scripts/release-push.sh"
-  check "a swapped host key: exits non-zero, the host key refused before any login" \
-    "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
-  check "a swapped host key: no login was tried" "$(is "$(contains "$out" 'Permission denied (publickey)')" false)"
-  check "a swapped host key: nothing is left in TMPDIR" "$(is "$left" 0)"
-else
-  echo "  SKIP: the host-key cases (github.com:22 is unreachable)"
-fi
-
-echo
-echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# A rotation shows up here first. It needs gh signed in and the network, and is skipped without.
-if command -v gh >/dev/null && published=$(gh api meta --jq '.ssh_keys[]' 2>/dev/null) && [ -n "$published" ]; then
-  pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-  check "the pinned keys equal gh api meta's ssh_keys" "$(is "$pinned" "$(sort <<<"$published")")"
-else
-  echo "  SKIP: the published-keys comparison (gh api meta failed: no gh, no sign-in or no network)"
-fi
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
