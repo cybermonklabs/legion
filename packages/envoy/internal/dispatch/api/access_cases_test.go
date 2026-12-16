@@ -1,5 +1,4 @@
-// access_cases_test.go holds the 13 access cases of
-// dispatch://INFRA-6168/artifact/access-cases-for-6138-md to a committed ledger
+// access_cases_test.go holds the 13 access cases of the row-security work to a committed ledger
 // (testdata/access_cases.tsv). For each row of the ledger the test serves the request as the row's
 // reader against the private project's row and against a twin that names a row nobody holds, and
 // reads a verdict: hidden where the two answers are one, leaks where they differ, and, for the
@@ -9,7 +8,7 @@
 // control reader - alice, who owns the private project, carol, whom its access list names, or bob
 // on the public project - does not get the data.
 //
-// Each slice of INFRA-6168 flips its cases' rows from leaks to hidden in its own diff, so this
+// Each slice of the row-security work flips its cases' rows from leaks to hidden in its own diff, so this
 // ledger is the instrument that says what a slice closed and what it did not. The world is
 // access_cases_world_test.go's.
 package api
@@ -542,9 +541,43 @@ func accessCaseShortIDRows() []accessCaseRow {
 			bob, accessCaseBob, http.MethodGet, "/api/v1/messages/{short_message}", ""),
 		accessCaseTwin("1", "GET /api/v1/artifacts/{id} (an id written short that the private project's document alone carries)",
 			bob, accessCaseBob, http.MethodGet, "/api/v1/artifacts/{short_document}", ""),
-		accessCaseNamesRow("1", "GET /api/v1/references/questions (an id written short that one ask of each project carries)",
-			bob, accessCaseBob, http.MethodGet, "/api/v1/references/questions?kind=ask&id="+accessCaseShortKinds[0].shared, "", "{shared_ask}"),
+		accessCaseSharedPrefixRow(),
 	}
+}
+
+// accessCaseSharedPrefixRow is case 1's question map by a prefix one ask of each project carries.
+// For bob, who reads only the public project, that prefix names one ask, the public project's,
+// so the row is hidden where bob's answer by the prefix is his answer by that ask's whole id, and
+// leaks where it is not: an ambiguity that lists the private project's ask tells bob it exists.
+// alice reads both projects, so her answer by the prefix must be the 409 ID_AMBIGUOUS that shows
+// the prefix names a private ask at all, and bob's answer by the public ask's whole id must be
+// that ask's map.
+func accessCaseSharedPrefixRow() accessCaseRow {
+	const request = "GET /api/v1/references/questions (an id written short that one ask of each project carries)"
+	path := func(id string) string { return "/api/v1/references/questions?kind=ask&id=" + id }
+	return accessCaseRow{number: "1", request: request, reader: unlistedPerson,
+		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
+			t.Helper()
+			prefix := accessCaseShortKinds[0].shared
+			shared := accessCaseBob.send(t, world, http.MethodGet, path(prefix), "", "")
+			notes.take(world, "by the shared prefix", unlistedPerson, shared)
+			whole := accessCaseBob.send(t, world, http.MethodGet, path(world.shown.sharedAsk), "", "")
+			notes.take(world, "by the public ask's whole id", unlistedPerson, whole)
+			owner := accessCaseAlice.send(t, world, http.MethodGet, path(prefix), "", "")
+			notes.take(world, "the control, alice, by the shared prefix", brokerTestPerson, owner)
+			if owner.Code != http.StatusConflict || !strings.Contains(owner.Body.String(), contracts.IDAmbiguous) {
+				t.Errorf("1 / %s: alice is answered %d %s by the shared prefix, want 409 %s: the prefix names no ask of %s, so this reading sees nothing",
+					request, owner.Code, strings.TrimSpace(owner.Body.String()), contracts.IDAmbiguous, world.hidden.project)
+			}
+			if whole.Code != http.StatusOK {
+				t.Errorf("1 / %s: bob is answered %d %s by the public ask's whole id, want 200",
+					request, whole.Code, strings.TrimSpace(whole.Body.String()))
+			}
+			if shared.Code == whole.Code && shared.Body.String() == whole.Body.String() {
+				return accessCaseHidden
+			}
+			return accessCaseLeaks
+		}}
 }
 
 // accessCaseItemRows are cases 2, 2a, 2b and 2c: the routes that name an issue, an ask, a comment
@@ -584,7 +617,7 @@ func accessCaseItemRows() []accessCaseRow {
 // item of the private project, or its issue.
 func accessCaseGraphRows() []accessCaseRow {
 	bob := unlistedPerson
-	// A dispatch:// address in a query, escaped as a query value is.
+	// A reference address in a query, escaped as a query value is.
 	address := func(of string) string { return "dispatch%3A%2F%2F" + of }
 	return []accessCaseRow{
 		accessCaseTwin("3", "GET /api/v1/references?to= (the private project's comment)", bob, accessCaseBob, http.MethodGet,
@@ -610,9 +643,12 @@ func accessCaseAskRows() []accessCaseRow {
 	return []accessCaseRow{
 		accessCaseTwin("4", "POST /api/v2/definitions (the private project's ask by ask_id)", bob, accessCaseBob, http.MethodPost,
 			"/api/v2/definitions", `{"ask_id":"{ask}","words":["way"]}`),
-		accessCaseNamesRow("5", "GET /api/v2/asks", bob, accessCaseBob, http.MethodGet, "/api/v2/asks", "", "{list_ask}"),
+		// The open lists are read for the ask open on each project's issue; the session's
+		// answers are read for the ask that session opened, which alice answered.
+		accessCaseNamesRow("5", "GET /api/v2/asks?project=", bob, accessCaseBob, http.MethodGet,
+			"/api/v2/asks?project={project}", "", "{ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/asks/open?project=", bob, accessCaseBob, http.MethodGet,
-			"/api/v1/asks/open?project={project}", "", "{list_ask}"),
+			"/api/v1/asks/open?project={project}", "", "{ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/inbox", bob, accessCaseBob, http.MethodGet, "/api/v1/inbox", "", "{owner_ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/agents/{session_id}/answers", bob, accessCaseBob, http.MethodGet,
 			"/api/v1/agents/"+brokerTestSession+"/answers", "", "{list_ask}"),
@@ -700,7 +736,7 @@ func accessCaseEventRows() []accessCaseRow {
 // of the log, read up to the rename of the public project's issue, which every caller reads. It
 // is hidden where nothing the socket sent bob names the private project, and leaks where
 // something does. Alice's socket is the control: it must be sent the private project's rows.
-// INFRA-7414's E3 is the change that flips it.
+// The live socket's per-recipient re-read is the change that flips it, and no policy slice does.
 func accessCaseLiveSocketRow() accessCaseRow {
 	return accessCaseRow{number: "7", request: "GET /ws/live (the events view, resumed from the start of the log)",
 		reader: unlistedPerson,
