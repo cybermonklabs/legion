@@ -159,10 +159,13 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 // one `github app kms binding` line the boot writes: the App id, the bound version's name and the
 // fingerprint of its public key as GitHub's App settings page shows a key, SHA256: and the standard
 // base64 of the SHA-256 of the key's DER SubjectPublicKeyInfo, computed here from the key itself,
-// and no key material. Named revert: log no binding line, or the fingerprint in another form, and
-// the line is missing or differs.
+// and no key material. The message is matched as written, not through secrets.KMSBindingMessage:
+// the deployment's import instructions read the line by that literal text. Named revert: log no
+// binding line, under another message, or the fingerprint in another form, and the line is missing
+// or differs.
 func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	const bindingLine = `msg="github app kms binding"`
 	logged := captureLog(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -190,12 +193,12 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	var line string
 	for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
 		for candidate := range strings.Lines(logged.String()) {
-			if strings.Contains(candidate, `msg="`+secrets.KMSBindingMessage+`"`) {
+			if strings.Contains(candidate, bindingLine) {
 				line = candidate
 			}
 		}
 		if line == "" && time.Now().After(deadline) {
-			t.Fatalf("the boot logged no %q line within 10 s; the log reads:\n%s", secrets.KMSBindingMessage, logged.String())
+			t.Fatalf("the boot logged no %s line within 10 s; the log reads:\n%s", bindingLine, logged.String())
 		}
 	}
 	// The text handler quotes a value that holds '=', as base64's padding does.
@@ -207,7 +210,7 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	if strings.Contains(line, "BEGIN") || strings.Contains(line, base64.StdEncoding.EncodeToString(der)[:40]) {
 		t.Fatalf("the binding line %q carries key material", line)
 	}
-	if count := strings.Count(logged.String(), `msg="`+secrets.KMSBindingMessage+`"`); count != 1 {
+	if count := strings.Count(logged.String(), bindingLine); count != 1 {
 		t.Fatalf("the boot logged %d binding lines; want one", count)
 	}
 }

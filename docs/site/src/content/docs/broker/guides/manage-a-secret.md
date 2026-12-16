@@ -188,7 +188,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
   version and no key:
   `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
-  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)),
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
   `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
