@@ -828,11 +828,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // transaction still takes the issue's owner lock, as the release that appends does, so the gate
 // changes what a settle writes and not what it waits for.
 //
-// Where a read of the CI record failed in a way a later read may mend (computed.retry), the
-// states it read are stored unknown for read_failed and the marks read are deleted all the same,
-// as a release whose test handoff waits on them deletes them to answer that handoff (this
-// release never answers 503 CHECK_STATES_UNSETTLED: its test handoff waits on no mark), and one
-// new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
+// Where a read of the CI record failed in a way a later read may mend (computed.retry), the states
+// it read are stored unknown for read_failed, the marks read are deleted all the same, and one new
+// mark is left, due as retryAfter answers, with one more failure than the marks read counted.
 // Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
 // mark is left due a second after it goes, unless one is already due by then. Neither of those
 // marks notifies: each is due later, and the loop's next pass reads when (nextDue). Only the

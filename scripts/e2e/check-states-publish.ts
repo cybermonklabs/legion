@@ -69,8 +69,8 @@
 // goes on through the retractions that leave the issue as the next case needs it, and its FAIL
 // line names each such failure. So a build that appends the event fails every case it lets reach
 // its window on its no-envelope assertion, and on no state an earlier case left; a build whose test
-// handoff also waits for its issue's due marks, as main's does, fails test-handoff-unsettled before
-// its window, on the handoff's exit code.
+// handoff also waits for its issue's due marks fails test-handoff-unsettled before its window, on
+// the handoff's exit code.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
 // follows, counting every check.state_changed envelope the run read, the setup's heads included,

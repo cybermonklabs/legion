@@ -353,8 +353,8 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 // handler's 503 CHECK_STATES_UNSETTLED under the request's Idempotency-Key, so a repeat under that
 // key is answered it again, replayed, and the handler runs once; a 503 of any other code, from a
 // handler that has not called keepKeyedFailure, releases the key, and the repeat runs the handler
-// again. No handler of this release answers CHECK_STATES_UNSETTLED: the layer keeps the rule of a
-// release whose test handoff refuses with it, which the clients' rule mirrors (retriesUnderKey).
+// again. The layer keeps the rule of a release whose test handoff refuses with it, which the
+// clients' rule mirrors (retriesUnderKey).
 func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -146,9 +146,9 @@ var uncreatedMinutesPattern = regexp.MustCompile(`^(?:(?:([0-9]+)h)?(?:([0-9]+)m
 // build reads but cannot create yet (bridgesMinutes): as the version-16 build that stored the `m`
 // form reads one in a write, whole hours, whole minutes or both, any whole count from 0 to
 // maxHeldMinutes (45m, 2h, 1h30m, 0m), and as the plain count (90), which legion-envoy-v37.0.0
-// refuses but main's grammar and its writers use, the build that creates the attribute reads, and
-// this build stores as `90m`, which v37.0.0 reads. It refuses every other spelling. Its value is
-// written back as its count followed by one `m` (encodeTypedAttribute).
+// refuses but the grammar of the build that creates the attribute takes, its writers write and its
+// reader reads, and which this build stores as `90m`, which v37.0.0 reads. It refuses every other
+// spelling. Its value is written back as its count followed by one `m` (encodeTypedAttribute).
 func parseUncreatedMinutesAttribute(_, name string, _ BlockAttributeSchema, raw any) (any, error) {
 	text, ok := raw.(string)
 	if !ok {

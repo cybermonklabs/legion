@@ -192,9 +192,10 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // this build reads but cannot create yet where live holds one already, as an upload of the whole
 // document may, and is refused one live holds none of; it may set or change a `minutes` value, such
 // as a `size`, as every write may: before the raise that creates it, in the grammar of the
-// version-16 build that stored the `m` form, its first value in a document included, and after it,
-// only to a count within the bound. A block id the text repeats is refused, as parseInput refuses
-// it. Its tables' short rows are padded on budget, which the write's other markdown shares.
+// version-16 build that stored the `m` form or as the plain count of minutes (90), its first value
+// in a document included, and after it, only to a count within the bound. A block id the text
+// repeats is refused, as parseInput refuses it. Its tables' short rows are padded on budget, which
+// the write's other markdown shares.
 func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
