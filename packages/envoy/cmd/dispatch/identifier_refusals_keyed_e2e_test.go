@@ -633,19 +633,34 @@ func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders
 	return head, seeds
 }
 
-// famKeyedLegacySetupEntries are the keyed entries whose request names an identifier that only a
-// legacy row can hold: the builder seeds the session group with the lone-CR member its remove[]
-// names through a group create, which H refuses, so H cannot make the row it is then asked about.
+// famKeyedLegacySetupEntries are the keyed entries whose fresh-key request is built once, on the
+// database famKeyedLegacySetupStack seeds, never on head. Each builder names the rows it seeds, or
+// the rows its request writes, from the entry and form alone: a session group and its kept
+// session, a created group's sessions, an external link's URL. Refusal-build sends the same
+// entry's forms to head first, so a second build there would meet those rows (409
+// SESSION_IN_GROUP or EXTERNAL_LINK_TAKEN). The remove[] entries' group also holds the lone-CR
+// member the request names, a legacy row as the warning release stored it.
 var famKeyedLegacySetupEntries = map[string]bool{
-	"r12-patch-api-v1-delivery-session-groups-id-remove": true,
-	"r12-patch-api-v2-session-groups-id-remove":          true,
+	"r07-patch-api-v1-issues-key-external-links-url":       true,
+	"r07-patch-api-v2-issues-key-external-links-url-plain": true,
+	"r11-post-api-v1-delivery-session-groups-name":         true,
+	"r11-post-api-v2-session-groups-name":                  true,
+	"r11-patch-api-v1-delivery-session-groups-id-name":     true,
+	"r11-patch-api-v2-session-groups-id-name":              true,
+	"r12-post-api-v1-delivery-session-groups-sessions":     true,
+	"r12-post-api-v2-session-groups-sessions":              true,
+	"r12-patch-api-v1-delivery-session-groups-id-add":      true,
+	"r12-patch-api-v2-session-groups-id-add":               true,
+	"r12-patch-api-v1-delivery-session-groups-id-remove":   true,
+	"r12-patch-api-v2-session-groups-id-remove":            true,
 }
 
-// famKeyedLegacySetupStack builds each legacy-setup entry's fresh-key request on the historical
-// warning-build seeder (W itself in complete mode), which writes the legacy row as the warning
-// release wrote it, on a database of its own. The seeder then stops and H boots on that database
-// to serve the requests, as H boots on W's upgraded database for every other legacy fixture. The
-// requests are by entry ID; the stack is nil when no entry needs one.
+// famKeyedLegacySetupStack builds each such entry's fresh-key request on the historical
+// warning-build seeder (W itself in complete mode), which writes the rows the builder seeds as the
+// warning release wrote them, on a database of its own. The seeder then stops and H boots on that
+// database to serve the requests and their clean retries, as H boots on W's upgraded database for
+// every other legacy fixture. The requests are by entry ID; the stack is nil when no entry needs
+// one.
 func famKeyedLegacySetupStack(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, freshProject string) (*identifierRoleStack, map[string]identifierBuiltRequest) {
 	t.Helper()
 	var entries []identifierInventoryEntry
@@ -1374,7 +1389,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				if famKeyedLegacySetupEntries[entry.ID] {
 					seeded, ok := legacyRequests[entry.ID]
 					if !ok {
-						t.Fatalf("keyed/%s/fresh-key: no warning-build seed of the legacy row the request names", entry.ID)
+						t.Fatalf("keyed/%s/fresh-key: no request built on the warning-build seeder's database", entry.ID)
 					}
 					req = seeded
 				} else {

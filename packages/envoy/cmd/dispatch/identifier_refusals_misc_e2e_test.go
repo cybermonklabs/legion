@@ -517,7 +517,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	maps.Copy(builders, idRefEntryBuilders)
 	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
-	m := famMiscMixed{h: h, builders: builders, settler: newFamKeyedSettler(t), warningCodes: famKeyedWarningCodes(t)}
+	m := famMiscMixed{h: h, builders: builders, settler: newFamKeyedSettler(t), warningCodes: famKeyedWarningCodes(t), refusedOnBase: famMiscRefusedOnBaseControls(t, h)}
 
 	var plain, hooked, grouped, apps, noControl []identifierInventoryEntry
 	for _, entry := range h.Inventory.Entries {
@@ -564,7 +564,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			t.Run(entry.ID, func(t *testing.T) {
 				seeded, ok := requests[entry.ID]
 				if !ok {
-					t.Fatalf("mixed-build/%s: no warning-build seed of the session group the request names", entry.ID)
+					t.Fatalf("mixed-build/%s: no request built on the warning build's own database", entry.ID)
 				}
 				m.runEntry(t, entry, groupHead, groupBase, &seeded)
 			})
@@ -590,10 +590,38 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 
 // famMiscMixed is what every mixed-build case reads.
 type famMiscMixed struct {
-	h            *identifierRefusalsHarness
-	builders     map[string]registeredEntryBuilder
-	settler      *famKeyedSettler
-	warningCodes map[string]string
+	h             *identifierRefusalsHarness
+	builders      map[string]registeredEntryBuilder
+	settler       *famKeyedSettler
+	warningCodes  map[string]string
+	refusedOnBase map[string]bool
+}
+
+// idRefRefusedOnBaseControlEnv names, comma-separated, the mixed-build entries whose refused
+// request a development run sends to B in place of H, on the database the two serve: B stores the
+// row H must not, so the refusal's no-effect checks must fail on it.
+const idRefRefusedOnBaseControlEnv = "IDENTIFIER_REFUSALS_REFUSED_ON_B_CONTROL"
+
+// famMiscRefusedOnBaseControls reads idRefRefusedOnBaseControlEnv, which only a run under a
+// development selector takes, since a proof run must send every refused request to H.
+func famMiscRefusedOnBaseControls(t *testing.T, h *identifierRefusalsHarness) map[string]bool {
+	t.Helper()
+	raw := strings.TrimSpace(os.Getenv(idRefRefusedOnBaseControlEnv))
+	if raw == "" {
+		return nil
+	}
+	if h.Inputs.DevSelector == "" {
+		t.Fatalf("%s=%q needs a development selector (%s): a proof run sends every refused request to H", idRefRefusedOnBaseControlEnv, raw, idRefDevSelectorEnv)
+	}
+	controls := map[string]bool{}
+	for id := range strings.SplitSeq(raw, ",") {
+		id = strings.TrimSpace(id)
+		if _, ok := h.ByID[id]; !ok {
+			t.Fatalf("%s names %q, which is no inventory entry", idRefRefusedOnBaseControlEnv, id)
+		}
+		controls[id] = true
+	}
+	return controls
 }
 
 // runEntry judges entry's control form on head and on base, which serve one database: H must
@@ -623,7 +651,12 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	if entry.Keyed {
 		hReq.IdempotencyKey = fmt.Sprintf("fam-mixed-h-%s-%d", entry.ID, seq)
 	}
-	hAns, hLogs, before, after := famMiscSendSettled(t, m.settler, head, "mixed-build/"+entry.ID+"/head", hReq)
+	target := head
+	if m.refusedOnBase[entry.ID] {
+		t.Logf("mixed-build/%s/head: control: the refused request goes to B, so its no-effect checks must fail", entry.ID)
+		target = base
+	}
+	hAns, hLogs, before, after := famMiscSendSettled(t, m.settler, target, "mixed-build/"+entry.ID+"/head", hReq)
 	famKeyedAssertPreClaimRefusal(t, "mixed-build/"+entry.ID+"/head", entry.Status, entry.Code, entry.Field, hReq.SideTokens, hAns, hLogs)
 	assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
 
@@ -637,7 +670,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	bReq.UserAgent = m.h.nextUserAgent("mixed-b-" + entry.ID)
 	bAns, _, bRawLogs := base.stack.sendBuilt(t, bReq)
 	if bAns.status != entry.Control.WarningStatus {
-		t.Errorf("mixed-build/%s/base: status=%d, want warning status %d", entry.ID, bAns.status, entry.Control.WarningStatus)
+		t.Errorf("mixed-build/%s/base: status=%d (code=%q), want warning status %d", entry.ID, bAns.status, bAns.code(), entry.Control.WarningStatus)
 	}
 	if code := m.warningCodes[entry.ID]; code != "" {
 		if bAns.code() != code {
@@ -686,23 +719,31 @@ func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, headProjec
 		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject}
 }
 
-// famMiscMixedGroupEntries are the mixed-build entries whose builder names the session group it
-// seeds, and the group's kept session, from the entry and form alone. Built a second time on one
+// famMiscMixedGroupEntries are the mixed-build entries whose builder names the rows it seeds, or
+// the rows its request writes, from the entry and form alone: a session group and its kept
+// session, a created group's sessions, an external link's URL. Built a second time on one
 // database, by B beside H or after the keyed family's W seeds of the same entries on upgraded,
-// the seed meets the first build's group (409 SESSION_IN_GROUP). The remove entries' group also
-// holds the lone-CR member the request names, a row only the warning build writes.
+// the request meets the first build's rows (409 SESSION_IN_GROUP or EXTERNAL_LINK_TAKEN). The
+// remove entries' group also holds the lone-CR member the request names, a legacy row as the
+// warning release stored it.
 var famMiscMixedGroupEntries = map[string]bool{
-	"r11-patch-api-v1-delivery-session-groups-id-name":   true,
-	"r11-patch-api-v2-session-groups-id-name":            true,
-	"r12-patch-api-v1-delivery-session-groups-id-add":    true,
-	"r12-patch-api-v2-session-groups-id-add":             true,
-	"r12-patch-api-v1-delivery-session-groups-id-remove": true,
-	"r12-patch-api-v2-session-groups-id-remove":          true,
+	"r07-patch-api-v1-issues-key-external-links-url":       true,
+	"r07-patch-api-v2-issues-key-external-links-url-plain": true,
+	"r11-post-api-v1-delivery-session-groups-name":         true,
+	"r11-post-api-v2-session-groups-name":                  true,
+	"r11-patch-api-v1-delivery-session-groups-id-name":     true,
+	"r11-patch-api-v2-session-groups-id-name":              true,
+	"r12-post-api-v1-delivery-session-groups-sessions":     true,
+	"r12-post-api-v2-session-groups-sessions":              true,
+	"r12-patch-api-v1-delivery-session-groups-id-add":      true,
+	"r12-patch-api-v2-session-groups-id-add":               true,
+	"r12-patch-api-v1-delivery-session-groups-id-remove":   true,
+	"r12-patch-api-v2-session-groups-id-remove":            true,
 }
 
 // famMiscMixedGroupPair builds each of entries' control-form request once, on W and on a database
-// of its own, which writes each group as the warning release wrote it. W then stops, H migrates the
-// database and B serves it beside H. The requests are by entry ID.
+// of its own, which writes the rows each builder seeds as the warning release wrote them. W then
+// stops, H migrates the database and B serves it beside H. The requests are by entry ID.
 func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base famMiscBuild, requests map[string]identifierBuiltRequest) {
 	t.Helper()
 	db := storetest.Empty(t)
