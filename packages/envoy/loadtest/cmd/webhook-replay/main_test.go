@@ -69,9 +69,10 @@ func replayInputs(t *testing.T, secret string) (secretFile, jobs, corpus string)
 
 // The replay sends the corpus's GitHub deliveries and the recorded workflow_job bodies, each under
 // a delivery id of its own and signed again with the listener's secret, so the listener takes every
-// one; with -redeliver-every 1 each workflow_job goes again under its own id. It leaves out the
-// corpus's Slack and large deliveries, reports each event's 2xx count and exits 0, and it never
-// prints the secret.
+// one; with -redeliver-every 1 each workflow_job goes again under its own id, so each job id reaches
+// the listener exactly twice, whatever other sends land between the two. It leaves out the corpus's
+// Slack and large deliveries, reports each event's 2xx count and exits 0, and it never prints the
+// secret.
 func TestTheReplaySignsEachDeliveryAgainUnderAnIDOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const secret = "listener-secret"
@@ -100,9 +101,9 @@ func TestTheReplaySignsEachDeliveryAgainUnderAnIDOfItsOwn(t *testing.T) {
 		}
 		seen[id]++
 	}
-	for i := 0; i < len(jobIDs); i += 2 {
-		if jobIDs[i] != jobIDs[i+1] {
-			t.Fatalf("a redelivery came under %s after %s, want the first send's id", jobIDs[i+1], jobIDs[i])
+	for _, id := range jobIDs {
+		if seen[id] != 2 {
+			t.Fatalf("workflow_job id %s reached the listener %d times, want twice: its send and its redelivery under the same id", id, seen[id])
 		}
 	}
 	for _, id := range pushes {
