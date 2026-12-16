@@ -87,12 +87,12 @@ Each step must exit 0; the first that does not ends the run.
 
 1. `install-head`, `contracts`: `bun install --frozen-lockfile`; `bun run build:contracts` in `packages/dispatch`.
 2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`. Before typecheck, copy the tools' `container-boundaries.e2e.ts` and `editor-sample.e2e.ts` into the checkout, so Dispatch's normal project build checks the added browser rows with their referenced programs.
-3. `helper-<file>`: `bun run test:web` on each of the 19 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts`, the central contract's `textarea-list-newline-intent.test.ts` and the deterministic parser-count test `textarea-list-source-reading.test.ts` among them.
+3. `helper-<file>`: `bun run test:web` on every `textarea-list-*.test.ts` under `web/src/features/conversation/` that the checkout holds, and on `list-item-writers.test.ts`, one file a step.
 4. `agent-view-<file>`: the same on the five agent-view files.
 5. `merged-composer-<stem>`: the same on the three composer files `conversation/MentionComposer.test.tsx`, `issue-page/IssueComposer.test.tsx` and `issue-page/threads/MessageBox.test.tsx`, one file a step.
 6. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
 7. `web-build`: Dispatch's web build of the tested tree.
-8. `proof-typecheck`, `proof-<file>`, `proof-copies`: the Proof editor's typecheck, its seven test files `task-enter`, `list-tab`, `list-tab-exit`, `empty-list-paragraph`, `hard-break-before-html`, `typing-over-task-words` and `span-escape`, one file a step, and `check:copies`. Named files use the package's `--timeout 47000 --preload @legion/test-fixtures/row-deadline`, not Bun's five-second default.
+8. `proof-typecheck`, `proof-<file>`, `proof-copies`: the Proof editor's typecheck, its eight test files `task-enter`, `list-tab`, `list-tab-exit`, `empty-list-paragraph`, `hard-break-before-html`, `typing-over-task-words`, `span-escape` and `textarea-block-reading`, one file a step, and `check:copies`. Named files use the package's `--timeout 47000 --preload @legion/test-fixtures/row-deadline`, not Bun's five-second default.
 9. `writer-rows`, `fixture-check`: pmdoc's three named writer tests (`go test -count=1`) and `gen.ts --check`.
 10. `checkout-base`, `install-base`, `compare-writers`: a checkout of `--base`, its install, and `gen/compare-writers.ts --base <base checkout> --head /work/src`.
 

@@ -17,21 +17,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 import job as jobs  # noqa: E402
 
-HELPER_FILES = [
-    'textarea-list-tab', 'textarea-list-tab-selection', 'textarea-list-tab-selection-ends', 'textarea-list-tab-structure',
-    'textarea-list-tab-lift', 'textarea-list-typing', 'textarea-list-readback', 'list-item-writers', 'textarea-list-newline',
-    'textarea-list-newline-empty', 'textarea-list-newline-sublist', 'textarea-list-newline-flow', 'textarea-list-newline-markers',
-    'textarea-list-newline-marks', 'textarea-list-newline-blanks', 'textarea-list-newline-units', 'textarea-list-newline-kept-task',
-    'textarea-list-newline-intent',
-    'textarea-list-source-reading',
-]
 AGENT_VIEW_FILES = [
     'AgentConversationPage.test.tsx', 'AgentConversationPage.boundary.test.tsx', 'AgentThread.boundary.test.tsx',
     'AgentThread.refs.test.tsx', 'MountedLiveViews.test.tsx',
 ]
 PROOF_FILES = [
     'task-enter.test.ts', 'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts',
-    'hard-break-before-html.test.ts', 'typing-over-task-words.test.ts', 'span-escape.test.ts',
+    'hard-break-before-html.test.ts', 'typing-over-task-words.test.ts', 'span-escape.test.ts', 'textarea-block-reading.test.ts',
 ]
 WRITER_TESTS = '^(TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt|TestRenderMatchesMilkdownForFixtures|TestBrowserListSpacingRefusesWhatItCannotRead)$'
 
@@ -46,8 +38,11 @@ def body(job):
     for probe in ['container-boundaries.e2e.ts', 'editor-sample.e2e.ts']:
         shutil.copy2(Path(__file__).resolve().parent / 'browser-probes' / probe, dispatch / 'e2e' / probe)
     job.run('typecheck', ['bun', 'run', 'typecheck'], dispatch)
-    for name in HELPER_FILES:
-        job.run('helper-' + name, ['bun', 'run', 'test:web', 'web/src/features/conversation/' + name + '.test.ts'], dispatch)
+    conversation = dispatch / 'web/src/features/conversation'
+    # Every list-key file the checkout holds runs, so a file a later split adds is never left out.
+    helpers = sorted(path.name for path in conversation.glob('textarea-list-*.test.ts')) + ['list-item-writers.test.ts']
+    for name in helpers:
+        job.run('helper-' + name.removesuffix('.test.ts'), ['bun', 'run', 'test:web', 'web/src/features/conversation/' + name], dispatch)
     for name in AGENT_VIEW_FILES:
         job.run('agent-view-' + name, ['bun', 'run', 'test:web', 'web/src/features/agent-view/' + name], dispatch)
     for name in ['conversation/MentionComposer.test.tsx', 'issue-page/IssueComposer.test.tsx', 'issue-page/threads/MessageBox.test.tsx']:
