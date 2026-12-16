@@ -140,10 +140,12 @@ func startHeldCall(call func() error) heldCall {
 }
 
 // reachSeam starts call with a seam that arm arms, which returns the channel the seam reports on,
-// and returns the seam's report and the call once the seam reported before the call answered. A
-// call that answers first with the loss, unsent, was answered by a read before its seam that ran
-// out its bound on a free lock (heldCallTries): the row logs it and makes the call again with a
-// seam armed again. Any other first answer fails the row.
+// and returns the seam's report and the call once the seam has reported. The seam runs on the
+// call's goroutine and reports before the call goes on, so a call that has answered either ran its
+// seam, whose report is then ready beside the answer and is taken with the answer kept for the row,
+// or never will. A call that answered without running its seam, with the loss, unsent, was answered
+// by a read before its seam that ran out its bound on a free lock (heldCallTries): the row logs it
+// and makes the call again with a seam armed again. Any other such answer fails the row.
 func reachSeam[T any](t *testing.T, arm func() <-chan T, call func() error) (T, heldCall) {
 	t.Helper()
 	for try := 1; ; try++ {
@@ -153,11 +155,18 @@ func reachSeam[T any](t *testing.T, arm func() <-chan T, call func() error) (T, 
 		case report := <-reached:
 			return report, started
 		case err := <-started.answer:
+			select {
+			case report := <-reached:
+				kept := make(chan error, 1)
+				kept <- err
+				return report, heldCall{answer: kept, id: started.id}
+			default:
+			}
 			if try < heldCallTries && errors.Is(err, ErrRequestLostWithConnection) && RequestUnsent(err) {
-				t.Logf("try %d answered %v before its seam ran: a read before the seam ran out its bound of ConnLockWait on a free lock; making the call again", try, err)
+				t.Logf("try %d answered %v without running its seam: a read before the seam ran out its bound of ConnLockWait on a free lock; making the call again", try, err)
 				continue
 			}
-			t.Fatalf("control: the call answered %v before its seam ran", err)
+			t.Fatalf("control: the call answered %v without running its seam", err)
 		case <-testwait.Context(t).Done():
 			t.Fatal("control: gave up waiting for the call to reach its seam")
 		}
@@ -746,5 +755,81 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 	fresh := lostReplyBucket(t, client)
 	if _, _, err := lockHeldBoundedOn(t, ctx, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a marked call on a handle of the client's connection answered %v, want the bucket's own answer", err)
+	}
+}
+
+// A request under its caller's lock (WithLockHeld) answers the loss, unsent, once its bound of
+// ConnLockWait runs out while nats.go's connection lock holds its read of the connection's state
+// right before its publish, with the lock still held and its ctx still running, and publishes
+// nothing: the read is given ConnLockWait (publishConfirmedWith). The row takes the lock as the
+// confirmed publish begins (beforeConfirmedPublish), once the request has subscribed its inbox, on
+// a connection that stays connected.
+//
+// On main the read is bounded by ctx alone (observeWithin): it waits for the lock until
+// heldCallWindow ends and answers that end, ErrReconnecting.
+func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
+	conn := client.Connection()
+	subject, responder, counted := answeringSubject(t, "before-publish")
+	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
+	defer cancel()
+	take, call := heldTake(t, hold, conn, func(seam func()) {
+		begins := func(context.Context) { seam() }
+		client.beforeConfirmedPublish.Store(&begins)
+	}, func() error {
+		_, err := client.requestConfirmed(WithLockHeld(ctx), subject, []byte("{}"))
+		return err
+	})
+	err := answeredWhileHeld(t, conn, "a request whose read before its publish waits for nats.go's lock", call)
+	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || ctx.Err() != nil {
+		t.Errorf("the request answered %v (unsent: %t, ctx: %v) while nats.go's lock held its read before the publish, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
+	}
+	take.release()
+	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
+		t.Errorf("the request answered unsent and %d request(s) reached the responder's subject", reached)
+	}
+}
+
+// A consumer call under its caller's lock (WithLockHeld) on a client with a marker gate
+// (requestGated) answers the loss, unsent, once its bound of ConnLockWait runs out while nats.go's
+// connection lock holds the gate's read of the connection's status, with the lock still held and
+// its ctx still running, and subscribes and publishes nothing: the gate is read before the inbox is
+// subscribed, and its read is given ConnLockWait (markerUnreadWithin). The gate is open for the
+// connection, so the read is made. The row takes the lock as the send begins (beforeRequestSend), on
+// a connection that stays connected.
+//
+// On main the inbox is subscribed on the caller's goroutine before the gate is read, and the
+// subscribe parks taking nats.go's lock; the row fails there (answeredWhileHeld).
+func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
+	t.Parallel()
+	var beforeSend atomic.Pointer[func()]
+	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour), withBeforeRequestSend(func() {
+		if hook := beforeSend.Swap(nil); hook != nil {
+			(*hook)()
+		}
+	}))
+	conn := client.Connection()
+	subject, responder, counted := answeringSubject(t, "gated")
+	gate := &markerGate{}
+	gate.openFor(conn, conn.Stats().Reconnects)
+	client.marker.Store(gate)
+	if err := client.MarkerUnread(); err != nil {
+		t.Fatalf("control: the marker gate is shut (%v), so the gated request would read nothing of nats.go's for it", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
+	defer cancel()
+	take, call := heldTake(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
+		_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject, Data: []byte("{}")})
+		return err
+	})
+	err := answeredWhileHeld(t, conn, "a gated request whose marker read waits for nats.go's lock", call)
+	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, ErrMarkerUnread) || ctx.Err() != nil {
+		t.Errorf("the gated request answered %v (unsent: %t, ctx: %v) while nats.go's lock held its marker read, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
+	}
+	take.release()
+	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
+		t.Errorf("the gated request answered unsent and %d request(s) reached the responder's subject", reached)
 	}
 }

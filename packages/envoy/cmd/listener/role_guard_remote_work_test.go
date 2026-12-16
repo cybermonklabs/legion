@@ -75,12 +75,14 @@ func TestTheSweepReadsARolesLaneHeadsHoldingNoGuard(t *testing.T) {
 	}()
 	testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
 	release, free := rig.cfg.roleKeepDrains.tryHold(rig.role)
+	if free {
+		release()
+	}
+	head.Release()
+	testwait.Receive(t, "the sweep's pass and the handover it started to end", passed)
 	if !free {
 		t.Fatal("the role's guard was held while the sweep's read of the default lane's head waited for its answer: the sweep reads the lane heads under the guard")
 	}
-	release()
-	head.Release()
-	testwait.Receive(t, "the sweep's pass and the handover it started to end", passed)
 	rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
 }
 
@@ -175,7 +177,8 @@ func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	rig := newSweptGuardRig(t, proxy.URL(), "guard-free-records", "ses_guard_free_records")
 	taken, seq := rig.takenFrom(t, "ses_guard_free_records_previous")
-	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+bus.TakeoverSubjectPrefix+rig.role+`.>"`)
+	// encoding/json writes the filter's ">" as \u003e, so the match stops before it.
+	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+bus.TakeoverSubjectPrefix+rig.role+`.`)
 	t.Cleanup(read.Release)
 	ended := make(chan struct{})
 	go func() {
@@ -184,12 +187,14 @@ func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	}()
 	testwait.Receive(t, "the proxy to hold back the handover's read of the role's takeover records", read.Held())
 	release, free := rig.cfg.roleKeepDrains.tryHold(rig.role)
+	if free {
+		release()
+	}
+	read.Release()
+	testwait.Receive(t, "the claim route's handover to end", ended)
 	if !free {
 		t.Fatal("the role's guard was held while the claim route's handover read the role's takeover records: the handover reads them under the guard")
 	}
-	release()
-	read.Release()
-	testwait.Receive(t, "the claim route's handover to end", ended)
 	rig.requireHanded(t, takenFrameDedupeKey(taken.DedupeKey, seq))
 }
 
