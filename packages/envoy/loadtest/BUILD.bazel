@@ -339,12 +339,14 @@ filegroup(
 )
 
 # Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
-# safety (fakes go and PostgreSQL metadata; no stack).
+# safety (fakes go and PostgreSQL metadata; no stack). A --replay step reads the replay manifest
+# before it builds anything.
 # keep
 harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
+        "replay-2026-10-26.json",
         "restart-step.sh",
         "run-series.sh",
         "run-step.sh",
