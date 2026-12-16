@@ -38,11 +38,10 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 // through. A test gets one JetStream account however often it asks for a URL (testnats.URL), so
 // both reach the same stream, and each subtest is a test of its own and gets an account with no
 // stream in it yet. Each request of the context waits for its answer as long as testnats.MaxWait
-// gives a test's request, to the end of the shared wait and not a span of the fixture's own: the
-// one in-process server answers every request, and on a loaded machine later than nats.go's 5 s
-// default, which failed the deploy of the first case ("context deadline exceeded" after 5.02 s, in
-// a -race run at a load of 1,100 to 2,100). A request that is never answered fails its case by
-// name, as the test's other waits do, rather than at go test's timeout.
+// gives a test's request, the wait measured for one request on the server's own fact, not a span
+// of the fixture's own: the one in-process server answers every request, and on a loaded machine
+// later than nats.go's 5 s default. A request that is never answered fails its case by name, as
+// the test's other waits do, rather than at go test's timeout.
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)

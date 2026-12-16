@@ -26,9 +26,7 @@ import (
 // leader at random among the online members, and a preferred member that has not applied the
 // stream's assignment never campaigns, so the stream is led, and its create answered, only after
 // an election timeout (nats-server v2.15.1 jetstream_cluster.go:11096-11097, setPreferredMember
-// :3945-3985); TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt parks the
-// meta leader so, and failed its create with "context deadline exceeded" when that member was
-// picked, and a loaded machine makes the election later still.
+// :3945-3985), and a loaded machine makes the election later still.
 func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *SessionConsumers {
 	t.Helper()
 	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {

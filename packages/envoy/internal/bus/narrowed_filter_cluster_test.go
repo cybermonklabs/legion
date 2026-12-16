@@ -103,10 +103,9 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	consumers.ackWait = pastTheDeadline(t)
 	// The create and the update go through the stream's Raft group, and the Info that follows one
 	// can reach a member that has not applied it yet: a read of the filter waits for the group to
-	// hold what the call sent (a run beside 11 others read the filter without notifications.team.u
-	// a moment after UpdateFilter returned). The wait is the shared wait's, which gives up 30 s
-	// before the test binary's deadline and names the filter it last read: what the row asserts is
-	// the filter the replicas keep, not the time they take to agree on it.
+	// hold what the call sent. The wait is the shared wait's, which gives up 30 s before the test
+	// binary's deadline and names the filter it last read: what the row asserts is the filter the
+	// replicas keep, not the time they take to agree on it.
 	requireFilters := func(step string, subjects []string) {
 		t.Helper()
 		want := slices.Sorted(slices.Values(SessionConsumerFilters(subjects)))

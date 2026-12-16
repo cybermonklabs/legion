@@ -49,8 +49,7 @@ const (
 	// message pending before the read begins, in the held write or at the restart, and the server
 	// delivers such a message again once its ack wait has passed since then; the read must end
 	// before that, or it takes the message the loss took and hides the loss. Nothing holds those
-	// steps to a span, so the margin is most of the ack wait: it leaves the read the eight seconds
-	// it had before this constant named them, which every row's read has ended well inside.
+	// steps to a span, so the margin is most of the ack wait and leaves the read eight seconds.
 	forcedAckMargin = 52 * time.Second
 	// forcedWindow is how long a read goes on once its first pull has started (delivered): the
 	// consumers' ack wait less forcedAckMargin. The window is part of what the rows prove, not a
@@ -220,11 +219,8 @@ func cameBack(w connWatch) (string, bool) {
 // restart (forcedorder's Restart waits until the stream and its consumers answer on a connection of
 // its own) the owner's connection can still reach a member that holds no interest in the stream's
 // subjects yet, which answers no responders, and on a loaded machine past nats.go's two retries at
-// 250 ms ("nats: no response from stream":
-// TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage/R3 at load 1,600, its
-// first publish after the same-name control's restart). A publish no server answered was stored by
-// none, so the sequences are the stream's own. Under -timeout 0, whose waits have no end, a day
-// stands for none.
+// 250 ms ("nats: no response from stream"). A publish no server answered was stored by none, so the
+// sequences are the stream's own. Under -timeout 0, whose waits have no end, a day stands for none.
 func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 	t.Helper()
 	wait := 24 * time.Hour
