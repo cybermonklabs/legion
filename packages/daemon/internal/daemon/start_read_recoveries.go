@@ -124,15 +124,16 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 }
 
 // startReads is what the start read's boot_read_summary line counts of its reads of the open pull
-// requests the record holds (readIssuesAtStart): read, those GitHub answered; failed, those whose
-// read failed or that a rate limit left unread, and those of read whose reviews it could not read
-// (pullRequestRead.reviewsUnread); owed, those of read whose record owed the start a read when it
-// was listed, or owed one when it was read and lacked no other fact (startReadOwed,
-// countStartRead); and recovered, those of read that lacked a fact GitHub answered and no debt
-// explains. A reader sums recovered over the starts of a stretch of days, and read and failed say
-// how much of the record those starts read.
+// requests the record holds (readIssuesAtStart): listed, those the listing named; read, those
+// GitHub answered; failed, those whose read failed or that a rate limit left unread, and those of
+// read whose reviews it could not read (pullRequestRead.reviewsUnread); owed, those of read whose
+// record owed the start a read when it was listed, or owed one when it was read and lacked no
+// other fact (startReadOwed, countStartRead); and recovered, those of read that lacked a fact
+// GitHub answered and no debt explains. A read the daemon's stop cut short counts in none but
+// listed. A reader sums recovered over the starts of a stretch of days, and read and failed against
+// listed say how much of the record those starts read.
 type startReads struct {
-	read, failed, owed, recovered int
+	listed, read, failed, owed, recovered int
 }
 
 // countStartRead counts answer, the start's read of one open pull request, in counted, owed saying

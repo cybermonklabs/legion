@@ -147,6 +147,9 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 		answer.recovered = append(answer.recovered, recoveredFact{field: "review", recorded: seen, read: strconv.FormatInt(review, 10)})
 	}
 	if stop {
+		if ctx.Err() != nil {
+			return pullRequestRead{}, nil
+		}
 		return answer, nil
 	}
 	answer.computing = pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact))
@@ -506,9 +509,10 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // (pullRequestRead.recovered), with what the record held and what GitHub answered, the clocks of
 // the record's last lifecycle fact and last read, and GitHub's updated_at, between which the lost
 // delivery lies; a record GitHub answers as it holds it logs nothing. Once its reads end it logs
-// one boot_read_summary line counting the open pull requests read, those whose read failed or that
-// a rate limit left unread, those whose record owed the start a read, and those a fact was
-// recovered of (startReads).
+// one boot_read_summary line counting the open pull requests it listed and read, those whose read
+// failed or that a rate limit left unread, those whose record owed the start a read, and those a
+// fact was recovered of (startReads). A read the daemon's stop cuts short counts in none of them,
+// so a start whose reads fall short of those it listed shows that it read only part of the record.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
@@ -518,8 +522,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		return
 	}
 	var counted startReads
+	for _, read := range reads {
+		if read.pull.number > 0 {
+			counted.listed++
+		}
+	}
 	defer func() {
-		w.log.Info("boot_read_summary", "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered)
+		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered)
 	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
@@ -535,7 +544,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			}
 			continue
 		}
-		if read.pull.number > 0 {
+		if read.pull.number > 0 && ctx.Err() == nil {
 			counted.failed++
 		}
 		var limit *githubrest.Answer

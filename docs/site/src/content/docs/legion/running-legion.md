@@ -313,14 +313,18 @@ held a computed answer for: GitHub recomputes whether a head merges after a push
 and answers the first request after that push with null. A merge state GitHub recomputed as checks
 concluded is no such fact: no webhook carries it, and the daemon reads it only where a fact owes
 the read. Once the start's reads end, it logs one `boot_read_summary` line with the open pull
-requests it read (`read`), those whose read failed or that a rate limit left unread (`failed`),
-those of `read` whose record owed the start a read (`owed`), and those it recovered a fact of
-(`recovered`). A read that finds a merge or a close and then fails to apply it counts in `failed`
-alone, and logs none of its facts; a failed apply of a head it follows, of the mergeability or of
-a review is logged as a warning, and the read's facts are still logged. A read whose reviews it
-could not read (GitHub's list of them failed, or a review in it could not be judged) counts in
-`failed` too, beside `read`: a review it would have recovered goes unseen. So a stretch of starts
-shows that the start read recovers nothing only where both `recovered` and `failed` stay 0.
+requests it listed (`listed`), those it read (`read`), those whose read failed or that a rate limit
+left unread (`failed`), those of `read` whose record owed the start a read (`owed`), and those it
+recovered a fact of (`recovered`). A read that finds a merge or a close and then fails to apply it
+counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows, of the
+mergeability or of a review is logged as a warning, and the read's facts are still logged. A read
+whose reviews it could not read (GitHub's list of them failed, a review in it could not be judged,
+or whether that review was applied already could not be read) counts in `failed` too, beside
+`read`: a review it would have recovered goes unseen. A read the daemon's stop cuts short counts
+in none of them, nor does one of a pull request the record holds closed by the time it is read. So
+a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
+stretch of starts shows that the start read recovers nothing only where both `recovered` and
+`failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the

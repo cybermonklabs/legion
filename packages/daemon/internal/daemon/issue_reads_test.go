@@ -378,6 +378,8 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 		unknown87    bool
 		baseMoved87  bool
 		reviewsFail  bool
+		appliedFails bool
+		cutAt86      bool
 		want         map[string][2]string
 		summary      map[string]float64
 	}{
@@ -398,7 +400,7 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 		{name: "a lost review", review: true, pr86: at(func(a *startAnswer) { a.head = captureHead }),
 			want: map[string][2]string{"review": {"", "5463503611"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "nothing GitHub answers differs", pr86: currentAnswer,
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 0}},
+			summary: map[string]float64{"listed": 2, "read": 2, "failed": 0, "owed": 0, "recovered": 0}},
 		{name: "a merge state checks moved", pr86: at(func(a *startAnswer) { a.mergeState = "unstable" }),
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 0}},
 		{name: "a record holding no answer is counted and not compared", pr86: currentAnswer, unknown87: true,
@@ -418,6 +420,10 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			summary: map[string]float64{"read": 1, "failed": 1, "owed": 0, "recovered": 0}},
 		{name: "a reviews read that fails is counted failed", pr86: currentAnswer, reviewsFail: true,
 			summary: map[string]float64{"read": 2, "failed": 1, "owed": 0, "recovered": 0}},
+		{name: "a review whose applied mark cannot be read is counted failed", review: true, appliedFails: true, pr86: at(func(a *startAnswer) { a.head = captureHead }),
+			summary: map[string]float64{"read": 2, "failed": 1, "owed": 0, "recovered": 0}},
+		{name: "a start cut short counts only the reads it finished", cutAt86: true, pr86: currentAnswer,
+			summary: map[string]float64{"listed": 2, "read": 0, "failed": 0, "owed": 0, "recovered": 0}},
 		{name: "a rate limit", limit86: true,
 			summary: map[string]float64{"read": 0, "failed": 2, "owed": 0, "recovered": 0}},
 	} {
@@ -448,6 +454,8 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			if tc.pr87 != (startAnswer{}) {
 				pr87 = tc.pr87
 			}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
 			reviews := "[]"
 			if tc.review {
 				reviews = "[" + legionReview(5463503611, "APPROVED", captureHead, "2026-10-08T22:15:40Z", captureHead) + "]"
@@ -477,6 +485,19 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
+					if tc.cutAt86 {
+						cancel()
+						select {
+						case <-r.Context().Done():
+						case <-time.After(10 * time.Second):
+						}
+						return
+					}
+					if tc.appliedFails {
+						if _, err := pool.Exec(context.Background(), "alter table processed_events rename to processed_events_gone"); err != nil {
+							t.Errorf("take the applied marks away: %v", err)
+						}
+					}
 					w.Write([]byte(reviews))
 				case "/repos/acme/widgets/pulls/87/reviews":
 					w.Write([]byte("[]"))
@@ -502,7 +523,7 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 				w.records = baseMovesBeforeItsRead{Store: w.records, pool: pool, number: 86, armed: armed}
 			}
 
-			w.readIssuesAtStart(context.Background())
+			w.readIssuesAtStart(ctx)
 
 			lines := loggedMessages(t, logs.String(), "recovered_by_boot_read")
 			if len(tc.want) == 0 {
