@@ -20,7 +20,8 @@ import {
 
 /** Why an attempt is held. `awaiting_take` is an attempt that waits behind no undecided input and
  *  no unsaved record, only for its own take or the save of its row, such as one queued behind its
- *  session's running turn: it shows only the waiting line, and is no session's held reason. */
+ *  session's running turn: while its session lives it shows only the waiting line, and it is no
+ *  session's held reason. */
 export const DeliveryHeldReasonSchema = z.enum([
   "record_unsaved",
   "behind_undecided",
@@ -72,8 +73,9 @@ export const messageDeliveryFields = {
    * The session reserved this attempt as its user's turn, and when. At most one attempt of
    * a message is accepted. Null on other attempts and absent from older servers.
    * An accept without receipt metadata, which a plugin built before write receipts sends, means
-   * delivered once accepted. A receipt-aware accept needs a native write receipt or a stored
-   * reply before acceptance alone means delivered.
+   * delivered once accepted, unless the session reports the attempt held (`held_reason`) or
+   * answers that it cannot tell (`reply_reason`). A receipt-aware accept needs a native write
+   * receipt or a stored reply before acceptance alone means delivered.
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),

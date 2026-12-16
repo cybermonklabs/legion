@@ -29,7 +29,8 @@ A claude-envoy of the release before reads only the turn file's `handled`, `comm
 After an upgrade back, each dropped list costs this:
 
 - `handled_before_receipts`: each attempt the file holds handled reads as one an earlier release handled.
-  A frame of such an attempt that comes back becomes the person's turn only where Dispatch holds the attempt accepted with no write receipt, withdrawal or reply, and the transcript holds no row of its words (`handledTurn` in `packages/pi-shared/src/accept-user-turn.ts`).
+  A frame of such an attempt that comes back becomes the person's turn only where Dispatch holds the attempt accepted with no write receipt, not withdrawn or failed, answered by nothing or by this session's moved-Send reply, and the transcript holds no row of its words (`handledTurn` in `packages/pi-shared/src/accept-user-turn.ts`).
+  Where a row holds its words, or Dispatch holds the reply reason `transcript_unread`, the frame hands Claude Code nothing and the attempt gets the cannot-tell reply.
   Otherwise it stays a card.
 
 - `receipt_states`, `unknown_writes`, `take_pending`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them.
