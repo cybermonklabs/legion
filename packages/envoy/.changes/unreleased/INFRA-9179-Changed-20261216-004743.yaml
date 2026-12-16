@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
-  A document's delete (`DELETE /api/v1/artifacts/{id}`, `DELETE /api/v2/artifacts/{id}`) and its
-  restore (`POST /api/v1/artifacts/{id}/restores`, `POST /api/v2/artifacts/{id}/restores`) run
-  their transaction under the 5 s bound of one server transaction, from before the owner's lock.
-  One that waits past it behind another writer is stopped and answers `503 TRANSACTION_TIMEOUT`,
-  rather than waiting until that writer lets go while every later writer of the issue queues behind
-  it. The write may not have been applied, and a read of the document shows whether it was.
+  A document's delete (`DELETE /api/v1/artifacts/{id}`, `DELETE /api/v2/artifacts/{id}`) runs its
+  transaction under the 5 s bound of one server transaction, with Postgres's own `statement_timeout`
+  and `lock_timeout` set before the owner's lock, so Postgres ends a wait past the bound even where
+  no cancel request reaches it. A delete stopped before its commit, behind another writer, rolls back
+  and answers `503 TRANSACTION_TIMEOUT`, rather than waiting until that writer lets go while every
+  later writer of the issue queues behind it. A delete whose bound ends while its commit runs answers
+  `503 TRANSACTION_OUTCOME_UNKNOWN`: it may stand, and a read of the document shows whether it does.
 time: 2026-12-16T00:47:43.779883383Z
 custom:
     Issue: INFRA-9179

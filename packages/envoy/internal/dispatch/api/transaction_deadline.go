@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,40 +22,118 @@ const serverTransactionBound = 5 * time.Second
 // another's.
 var errTransactionPastBound = errors.New("the transaction ran past the bound of one server transaction")
 
-// transactionPastBoundRefusal is the refusal a route declares where it runs its transaction under
-// boundedTransaction.
-var transactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
+// transactionBoundKey marks a boundedTransaction context, so begin sets Postgres's limits on each
+// transaction begun under it and writeHandlerError reads those limits' ends as the bound's.
+type transactionBoundKey struct{}
+
+// The refusals a route declares where it runs its transaction under boundedTransaction.
+var (
+	transactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
+	commitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
+)
 
 // boundedTransaction is ctx ended at serverTransactionBound from now, for a write that begins its
-// transaction under it before it takes its first lock. At the bound pgx ends the statement in
-// flight on the client and closes the connection, sending Postgres a cancel request, so the
-// server ends the transaction then rather than when the lock's holder lets it go; the route
-// answers 503 TRANSACTION_TIMEOUT (writeHandlerError). The request handed to writeHandlerError
-// must carry the context, so that the refusal of a preamble the route shares is answered so too.
+// transaction under it before it takes its first lock. The bound holds on both sides. Each
+// transaction begun under it starts with Postgres's own limits (limitToTransactionBound), so
+// Postgres ends a statement or a lock wait that outlasts the bound even where nothing of this
+// process reaches it. At the bound pgx ends the statement in flight on the client, closes the
+// connection and sends Postgres a cancel request, which may not arrive. The route commits through
+// commitUnderBound and answers a failure through writeHandlerError, with a request that carries
+// the context, so that a preamble the route shares is answered the same way.
 func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeoutCause(ctx, serverTransactionBound, errTransactionPastBound)
+	bounded, cancel := context.WithTimeoutCause(ctx, serverTransactionBound, errTransactionPastBound)
+	return context.WithValue(bounded, transactionBoundKey{}, struct{}{}), cancel
 }
 
-// isTransactionTimeout says whether err is a statement ended at a bound: the context's deadline,
-// which pgx answers with context.DeadlineExceeded, or a timeout Postgres keeps itself, which ends
-// the statement with query_canceled (57014).
-func isTransactionTimeout(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014"
+func underTransactionBound(ctx context.Context) bool {
+	return ctx.Value(transactionBoundKey{}) != nil
 }
 
-// transactionTimeoutError is the 503 TRANSACTION_TIMEOUT of err, a failure of r, where the bound
-// of a boundedTransaction context r carries ended it, and nil otherwise, or where there is no r.
-// Its words do not say that nothing was written: a bound that ends while Postgres flushes the
-// COMMIT, which no cancel stops, leaves the write standing, so the caller reads again to see.
-func transactionTimeoutError(r *http.Request, err error) error {
-	if r == nil || !isTransactionTimeout(err) || !errors.Is(context.Cause(r.Context()), errTransactionPastBound) {
+// limitToTransactionBound has Postgres end each statement and each lock wait of tx, begun under
+// the boundedTransaction context ctx, that outlasts what is left of the bound, before tx takes its
+// first lock: statement_timeout ends such a statement with query_canceled (57014), and
+// lock_timeout such a wait with lock_not_available (55P03). What is left is read as the statement
+// is sent and rounded up to whole milliseconds, since Postgres reads 0 as no limit, so each limit
+// ends no sooner than the context's deadline: on the server, pgx's cancel request at that deadline
+// ends a statement where it arrives, and the limits end it where it does not. It sets nothing for
+// a context with no bound.
+func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
+	if !underTransactionBound(ctx) {
 		return nil
 	}
-	return errorf(apicode.TransactionTimeout,
-		"the request ran past the %s bound of one server transaction and was stopped, so it may not have been applied; read again what it writes to see whether it was before you send it again",
-		serverTransactionBound)
+	deadline, _ := ctx.Deadline()
+	left := max(time.Until(deadline), time.Millisecond)
+	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
+	_, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
+	return err
+}
+
+// committer is a transaction a route commits: a pgx.Tx, or a ledger that commits one.
+type committer interface {
+	Commit(ctx context.Context) error
+}
+
+// commitPastBoundError is a COMMIT that pgx sent and whose answer the bound cut off. Postgres may
+// have written it all: a cancel cannot stop a COMMIT already under way.
+type commitPastBoundError struct {
+	err error
+}
+
+func (e *commitPastBoundError) Error() string {
+	return "the bound of one server transaction ended while its commit ran: " + e.err.Error()
+}
+
+func (e *commitPastBoundError) Unwrap() error { return e.err }
+
+// commitUnderBound commits tx, begun under the boundedTransaction context ctx. A COMMIT that pgx
+// sent and whose answer the bound cut off fails with *commitPastBoundError, which writeHandlerError
+// answers 503 TRANSACTION_OUTCOME_UNKNOWN. A COMMIT that pgx never sent, as at a context already
+// ended (pgconn.SafeToRetry), and one that Postgres answered with an error, rolled back.
+func commitUnderBound(ctx context.Context, tx committer) error {
+	err := tx.Commit(ctx)
+	if err == nil || pgconn.SafeToRetry(err) || !endedAtBound(ctx, err) {
+		return err
+	}
+	return &commitPastBoundError{err: err}
+}
+
+// endedAtBound says whether err is the end of the bound of ctx, a boundedTransaction context, at
+// pgx: the context's deadline, which pgx answers with context.DeadlineExceeded.
+func endedAtBound(ctx context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), errTransactionPastBound)
+}
+
+// stoppedBeforeCommit says whether err, a failure under the boundedTransaction context ctx, is a
+// statement the bound stopped before the transaction's COMMIT: the context's end at the bound, or
+// one of Postgres's own limits that limitToTransactionBound set, query_canceled (57014) or
+// lock_not_available (55P03). No statement of a bounded route sets a limit of its own.
+func stoppedBeforeCommit(ctx context.Context, err error) bool {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		return pgError.Code == "57014" || pgError.Code == "55P03"
+	}
+	return endedAtBound(ctx, err)
+}
+
+// transactionTimeoutError is the 503 of err, a failure of r, where the bound of the
+// boundedTransaction context r carries ended it, and nil otherwise, or where there is no r: 503
+// TRANSACTION_OUTCOME_UNKNOWN for a COMMIT whose answer the bound cut off (commitUnderBound), whose
+// caller reads again to see whether it was applied; 503 TRANSACTION_TIMEOUT for a statement the
+// bound stopped before the COMMIT, which rolled back and wrote nothing.
+func transactionTimeoutError(r *http.Request, err error) error {
+	if r == nil || !underTransactionBound(r.Context()) {
+		return nil
+	}
+	var commit *commitPastBoundError
+	switch {
+	case errors.As(err, &commit):
+		return errorf(apicode.TransactionOutcomeUnknown,
+			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied; read again what it writes to see whether it was before you send it again",
+			serverTransactionBound)
+	case stoppedBeforeCommit(r.Context(), err):
+		return errorf(apicode.TransactionTimeout,
+			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written",
+			serverTransactionBound)
+	}
+	return nil
 }

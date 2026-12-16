@@ -18,9 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"which of those it is; the issue's spec, a document that plays a role and an artifact that is no document " +
 			"read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 " +
 			"ISSUE_CLOSED. A document a database holds marked deleted answers 204 and nothing changes. A removal " +
-			"that waits behind another writer past the 5 s bound of one server transaction is 503 " +
-			"TRANSACTION_TIMEOUT: it may not have been applied, and a read of the document shows whether it was. 404 " +
-			"ARTIFACT_NOT_FOUND.",
+			"stopped at the 5 s bound of one server transaction before its commit, behind another writer, is 503 " +
+			"TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 " +
+			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifact,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
@@ -32,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
-			transactionPastBoundRefusal,
+			transactionPastBoundRefusal, commitPastBoundRefusal,
 		},
 	}
 })

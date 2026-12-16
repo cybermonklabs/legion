@@ -3,8 +3,7 @@
 // `dispatch artifact-delete` and `dispatch artifact-restore` (`dispatch_artifact_delete` and
 // `dispatch_artifact_restore` in `@legion/contracts`). Dispatch removes an untouched document of an
 // open issue for good and refuses every other delete, and refuses every restore 409
-// RESTORE_NOT_AVAILABLE (503 TRANSACTION_TIMEOUT where it waits past the 5 s bound of one server
-// transaction), which the restore prints as Dispatch's refusal. Both name the document as
+// RESTORE_NOT_AVAILABLE, which the restore prints as Dispatch's refusal. Both name the document as
 // every document command does, by its id, slug or filename, and find one a database already holds
 // marked deleted by each too (`resolveArtifact` with `deleted`), since a default read of the owner
 // leaves such a document out. Dispatch answers a delete 204 with no body, and the resolve's mark
@@ -65,10 +64,9 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
 }
 
 /**
- * `dispatch artifact-restore`: Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE (503
- * TRANSACTION_TIMEOUT past the bound of one server transaction) and changes nothing, which the
- * command prints as Dispatch's refusal and exits non-zero on. An answer that is no refusal is
- * printed as the document Dispatch answered, and nothing more is said of it.
+ * `dispatch artifact-restore`: Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and
+ * changes nothing, which the command prints as Dispatch's refusal and exits non-zero on. An answer
+ * that is no refusal is printed as the document Dispatch answered, and nothing more is said of it.
  */
 export async function artifactRestoreCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner } = context;
