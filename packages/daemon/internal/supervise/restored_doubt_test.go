@@ -367,6 +367,7 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 // confirmation leaves the row unconfirmed, as TestARebuiltClaimAsksBeforeItSends, and a new claim
 // holds no confirmation, so neither logs either line.
 func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("refused take-back", func(t *testing.T) {
@@ -588,6 +589,7 @@ func storedResultThroughARestart(t *testing.T, deliver RequestDeliver) {
 // result's write of the mark, so the rebuilt machine reads no result, and after the turn's end and
 // the bound the task goes out again, with both lines once.
 func TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce(t *testing.T) {
+	t.Parallel()
 	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
 	withoutNews := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
@@ -643,6 +645,7 @@ func TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce(t *testing.T) {
 // that turn, which then ends with no result: that confirmation reads as in doubt, the waits line is
 // logged once, and the task goes out again after the bound.
 func TestATakeBackClearsAStoredResult(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: queuedTask, News: []byte(queuedNews)})
@@ -697,6 +700,7 @@ func TestATakeBackClearsAStoredResult(t *testing.T) {
 //   - refused write: end then result: an unrelated claim write is refused in the turn, which then
 //     ends, and its result follows.
 func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("restart: live end then result", func(t *testing.T) {
@@ -800,6 +804,7 @@ func theAgentsWord(h *harness, id string) {
 //     turn is that prompt's and the confirmation is not in doubt: the turn's end retires the task,
 //     and neither line is logged.
 func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
+	t.Parallel()
 	// aStartNamingNoDelivery confirms the task by a turn start the question takes for the task's.
 	aStartNamingNoDelivery := func(h *harness, id string) {
 		h.t.Helper()
@@ -873,6 +878,7 @@ func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
 //   - dropped for its phase before any send: the line once; the send drops the task, since its
 //     issue left the task's phase, and no prompt goes out.
 func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("a pause holds the send", func(t *testing.T) {
@@ -1168,6 +1174,7 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 // send's refusal) and holds the fixture first: the refusal met, the read again logged once, the
 // stored row still holding the delivery confirmed, and the claim still working in that turn.
 func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	for _, row := range []struct {
@@ -1373,6 +1380,7 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 // Each row asserts the waits line once, at the restart's build, and no resend line: the task goes
 // out again through the let-go's take-back, not the bound's.
 func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("operator suspension, then resume", func(t *testing.T) {
@@ -1431,6 +1439,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 //
 // Neither row logs either of the doubt's two lines: the stored result backs the confirmation.
 func TestAForgottenSendsLateOutcomeIsMootForADeliveryThatRan(t *testing.T) {
+	t.Parallel()
 	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
 	// ranWithItsSendForgotten is the fixture each row starts from. It answers the harness, the
 	// gate the forgotten send still waits at, and the task's delivery id.
@@ -1573,6 +1582,7 @@ func toldInDoubt(h *harness, deliver RequestDeliver) (string, EndedWork) {
 // RetireStoppedTask, the record of the earlier let-go (EndedWork) gone back to untold with the
 // next prompt carrying its sentence.
 func TestARestoredDoubtInEveryState(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	// forgottenSendInDoubt confirms deliver's task while its gated send waits at the door, then
@@ -2230,6 +2240,7 @@ func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned Re
 //     lands at its end, and settle's suspended branch retires the phase's task; the let-go untells
 //     first (recordEnd), and the first prompt of the claim's next task carries the sentence.
 func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T) {
+	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 	newer := RequestDeliver{Claim: testToken, Task: "review the change", ID: "outbox:newer"}
@@ -2491,6 +2502,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 // waits on its result, or while the retirement of a dropped task is still owed, queue refuses
 // ErrDeliveryPending and writes no newer task.
 func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
+	t.Parallel()
 	phaseTask := RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 1}
 	opened := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	lookTask := RequestDeliver{

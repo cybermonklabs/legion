@@ -1,6 +1,7 @@
 // Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
-// shell script of the test's own, run as the test's own user (StandIn, or StandInWithEnd for a row
-// whose end op is a script of its own too), the self-test's helper that answers its own pid
+// shell script of the test's own, run as the test's own user (StandIn, StandInStopping for a row
+// that runs beside others and gives its switch a short stop of its own, or StandInWithEnd for a
+// row whose end op is a script of its own too), the self-test's helper that answers its own pid
 // (AnswersItsOwnPID), and the two helpers every act that waits on the pane user is held to — one
 // the pane user stopped with SIGSTOP (Stops), and one that writes a line with no end
 // (WritesAnEndlessLine) — with the short bound such a row gives the op it sends (Bound) and the
@@ -39,11 +40,22 @@ const RowBound = time.Second
 // An act that waits on the pane user past its bound waits for ever, so it fails the row either way.
 const Past = 20 * time.Second
 
+// RowGrace and RowDelay are the stop a row gives a helper that has not stopped once it is told to:
+// the grace between the SIGTERM and the SIGKILL of its group, and the delay a child holding its
+// pipe gets (procgroup's StopGrace and WaitDelay, a second each in the product). Every end of a
+// helper spends both after the op's bound, twice for a helper that does not stop (the switch's
+// own wait, then the end's), so a row reads an end in a second or two rather than in the
+// product's five. Bound gives them to the whole test binary, StandInStopping to one switch.
+const (
+	RowGrace = 200 * time.Millisecond
+	RowDelay = 500 * time.Millisecond
+)
+
 // Bound gives op the bound span for the rest of t (paneuser.Bounds), and procgroup's grace and
-// delay short spans of their own, since every end of a helper spends both after the bound, so a
-// row reads an end in a second or two rather than in the product's. All three are variables of
-// the whole test binary, so t may not be parallel: t.Setenv, which refuses a parallel test, holds
-// it to that. Subtests of t may run beside each other under the bounds t gave.
+// delay the row's (RowGrace, RowDelay). All three are variables of the whole test binary, so t
+// may not be parallel: t.Setenv, which refuses a parallel test, holds it to that. Subtests of t
+// may run beside each other under the bounds t gave. A parallel row whose op's bound is its
+// caller's own, as the boot probe's is, gives its switch the row's stop alone (StandInStopping).
 func Bound(t *testing.T, op string, span time.Duration) {
 	t.Helper()
 	t.Setenv("LEGION_PANEUSERTEST_BOUND", op)
@@ -52,8 +64,8 @@ func Bound(t *testing.T, op string, span time.Duration) {
 		t.Fatalf("paneuser.Bounds names no op %q", op)
 	}
 	set(t, bound, span)
-	set(t, &procgroup.StopGraceBound, 200*time.Millisecond)
-	set(t, &procgroup.WaitDelayBound, 500*time.Millisecond)
+	set(t, &procgroup.StopGraceBound, RowGrace)
+	set(t, &procgroup.WaitDelayBound, RowDelay)
 }
 
 // set gives *variable value until t ends.
@@ -74,9 +86,9 @@ type Helper struct {
 // (paneuser.EndSession) rather than the tests (init).
 const endEnv = "LEGION_PANEUSERTEST_END"
 
-// graceEnv and delayEnv hand that run the stop's grace and delay of the test that started it
-// (procgroup.StopGraceBound and WaitDelayBound), which Bound shortens, so the end gives a
-// stand-in the stop a row's own Host gives it.
+// graceEnv and delayEnv hand that run the stop's grace and delay of the switch that started it
+// (procgroup.StopGraceBound and WaitDelayBound as they stood, which Bound shortens, or the row's
+// own stop, StandInStopping), so the end gives a stand-in the stop a row's own Host gives it.
 const (
 	graceEnv = "LEGION_PANEUSERTEST_GRACE"
 	delayEnv = "LEGION_PANEUSERTEST_DELAY"
@@ -90,20 +102,42 @@ const (
 // reads the daemon's real end of a helper that will not stop.
 func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatalf("this test binary: %v", err)
-	}
-	return StandInWithEnd(t, account,
-		"export "+endEnv+"=1 "+graceEnv+"="+procgroup.StopGraceNow().String()+" "+delayEnv+"="+procgroup.WaitDelayNow().String()+"\n"+
-			"exec "+shellprefix.Literal(self)+"\n",
-		body)
+	return standIn(t, account, realEnd(t, procgroup.StopGraceNow(), procgroup.WaitDelayNow()), body, 0, 0)
+}
+
+// StandInStopping is StandIn whose switch, and the real end it runs, give a helper that has not
+// stopped once it is told to the row's stop (RowGrace, RowDelay) as a stop of that switch's own
+// (paneuser.NewSwitchStopping), and leave procgroup's alone: a row that runs beside others, and
+// so may not call Bound, reads the end of a helper that will not stop in a second or two.
+func StandInStopping(t *testing.T, account paneuser.Account, body string) *Helper {
+	t.Helper()
+	return standIn(t, account, realEnd(t, RowGrace, RowDelay), body, RowGrace, RowDelay)
 }
 
 // StandInWithEnd is StandIn whose end op is the shell script end rather than the real one, for a
 // row that reads what the daemon makes of an end helper's answer: the end is the pane user's too.
 // The helper exits once end has run, with end's status, so end never runs into body.
 func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *Helper {
+	t.Helper()
+	return standIn(t, account, end, body, 0, 0)
+}
+
+// realEnd is the end op's script of a stand-in whose end is the real one: it runs this test
+// binary, which init turns into the end, handing it grace and delay as the stop it gives.
+func realEnd(t *testing.T, grace, delay time.Duration) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("this test binary: %v", err)
+	}
+	return "export " + endEnv + "=1 " + graceEnv + "=" + grace.String() + " " + delayEnv + "=" + delay.String() + "\n" +
+		"exec " + shellprefix.Literal(self) + "\n"
+}
+
+// standIn is the stand-in helper whose end op is the script end and whose every other op is the
+// script body, through a switch with no sudo whose stop is grace and delay where both are set
+// (paneuser.NewSwitchStopping), and procgroup's otherwise (paneuser.NewSwitch).
+func standIn(t *testing.T, account paneuser.Account, end, body string, grace, delay time.Duration) *Helper {
 	t.Helper()
 	dir := t.TempDir()
 	h := &Helper{pids: filepath.Join(dir, "pid")}
@@ -117,7 +151,14 @@ func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *H
 	if err := execfile.Write(legion, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	host, err := paneuser.NewSwitch(account, []string{"PATH=" + os.Getenv("PATH")}, "", legion)
+	environ := []string{"PATH=" + os.Getenv("PATH")}
+	var host paneuser.Switch
+	var err error
+	if grace > 0 && delay > 0 {
+		host, err = paneuser.NewSwitchStopping(account, environ, "", legion, grace, delay)
+	} else {
+		host, err = paneuser.NewSwitch(account, environ, "", legion)
+	}
 	if err != nil {
 		t.Fatalf("the stand-in's switch: %v", err)
 	}

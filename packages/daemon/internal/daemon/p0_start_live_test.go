@@ -21,8 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// the daemon's Bazel targets run this package under the race detector (daemon_test,
-// daemon_group1_test and daemon_group2_test), in the test legs of .github/workflows/ci.yaml.
+// the daemon's Bazel targets run this package under the race detector (daemon_test and
+// daemon_group1_test to daemon_group5_test), in the test legs of .github/workflows/ci.yaml.
 package daemon
 
 import (

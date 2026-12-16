@@ -40,6 +40,7 @@ func (h *harness) upOn(id string) {
 // worker's relaunch spawns a fresh agent, and without the dedupe the second relaunch writes a
 // second line.
 func TestTheAgeRuleIsTheControllersAndSaysOnceItCannotReadAnAge(t *testing.T) {
+	t.Parallel()
 	t.Run("a worker's session 73 hours old is resumed at its relaunch", func(t *testing.T) {
 		h := newHarness(t)
 		h.withSessionAge(72 * time.Hour)
