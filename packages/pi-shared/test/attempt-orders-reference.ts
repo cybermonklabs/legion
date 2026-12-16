@@ -26,7 +26,8 @@ import {
 } from "./attempt-table";
 
 export const actor = { kind: "session", id: ATTEMPT_SESSION_ID } as const;
-const root = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;
+const messages = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;
+const messagesV2 = `http://dispatch.test/api/v2/messages/${ATTEMPT_MESSAGE_ID}`;
 export const fixtureToken = fixtureSecret("ord");
 
 /** Raw HTTP leaves dead-generation awaits inert, without a real client's deadline timer. */
@@ -38,11 +39,14 @@ export function post(
   followUp = false,
   attempt = 1
 ): Promise<Response> {
-  const path =
+  // The accept and the reply are /api/v1 routes, and the recovery and the write receipt /api/v2 rows.
+  const url =
     route === "reply"
-      ? `reply${followUp ? "?follow_up=true" : ""}`
-      : `deliveries/${attempt}/${route}${route === "accept" ? "?write_receipt=required" : ""}`;
-  return fetcher(`${root}/${path}`, {
+      ? `${messages}/reply${followUp ? "?follow_up=true" : ""}`
+      : route === "accept"
+        ? `${messages}/deliveries/${attempt}/accept?write_receipt=required`
+        : `${messagesV2}/deliveries/${attempt}/${route === "written" ? "write-receipts" : route}`;
+  return fetcher(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${fixtureToken}`,

@@ -868,7 +868,9 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
       // The card is the take: nothing asked Dispatch to accept the role's Send as a turn.
       expect(
         setup.routes.requests.filter((request) =>
-          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+          ["v1", "v2"].some((version) =>
+            request.path.startsWith(`/api/${version}/messages/${role.id}/deliveries/`),
+          ),
         ),
         "an accept of the role's Send as the user's own turn",
       ).toEqual([])

@@ -3396,9 +3396,11 @@ export class DispatchClient {
     );
   }
 
-  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/recover`: read only this session's
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`: read only this session's
    *  existing acceptance. Never falls back to accept: an old server's 404 must not spend a
-   *  previously handled but unaccepted frame. The guard runs after credential trade, before POST. */
+   *  previously handled but unaccepted frame. A Dispatch older than the route answers `404
+   *  NO_ROUTE`, which throws as a refusal: the rolling-release retry of a `/api/v1` write's `404
+   *  NOT_FOUND` does not apply to it. The guard runs after credential trade, before POST. */
   async recoverMessageDelivery(
     id: string,
     attempt: number,
@@ -3407,15 +3409,16 @@ export class DispatchClient {
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
-      ["api", "v1", "messages", id, "deliveries", String(attempt), "recover"],
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "recover"],
       WRITE_ROWS.recoverMessageDelivery,
       input,
       options
     );
   }
 
-  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/written`: confirm positive native
-   *  transcript evidence, without replacing a stored reply, host failure or withdrawal. */
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`: confirm positive native
+   *  transcript evidence, without replacing a stored reply, host failure or withdrawal. A
+   *  Dispatch older than the route answers `404 NO_ROUTE`, which throws as a refusal. */
   async confirmMessageDeliveryWritten(
     id: string,
     attempt: number,
@@ -3423,7 +3426,7 @@ export class DispatchClient {
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
-      ["api", "v1", "messages", id, "deliveries", String(attempt), "written"],
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "write-receipts"],
       WRITE_ROWS.confirmMessageDeliveryWritten,
       input
     );

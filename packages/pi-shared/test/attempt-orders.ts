@@ -202,6 +202,16 @@ export type DispatchRoute =
   | "reply"
   | "stop-answer"
   | "agent-reply";
+/** The route each POST path of the message is, by its version and last segment: the accept and
+ *  the reply are /api/v1 routes, and the recovery and the write receipt are /api/v2 rows. */
+const POSTED_ROUTES: Readonly<
+  Record<string, Extract<DispatchRoute, "accept" | "recover" | "written" | "reply"> | undefined>
+> = {
+  "v1 accept": "accept",
+  "v2 recover": "recover",
+  "v2 write-receipts": "written",
+  "v1 reply": "reply",
+};
 /** A JSON object. The fields this fake reads are named, so a reader under
  *  `noPropertyAccessFromIndexSignature` takes them by name. */
 interface JsonObject {
@@ -499,14 +509,17 @@ export class FakeDispatch {
             { status: 404 }
           );
         const match =
-          /^\/api\/v1\/messages\/([^/]+)\/(?:deliveries\/([^/]+)\/(accept|recover|written)|(reply))$/.exec(
+          /^\/api\/(v1|v2)\/messages\/([^/]+)\/(?:deliveries\/([^/]+)\/(accept|recover|write-receipts)|(reply))$/.exec(
             url.pathname
           );
-        const named = match?.[2] === undefined ? undefined : Number(match[2]);
+        const route =
+          match === null ? undefined : POSTED_ROUTES[`${match[1]} ${match[4] ?? match[5]}`];
+        const named = match?.[3] === undefined ? undefined : Number(match[3]);
         if (
           match === null ||
-          match[1] === undefined ||
-          decodeURIComponent(match[1]) !== this.messageID ||
+          route === undefined ||
+          match[2] === undefined ||
+          decodeURIComponent(match[2]) !== this.messageID ||
           (named !== undefined && this.#record(named) === undefined)
         ) {
           return Response.json(
@@ -514,7 +527,6 @@ export class FakeDispatch {
             { status: 404 }
           );
         }
-        const route = (match[3] ?? match[4]) as "accept" | "recover" | "written" | "reply";
         if (!request.headers.get("Authorization")?.trim())
           return Response.json(
             {

@@ -394,9 +394,16 @@ try {
     wire.push(row);
     writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
   };
-  // The delivery routes the proxy records: an attempt's accept, recover and written, and a reply.
+  // The delivery routes the proxy records: an attempt's accept and a reply, /api/v1 routes, and
+  // the attempt's recovery and write receipt, /api/v2 rows, each by its version and last segment.
   const deliveryRoute =
-    /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|written)|reply)$/;
+    /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts)|(reply))$/;
+  const deliveryKinds: Readonly<Record<string, HttpObservation["kind"] | undefined>> = {
+    "v1 accept": "accept",
+    "v2 recover": "recover",
+    "v2 write-receipts": "written",
+    "v1 reply": "reply",
+  };
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -406,15 +413,19 @@ try {
       const body =
         request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
       const match = deliveryRoute.exec(url.pathname);
-      const kind = (match?.[3] ?? "reply") as HttpObservation["kind"];
+      const kind =
+        match === null ? undefined : deliveryKinds[`${match[1]} ${match[4] ?? match[5]}`];
       const receipt = url.searchParams.get("write_receipt");
       // A reply's path names no attempt.
-      const route = match && {
-        kind,
-        id: match[1],
-        receipt,
-        attempt: match[2] === undefined ? undefined : Number(match[2]),
-      };
+      const route =
+        match !== null && kind !== undefined
+          ? {
+              kind,
+              id: match[2],
+              receipt,
+              attempt: match[3] === undefined ? undefined : Number(match[3]),
+            }
+          : null;
       // A gate or a hold takes a reply, or the Send's own request of an attempt: one that asks
       // for a write receipt, or one from before write receipts.
       const holdable =

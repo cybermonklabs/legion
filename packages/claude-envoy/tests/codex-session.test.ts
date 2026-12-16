@@ -1322,7 +1322,7 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
     fetch: keyedLayer(
       async (request: Request) => {
         const path = new URL(request.url).pathname
-        if (path === `/api/v1/messages/${MESSAGE}/deliveries/2/recover`) {
+        if (path === `/api/v2/messages/${MESSAGE}/deliveries/2/recover`) {
           return Response.json({
             message_id: MESSAGE,
             body: "stored words",
@@ -3459,14 +3459,14 @@ test("the Codex server's lost-accept deferral keeps native identity and recovers
             topics: [subject],
           })
         }
-        if (
-          ["accept", "recover", "written"].some(
-            (operation) => url.pathname === `/api/v1/messages/${MESSAGE}/deliveries/1/${operation}`,
-          )
-        ) {
-          const mode = url.pathname.endsWith("/accept")
-            ? (url.searchParams.get("write_receipt") ?? "")
-            : (url.pathname.split("/").at(-1) ?? "")
+        const operation = {
+          [`/api/v1/messages/${MESSAGE}/deliveries/1/accept`]: "accept",
+          [`/api/v2/messages/${MESSAGE}/deliveries/1/recover`]: "recover",
+          [`/api/v2/messages/${MESSAGE}/deliveries/1/write-receipts`]: "written",
+        }[url.pathname]
+        if (operation !== undefined) {
+          const mode =
+            operation === "accept" ? (url.searchParams.get("write_receipt") ?? "") : operation
           modes.push(mode)
           if (mode === "required")
             return Response.json(

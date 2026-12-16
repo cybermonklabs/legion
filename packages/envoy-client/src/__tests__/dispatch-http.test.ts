@@ -3450,11 +3450,11 @@ test("write receipts keep the deployed accept body and distinguish reservation, 
     null,
     null,
   ]);
-  expect(requests.map(({ url }) => new URL(url).pathname.split("/").at(-1))).toEqual([
-    "accept",
-    "recover",
-    "written",
-    "accept",
+  expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+    "/api/v1/messages/message/deliveries/1/accept",
+    "/api/v2/messages/message/deliveries/1/recover",
+    "/api/v2/messages/message/deliveries/1/write-receipts",
+    "/api/v1/messages/legacy/deliveries/1/accept",
   ]);
   expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }, { actor }]);
   expect(written.write_receipt).toBe("written");
@@ -3462,7 +3462,10 @@ test("write receipts keep the deployed accept body and distinguish reservation, 
   expect(legacy.write_receipt).toBeUndefined();
 });
 
-test("receipt recovery against an old server never spends a fresh acceptance", async () => {
+// A Dispatch older than the recovery route answers its /api/v2 path 404 NO_ROUTE, as its router
+// answers every /api/v2 path no route serves. The client throws that refusal at once: it gets no
+// rolling-release retry, which only a /api/v1 path's 404 NOT_FOUND gets, and no accept is sent.
+test("receipt recovery against a Dispatch older than the route never spends a fresh acceptance", async () => {
   let accepted = 0;
   const paths: string[] = [];
   const fetchImpl = keyedLayer(async (input: RequestInfo | URL) => {
@@ -3476,9 +3479,9 @@ test("receipt recovery against an old server never spends a fresh acceptance", a
     }
     return jsonResponse(
       {
-        code: "NOT_FOUND",
+        code: "NO_ROUTE",
         error: `no route for POST ${path}`,
-        hint: "GET /api/v1 lists every route",
+        hint: "GET /api/v2 lists every route",
       },
       404
     );
@@ -3486,14 +3489,15 @@ test("receipt recovery against an old server never spends a fresh acceptance", a
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
     sleep: noWait,
   });
-  await expect(client.recoverMessageDelivery("message", 1, { actor })).rejects.toBeInstanceOf(
-    DispatchNoRouteError
+  const refusal = await client.recoverMessageDelivery("message", 1, { actor }).then(
+    () => undefined,
+    (error: unknown) => error
   );
+  expect(refusal).toBeInstanceOf(DispatchServiceError);
+  expect(refusal).not.toBeInstanceOf(DispatchNoRouteError);
+  expect(refusal).toMatchObject({ code: "NO_ROUTE", status: 404 });
   expect(accepted).toBe(0);
-  expect(paths.length).toBeGreaterThan(0);
-  expect(paths.every((path) => path === "/api/v1/messages/message/deliveries/1/recover")).toBe(
-    true
-  );
+  expect(paths).toEqual(["/api/v2/messages/message/deliveries/1/recover"]);
 });
 
 test("acceptance and receipt recovery check their recipient after credential trade before sending", async () => {
