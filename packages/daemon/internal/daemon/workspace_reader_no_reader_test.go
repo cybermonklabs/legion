@@ -442,15 +442,16 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 }
 
 // noReaderNoticesTold is the one workspace-no-reader notice published to the architect of rig's
-// tree and the one published to the project's controller, through publisher.
+// tree, through publisher, and it holds the project's controller to none: the architect alone is
+// told of a pod no path can read.
 func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	published := publisher.publishes()
 	architect, controller := noReaderPublishes(published, architectTopic(t, rig.issue.Tree)), noReaderPublishes(published, controllerRoleTopic)
-	if len(architect) != 1 || len(controller) != 1 {
-		t.Fatalf("workspace-no-reader notices published = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
+	if len(architect) != 1 || len(controller) != 0 {
+		t.Fatalf("workspace-no-reader notices published = %d to the architect and %d to the controller, want one to the architect alone", len(architect), len(controller))
 	}
-	return []record.Notice{architect[0], controller[0]}
+	return architect
 }
 
 // Work that a read of a pod found survives a later read of the same pod that found no reader, so
