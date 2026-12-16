@@ -1,4 +1,4 @@
-name: Browser online-state probe 4 (scratch)
+name: Browser online-state probe 5 (scratch)
 on:
   workflow_dispatch:
 permissions:
@@ -22,9 +22,9 @@ jobs:
         working-directory: packages/dispatch
         run: |
           set -uo pipefail
-          cp "$GITHUB_WORKSPACE/.github/online-probe4.mjs" ./online-probe4.mjs
+          cp "$GITHUB_WORKSPACE/.github/online-probe5.mjs" ./online-probe5.mjs
           echo "== host namespace"
-          timeout 600 node online-probe4.mjs host
+          timeout 600 node online-probe5.mjs host
           # A namespace like Bazel's sandbox: its own network with loopback up and nothing else.
           echo "== loopback only, lo up"
           unshare -rn bash -c 'python3 -c "
@@ -32,4 +32,4 @@ jobs:
           s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
           flags = struct.unpack(\"16sH\", fcntl.ioctl(s, 0x8913, struct.pack(\"16sH\", b\"lo\", 0)))[1]
           fcntl.ioctl(s, 0x8914, struct.pack(\"16sH\", b\"lo\", flags | 1))
-          "; timeout 600 node online-probe4.mjs loopback-only'
+          "; timeout 600 node online-probe5.mjs loopback-only'
