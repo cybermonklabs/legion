@@ -22,7 +22,7 @@ const (
 const (
 	// legacyStopBound is the bound of a stop whose line states no wait, as claude-envoy 7.3.0 to
 	// 10.0.6 write it: those releases give the stop up at 3.5 s and drop an answer that comes later.
-	legacyStopBound = 3 * time.Second
+	legacyStopBound = 4 * time.Second
 	// stopAnswerRoom is the part of the wait a stop's line states that the bridge leaves for its
 	// answer to reach the plugin.
 	stopAnswerRoom = 500 * time.Millisecond
