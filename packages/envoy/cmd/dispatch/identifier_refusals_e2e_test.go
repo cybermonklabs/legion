@@ -1467,7 +1467,7 @@ type identifierDutyHolder struct {
 // identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
 // stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
 // takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
-var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats"}
 
 // identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
 // case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
@@ -2270,6 +2270,9 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	// The block-index object pass periodically gives older fixture rows their graph nodes and
 	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
 	// every request window, as block_index_lease_test.go does for measured process windows.
+	// The reference forms drain, every 30 s, indexes each document a seed wrote by SQL, which the
+	// version's triggers leave owed (the rebuild builder's), so it would index one side's seed before
+	// its window and the other's inside it; held, each seed stays owed until its own request.
 	for _, name := range held {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
