@@ -77,23 +77,28 @@ func consumerFloorReadBound() time.Duration {
 	return deliverySessionReadBound()
 }
 
-// readsSessionConsumers reports whether cfg's listener may read session consumers, which the hold
-// and the gone path's read of a session's consumer need (consumerTookCopy). An edge listener may
-// not: it reports no wake either (natsgrant.Edge). Nor may a listener whose NATS user holds none of
-// the session consumers' calls - the shared listener beside envoy-dispatch, which connects as
-// natsgrant.Dispatch and reports agent wakes. Every CONSUMER.INFO that listener sent would be
-// refused, logged at ERROR by the connection and at WARN by its caller, and read as not taken.
-// The answer is cfg's consumer-grant answer (holdsConsumerGrant), as the takeover pass reads it
-// (passRecords): main.go's asks the server once per refusal episode and answers yes with no read
-// while a consumer call succeeded recently, so a delivery pays a read only at an episode's turn.
-// It is bounded by consumerFloorReadBound on cfg's clock.
+// readsSessionConsumers reports whether cfg's listener reads session consumers, which the hold and
+// the gone path's read of a session's consumer need (consumerTookCopy). An edge listener does not:
+// it reports no wake either (natsgrant.Edge). Nor does a listener whose NATS user the server is
+// known to refuse the session consumers' calls - the shared listener beside envoy-dispatch, which
+// connects as natsgrant.Dispatch and reports agent wakes, and every CONSUMER.INFO of which would
+// be refused, logged at ERROR by the connection and at WARN by its caller, and read as not taken.
+//
+// The answer is cfg's consumer-grant answer, as the takeover pass reads it (holdsConsumerGrant,
+// passRecords): main.go's asks the server once per refusal episode and answers yes with no read
+// while a consumer call succeeded recently, so a delivery pays a read only at an episode's turn. A
+// no is taken only where the refusal is known (consumerGrantAnswer.knownRefused). A grant read
+// that did not answer, as in a NATS outage, also answers no, and a granted listener that left the
+// copy then would lose the wake of every session whose process ended in that time; it reads
+// instead, and a consumer read that does not answer either reports the wake (consumerTookCopy).
+// The grant read is bounded by consumerFloorReadBound on cfg's clock.
 func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 	if cfg.edge != nil {
 		return false
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
 	defer cancel()
-	return cfg.holdsConsumerGrant(ctx)
+	return cfg.holdsConsumerGrant(ctx) || !cfg.consumerGrant.knownRefused()
 }
 
 // decideConsumerCopy decides a stored copy on the agent subject of a session whose own consumer
@@ -109,8 +114,10 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 // agentWakeID), the key the gone path and the send route report that message under, so the
 // stream keeps one report of it whichever path reports it and whichever listener decides it. A
 // report the stream did not store sends the copy back for the agent wait with its mark standing,
-// so its next delivery decides it again, and at the stream's last delivery it is logged and
-// acknowledged (reportNoRecordWake).
+// so its next delivery decides it again. At the stream's last delivery a report the stream did not
+// store is logged (WARN `listener agent wake not stored`) and the copy acknowledged, and that wake
+// is lost, as the gone path's is there (reportNoRecordWake): the stream delivers the copy no more.
+// A held copy reaches that only after every earlier delivery's report failed or was sent back.
 //
 // Three cases are decided with no hold, since a hold would lose the wake outright:
 //   - the stream's last delivery (consumerMaxDeliver), after which the server sends the copy no
@@ -154,7 +161,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
-	if message.heldFor != heldForConsumer {
+	if !message.heldForConsumer {
 		if metadata.NumDelivered >= consumerMaxDeliver {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))

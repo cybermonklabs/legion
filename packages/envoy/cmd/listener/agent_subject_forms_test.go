@@ -68,7 +68,7 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 				{absent, durableDeliver, 0},
 			} {
 				subject := contracts.AgentSubject(project, tc.sessionID)
-				if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, neverHeld); verdict != tc.verdict || skipped != tc.skipped {
+				if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, false); verdict != tc.verdict || skipped != tc.skipped {
 					t.Errorf("durableNeedsDelivery(%s) = %v, %d; want %v, %d", subject, verdict, skipped, tc.verdict, tc.skipped)
 				}
 				harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(subject, "forms-"+tc.sessionID))})

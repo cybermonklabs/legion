@@ -58,7 +58,7 @@ const defaultUnplaceableRetryWindow = 60 * time.Second
 // pins that it exceeds the first two terms, so a message that is still pending never has its slot
 // reclaimed early. A copy held for a session's consumer waits consumerCopyHold, which is below
 // the window every deployment runs (consumer_hold.go), so the same expiry bounds it with room to
-// spare; it also bounds how long the set remembers that it held such a copy (heldForConsumer).
+// spare; it also bounds how long the set remembers that it held such a copy (release).
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
 	return max(window, 0) + 2*listenerConsumerAckWait()
 }
@@ -121,25 +121,6 @@ type unplaceableDeferrals struct {
 	now func() time.Time
 }
 
-// heldBack is what this listener last held a message back for, as its next delivery reads it
-// (unplaceableDeferrals.release).
-type heldBack uint8
-
-const (
-	// neverHeld: this listener did not hold the message back. A redelivery is no evidence that it
-	// did - an expired AckWait redelivers too, and a listener that restarted forgot what it held.
-	neverHeld heldBack = iota
-	// heldForWait: for the agent wait, a message to a session with no record
-	// (noRecordAgentDelivery), or one sent back after an unanswered read or a report the stream
-	// did not store.
-	heldForWait
-	// heldForConsumer: for the session's own consumer to take the copy (consumer_hold.go). It
-	// outranks heldForWait: a copy whose wake report the stream refused is sent back under a
-	// wait slot while its consumer mark stands, and its next delivery owes the consumer's
-	// decision.
-	heldForConsumer
-)
-
 // newUnplaceableDeferrals is the set for a listener whose agent wait is window.
 func newUnplaceableDeferrals(window time.Duration) *unplaceableDeferrals {
 	return &unplaceableDeferrals{
@@ -191,24 +172,20 @@ func (d *unplaceableDeferrals) takeLocked(seq uint64) bool {
 }
 
 // release gives back the slot the message at stream sequence seq holds, and nothing when it holds
-// none: a delivery this listener never held back has no slot to return. It reports what this
-// listener last held the message back for, which its delivery reads to know the decision the
-// message is owed (heldBack): the consumer mark, which outlives the slot, before the slot itself.
-// A mark whose expiry has come counts as none. It sweeps nothing: every delivery of the durable
-// calls it, and the takes and marks that add entries sweep the set already, so a sweep here would
-// walk every mark at every delivery for no entry the next take would not remove.
-func (d *unplaceableDeferrals) release(seq uint64) heldBack {
+// none: a delivery this listener never held back has no slot to return. It reports whether the
+// message carries a consumer-hold mark, which its delivery reads to know that it owes the
+// consumer's decision (deliveryMessage.heldForConsumer): the mark outlives the slot, and one whose
+// expiry has come counts as none. A slot without a mark says nothing a delivery acts on: a message
+// held for the agent wait decides by its delivery count whether the wait is spent
+// (noRecordAgentDelivery). It sweeps nothing: every delivery of the durable calls it, and the
+// takes and marks that add entries sweep the set already, so a sweep here would walk every mark at
+// every delivery for no entry the next take would not remove.
+func (d *unplaceableDeferrals) release(seq uint64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, slot := d.held[seq]
 	delete(d.held, seq)
-	if expiry, marked := d.consumerHeld[seq]; marked && d.now().Before(expiry) {
-		return heldForConsumer
-	}
-	if slot {
-		return heldForWait
-	}
-	return neverHeld
+	expiry, marked := d.consumerHeld[seq]
+	return marked && d.now().Before(expiry)
 }
 
 // firstUnread marks the message at stream sequence seq as one whose unanswered read this listener

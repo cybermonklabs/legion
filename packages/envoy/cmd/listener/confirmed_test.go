@@ -586,7 +586,7 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 }
 
 // A forward copy the stream stored on a session's agent subject reaches every listener's durable,
-// which decides it as a message on that agent subject (agentSubjectDelivery) and delivers it to
+// which decides it as a message on that agent subject (storedForwardDelivery) and delivers it to
 // nobody, so a session subscribed to the copy's own topic is not given the message a second time.
 // The copy's session here has no record, so the durable waits once and then reports its wake,
 // which takes two deliveries. A durable that acknowledged every stored forward copy at its first

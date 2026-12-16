@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,13 +52,15 @@ const (
 )
 
 // holdOptions are what a row changes of the rig: the session it registers, the copy's subject
-// when it is not the copy's topic (a role forward's copy), the slots the set starts with, and a
-// handler put in front of the listener's that sees each delivery first.
+// when it is not the copy's topic (a role forward's copy), the slots the set starts with, a
+// handler put in front of the listener's that sees each delivery first, and the consumer-grant
+// answer the handler reads in place of the harness's (readsSessionConsumers).
 type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
 	preload int
 	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
+	grant   *consumerGrantAnswer
 }
 
 // startHold registers target as opts says, stores the copy on target's agent subject and runs
@@ -97,6 +101,9 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	rig.held = newUnplaceableDeferrals(capWait)
 	preloadDeferrals(t, rig.held, opts.preload)
 	cfg.deferredUnplaceable = rig.held
+	if opts.grant != nil {
+		cfg.consumerGrant = opts.grant
+	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
@@ -205,8 +212,8 @@ func (r *holdRig) requireWake(t *testing.T) {
 
 // startDispatchGrantHold is startHold on the grant hub (grantHub): the handler's client connects
 // as the hub's dispatch user, which holds none of the session consumers' calls
-// (natsgrant.Dispatch), and its consumer-grant answer is that user's own session delivery
-// (sessionDelivery.holdsConsumerGrant), as main.go wires the listener beside envoy-dispatch. The
+// (natsgrant.Dispatch), and its consumer-grant answer and refusal are that user's own session
+// delivery's (sessionDelivery.holdsConsumerGrant, grantRefused), as main.go wires the listener beside envoy-dispatch. The
 // rig's durable, its session registry and the session's consumer are on the hub's listener user,
 // as the listeners that hold the calls keep them. live registers a record naming consumer
 // delivery from the consumer's start, which the harness's cache holds before the copy is stored;
@@ -249,6 +256,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	cfg := harness.config
 	cfg.client = dispatchClient
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	cfg.consumerGrant.setRefused(delivery.grantRefused)
 	cfg.unplaceableRetryWindow = capWait
 	cfg.consumerHold = capWait
 	held := newUnplaceableDeferrals(capWait)
@@ -488,6 +496,101 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		}
 		if got := counterValue(t, metricsBody(t, rig.harness), nakedCounter); got != -1 {
 			t.Errorf("%s = %d, want no series: a copy decided at once is never NAKed", nakedCounter, got)
+		}
+	})
+
+	// The grant gate leaves a copy only on a known refusal (readsSessionConsumers). A grant read
+	// that did not answer - a NATS outage on the session-consumer connection - is no refusal, so
+	// the copy is held and decided as on any granted listener. The grant answer here is a real
+	// session delivery whose connection reaches the server through a proxy that holds every reply,
+	// so its probe (bus.SessionConsumers.ProbeConsumerCalls) goes unanswered and answers no, with
+	// no refusal episode. A gate keyed on that no would acknowledge the copy at its first delivery
+	// and its wake would be lost; l1 row m is the known refusal, which leaves the copy.
+	t.Run("a grant read that did not answer still holds the copy", func(t *testing.T) {
+		t.Parallel()
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		stream, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(stream.Close)
+		delivery, err := connectSessionDelivery([]string{proxy.URL()}, 0, stream, logging.NewWithWriter("test", io.Discard))
+		if err != nil {
+			t.Fatalf("open the session delivery behind the proxy: %v", err)
+		}
+		t.Cleanup(delivery.close)
+		awaitConsumerDeletesAtEnd(t, delivery)
+		// Registered after the delivery's own cleanups, so it runs before them.
+		t.Cleanup(proxy.Restore)
+		proxy.FreezeServerReplies()
+		grant := answeredBy(delivery.holdsConsumerGrant)
+		grant.setRefused(delivery.grantRefused)
+		rig := startHold(t, "ses_hold_grant_unanswered_"+id.New(), holdOptions{grant: grant})
+		first := rig.requireHeld(t, 1)
+		if delivery.grantRefused() {
+			t.Fatal("the grant read that did not answer started a refusal episode, so this row tests no unanswered read")
+		}
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireWake(t)
+	})
+
+	// A report the stream did not store: the server refuses the wake subject to the listener's
+	// user until the row gives it back, as l1 row g does. The copy is sent back with its hold mark
+	// standing (reportNoRecordWake), so the delivery after it decides it on the consumer's read
+	// again and stores the report. A path that acknowledged the copy at the refused report, or
+	// lost its mark and acknowledged the next delivery, leaves the stream with no wake: this row
+	// fails then.
+	t.Run("a wake report the stream did not store is made again at the next delivery", func(t *testing.T) {
+		t.Parallel()
+		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		uri = asListenerUser(t, uri)
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		if err != nil {
+			t.Fatalf("connect the listener's user: %v", err)
+		}
+		t.Cleanup(client.Close)
+		harness := newListenerDeliveryHarnessOn(t, client)
+		consumers := observeConsumers(t, uri)
+		target := "ses_hold_refused_report_" + id.New()
+		subject := contracts.LegacyAgentSubject(target)
+		start, err := consumers.Ensure(testwait.Context(t), target, []string{subject}, 0)
+		if err != nil {
+			t.Fatalf("create the consumer of %s: %v", target, err)
+		}
+		entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "e", ConsumerStart: start.StartSeq}
+		if err := harness.sessions.Put(target, entry); err != nil {
+			t.Fatalf("register %s: %v", target, err)
+		}
+		cfg := harness.config
+		cfg.unplaceableRetryWindow = capWait
+		cfg.consumerHold = capWait
+		held := newUnplaceableDeferrals(capWait)
+		cfg.deferredUnplaceable = held
+		rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness), acks: watchAcks(t, uri), held: held}
+		rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
+			listenerTestEnvelope(subject, "hold-refused-report-"+target))
+		first := rig.requireHeld(t, 1)
+		rig.acks.redeliverNow(t, first)
+		second := rig.acks.answer(t, rig.consumer, rig.seq, 2)
+		if !second.waited(capWait) {
+			t.Fatalf("the handler sent %s to the delivery whose report the server refused, want a NAK sending it back for the agent wait, %s", second, capWait)
+		}
+		if got := storedWakeCount(t, client); got != 0 {
+			t.Fatalf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
+		}
+		if err := server.Reload(t, listenerGrant()); err != nil {
+			t.Fatalf("give the listener's user the wake subject: %v", err)
+		}
+		rig.acks.redeliverNow(t, second)
+		rig.requireAcknowledged(t, 3)
+		if got := storedWakeCount(t, client); got != 1 {
+			t.Errorf("the stream holds %d wake reports, want the one the third delivery stored", got)
+		}
+		rig.requireWake(t)
+		if lines := deliveryRecords(t, harness.logs.String(), "listener agent wake not stored"); len(lines) != 0 {
+			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(lines))
 		}
 	})
 

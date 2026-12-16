@@ -543,8 +543,8 @@ const (
 )
 
 // durableNeedsDelivery reports what the durable's handler does with the stored message on
-// subject, stored at stream sequence storedSeq and last held back by this listener for heldFor,
-// read from the subject alone, and how many sessions of this machine take an acknowledged
+// subject, stored at stream sequence storedSeq and, where heldForConsumer, held by this listener for
+// a session's consumer, read from the subject alone, and how many sessions of this machine take an acknowledged
 // message another way. A role lane's subject is always delivered. A session's agent subject is
 // decided by agentSubjectNeedsDelivery: held for the session's consumer, acknowledged as another
 // listener's, or delivered. Any other subject is delivered when it matches a topic of an
@@ -568,12 +568,12 @@ const (
 // is one. The wake such a message owes a session whose process ended is the followed-topic wake,
 // which the fan-out reports for a stopped or gone follower (reportFollowedWakes), and which this
 // release leaves as it was.
-func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldFor heldBack) (durableVerdict, int) {
+func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldFor)
+		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
 	var interval time.Time
 	var overlapsPrivate bool
@@ -638,8 +638,8 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
 // agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
-func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldFor heldBack) (durableVerdict, int) {
-	if heldFor == heldForConsumer {
+func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)

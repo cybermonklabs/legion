@@ -50,7 +50,7 @@ stream captures that subject:
   With the header line removed it fails with "the stream holds 2 copies … want 1".
 - `packages/envoy/cmd/listener/delivery.go`, `listenerDeliveryHandler`: the durable decides an
   envelope on an agent subject whose topic differs as a message on that subject
-  (`agentSubjectDelivery`): the holder's consumer delivers it, and the listener holds it until that
+  (`storedForwardDelivery`): the holder's consumer delivers it, and the listener holds it until that
   consumer takes it or reports the holder's wake. It acknowledged such a copy unread, with a DEBUG
   line, until a holder whose process had ended was found never woken for it.
 - `packages/claude-envoy/src/envoy-channel-server.ts`: the channel meta's `topic` is
