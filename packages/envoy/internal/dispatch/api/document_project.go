@@ -53,16 +53,32 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 	if !named {
 		return handler
 	}
-	var hidden http.HandlerFunc
-	if readsDocumentByID(route, of) {
-		hidden = func(w http.ResponseWriter, r *http.Request) { handler(w, markDocumentHidden(r)) }
-	} else {
-		hidden = s.missingDocumentAnswer(route, of)
-	}
+	hidden := s.hiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
 			handler(w, r)
 		}
+	}
+}
+
+// hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
+// of a project its caller does not read: for a route whose handler reads the document by its id
+// (readsDocumentByID), the handler, with the request marked (markDocumentHidden); for every other
+// route, the answer of documents that do not exist (missingDocumentAnswer). A path {id} the mark
+// cannot read as an id, which no resolver finds a document under today, is given that answer too
+// rather than the handler, so the check fails closed: a mark that named no id would hide nothing
+// from the handler's read by id.
+func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
+	missing := s.missingDocumentAnswer(route, of)
+	if !readsDocumentByID(route, of) {
+		return missing
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if marked, ok := markDocumentHidden(r); ok {
+			handler(w, marked)
+			return
+		}
+		missing(w, r)
 	}
 }
 
@@ -81,10 +97,14 @@ type hiddenDocumentKey struct{}
 
 // markDocumentHidden is r marked with the document its path's {id} names, which resolved to a
 // project its caller does not read, so it is read in canonical form (postgresUUID), as the
-// handler's read by id parses it.
-func markDocumentHidden(r *http.Request) *http.Request {
-	id, _ := postgresUUID(r.PathValue("id"))
-	return r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, id))
+// handler's read by id parses it, and false, with r as it was, for an {id} postgresUUID does not
+// read as a uuid.
+func markDocumentHidden(r *http.Request) (*http.Request, bool) {
+	id, ok := postgresUUID(r.PathValue("id"))
+	if !ok {
+		return r, false
+	}
+	return r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, id)), true
 }
 
 // hidesDocument answers whether ctx carries the mark markDocumentHidden puts on id, a document id
@@ -96,10 +116,10 @@ func hidesDocument(ctx context.Context, id string) bool {
 }
 
 // missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
-// own spelling of the path, for a route whose handler reads no document by the id its path names
-// (readsDocumentByID): a test hook's live room named by a document's id, the 404 of an id no
-// artifact has (artifactNotFound); a document named by its slug, the refusal of a slug its issue
-// or its project holds no document under (documentReferenceError), but for the pre-mortem
+// own spelling of the path: for an artifact or a document's mark named by its id, which its handler
+// reads by that id (readsDocumentByID) and a test hook's live room reads in memory, the 404 of an
+// id no artifact has (artifactNotFound); a document named by its slug, the refusal of a slug its
+// issue or its project holds no document under (documentReferenceError), but for the pre-mortem
 // conversion, which refuses an issue no row holds in its own words (ConvertPremortem); the
 // documents of an issue or of a project, the 404 of an issue or a project that does not exist, but
 // for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
@@ -108,7 +128,7 @@ func hidesDocument(ctx context.Context, id string) bool {
 func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	var missing func(*http.Request) error
 	switch {
-	case of == projectPathArtifact:
+	case of == projectPathArtifact, of == projectPathMarkedDocument:
 		missing = func(*http.Request) error { return artifactNotFound() }
 	case route.Method+" "+route.Pattern == premortemConvertRoute:
 		missing = func(r *http.Request) error {
