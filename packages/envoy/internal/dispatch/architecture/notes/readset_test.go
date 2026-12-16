@@ -20,7 +20,6 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/runnerlog"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // ReadSet over what a checkout holds: a valid set, a set holding a broken note, and a set beside
@@ -77,6 +76,15 @@ func TestReadSetOverTestdata(t *testing.T) {
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
 		dir := testdataDir(t, "mixed")
+		// The checkout holds link.md as a link to beta.md, which no runfiles tree keeps as a link:
+		// the copy holds beta.md's bytes there, so the link is made again here.
+		link := filepath.Join(dir, "link.md")
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("beta.md", link); err != nil {
+			t.Fatal(err)
+		}
 		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)
@@ -313,11 +321,39 @@ func parseProblems(err error) []error {
 	return []error{err}
 }
 
-// testdataDir is the absolute path of name under this package's testdata directory, the
-// checkout's copy: under Bazel each file of the runfiles tree is a link, which ReadSet refuses.
+// testdataDir is a copy, in a directory of the test's own, of name under this package's testdata
+// directory, each file a regular file of the bytes the test's runfiles hold: a runfiles tree holds
+// each file as a link (linux-sandbox) or a hard link (its hermetic sandbox), and ReadSet refuses
+// a link.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	return testcheckout.In(t, filepath.Join("testdata", name))
+	from, dir := filepath.Join("testdata", name), t.TempDir()
+	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dir, rel)
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copy the testdata directory %s: %v", from, err)
+	}
+	return dir
 }
 
 // names is the names of files, sorted.
