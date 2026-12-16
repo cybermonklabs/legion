@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -552,8 +553,8 @@ const (
 // (changeReadOfOtherRun), so even a change whose every reason was withdrawn still waits for a read
 // of its own. A check's reason is resolved by that check passing in that read or no longer being
 // listed in it (waitsInRead: a check with no result or an unknown answer has not passed, so it
-// resolves nothing), unless a person-approved version holds the check that the current version
-// removed or reworded (awaitsApproval: a version no person approved changes no check, R22 and R37).
+// resolves nothing), unless a version no person approved removed or reworded the check where the
+// daemon can see it (awaitsApproval: such a version changes no check, R22 and R37).
 // A reported defect or a request is resolved by a withdrawal that ended it, and a production
 // reason by a fresh production assessment at the retained merge and every check its production
 // look runs passing in that read, with at least one such check (productionChecksPass). A results
@@ -592,13 +593,24 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 	return changeResolved
 }
 
-// awaitsApproval says whether the newest version of the Verification document a person approved
-// holds check and the current version removed or reworded it (record.UnapprovedChecks), the term
-// that also holds the close. Such a version changes no check until a person approves it, so its
-// read resolves no reason that check carries. A read with no person-approved version has no
-// approved set to weaken, as the close reads it.
+// awaitsApproval says whether a version of the Verification document no person approved weakens
+// check, so that its read resolves no reason that check carries until a person approves a version.
+// Where a person approved a version, it does where that version holds check and the current version
+// removed or reworded it (record.UnapprovedChecks), the term that also holds the close. Where no
+// person approved any version, it does where the current version no longer holds check. A check the
+// current version rewords there holds only until it passes: the daemon keeps no approved wording to
+// compare it with.
 func awaitsApproval(view closeView, check string) bool {
-	return view.answer != nil && slices.Contains(record.UnapprovedChecks(view.answer.Approval), check)
+	if view.answer == nil || view.answer.Approval == nil {
+		return false
+	}
+	approval := view.answer.Approval
+	if approval.Version == 0 {
+		return !slices.ContainsFunc(approval.Current, func(block dispatch.DocumentBlock) bool {
+			return block.Type == record.CheckBlockType && block.ID == check
+		})
+	}
+	return slices.Contains(record.UnapprovedChecks(approval), check)
 }
 
 // productionRecovered reads only the newest assessment bound to this carried failure.
