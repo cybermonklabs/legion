@@ -21,9 +21,11 @@ var publicationReceiptBound = transactionBound{text: "none",
 		"which keeps it one probe of one row at any size of the table (TestALostCreatesRecoveryAnswersAtOnceBesideAHeldAttempt asserts that plan): that holder bounds the wait; no statement_timeout"}
 
 // movedWaitTransactions is the inventory of the transactions whose waits for another process's lock
-// are held before BEGIN or made tries, of the window's writes that a lost receipt bounds, and of the
-// bm25 compaction's, which refuse each such wait at their lock_timeout, keyed as
-// transactionSources keys a function.
+// are held before BEGIN or made tries, of the window's writes that a lost receipt bounds, of the
+// bm25 compaction's, which refuse each such wait at their lock_timeout, and of the sign-in, whose
+// new row waits for nothing, keyed as transactionSources keys a function. The CI reconcile's write
+// under a head's lock (cireconcile.(*Reconciler).writeUnderHeadLock) opens none: it holds the lock
+// at session level and reads on that connection outside any transaction.
 var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergebot/mergebotstore.(*Store).runStaging": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "StartStaging, transition, RecordStagingRefsDeleted and ConsumeStagingHalf: the repository's StagingKey, and the staging's row or the repository's in-flight row, " +
@@ -70,7 +72,57 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"after set local statement_timeout and lock_timeout (store.BM25Bounds: api's bm25CompactionBounds, 2 s and 100 ms): Postgres ends the statement at 2 s, " +
 			"and a pass it ends publishes nothing, and refuses each wait for another session's lock, the index's maintenance lock among them, at 100 ms; " +
 			"the transaction is its BEGIN, the settings, the one statement and its COMMIT"}},
+	"internal/dispatch/api.(*checkStatesSettler).publishHeld": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "the issue's owner lock is held before BEGIN; inside it reads the issue's published states and serial and writes them, its events and the marks it read, all by the issue's key, " +
+			"and an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
+	"internal/dispatch/api.(*checkStatesSettler).recordCIExpiry": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "one update of a pull request's head rows by key, a try (store.TryWriteRows, lock_timeout 1 ms); a held row is waited for in rolled-back tries outside it; no statement_timeout"}},
+	"internal/dispatch/delivery.dropSecondHeadRow": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "the pull request's head link read lock and its two head rows are held before BEGIN, the rows taken NOWAIT in its first round trip; " +
+			"inside it moves one row's lifetime bounds and former heads onto the other and deletes it, by key; no statement_timeout"}},
+	"internal/dispatch/delivery.(*Intake).endGitHubAuthority": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the delivery's claim, then each write of store.EndGitHubAuthority a try (store.TryWrite, lock_timeout 1 ms): a generation, connection or proof row another transaction holds is waited for in rolled-back tries outside it; " +
+			"its update of every repository's generation row, for an event that names every repository, reads the table whole; no statement_timeout"}},
+	"internal/dispatch/cireconcile.(*Reconciler).stampGivenUp": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "its update of the head row by key is a try (store.TryWrite, lock_timeout 1 ms), and a held row rolls the stamp and its mark back for the next pass to give the head up again (givenUp); the mark inserts rows no other writer locks; no statement_timeout"}},
+	"internal/dispatch/store.(*Pool).TryExec": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{text: "none",
+		why: "one statement under a lock_timeout of 1 ms set for its batch's one transaction: the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows) " +
+			"and the CI record watch's write of a put (writeRecord) refuse a held row at once and leave it for the next pass or, the watch's, for the settle its mark starts; no statement_timeout"}},
+	"internal/dispatch/store.(*Pool).TryQueryRow": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{text: "none",
+		why: "TryExec of one statement that answers a row: the reconcile's leaveExpired, which leaves a held row for the next pass, and the snippet cache hit's mark of a file (GitHubSnippets.File), " +
+			"which reads the file unmarked beside a publication that holds its row; no statement_timeout"}},
+	"internal/dispatch/store.(GitHubSnippets).Publish": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the cache's lock (GitHubSnippetCacheKey) where it writes files, then its claim's row, the repository's generation row and a reader's connection row, are held before BEGIN and taken NOWAIT in its first round trip; " +
+			"its proof and file writes are tries (store.TryWrite, lock_timeout 1 ms), a held row waited for in rolled-back tries outside it; its prune reads the cache's rows, at most 32 MiB charged; no network call; no statement_timeout"}},
+	"internal/dispatch/store.(GitHubSnippets).Claim": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "two inserts by key, each a try (store.TryWrite, lock_timeout 1 ms); a claim row or an uncommitted generation row another transaction holds is waited for in rolled-back tries outside it; no statement_timeout"}},
+	"internal/dispatch/store.(GitHubSnippets).Release": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "one delete of the claim's row by key, a try (store.TryWrite, lock_timeout 1 ms); a held row is waited for in rolled-back tries outside it; no statement_timeout"}},
+	"internal/dispatch/store.(*GitHubConnections).StartLink":        {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).ClaimLink":        {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).CompleteLink":     {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).Unlink":           {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).Refresh":          {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).writeRefresh":     {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).endRefresh":       {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).releaseRefresh":   {way: acquiredBegin, bound: githubAccountTry},
+	"internal/dispatch/store.(*GitHubConnections).completionStands": {way: acquiredBegin, bound: githubOutcomeRead},
+	"internal/dispatch/store.(*GitHubConnections).refreshStands":    {way: acquiredBegin, bound: githubOutcomeRead},
+	"internal/dispatch/store.(*PgPeopleStore).signIn": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "its browser_principals row, which main's principal sign-in added, is written only by a sign-in of the same address, which holds that address's people row first, so its FOR UPDATE waits for nothing; " +
+			"the people row's own wait is the build before's; no statement_timeout"}},
 }
+
+// githubAccountTry is the bound of a write of a GitHub account link's rows or of its connection:
+// each statement is a try, so none waits inside the transaction.
+var githubAccountTry = transactionBound{text: "none",
+	why: "its writes of one principal's pending link and connection rows, by key, are tries (store.TryWrite, lock_timeout 1 ms): a row the principal's other link, refresh or unlink, an authority event or a snippet publication holds " +
+		"is waited for in rolled-back tries outside it; no network call; no statement_timeout"}
+
+// githubOutcomeRead is the bound of the read that settles a lost COMMIT of a link's completion or
+// of a refresh's write.
+var githubOutcomeRead = transactionBound{text: "none",
+	why: "the row the write held is waited for outside it, in tries of a lock_timeout of store.SessionLockTry each, until the write's transaction has ended; then it reads one row by key; no statement_timeout"}
 
 // Each transaction of movedWaitTransactions is a function of the server program, opens a way
 // transactionWays lists, and states its whole-transaction bound, or none with why (boundFault).

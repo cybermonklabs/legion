@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -997,16 +999,42 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
-// LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
-// while the pull request's head moves takes it before it reads the row, and a head write waits for
-// it, so either that writer's read and write come before the move or the move comes before its
-// read.
-func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
-		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
+// HoldPullRequestHead holds repo#number's head link read lock, the lock every write of the pull
+// request's head row takes (refs.PullRequestHeadKey), at session level on a connection of pool it
+// takes, outside any transaction: it waits for a holder in tries of store.SessionLockTry, each an
+// implicit transaction of its own (store.WaitForSessionLock). A writer outside this package that
+// must not write while the pull request's head moves holds it before it reads the row, and a head
+// write tries it in its transaction and waits for it outside, so either that writer's read and
+// write come before the move or the move comes before its read. The writer reads through conn,
+// each statement a transaction of its own, so nothing it does between its statements, a network
+// write among them, runs inside a transaction. ctx is marked as holding a connection of pool until
+// release, which gives the lock and the connection back on contexts of their own
+// (duty.FreeSessionLock); a wait that fails gives back what it may hold before it answers.
+func HoldPullRequestHead(ctx context.Context, pool *store.Pool, repo string, number int) (*pgxpool.Conn, func(), error) {
+	key := refs.PullRequestHeadKey(repo, int64(number))
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hold %s: %w", key.What, err)
 	}
-	return nil
+	marked, unmark := store.HoldsConnection(ctx)
+	release := func() {
+		defer unmark()
+		if err := duty.FreeSessionLock(conn, key.Unlock, key.Args...); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch delivery: give back a pull request's head link read lock; its connection leaves the pool",
+				"repository", repo, "pr", number, "error", err)
+		}
+	}
+	held, err := store.WaitForSessionLock(marked, conn, key.Session, key.Unlock, key.Args...)
+	if err != nil {
+		if held {
+			release()
+		} else {
+			conn.Release()
+			unmark()
+		}
+		return nil, nil, fmt.Errorf("hold %s: %w", key.What, err)
+	}
+	return conn, release, nil
 }
 
 // A head in either state lets the window settle an owed read.
@@ -1103,10 +1131,6 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 // pass (ListStalePullRequestHeads); dropped, it leaves one pull request one row and one
 // attribution, and the next write under its key lands on the row that stays.
 //
-// Before the drop, the dropped row's lifetime bounds and former heads move onto the surviving row
-// (rekeyAndDropHead), in the drop's own transaction, so the cascade of the drop takes no former
-// head that is still a head of the open lifetime.
-//
 // The write comes before the drop, so a failure between them leaves two rows rather than none: the
 // next pass is handed the dropped row's key again and drops it again, while losing the row would
 // leave the pull request unknown until another event arrived. A delivery that wrote the head before
@@ -1120,27 +1144,46 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 	if survivingRepo == "" || survivingRepo == head.Repo {
 		return nil
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err == nil {
-		defer rollbackOnItsOwnContext(ctx, tx)
-		if err = rekeyAndDropHead(ctx, tx, head.Repo, survivingRepo, head.Number); err == nil {
-			err = tx.Commit(ctx)
-		}
-	}
-	if err != nil {
+	if err := dropSecondHeadRow(ctx, pool, head.Repo, survivingRepo, head.Number); err != nil {
 		return fmt.Errorf("drop the head of %s#%d, kept as %s#%d: %w", head.Repo, head.Number, survivingRepo, head.Number, err)
 	}
 	return nil
 }
 
-// rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
-// heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
-// on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
-// which every write of that row takes before it reads the bounds a former head is kept by.
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, dropped, survivingRepo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
+// headRowWait waits for one head row (repo $1, number $2), and headRowsTake takes the rows of the
+// spellings $1 of number $2 NOWAIT.
+const (
+	headRowWait  = `select 1 from pull_request_heads where repo = $1 and number = $2 for update`
+	headRowsTake = `select 1 from pull_request_heads where repo = any($1::text[]) and number = $2 for update nowait`
+)
+
+// dropSecondHeadRow drops the row (dropped, number) in a transaction of its own (rekeyAndDropHead),
+// which holds, from before it begins (store.Pool.BeginHolding), the pull request's head link read
+// lock (refs.PullRequestHeadKey) and then the two rows, each row waited for outside it and taken
+// NOWAIT in its first round trip: the CI expiry's writes of the reconcile, the record watch and the
+// check states settler hold a row without that lock.
+func dropSecondHeadRow(ctx context.Context, pool *store.Pool, dropped, survivingRepo string, number int) error {
+	rows := [][]any{{survivingRepo, number}, {dropped, number}}
+	hold := store.HoldKeys(refs.PullRequestHeadKey(survivingRepo, int64(number))).
+		AwaitingEachRow(headRowWait, rows, headRowsTake, []string{survivingRepo, dropped}, number)
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, hold)
+	if err != nil {
 		return err
 	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := rekeyAndDropHead(ctx, tx, dropped, survivingRepo, number); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
+// heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
+// on (check_states_rekey_former_heads), so the drop's cascade takes no former head that is still a
+// head of the open lifetime. tx holds the pull request's head link read lock, which every write of
+// the surviving row takes before it reads the bounds a former head is kept by: from before it began
+// (dropSecondHeadRow), or by the head write's own try earlier in it (upsertPullRequestHeadInTx).
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, dropped, survivingRepo string, number int) error {
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
 		return err
 	}

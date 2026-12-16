@@ -189,7 +189,7 @@ const recordWatchWrite = `
 
 // apply takes one put of a record: it decodes it as the listener's own copy does
 // (cistore.DecodeState, which drops a retired head and a record under another key than its
-// identity's), and writes recordWatchWrite for its pull request, under the repository the record
+// identity's), and writes it for its pull request (writeRecord), under the repository the record
 // names, with the record's expiry, its put plus the bucket's age limit (infinity where the bucket
 // keeps records for ever), and the mark it owes (recordOwesMark). A put
 // that does not decode, or names no pull request number, is no record of a head and is skipped.
@@ -210,12 +210,32 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	if maxAge > 0 {
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
-	repo := st.Owner + "/" + st.Repo
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
-		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
+	return w.writeRecord(ctx, st.Owner+"/"+st.Repo, number, st.SHA, expires, recordOwesMark(st, w.markAll))
+}
+
+// writeRecord writes recordWatchWrite for repo's pull request number at sha, with expires and
+// mark, as a try (store.Pool.TryExec): a head row another transaction holds is left as it is, and
+// the issues that hold the pull request are marked alone (recordWatchMark), whether or not the put
+// owed a mark, so the settle the mark starts keeps the record's expiry on the row (api's
+// recordCIExpiry, which waits for the row outside its transaction), and the watch goes on to the
+// next put.
+func (w *recordWatch) writeRecord(ctx context.Context, repo string, number int, sha string, expires pgtype.Timestamptz, mark bool) error {
+	_, err := w.pool.TryExec(ctx, recordWatchWrite, repo, number, sha, expires, mark)
+	if store.IsLockNotAvailable(err) {
+		w.tuning.log.Info("dispatch delivery: the CI record watch found a head row held; it marks the pull request's issues, whose settle keeps the record's expiry",
+			"repository", repo, "pr", number, "sha", sha)
+		_, err = w.pool.Exec(ctx, recordWatchMark, repo, number)
+	}
+	if err != nil {
+		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, sha, err)
 	}
 	return nil
 }
+
+// recordWatchMark marks the issues that hold the open pull request $2 of the repository $1, as
+// recordWatchWrite does, with no write of a head row: marks have no unique key, so it waits on no
+// other writer.
+const recordWatchMark = `select check_states_owe_pull_request($1, $2)`
 
 // recordOwesMark reports whether a put of st marks the issues that hold its pull request. A
 // record the listener will not settle as it stands -- a job still running, a suite that holds, an

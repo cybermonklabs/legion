@@ -12,16 +12,11 @@ import (
 // retirement of a split half (mergebotstore.Store.RetireStagingHalf) take it before they read
 // either. It hashes the lowercased repository and number in a namespace reserved for this lock, as
 // the deploy lock does for deploys. The head write tries it in its transaction
-// (TryPullRequestHeadLock), and the park holds it before its transaction begins
-// (PullRequestHeadKey), each waiting for a held one outside any transaction. The CI reconcile's
-// stamp of a head (delivery.LockPullRequestHead) and the drop of a pull request's row stored under
-// a second spelling (delivery's rekeyAndDropHead) wait for it inside their transactions
-// (PullRequestHeadLock).
+// (TryPullRequestHeadLock); the park, the drop of a pull request's row stored under a second
+// spelling (delivery's dropSecondHeadRow) and the CI reconcile's write of what GitHub answered
+// (delivery.HoldPullRequestHead) hold it before any transaction of theirs begins
+// (PullRequestHeadKey), each waiting for a held one outside any transaction.
 const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
-
-// PullRequestHeadLock takes the lock of the pull request $1#$2 for the rest of its transaction,
-// waiting inside it for a holder.
-const PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
 
 // PullRequestHeadsLock takes multiple publication locks in the canonical key order.
 const PullRequestHeadsLock = `

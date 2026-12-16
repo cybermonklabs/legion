@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch's check states, CI expiry and GitHub snippet and account writes no longer wait for
+  another session's lock inside a transaction. The check states settler holds the issue's owner
+  lock before its transaction begins, and waits for a head row outside its expiry write. The CI
+  reconcile holds a pull request's head lock at session level with no transaction open while it
+  checks the head and writes the CI record to NATS, and the drop of a pull request's row stored
+  under a second spelling holds that lock and both rows before it begins. The reconcile's and the
+  CI record watch's writes of a head row's stamp and expiry are tries that leave a held row for the
+  next pass; the watch marks the pull request's issues instead, whose settle keeps the expiry. A
+  GitHub snippet publication holds the cache's lock, its claim, the repository's generation row and
+  the reader's connection row before it begins; its proof and file writes, a claim, a release, an
+  authority event, and the account link, unlink and token refresh writes are tries waited for
+  outside their transactions; a snippet cache hit beside a publication answers the file without
+  marking it read. The mark of every issue holding an open pull request, at each take-over of the
+  GitHub intake's durable and each attach of the CI record watch, walks the open heads 50 to a
+  statement, with the links that name them, and marks the same issues once each.
+time: 2026-12-16T16:00:00Z
+custom:
+    Issue: LINUX-2878

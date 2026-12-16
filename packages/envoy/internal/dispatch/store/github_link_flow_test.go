@@ -365,9 +365,11 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 }
 
 // heldCallWatch is the tracer on a held-COMMIT test's pool. It keeps nothing itself: the call under
-// test runs on a context carrying its record (heldCallKey), so each statement the call sends is
-// recorded with the backend of the connection it ran on, whichever connection of the pool that is,
-// and the pool's other work is recorded nowhere.
+// test runs on a context carrying its record (heldCallKey), so each statement and each batch the
+// call sends is recorded with the backend of the connection it ran on, whichever connection of the
+// pool that is, and the pool's other work is recorded nowhere. A batch counts because the outcome
+// reads wait for the held COMMIT's rows outside any transaction, in batched tries
+// (store.Pool.RunHolding).
 type heldCallWatch struct{}
 
 // heldCallKey marks the context of the call under test with its record.
@@ -398,6 +400,17 @@ func (heldCallWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 }
 
 func (heldCallWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (heldCallWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	if call, watched := ctx.Value(heldCallKey{}).(*heldCall); watched {
+		call.latestPID.Store(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (heldCallWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (heldCallWatch) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // awaitQueuedBehindItsCommit waits until the backend of the call's latest statement, one other than
 // the backend whose COMMIT a Held fault keeps, waits on a lock behind that backend, read from

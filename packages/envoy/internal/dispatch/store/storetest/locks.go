@@ -290,6 +290,9 @@ func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, ap
 // HeldWaitSpan keeps a waiter blocked past the 5 s long-transaction threshold and through
 // more than two full SessionLockTry periods. RouteHeldWaitSpan is the shorter route-table
 // check: it crosses one full try while keeping each row below about three seconds.
+// HeldWaitTransactionBound is the oldest a waiter's transaction may be while it waits for a lock:
+// one SessionLockTry, which ends the wait, and 250 ms for the server and the sampler to run around
+// that boundary.
 const (
 	HeldWaitSpan             = 5500 * time.Millisecond
 	RouteHeldWaitSpan        = 2600 * time.Millisecond
@@ -400,12 +403,16 @@ func HeldKey(key store.AdvisoryKey) HeldWaitLock {
 
 // HeldWaitSamples records every sampled transaction of one waiter, not just those with an xid.
 // A transaction-level advisory lock assigns no xid, so checking backend_xid alone cannot tell
-// a pre-BEGIN hold from an old transaction waiting inside BEGIN. Transactions is what the held
-// call's write witness saw (HoldPastTries, HoldPastTriesNamed): the virtualtransactions the waiter
-// waited in and the one its first write after the release ran in, or, for the read witness, the
-// one its protected SELECT ran in. SampleHeldWait alone sets none.
+// a pre-BEGIN hold from an old transaction waiting inside BEGIN. Longest is the oldest the
+// waiter's transaction was in a sample that found it waiting for a lock, and Oldest the oldest in
+// any sample: a try's transaction goes on past its lock_timeout while the server ends it, out of
+// the lock's queue (under the lock manager's LWLock) and aborted, which under load has taken past
+// 2.25 s with the wait itself ended at 2 s. Transactions is what the held call's write witness saw
+// (HoldPastTries, HoldPastTriesNamed): the virtualtransactions the waiter waited in and the one its
+// first write after the release ran in, or, for the read witness, the one its protected SELECT ran
+// in. SampleHeldWait alone sets none.
 type HeldWaitSamples struct {
-	Longest          time.Duration
+	Longest, Oldest  time.Duration
 	Samples, Waiting int
 	Span             time.Duration
 	Transactions     *LockTransactions
@@ -413,22 +420,27 @@ type HeldWaitSamples struct {
 	err              error
 }
 
-// Check reports an old transaction, a missing wait, or a wait on the wrong statement. The bound
-// is SessionLockTry + 250 ms: a healthy hold ends each implicit transaction within its 2 s lock
-// try; the margin allows the server and sampler to run around that boundary. An in-BEGIN wait
-// instead grows for the holder's whole lifetime. Where statement is given, the samples must name
-// the statement the waiter waited in at least once, and name no other. Where the samples carry a
-// write witness (Transactions), it also reports a write that ran in one of the virtualtransactions
-// the waiter waited in, or a witness that saw no wait or no write (LockTransactions.Separate); for
-// the read witness (HeldWaitLock.ReadingOnly) a read in one of them, a missing read or any write
-// (SeparateRead); and for a refused call (HeldWaitLock.Refusing) any write (WroteNothing). Check
-// returns its error so a negative control can require that the same check rejects such a waiter.
+// Check reports an old transaction, a missing wait, or a wait on the wrong statement. A waiter's
+// transaction seen waiting for a lock must be younger than HeldWaitTransactionBound: a healthy hold
+// ends each implicit transaction's wait at its 2 s lock try, while an in-BEGIN wait grows for the
+// holder's whole lifetime. Every transaction of it must be younger than the 5 s no transaction of
+// Dispatch may reach, the end of a try after its wait included. Where statement is given, the
+// samples must name the statement the waiter waited in at least once, and name no other. Where the
+// samples carry a write witness (Transactions), it also reports a write that ran in one of the
+// virtualtransactions the waiter waited in, or a witness that saw no wait or no write
+// (LockTransactions.Separate); for the read witness (HeldWaitLock.ReadingOnly) a read in one of
+// them, a missing read or any write (SeparateRead); and for a refused call (HeldWaitLock.Refusing)
+// any write (WroteNothing). Check returns its error so a negative control can require that the same
+// check rejects such a waiter.
 func (s HeldWaitSamples) Check(statement string) error {
 	if s.err != nil {
 		return s.err
 	}
 	if s.Longest >= HeldWaitTransactionBound {
-		return fmt.Errorf("waiter's transaction was open %v, want under %v: it waited inside its transaction", s.Longest, HeldWaitTransactionBound)
+		return fmt.Errorf("waiter's transaction was open %v while it waited for a lock, want under %v: it waited inside its transaction", s.Longest, HeldWaitTransactionBound)
+	}
+	if s.Oldest >= fiveSeconds {
+		return fmt.Errorf("waiter's transaction was open %v, want under %v", s.Oldest, fiveSeconds)
 	}
 	if s.Waiting < 2 || s.Span < store.SessionLockTry {
 		return fmt.Errorf("saw %d waiting samples (%d total) across %v, want at least two across a full %v try", s.Waiting, s.Samples, s.Span, store.SessionLockTry)
@@ -460,7 +472,7 @@ func (s HeldWaitSamples) Check(statement string) error {
 // hold statement and that the waiting backend wrote nothing.
 func (s HeldWaitSamples) RequireOutside(t testing.TB, statement string) {
 	t.Helper()
-	t.Logf("held waiter for %v; max waiter transaction age %v; %d samples, %d waiting", s.Span, s.Longest, s.Samples, s.Waiting)
+	t.Logf("held waiter for %v; max waiter transaction age %v while waiting, %v in all; %d samples, %d waiting", s.Span, s.Longest, s.Oldest, s.Samples, s.Waiting)
 	if s.Transactions != nil {
 		t.Logf("%s", s.Transactions)
 		if s.Transactions.Refused {
@@ -577,7 +589,10 @@ func (s *HeldWaitSamples) read(conn *pgx.Conn, match string, argument any, waiti
 		}
 		found++
 		if age != nil {
-			s.Longest = max(s.Longest, *age)
+			s.Oldest = max(s.Oldest, *age)
+			if waits {
+				s.Longest = max(s.Longest, *age)
+			}
 		}
 		if waits {
 			s.Waiting++
