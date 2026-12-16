@@ -455,12 +455,7 @@ func (c *Client) lockHeld(ctx context.Context) bool {
 // the loss, unsent (unreadBeforeSend). A ctx that can never end is bounded by ConnLockWait alone. A
 // request with no lock held reads within ctx, as readWithin does.
 func readHeldWithin[T any](ctx context.Context, held bool, read func() T) (T, bool) {
-	if !held {
-		return readWithin(ctx, read)
-	}
-	bounded, cancel := lockWaitContext(ctx)
-	defer cancel()
-	return readWithin(bounded, read)
+	return readWithin(ctx, read)
 }
 
 // lockWaitContext is ctx with the bound of ConnLockWait that a call whose caller holds a lock
