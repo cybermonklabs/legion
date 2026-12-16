@@ -23,14 +23,15 @@ type Shape struct {
 	NearMiss string
 }
 
-// Pieces are the runs of six or more letters and digits in the shape's secrets: a text that hides
-// the secrets holds none of them, however it took a secret apart. A shorter run, such as the
-// `ghp` of a GitHub token, is too common a string to tell.
+// Pieces are the runs of eight or more letters and digits in the shape's secrets: a text that
+// hides the secrets holds none of them, however it took a secret apart. A shorter run, such as the
+// `ghp` of a GitHub token or the `request` of an AWS credential scope, is too common a string to
+// tell.
 func (s Shape) Pieces() []string {
 	var pieces []string
 	for _, secret := range s.Secrets {
 		for _, run := range strings.FieldsFunc(secret, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-			if len(run) >= 6 {
+			if len(run) >= 8 {
 				pieces = append(pieces, run)
 			}
 		}
@@ -122,7 +123,7 @@ func Shapes() []Shape {
 	connPassword := noise(alnum, 10, 3) + "&3!"
 	urlPassword := "hunter2" + noise(alnum, 6, 1)
 
-	return []Shape{
+	shapes := []Shape{
 		{"a Google OAuth client secret", "secret " + googleClientSecret, []string{googleClientSecret},
 			"secret " + googleClientSecret[:len(googleClientSecret)-1]},
 		{"a Tailscale auth key", "tailscale up --authkey " + tailscale, []string{tailscale},
@@ -185,4 +186,66 @@ func Shapes() []Shape {
 		{"a JWT", "bearer " + jwt, []string{jwt}, "bearer " + jwtHead + "." + jwtBody},
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
+	return append(shapes, earlierShapes()...)
+}
+
+// earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
+// the hand table's (GitHub's other token kinds and fine-grained tokens, AWS session key ids,
+// Slack's tokens of every xox prefix, its client token and d cookie, plain and URL-encoded, and
+// each query parameter it named) and those the line's earlier rule hid by their punctuation alone
+// (a --password= flag, a Slack webhook, an Azure storage account key and an OpenSSH private key).
+func earlierShapes() []Shape {
+	digits10 := noise(digits, 10, 1)
+	digits13 := noise(digits, 13, 4)
+	slackClient := join("xo", "xc-", digits10, "-", digits13, "-", noise(digits, 13, 7), "-", noise(hex, 64, 5))
+	cookie := noise(base64, 96, 17) + "=="
+	slackCookie := join("xo", "xd-", cookie)
+	encoded := strings.NewReplacer("+", "%2B", "/", "%2F", "=", "%3D").Replace(cookie)
+	slackCookieEncoded := join("xo", "xd-", encoded)
+	token := func(prefix string, offset int) string { return join(prefix[:2], prefix[2:], noise(alnum, 36, offset)) }
+	fineGrained := join("github", "_pat_", noise(alnum, 82, 13))
+	sessionKey := join("AS", "IA", noise(base32, 16, 9))
+	slackBot := join("xo", "xb-", digits10, "-", digits13, "-", noise(alnum, 24, 15))
+	slackUser := join("xo", "xp-", digits10, "-", digits13, "-", noise(digits, 12, 2), "-", noise(alnum, 32, 19))
+	slackRefresh := join("xo", "xe-1-", noise(upper+digits, 146, 23))
+	slackApp := join("xo", "xa-2-", noise(alnum, 40, 29))
+	slackRefreshLegacy := join("xo", "xr-", noise(alnum, 40, 31))
+	slackLegacy := join("xo", "xs-", digits10, "-", digits13, "-", noise(digits, 12, 6), "-", noise(hex, 64, 9))
+	flagPassword := noise(alnum, 20, 33)
+	webhook := join("https://hooks.", "slack.com/services/T", noise(upper+digits, 8, 3), "/B", noise(upper+digits, 10, 11), "/", noise(alnum, 24, 35))
+	accountKey := noise(base64, 86, 37) + "=="
+	openSSH := join("-----BEGIN OPENSSH ", "PRIVATE KEY-----\n", noise(base64, 70, 39), "\n-----END OPENSSH ", "PRIVATE KEY-----")
+	awsCredential := join("AK", "IA", noise(base32, 16, 13), "/20260101/us-east-1/s3/aws4_request")
+
+	shapes := []Shape{
+		// Each Slack session credential stands right after a left-out word, where the line prints
+		// the start of a word longer than its budget.
+		{"a Slack client token", "… " + slackClient, []string{slackClient}, "token " + slackClient[:24]},
+		{"a Slack d cookie", "… d=" + slackCookie + " https://app.slack.com/api/auth.test", []string{slackCookie}, "curl -b d=" + slackCookie[:24]},
+		{"a URL-encoded Slack d cookie", "… d=" + slackCookieEncoded, []string{slackCookieEncoded}, ""},
+		{"a GitHub OAuth token", "token " + token("gho_", 5), []string{token("gho_", 5)}, ""},
+		{"a GitHub user-to-server token", "token " + token("ghu_", 7), []string{token("ghu_", 7)}, ""},
+		{"a GitHub installation token", "token " + token("ghs_", 9), []string{token("ghs_", 9)}, ""},
+		{"a GitHub refresh token", "token " + token("ghr_", 11), []string{token("ghr_", 11)}, ""},
+		{"a fine-grained GitHub token", "token " + fineGrained, []string{fineGrained}, ""},
+		{"an AWS session key id", "key " + sessionKey, []string{sessionKey}, ""},
+		{"a Slack bot token", "token " + slackBot, []string{slackBot}, ""},
+		{"a Slack user token", "token " + slackUser, []string{slackUser}, ""},
+		{"a Slack refresh token", "token " + slackRefresh, []string{slackRefresh}, ""},
+		{"a Slack legacy workspace token", "token " + slackApp, []string{slackApp}, ""},
+		{"a Slack legacy refresh token", "token " + slackRefreshLegacy, []string{slackRefreshLegacy}, ""},
+		{"a Slack legacy token", "token " + slackLegacy, []string{slackLegacy}, ""},
+		{"a --password= flag", join("mysqladmin --pass", "word=", flagPassword, " status"), []string{flagPassword}, ""},
+		{"a Slack webhook", "posted to " + webhook, []string{webhook}, ""},
+		{"an Azure storage account key",
+			join("DefaultEndpointsProtocol=https;AccountName=acct;Account", "Key=", accountKey, ";EndpointSuffix=core.windows.net"), []string{accountKey}, ""},
+		{"an OpenSSH private key", openSSH, []string{openSSH}, ""},
+		{"an X-Amz-Credential query parameter", join("https://s.example/o?X-Amz-", "Credential=", awsCredential, "&n=1"), []string{awsCredential}, ""},
+	}
+	for i, name := range []string{"access_token", "token", "key", "sig", "signature", "password", "secret", "X-Amz-Signature", "X-Amz-Security-Token", "X-Goog-Credential"} {
+		value := noise(alnum, 24, 41+2*i)
+		shapes = append(shapes, Shape{"the " + name + " query parameter another parameter follows",
+			"https://s.example/o?" + name + "=" + value + "&n=1", []string{value}, ""})
+	}
+	return shapes
 }

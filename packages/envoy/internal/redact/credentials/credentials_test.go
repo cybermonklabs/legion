@@ -93,6 +93,20 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a Bearer Authorization header",
 		"a signed URL's signature",
 		"a private key a cut ended before its END line",
+		"a Slack client token",
+		"a Slack d cookie",
+		"a URL-encoded Slack d cookie",
+		"an X-Amz-Credential query parameter",
+		"the access_token query parameter another parameter follows",
+		"the token query parameter another parameter follows",
+		"the key query parameter another parameter follows",
+		"the sig query parameter another parameter follows",
+		"the signature query parameter another parameter follows",
+		"the password query parameter another parameter follows",
+		"the secret query parameter another parameter follows",
+		"the X-Amz-Signature query parameter another parameter follows",
+		"the X-Amz-Security-Token query parameter another parameter follows",
+		"the X-Goog-Credential query parameter another parameter follows",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)
