@@ -869,6 +869,15 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// What the answer says of the form is held to the requester (summaryFor): a root it may not
+	// read is named empty, and the list counts no term and records no unread version of an issue
+	// it may not read. It is read here, in the read phase on the request's transaction, so a
+	// failed read rolls the request back rather than answering an error for one that committed.
+	formSummary, err := form.summaryFor(r.Context(), tx, artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The person this request reaches, named on the answer as the /api/v1 question create names
 	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through
 	// the rule every read of that person shares, before the insert or the hand-back below is
@@ -941,15 +950,6 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if ask != nil {
 		read := newShapedAsk(*ask, trees)
 		askAnswer = &read
-	}
-	// What the answer says of the form is held to the requester (summaryFor): a root it may not
-	// read is named empty, and the list counts no term and records no unread version of an issue
-	// it may not read. The hold reads the pool: it reads issues and their projects, which this
-	// request writes none of.
-	formSummary, err := form.summaryFor(r.Context(), pool, artifact.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	// The reason, like the question above, is read where it stands: the write beside it stored
 	// its tree. The approval is the one this request's queued writes leave

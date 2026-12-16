@@ -589,6 +589,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
+				Issue: definition.Issue,
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {

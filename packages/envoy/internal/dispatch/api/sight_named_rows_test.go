@@ -272,9 +272,12 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 // approved terms.md defines gale, and a SEEN issue under it defines gale again in its spec. The
 // spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
 // issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
-// or finding of HIDDEN. The approval request's summary and the refusal of that spec, each held to
-// a viewer (summaryFor, heldTo), name the root, its term and its finding to a viewer that sees
-// HIDDEN and none of them to one that sees SEEN alone.
+// or finding of HIDDEN. The judgment's finding carries the issue of the definition it names
+// (specform.Finding.Issue). The approval request's summary and the refusal of that spec, each held
+// to a viewer (summaryFor, heldTo), name the root, its term and its finding to a viewer that sees
+// HIDDEN and none of them to one that sees SEEN alone; and a finding is held by the issue its
+// producer names, not by its words: one whose words name no key but whose issue is HIDDEN's is no
+// finding of a viewer that sees SEEN alone, while its twin of SEEN's issue is.
 func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
@@ -332,6 +335,15 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	if refusal == nil {
 		t.Fatalf("the judgment of %s refuses nothing, want its second definition of gale refused", document)
 	}
+	if !slices.ContainsFunc(refusal.findings, func(finding specFormFinding) bool { return finding.Issue == root }) {
+		t.Fatalf("no finding of the judgment of %s carries the issue %s of the definition it names: %+v", document, root, refusal.findings)
+	}
+	quiet := func(issue string) specFormFinding {
+		return specFormFinding{Document: "spec.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
+			Node: "gale", Kind: specform.KindDefinition, Where: "spec.md version 1",
+			Detail: "another approved document already defines this term", Issue: issue,
+		}}
+	}
 	for _, held := range []struct {
 		what   string
 		viewer model.Viewer
@@ -361,6 +373,17 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				t.Errorf("for %s, the summary (root %q, %d terms) and the refusal (%d findings naming %s, %q): name %d of the root, its term and its finding is %t, want %t",
 					held.what, summary.Root, summary.Terms, naming, root, told.Error(), index, says, held.sees)
 			}
+		}
+		_, kept, _, err := specFormAnswerFor(ctx, f.rig.database.Pool, document, nil, []specFormFinding{quiet(root), quiet(under)}, specFormList{})
+		if err != nil {
+			t.Fatalf("hold two findings of %s for %s: %v", document, held.what, err)
+		}
+		var issues []string
+		for _, finding := range kept {
+			issues = append(issues, finding.Issue)
+		}
+		if want := map[bool][]string{true: {root, under}, false: {under}}[held.sees]; !slices.Equal(issues, want) {
+			t.Errorf("for %s, the findings whose words name no key are held to the issues %v, want %v", held.what, issues, want)
 		}
 	}
 }

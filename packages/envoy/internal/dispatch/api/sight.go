@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -192,9 +191,9 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // may read: the root is named only to a caller that may read it; the list keeps a term, and an
 // approved version Dispatch could not read, only where the caller may read the issue that holds
 // it, the root's own terms.md among them; and a finding is kept only where its document is the one
-// read or one the caller sees (access.DocumentClause), and where its words name no issue the
-// caller may not read (specFormFindingIssue). Each issue is judged by seenIssueKeys. A viewer that
-// sees every row is answered the root, the list and every finding.
+// read or one the caller sees (access.DocumentClause), and where the other issue its producer
+// names (specform.Finding.Issue) is one the caller may read. Each issue is judged by
+// seenIssueKeys. A viewer that sees every row is answered the root, the list and every finding.
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
 	if !viewerHidesRows(ctx) {
 		return root, findings, list, nil
@@ -210,7 +209,9 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 		named = append(named, unread.Issue)
 	}
 	for _, finding := range findings {
-		named = append(named, specFormFindingIssues(finding)...)
+		if finding.Issue != "" {
+			named = append(named, finding.Issue)
+		}
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, named)
 	if err != nil {
@@ -225,9 +226,7 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 	if list.Unread != nil {
 		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
 	}
-	findings = slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
-		return slices.ContainsFunc(specFormFindingIssues(finding), func(issue string) bool { return hidden[issue] })
-	})
+	findings = slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool { return hidden[finding.Issue] })
 	var ids []string
 	for _, finding := range findings {
 		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
@@ -250,16 +249,6 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 	return root, slices.DeleteFunc(findings, func(finding specFormFinding) bool {
 		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
 	}), list, nil
-}
-
-// specFormFindingIssue is an issue key as a finding's words write one: the governing definition
-// of a term is named where it stands, "<document> version <n> of <issue key>" (listedWhere).
-var specFormFindingIssue = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b`)
-
-// specFormFindingIssues is each issue key finding's own words name, in its where and its detail;
-// its excerpt is the text of the document it is a finding of, which its reader reads.
-func specFormFindingIssues(finding specFormFinding) []string {
-	return specFormFindingIssue.FindAllString(finding.Where+" "+finding.Detail, -1)
 }
 
 // hiddenIssueKeys is each of keys ctx's viewer may not read (issueKeyHiddenSQL, read through
