@@ -613,8 +613,8 @@ one command sends the same bytes, so a key held for another request was never cl
 or a fresh answer that has a stored 4xx other than 401, 408 or 429, or is
 `503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
 This holds once every Dispatch replica runs `b1c42d1d7d`.
-`503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out: Dispatch recorded nothing and keeps that
-refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
+`503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out, from a Dispatch that waits: this Dispatch never answers it, since a `test` handoff waits for no check state.
+A Dispatch that answers it recorded nothing and keeps that refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
 and a second command records the handoff under a new key.
 Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
@@ -644,8 +644,8 @@ Its write (any method but `GET`) may or may not have taken effect too when it fa
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
 `503 BROKER_UNAVAILABLE` and `503 CHECK_STATES_UNSETTLED`, and the
 command says so: read what the write would have changed before you send it again.
-A `test` handoff it sends that Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
-command prints that refusal with none of those words.
+A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
+command prints that refusal with none of those words; this Dispatch never answers it.
 Its `GET` never ends that way.
 The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they
