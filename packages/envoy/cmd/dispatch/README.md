@@ -6083,6 +6083,7 @@ or give each one an owner with the command above.
 
 The session rule (`access.SessionClause`) reads the projects each session acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
 Only an act a credential proved places a session; an act whose session a request body named, or one stored before the proven mark existed, places nothing.
+A record of a project that names a session places it too, whatever proved the write.
 
 - The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
 
@@ -6090,6 +6091,10 @@ Only an act a credential proved places a session; an act whose session a request
   A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
   Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the private projects a row records for it, so it writes a tie once; a token whose list names a public project asks on each request, so a project made private since is recorded at the session's next request.
   A write that fails answers the request 500.
+
+- A record of a project that names a session places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`): the controller binding a project's daemon publishes (`project_controllers`, its `session` and its `published_session`), a role of an issue claimed for a session (`issue_role_holders`, `issue_role_session_holders`), the session that ran a check (`check_results`, `spec_check_results`) or a writing check (`writing_check_events`), and each session a delivered pull request names (`delivery_pull_requests`).
+  Without the pair, a reader of the project that is not an open member, such as a project-scoped credential, is told nothing of the session: the session rule passes a session to such a reader by its pairs alone.
+  The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.
 
 - The first boot fills `session_projects` from the proven acts of the events stored before the trigger, beside serving and in one transaction under its own lock (`access.FillSessionProjects`), and writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
   It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded, and every later boot logs `dispatch: session_projects is filled already; the fill wrote nothing`.
