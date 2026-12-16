@@ -102,7 +102,7 @@ An image rollback needs no schema change: the earlier build writes neither new r
 Migration `20261214202512_delivery_reply_reason` adds nullable `reply_reason` to `message_deliveries`, with a not-valid check that admits `transcript_unread` alone.
 It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
 The earlier build neither reads nor writes the column, and settles every error reply failed as it always has; a rollback needs no schema change.
-Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waited behind an input whose take is now durable and waits behind its running turn.
+Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waits behind no undecided input and no unsaved record, only for its own take or the save of its row, such as one queued behind its session's running turn.
 The check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
 The session check is unchanged: no session is held for `awaiting_take`; an image rollback needs no schema change.
 The three held-reason migrations each replace a check that an earlier one set, and the runner never runs a `.down.sql`: an operator runs a down by hand, and it deletes its own migration record so that the next boot applies that migration again.

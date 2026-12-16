@@ -31,7 +31,8 @@ type sessionHeldResponse struct {
 }
 
 // validHeldReason is message_delivery_held_reason_valid: an attempt's reasons. awaiting_take is an
-// attempt that waited behind an input whose take is now durable, and waits behind its running turn.
+// attempt that waits behind no undecided input and no unsaved record, only for its own take or the
+// save of its row, such as one queued behind its session's running turn.
 func validHeldReason(reason *string) bool {
 	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" ||
 		*reason == "undecided_input" || *reason == "awaiting_take")
