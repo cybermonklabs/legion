@@ -1329,8 +1329,8 @@ const flushAfterDropWindow = 30 * time.Second
 func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *testing.T) {
 	t.Parallel()
 	forms := confirmedRequestForms("ses_flush_after_drop")
-	// The stored read again, as cmd/listener's kept-role sweep makes it across a role's keep guard:
-	// under its caller's lock (WithLockHeld).
+	// The stored read again, as cmd/listener's handover of a kept role lane makes it under a role's
+	// keep guard: under its caller's lock (WithLockHeld).
 	read := slices.IndexFunc(forms, func(form confirmedRequestForm) bool { return form.name == "stored read" })
 	if read < 0 {
 		t.Fatal(`confirmedRequestForms has no form named "stored read"`)

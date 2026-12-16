@@ -102,12 +102,14 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 // and answers none, as does a previous that no record names. Its errors are the stream's own,
 // named with the lane and previous. Each STREAM.INFO waits under a watch of the connection it went
 // out on (RequestOnConnection), as TakeoverRecords' does, so a read whose answer was lost with its
-// connection fails at the drop with ErrRequestLostWithConnection rather than at ctx's end.
+// connection fails at the drop with ErrRequestLostWithConnection rather than at ctx's end. It waits
+// for its connection as a request does (connForRequest), so under a context its caller marks as
+// made under a lock (WithLockHeld) a connection that is down answers the loss at once, unsent.
 func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, error) {
 	if _, ok := SessionConsumerName(previous); !ok {
 		return nil, nil
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	var successors []string
@@ -304,10 +306,10 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // each stored-message read waits under its own (requestConfirmed): nats.go fails no request whose
 // connection drops, so a read whose answer was lost with its connection fails at the drop
 // with ErrRequestLostWithConnection rather than holding its caller to ctx's end, which for the
-// claim route's handover (cmd/listener's runTakenRoleDrain) is a window of 10 minutes under the
-// role's guard. It waits for its connection before it sends as a request does (connForRequest), so
-// a caller holding that guard, which marks ctx so (WithLockHeld), hears the loss at once, unsent,
-// while the connection is down, and waits for it with the guard let go (Reconnected).
+// claim route's handover (cmd/listener's runTakenRoleDrain) is a window of 10 minutes. It waits for
+// its connection before it sends as a request does (connForRequest), so a caller that holds a lock
+// across it and marks ctx so (WithLockHeld) hears the loss at once, unsent, while the connection is
+// down, and waits for it with that lock let go (Reconnected).
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its

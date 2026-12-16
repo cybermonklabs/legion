@@ -117,9 +117,25 @@ func (c *Client) watchConnection() connWatch {
 // that has not answered when ctx ends reports false, and the request sends nothing and answers as
 // a wait for a reconnecting connection that ctx ended (reconnectWaitEnded), rather than holding
 // its caller until the attempt ends. A ctx that can never end reads it at once on the caller's
-// goroutine.
+// goroutine. A request whose caller holds a lock across it (lockHeld) gives the reads
+// ConnLockWait at most (readHeldWithin), as its wait for the connection gives its read of the
+// status (connForRequest): a read that has not answered by then reports false while ctx runs on,
+// and the request answers the loss, unsent (unreadBeforeSend), rather than holding that lock until
+// the attempt ends.
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
-	return readWithin(ctx, c.watchConnection)
+	return readHeldWithin(ctx, c.lockHeld(ctx), c.watchConnection)
+}
+
+// unreadBeforeSend is the answer of a request under ctx whose read of its connection's state before
+// its send did not answer (watchConnectionWithin, readHeldWithin): once ctx has ended, the wait for
+// a reconnecting connection that ctx ended (reconnectWaitEnded); while ctx runs, which is a read a
+// request whose caller holds a lock gave ConnLockWait, the loss, unsent, as connForRequest answers
+// a connection whose status read did not answer in that time (lostOrClosed).
+func (c *Client) unreadBeforeSend(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return reconnectWaitEnded(ctx)
+	}
+	return c.lostOrClosed(nil, true)
 }
 
 // lost reports whether the watched request is lost: nats.go has reported its connection dropped
@@ -386,7 +402,7 @@ func RequestUnsent(err error) bool {
 // connForRequest is the wait a request on c makes for its connection before it is sent:
 // ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting
 // and dials a replacement for one nats.go has closed, except for a request
-// whose caller holds something across it: every request on a client every
+// whose caller holds something across it (lockHeld): every request on a client every
 // caller of which holds something across its requests
 // (withLossAtOnce), the session consumers' client, whose callers hold a session's lock, the shared
 // stream read or a relay's restart turn; and a request made under a context its caller marks
@@ -402,10 +418,12 @@ func RequestUnsent(err error) bool {
 // lock through a reconnect's dial and handshake, and a read that lock keeps waiting longer is a
 // reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
 // loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
-// nats.go's lock as every send does. A client still awaiting its first connection
+// nats.go's lock as every send does, on the caller's goroutine: a reconnect's handshake that
+// begins after the read, or a write to a socket that does not drain, holds that send until the
+// connection's loss or ctx's end. A client still awaiting its first connection
 // (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
-	if (c.lossAtOnce || LockHeld(ctx)) && !c.stopped() {
+	if c.lockHeld(ctx) && !c.stopped() {
 		c.mu.Lock()
 		conn, awaiting := c.Conn, c.awaitingConnection
 		c.mu.Unlock()
@@ -419,6 +437,31 @@ func (c *Client) connForRequest(ctx context.Context) error {
 	return c.ensureConnWithContext(ctx)
 }
 
+// lockHeld reports whether a request on c under ctx is made by a caller that holds a lock across
+// it: c answers every request's loss at once (withLossAtOnce), or ctx is marked (WithLockHeld). A
+// nil c is a connection no client owns (RequestConfirmedOnConn), whose requests read the mark
+// alone. Such a request makes no wait for its connection (connForRequest), and each read of
+// nats.go's state on its way to its send is given ConnLockWait at most (readHeldWithin).
+func (c *Client) lockHeld(ctx context.Context) bool {
+	return (c != nil && c.lossAtOnce) || LockHeld(ctx)
+}
+
+// readHeldWithin is readWithin under ctx for a request whose caller holds a lock across it when
+// held is set (Client.lockHeld), which gives the read ConnLockWait at most, whatever ctx's deadline:
+// nats.go holds the connection lock the read waits for through a reconnect's dial and handshake, up
+// to its connect timeout, and a read that lock keeps waiting longer is one the caller would make
+// with its own lock held. The read reports false then while ctx still runs, and its caller answers
+// the loss, unsent (unreadBeforeSend). A ctx that can never end is bounded by ConnLockWait alone. A
+// request with no lock held reads within ctx, as readWithin does.
+func readHeldWithin[T any](ctx context.Context, held bool, read func() T) (T, bool) {
+	if !held {
+		return readWithin(ctx, read)
+	}
+	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	defer cancel()
+	return readWithin(bounded, read)
+}
+
 // lockHeldKey is the key WithLockHeld marks a context with.
 type lockHeldKey struct{}
 
@@ -426,10 +469,17 @@ type lockHeldKey struct{}
 // its own across them: a session's lock (cmd/listener's sessionLocks), a role's keep guard
 // (roleKeepGuards). A call made under it while its connection is down sends nothing and answers the
 // loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
-// for its connection (connForRequest), BoundedOn's and BoundedOnConnection's, and the resend a
-// stored publish makes once its connection is back (sendStored), which it leaves to its caller. The
-// caller lets its lock go, waits for the connection (Reconnected)
-// and takes the lock again before it makes the call again.
+// for its connection (connForRequest), a stored forward's (StartRequestStoredWithin), a request's
+// on a connection no client owns (RequestConfirmedOnConn), BoundedOn's, BoundedOnConnection's and
+// Bounded's (awaitConnectedFor), and the resend a stored publish makes once its connection is back
+// (sendStored), which it leaves to its caller. Each read of the connection's state on such a
+// call's way to its send is given ConnLockWait (readHeldWithin), so a reconnect's handshake, which
+// holds nats.go's connection lock, ends the read rather than holding the caller: a read that has not
+// answered by then answers the loss too, unsent. The send itself, a subscribe, publish or flush,
+// takes nats.go's lock as every send does, on the caller's goroutine, so a caller that must not
+// wait on that lock makes its remote work outside its own lock. On a loss the caller lets its lock
+// go, waits for the connection (Reconnected) and takes the lock again before it makes the call
+// again.
 // Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
 // so a context made from ctx carries it, context.WithoutCancel's among them.
@@ -590,11 +640,12 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 // of a running client's connection and the client's own stop answer a request;
 // on a connection that is down, nats.go's refusal of a send while it
 // reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. The
-// read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx
-// (readWithin), and a read that has not answered is one made during a reconnect's handshake: the
-// connection is down.
+// read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx,
+// and within ConnLockWait for a request whose caller holds a lock across it (readHeldWithin); a
+// read that has not answered is one made during a reconnect's handshake: the connection is down,
+// and such a request's wait for it answers the loss at once (connForRequest).
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
-	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
+	if closed, read := readHeldWithin(ctx, c.lockHeld(ctx), conn.IsClosed); read && closed {
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	return Reconnecting(nats.ErrConnectionReconnecting)

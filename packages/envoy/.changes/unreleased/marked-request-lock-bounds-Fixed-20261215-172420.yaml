@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A bus call made under a caller's own lock (`WithLockHeld`, and every call of the session
+  consumers' client) no longer waits out a reconnect's handshake in a read of nats.go's state on its
+  way to its send. Each such read now waits `ConnLockWait` (100 ms) at most, and one that has not
+  answered by then answers `ErrRequestLostWithConnection`, unsent: the read of the connection a
+  request watches, the status read of a request without admission (`RequestOnConnectionWithoutWait`),
+  the read that names a request's error, the closed read of a request whose connection dropped before
+  its send, `UpdateExistingConsumer`'s read of the server's version, the max-payload read before a
+  stored publish, and the watch of a request on a connection no client owns. A request without
+  admission that reads its connection down is not made. A stored forward (`StartRequestStoredWithin`),
+  `HandoverSuccessors`, `UpdateExistingConsumer`, `Bounded` and a request on a connection no client
+  owns (`RequestConfirmedOnConn`) no longer wait for a connection that is down under the mark: each
+  answers the loss at once, unsent, as a request already did; a closed connection no client owns
+  still starts its call. The send itself still takes nats.go's lock on the caller's goroutine. The
+  listener's kept-role sweep now reads a role's lane heads, and the claim route's handover reads the
+  role's takeover records and runs their passes, holding no guard of the role's: the guard is taken
+  after them, for the walk of the role's lanes, which reads each lane's head again and claims each
+  copy through the lane's drain cursor.
+time: 2026-12-15T17:24:20Z
+custom:
+    Issue: marked-request-lock-bounds

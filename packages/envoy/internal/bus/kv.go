@@ -712,17 +712,32 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	return value, answered, onHandle(err, conn)
 }
 
-// awaitConnectedFor is BoundedOn's wait for conn before its call: awaitConnected's, except for a
-// call made under a context its caller marks as made under a lock (WithLockHeld) on a connection a
-// client owns (clientOwning), which waits as that client's requests do (connForRequest): a
-// connection that is down answers the loss at once, unsent, naming that client, and a stopped
-// client's answers nats.ErrConnectionClosed (closedIfStopped). A connection no client owns is
-// waited for as awaitConnected waits, since no client of this process dials its replacement.
+// awaitConnectedFor is the wait for conn before a call on it (BoundedOn, Bounded,
+// RequestConfirmedOnConn): awaitConnected's, except for a call made under a context its caller
+// marks as made under a lock (WithLockHeld), which waits for nothing. On a connection a client owns
+// (clientOwning) it waits as that client's requests do (connForRequest): a connection that is down
+// answers the loss at once, unsent, naming that client, and a stopped client's answers
+// nats.ErrConnectionClosed (closedIfStopped). On a connection no client owns, whose replacement no
+// client of this process dials, only a connection nats.go is connecting or reconnecting answers the
+// loss at once, unsent, naming no client (lostOrClosed), so Reconnected reports false for it and
+// its caller answers the loss as it is; a read of the status that has not answered within
+// ConnLockWait is such a connection, since nats.go holds its connection lock through a reconnect's
+// dial and handshake. A closed connection starts its call, as awaitConnected starts one: the call
+// fails on its own, and nats.go's answer for that close is read under the caller's own rules - a
+// bucket handle's call on a connection its client has replaced reads it as that client's loss or,
+// on a stopped client, as nats.ErrConnectionClosed (watchedOn, lostIfClosed), which answering the
+// loss here, with no client, would take away.
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
-	if LockHeld(ctx) {
+	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
+		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnLockWait)
+		defer cancel()
+		if reconnecting, answered := readWithin(bounded, func() bool { return connecting(conn) }); !answered || reconnecting {
+			return (*Client)(nil).lostOrClosed(nil, true)
+		}
+		return nil
 	}
 	return awaitConnected(ctx, conn)
 }
@@ -976,15 +991,20 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // is up when the send is due follows the watch taken before the send hook, so a reconnect or a
 // close since then is the loss. Watch acquisition and the read of the connection's status still
 // read nats.go's connection lock within ctx, so this is not a guarantee of immediate return while
-// a reconnect handshake holds that lock.
+// a reconnect handshake holds that lock, except for a caller that holds a lock across the request
+// (lockHeld): each of those reads is given ConnLockWait (readHeldWithin), and one that has not
+// answered by then, while ctx runs, answers the loss, unsent, sending nothing. Such a caller's
+// request on a connection it read down is not made: it answers the loss at once, unsent, rather
+// than make a request whose own wait for nats.go's lock nothing then bounds but ctx.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
 		client.jetStreamWatchTaken()
 	}
+	held := client.lockHeld(ctx)
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
-		return zero, reconnectWaitEnded(ctx)
+		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
 	if watch.conn == nil {
 		return request(ctx)
@@ -992,11 +1012,14 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
 	}
-	down, read := readWithin(ctx, func() bool { return connecting(watch.conn) })
+	down, read := readHeldWithin(ctx, held, func() bool { return connecting(watch.conn) })
 	if !read {
-		return zero, reconnectWaitEnded(ctx)
+		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
 	if down {
+		if held {
+			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
+		}
 		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
@@ -1050,11 +1073,16 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 // for it, if any (lostOrClosed): the loss, under the call's name, on a running client, and
 // nats.ErrConnectionClosed on a stopped one.
 func jetStreamCallLost(c *Client, cause error) error {
-	named := c.lostOrClosed(cause, false)
-	if !errors.Is(named, ErrRequestLostWithConnection) {
-		return named
+	return namedJetStreamCall(c.lostOrClosed(cause, false))
+}
+
+// namedJetStreamCall is err, a JetStream call's answer, under the call's name when it is the loss
+// of the call's connection, and as it is otherwise.
+func namedJetStreamCall(err error) error {
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		return err
 	}
-	return fmt.Errorf("bus: a JetStream call: %w", named)
+	return fmt.Errorf("bus: a JetStream call: %w", err)
 }
 
 // watchOwnedConnection watches conn through the client that serves with it (clientOwning), and
@@ -1648,7 +1676,9 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // there starts no call either, and its err is the same ErrReconnecting while nats.go reconnects
 // conn, and ctx's bare error while nats.go is not connecting or reconnecting conn (endedUnsent). A
 // connection that drops again after the wait refuses the call itself, which a KeyValue call names
-// ErrReconnecting (kvAnswer).
+// ErrReconnecting (kvAnswer). Under a context its caller marks as made under a lock (WithLockHeld)
+// the call waits for nothing: a connection that is down answers the loss at once, unsent
+// (awaitConnectedFor), as BoundedOn's does.
 //
 // The wait and endedUnsent read conn's state, and each read waits for nats.go's connection lock,
 // which nats.go holds through a reconnect's dial and handshake. So each read is made on a goroutine
@@ -1698,7 +1728,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnected(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
