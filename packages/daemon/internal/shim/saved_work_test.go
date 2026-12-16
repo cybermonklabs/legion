@@ -58,10 +58,12 @@ func (pod *taskPod) savedAndLost(t *testing.T) (task string, saved shimwire.Work
 	return task, saved
 }
 
-// A launch restores no save into the issue's own workspace, which holds no file and in which no
-// session works: the save of the issue's shared copy, as the release before made it, goes into the
-// launching session's own copy of the issue's branch, and its branch is deleted.
-func TestARestoringLaunchPutsTheIssuesSharedSaveIntoTheSessionsOwnCopy(t *testing.T) {
+// A launch restores a session's own saved copies alone. A save the release before made of a
+// branch's shared copy, here the issue's, belongs to whichever session works that branch, so the
+// launch leaves it for the `legion working-copy` of that branch (workspace.RestoreSaved), which
+// only a session that works the branch runs; and nothing is restored into the issue's own
+// workspace, which holds no file and in which no session works.
+func TestARestoringLaunchLeavesASaveOfTheReleaseBeforeForItsBranchsWorkingCopy(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	pod.savedAndLost(t)
@@ -72,14 +74,14 @@ func TestARestoringLaunchPutsTheIssuesSharedSaveIntoTheSessionsOwnCopy(t *testin
 
 	_, daemon := pod.launch(t, nil, shimwire.RestoreSavedWorkEnv+"=1")
 	daemon.accept(t).open(t)
-	if _, err := os.Stat(filepath.Join(own, "committed.txt")); err != nil {
-		t.Fatalf("the session's own copy %s of the issue's branch lacks the shared copy's saved commit: %v", own, err)
+	if _, err := os.Stat(filepath.Join(own, "committed.txt")); err == nil {
+		t.Fatalf("the launch put the shared copy's save into the session's copy %s, want it left for that branch's `legion working-copy`", own)
 	}
 	if _, err := os.Stat(filepath.Join(pod.issue, "committed.txt")); err == nil {
 		t.Fatalf("the launch restored the shared copy's save into the issue's own workspace %s", pod.issue)
 	}
-	if refs := pod.savedRefs(t); strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
-		t.Fatalf("the remote's saved refs after the launch are %q, want the shared copy's deleted", refs)
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
+		t.Fatalf("the remote's saved refs after the launch are %q, want the shared copy's kept for its branch's `legion working-copy`", refs)
 	}
 }
 
@@ -215,8 +217,9 @@ func TestAWorkspaceSaveFramePushesEachWorkingCopysUnsavedWork(t *testing.T) {
 
 // A launch that asks for the restore puts each working copy of its session back on its saved work
 // before its agent starts: a role that resumes mid-task must not work on a copy without its work.
-// The session's copy of a task's branch is made again on that branch, then put back, and the save
-// of the issue's shared copy goes into the session's own copy of the issue's branch.
+// The session's copy of a task's branch is made again on that branch, then put back. The save of
+// the issue's shared copy, which the release before made, stays on origin for the `legion
+// working-copy` of the issue's branch (TestARestoringLaunchLeavesASaveOfTheReleaseBeforeForItsBranchsWorkingCopy).
 func TestARestoringLaunchPutsEachCopyBackBeforeItsAgentStarts(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -226,19 +229,13 @@ func TestARestoringLaunchPutsEachCopyBackBeforeItsAgentStarts(t *testing.T) {
 		t.Fatalf("the save answered %#v", got)
 	}
 	pod.freshCopies(t, task)
-	own, err := workspace.CopyDir(pod.issue, "legion/INFRA-1", claim.Agent(pod.user))
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	pod.shimWith(t, shimwire.RestoreSavedWorkEnv+"=1")
-	for _, file := range []string{filepath.Join(own, "committed.txt"), filepath.Join(own, "edit.txt"), filepath.Join(task, "task.txt")} {
-		if _, err := os.Stat(file); err != nil {
-			t.Fatalf("the working copies at launch lack %s: %v", file, err)
-		}
+	if _, err := os.Stat(filepath.Join(task, "task.txt")); err != nil {
+		t.Fatalf("the session's copy of task d at launch lacks its saved task.txt: %v", err)
 	}
-	if refs := pod.savedRefs(t); refs != "" {
-		t.Fatalf("the remote's saved refs after the launch are %q, want none", refs)
+	if refs := pod.savedRefs(t); !strings.HasPrefix(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") || strings.Contains(refs, "infra-1.d.agent.tester") {
+		t.Fatalf("the remote's saved refs after the launch are %q, want the issue's shared copy's alone, the session's own deleted", refs)
 	}
 }
 

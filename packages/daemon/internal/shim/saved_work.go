@@ -83,14 +83,13 @@ const DefaultRestoreBudget = 3 * time.Minute
 // copy without its work. It runs once for the launch, whatever the stream's reconnects, and while
 // the daemon still counts the launch as provisioning. The issue's own workspace, which holds no
 // file and in which no session works, is restored into by nothing. Each saved copy of the session's
-// own (workspace.AgentEnv), and each save the release before made of a branch's shared copy,
-// <key> or <key>.<part>, is restored into the session's own copy of its branch, made again on that
-// branch (workspace.ProvisionTask, as `legion working-copy` makes it), within
-// Config.RestoreBudget, since a checkout's time follows the repository's size: a shared copy's
-// save goes into the first session copy of its branch to be restored, and its branch is then
-// deleted (workspace.RestoreSaved). A copy the budget does not reach, or whose restore fails, is
-// put back by the role's own `legion working-copy` of that branch, which a role runs before it
-// changes a file there. Another session's copies wait for that session's launch.
+// own (workspace.AgentEnv) is restored, made again on its branch (workspace.ProvisionTask, as
+// `legion working-copy` makes it), within Config.RestoreBudget, since a checkout's time follows
+// the repository's size. A copy the budget does not reach, or whose restore fails, is put back by
+// the role's own `legion working-copy` of that branch, which a role runs before it changes a file
+// there. Another session's copies wait for that session's launch, and a save the release before
+// made of a branch's shared copy, <key> or <key>.<part>, waits for the `legion working-copy` of that
+// branch, which only a session that works the branch runs (workspace.RestoreSaved).
 func (s *shim) restoreAtLaunch() error {
 	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
 		return nil
@@ -123,7 +122,7 @@ func (s *shim) restoreAtLaunch() error {
 	defer cancel()
 	for _, copy := range copies {
 		name, own := strings.CutSuffix(copy, ".agent."+agent)
-		if !own && strings.Contains(copy, ".agent.") {
+		if !own {
 			continue
 		}
 		branch := claim.IssueBranch(issue)

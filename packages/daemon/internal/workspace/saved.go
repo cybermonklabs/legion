@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -217,6 +218,15 @@ func RestoreSaved(run func(dir string, args ...string) (string, error), jj, git,
 		return false, err
 	}
 	if shared, ok := preSessionCopyName(name); commit == "" && ok {
+		// Every session copy of the branch falls back to the one save the release before made of
+		// its shared copy, and two that restore at once would both take it: the fallback holds the
+		// lock of that shared copy's name (lockTaskCopy) and reads the save again under it, so the
+		// second finds it deleted.
+		unlock, err := lockTaskCopy(context.Background(), filepath.Join(filepath.Dir(dir), shared), func(string) {})
+		if err != nil {
+			return false, err
+		}
+		defer unlock()
 		if ref, commit, err = saved(shared); err != nil {
 			return false, err
 		}

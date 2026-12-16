@@ -115,7 +115,8 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // whole checkout outlives that budget. In a launch that asks for the restore of a backlog's saved
 // work (shimwire.RestoreSavedWorkEnv), the copy is then put back on the work its saved branch holds
 // (workspace.RestoreSaved): the launch's own restore leaves a copy its budget does not reach to
-// this command.
+// this command, and so does it leave a save the release before made of the branch's shared copy,
+// which goes into the first session copy of the branch this command restores.
 func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string, agent legionclaim.Agent) (string, bool, error) {
 	target, err := workspace.CopyDir(dir, branch, agent)
 	if err != nil {

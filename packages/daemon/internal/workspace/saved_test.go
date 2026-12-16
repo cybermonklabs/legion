@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -345,6 +346,54 @@ func TestRestoreSavedPutsASaveOfTheReleaseBeforeIntoTheFirstSessionCopyOfItsBran
 	f.run.Run(b.clone, f.jj, "workspace", "add", "-R", b.clone, "--name", filepath.Base(later), "-r", "legion/"+savedIssue, later)
 	if restored, err := b.restore(later); err != nil || restored {
 		t.Fatalf("RestoreSaved of a later session's copy %s = %v, %v; want nothing left to restore", later, restored, err)
+	}
+}
+
+// Two sessions of one branch that restore at once, as a joined tester and reviewer whose `legion
+// working-copy` runs together after a backlog pause, take a save the release before made of that
+// branch's shared copy once between them: the restore of such a save holds a lock keyed on its old
+// name and reads the save again under it, so the second finds it gone.
+func TestTwoSessionsRestoringOneSaveOfTheReleaseBeforeTakeItOnce(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	a := f.pod("pod-a")
+	writeFileIn(t, a.ws, "issue.txt")
+	if saved, err := a.save(); err != nil || len(saved) != 1 {
+		t.Fatalf("SaveWork = %+v, %v; want the release before's save of the shared copy widgets-42: the fixture's premise", saved, err)
+	}
+	b := f.pod("pod-b")
+	var copies []string
+	for _, agent := range []claim.Agent{"tester", "reviewer"} {
+		own, err := CopyDir(b.ws, "", agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.run.Run(b.clone, f.jj, "workspace", "add", "-R", b.clone, "--name", filepath.Base(own), "-r", "legion/"+savedIssue, own)
+		copies = append(copies, own)
+	}
+	type outcome struct {
+		restored bool
+		err      error
+	}
+	results := make(chan outcome, len(copies))
+	for _, dir := range copies {
+		go func() {
+			restored, err := b.restore(dir)
+			results <- outcome{restored, err}
+		}()
+	}
+	took := 0
+	for range copies {
+		got := <-results
+		if got.err != nil {
+			t.Fatalf("a restore of the save of widgets-42 failed: %v", got.err)
+		}
+		if got.restored {
+			took++
+		}
+	}
+	if took != 1 {
+		t.Fatalf("%d of the two sessions' copies took the release before's save of widgets-42, want exactly one", took)
 	}
 }
 
