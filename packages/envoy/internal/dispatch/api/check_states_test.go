@@ -1,14 +1,17 @@
 // check_states_test.go holds the rig and the readers of the tests that hold the check states
-// settler (check_states.go) to its rules: the settler publishes one check.state_changed event for
-// each change of the state of a `before_merge` check at an open head, or at a former head of an
-// open pull request, compared with the state it published last, and none where nothing changed.
-// The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
-// (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
-// repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from the listener's record).
+// settler (check_states.go) to its rules: the settler stores each change of the state of a
+// `before_merge` check at an open head, or at a former head of an open pull request, compared with
+// the state it stored last, and none where nothing changed. This release appends no
+// check.state_changed for a change (publish), so a test reads the changes each settle stored as the
+// settler tells them (checkStatesHooks.stored), in the form the event would carry, beside the rows
+// it reads back (publishedRow). The tests are in check_states_publish_test.go (what is stored),
+// check_states_settle_test.go (how a settle starts and runs), check_states_subjects_test.go (which
+// heads are subjects, across repositories, links and letter cases),
+// check_states_former_heads_test.go (the former heads of an open pull request) and
+// check_states_ci_test.go (CI from the listener's record).
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
-// reads the events one write caused before it makes the next. The tests of the loop run it as
+// reads the changes one write caused before it makes the next. The tests of the loop run it as
 // the server does, through Background.RunCheckStates.
 //
 // The settler of every rig is built of the deps of a server of its own on the rig's database
@@ -22,7 +25,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -122,7 +124,14 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
 		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
+	served.checkStatesHooks = settlerTestHooks(t, database)
 	return served, trap
+}
+
+// settlerTestHooks are the hooks of every settler a test builds on database: each tells the
+// database's log of stored changes what its settles stored (storedChangesOf).
+func settlerTestHooks(t *testing.T, database *store.Store) checkStatesHooks {
+	return checkStatesHooks{stored: storedChangesOf(t, database).record}
 }
 
 // checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
@@ -198,7 +207,7 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, settlerTestHooks(t, r.database))
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.
@@ -235,13 +244,11 @@ func (r *checkStatesRig) owe(t *testing.T, issue string) {
 	r.exec(t, `select check_states_owe($1)`, issue)
 }
 
-// checkStatesEvent is one stored check.state_changed event: its owner's sequence, its issue, its
-// actor and its payload, as stored and as decoded.
+// checkStatesEvent is one change a settle stored, in the form check.state_changed carries it,
+// which this release appends nowhere: the issue it is of and the payload the settle told
+// (checkStatesHooks.stored). Its serial is 0, since no event counts it.
 type checkStatesEvent struct {
-	Seq     int64
 	Issue   string
-	Actor   model.Actor
-	Raw     json.RawMessage
 	Payload model.CheckStateChangedEventPayload
 }
 
@@ -261,7 +268,7 @@ func (e checkStatesEvent) state() string {
 	return *e.Payload.State
 }
 
-// line is the event as one line a failure prints: issue, check, repository, head, state, reason
+// line is the change as one line a failure prints: issue, check, repository, head, state, reason
 // and CI case.
 func (e checkStatesEvent) line() string {
 	check := e.check()
@@ -279,41 +286,53 @@ func eventLines(events []checkStatesEvent) []string {
 	return lines
 }
 
-// checkStateEventsAfter is every check.state_changed event above id, in id order.
-func checkStateEventsAfter(t *testing.T, database *store.Store, id int64) []checkStatesEvent {
-	t.Helper()
-	return checkStateEventsAfterOn(t, testwait.Context(t), database, id)
+// storedChanges is the log of the changes every settler a test built on one database stored, in
+// the order its settles committed and told them, as that database's event log held their events
+// in a release that appended them.
+type storedChanges struct {
+	mu      sync.Mutex
+	changes []checkStatesEvent
 }
 
-func checkStateEventsAfterOn(t *testing.T, ctx context.Context, database *store.Store, id int64) []checkStatesEvent {
+// storedChangeLogs holds each test database's log of stored changes, by its store.
+var storedChangeLogs sync.Map
+
+// storedChangesOf is database's log of stored changes, made on its first use in t and dropped once
+// t ends.
+func storedChangesOf(t *testing.T, database *store.Store) *storedChanges {
+	log, loaded := storedChangeLogs.LoadOrStore(database, &storedChanges{})
+	if !loaded {
+		t.Cleanup(func() { storedChangeLogs.Delete(database) })
+	}
+	return log.(*storedChanges)
+}
+
+// record is a settler's stored hook: it adds the changes one settle of issue stored.
+func (l *storedChanges) record(issue string, changes []model.CheckStateChangedEventPayload) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, change := range changes {
+		l.changes = append(l.changes, checkStatesEvent{Issue: issue, Payload: change})
+	}
+}
+
+// storedChangeMark is how many changes database's log holds now, which checkStateEventsAfter reads
+// on from.
+func storedChangeMark(t *testing.T, database *store.Store) int64 {
+	log := storedChangesOf(t, database)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return int64(len(log.changes))
+}
+
+// checkStateEventsAfter is every change database's log holds after the first mark of them
+// (storedChangeMark), in the order the settles told them.
+func checkStateEventsAfter(t *testing.T, database *store.Store, mark int64) []checkStatesEvent {
 	t.Helper()
-	rows, err := database.Pool.Query(ctx, `
-		select seq, issue_key, actor::text, payload::text from events
-		where type = 'check.state_changed' and id > $1 order by id`, id)
-	if err != nil {
-		t.Fatalf("read the check.state_changed events: %v", err)
-	}
-	defer rows.Close()
-	var events []checkStatesEvent
-	for rows.Next() {
-		var event checkStatesEvent
-		var actor, payload string
-		if err := rows.Scan(&event.Seq, &event.Issue, &actor, &payload); err != nil {
-			t.Fatalf("read a check.state_changed event: %v", err)
-		}
-		if err := json.Unmarshal([]byte(actor), &event.Actor); err != nil {
-			t.Fatalf("decode the actor %s: %v", actor, err)
-		}
-		event.Raw = json.RawMessage(payload)
-		if err := json.Unmarshal(event.Raw, &event.Payload); err != nil {
-			t.Fatalf("decode the payload %s: %v", payload, err)
-		}
-		events = append(events, event)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the check.state_changed events: %v", err)
-	}
-	return events
+	log := storedChangesOf(t, database)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return slices.Clone(log.changes[mark:])
 }
 
 // dueCheckStateMarks is how many marks of any issue are due.
@@ -389,9 +408,9 @@ func markIDs(marks []checkStateMark) []int64 {
 }
 
 // settleOwed runs the rig's settler's pass until no mark is due, at most 20 passes, and answers
-// the check.state_changed events those passes appended, oldest first. Marks still due after the
-// 20th pass fail the test without ending it, so the test's own assertion on the events says what
-// the settles did not publish.
+// the changes those passes stored, oldest first. Marks still due after the 20th pass fail the
+// test without ending it, so the test's own assertion on the changes says what the settles did
+// not store.
 func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 	t.Helper()
 	return settleOwedBy(t, rig.database, rig.settler)
@@ -401,7 +420,7 @@ func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	ctx := store.WithTransactionTracking(t.Context())
-	after := lastEventID(t, database)
+	after := storedChangeMark(t, database)
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
 			t.Errorf("20 passes of the settler left %d marks due", dueCheckStateMarks(t, database))
@@ -413,10 +432,10 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 }
 
 // settleBy runs one settle of the rig's issue by settler, failing the test unless it ran and
-// left no due mark, and answers the events it appended.
+// left no due mark, and answers the changes it stored.
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	after := lastEventID(t, rig.database)
+	after := storedChangeMark(t, rig.database)
 	ran, failed, owed := settler.settle(store.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
@@ -704,10 +723,9 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	return stop
 }
 
-// awaitEvents polls for up to within until the check.state_changed events above after hold one
-// that matches, and answers them; a read begun at or past within fails the test with what it read.
-// Each read runs on the test's own context, not on one that within ends: a read that within's end
-// cut short would fail the test with the read's error in place of this one.
+// awaitEvents polls for up to within until the changes database's log holds after the mark after
+// hold one that matches, and answers them; a read begun at or past within fails the test with what
+// it read.
 func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -715,9 +733,9 @@ func awaitEvents(t *testing.T, database *store.Store, after int64, within time.D
 	defer tick.Stop()
 	for {
 		late := !time.Now().Before(deadline)
-		events := checkStateEventsAfterOn(t, testwait.Context(t), database, after)
+		events := checkStateEventsAfter(t, database, after)
 		if late {
-			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
+			t.Fatalf("no matching stored change arrived within %s: %v", within, eventLines(events))
 		}
 		if matches(events) {
 			return events

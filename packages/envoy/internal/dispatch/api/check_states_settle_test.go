@@ -69,7 +69,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		computes.Add(1)
 		hold.hook(issue)
 	}
-	after := lastEventID(t, rig.database)
+	after := storedChangeMark(t, rig.database)
 	settled := make(chan [3]bool, 1)
 	go func() {
 		ran, failed, owed := a.settle(ctx, rig.issue)
@@ -176,7 +176,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		computes.Add(1)
 		hold.hook(issue)
 	}
-	after = lastEventID(t, rig.database)
+	after = storedChangeMark(t, rig.database)
 	go func() {
 		ran, failed, owed := a.settle(ctx, rig.issue)
 		settled <- [3]bool{ran, failed, owed}
@@ -248,7 +248,7 @@ func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 		background := rig.served.background()
 		runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { background.RunCheckStates(ctx, leases, wake) }, make(chan struct{}))
 		testwait.Receive(t, "the loop's first pass to end", passed)
-		after := lastEventID(t, rig.database)
+		after := storedChangeMark(t, rig.database)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
 		events := awaitEvents(t, rig.database, after, 2*time.Second, func(events []checkStatesEvent) bool { return len(events) > 0 })
 		wantEvents(t, "the background pass", events, stateWant{"k1", eachHeadH1, "no", "fail"})
@@ -261,7 +261,7 @@ func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		settleOwed(t, rig)
-		after := lastEventID(t, rig.database)
+		after := storedChangeMark(t, rig.database)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
 		// A sweep far past the wait, so only the loop's first pass can publish within it.
 		rig.served.checkStatesSchedule.sweep = 10 * time.Minute

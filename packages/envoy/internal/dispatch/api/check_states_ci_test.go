@@ -977,14 +977,14 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig := start(t)
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
-		after := lastEventID(t, rig.database)
+		after := storedChangeMark(t, rig.database)
 		ctx, cancel := context.WithCancel(store.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
 		rig.settler.hooks.afterCompute = nil
 		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
-			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))
+			t.Fatalf("a settle whose transaction failed stored %v, want nothing", eventLines(events))
 		}
 		if kept := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.issue, kept, before)
@@ -1435,7 +1435,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig := newCISettlementRig(t, checkStatesWithCI)
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		after := lastEventID(t, rig.database)
+		after := storedChangeMark(t, rig.database)
 		rig.served.checkStatesSchedule.sweep = 10 * time.Minute
 		passed := make(chan struct{})
 		waits := 0

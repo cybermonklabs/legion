@@ -108,12 +108,12 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, settlerTestHooks(t, r.database))
 	r.settle(t)
 	return r
 }
 
-// settle runs the rig's settler until no mark is due and answers the events it published.
+// settle runs the rig's settler until no mark is due and answers the changes it stored.
 func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 	t.Helper()
 	return settleOwedBy(t, r.database, r.settler)
