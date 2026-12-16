@@ -139,13 +139,19 @@ them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `rea
 
 For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
 with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,
-`payload_digest`, `head_sha` and `parent`. A review or review comment names its commit, not
+`payload_digest`, `member_digests`, `head_sha` and `parent`. A review or review comment names its commit, not
 the pull request's current head; `parent` names the pull request or issue a review or comment
 belongs to. Both fields are empty when the event has no such value. The digest is SHA-256 of the
-raw signed body with its top-level `installation` member and its comma removed. Each successful
+raw signed body with its top-level `installation` member and its comma removed.
+`member_digests` names each other top-level member, query-escaped, with the first 8 bytes of the
+SHA-256 of its value's raw bytes in hex, as `name:digest` joined by commas
+(`action:c7f013e0beed1c8a,…` for `"action":"opened"`), so of two Apps' copies of one event whose digests
+differ, it shows which top-level member differs. It is empty when a member's name repeats or the
+body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
-Body-derived string fields in these two lines are cut to their first 256 bytes before quoting.
+Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
+`member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
 number of successful stores, including zero when all observations were ignored. A failed delivery
