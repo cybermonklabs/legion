@@ -1983,18 +1983,19 @@ func (s *Server) SweepDormant(ctx context.Context) {
 	if len(taken) == 0 {
 		return
 	}
-	// A retry of a record taken before changes nothing the records file holds; a first take
-	// removes a key, and a lapse removes a record.
+	// A retry of a record taken before changes nothing the records file holds; the take that
+	// removes a key does, and so does a lapse, which removes a record.
 	changed := false
 	for _, t := range taken {
 		rec := t.Record
 		if rec.GoneAt != nil && now.Sub(*rec.GoneAt) > dormantLapse {
-			s.Log.Info("a session did not come back, and its enrollments have lapsed; forgetting its record", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
-			s.Registry.EndedDormant(rec.SessionID, rec.enrollments())
+			ids := rec.enrollments()
+			s.Log.Info("a session did not come back, and its enrollments have lapsed; forgetting its record", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", ids)
+			s.Registry.EndedDormant(rec.SessionID, ids)
 			changed = true
 			continue
 		}
-		if t.First {
+		if t.HadKey {
 			s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
 			changed = true
 		}

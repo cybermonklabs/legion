@@ -686,12 +686,11 @@ func (r *Registry) parkLocked(rec Record) bool {
 	return true
 }
 
-// takenDormant is a record ExpiredDormant took. First says this sweep is the first to take it: the
-// one that took its key. A record parked with no key (Server.dormantRecord logs why) reads as
-// taken before.
+// takenDormant is a record ExpiredDormant took. HadKey says the take removed its key, which only a
+// record's first take does.
 type takenDormant struct {
 	Record
-	First bool
+	HadKey bool
 }
 
 // ExpiredDormant returns every dormant record that went dormant before cutoff and is not being
@@ -708,11 +707,11 @@ func (r *Registry) ExpiredDormant(cutoff time.Time) []takenDormant {
 		if r.ending[id] || rec.GoneAt != nil && !rec.GoneAt.Before(cutoff) {
 			continue
 		}
-		first := rec.Key != ""
+		hadKey := rec.Key != ""
 		rec.Key = ""
 		r.dormant[id] = rec
 		r.ending[id] = true
-		out = append(out, takenDormant{Record: rec, First: first})
+		out = append(out, takenDormant{Record: rec, HadKey: hadKey})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
@@ -740,7 +739,7 @@ func (r *Registry) EndedDormant(sessionID string, ended []string) bool {
 	if slices.Contains(ended, left.LapsedEnrollmentID) {
 		left.LapsedEnrollmentID = ""
 	}
-	if left.Key == "" && len(left.enrollments()) == 0 {
+	if left.Key == "" && left.EnrollmentID == "" && left.LapsedEnrollmentID == "" {
 		delete(r.dormant, sessionID)
 		return true
 	}

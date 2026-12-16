@@ -514,7 +514,6 @@ func dormantRig(t *testing.T, state string, start time.Time) (*rig, *clocktest.F
 	return dormantRigLogging(t, state, start, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }
 
-// dormantRigLogging is dormantRig with its lines going to log.
 func dormantRigLogging(t *testing.T, state string, start time.Time, log *slog.Logger) (*rig, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(start)
@@ -699,7 +698,6 @@ func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, s
 	return r, fake, state
 }
 
-// dormantNames reports whether the dormant record reg keeps for sessionID names enrollment id.
 func dormantNames(reg *Registry, sessionID, id string) bool {
 	rec, ok := reg.Dormant(sessionID)
 	return ok && slices.Contains(rec.enrollments(), id)
@@ -868,7 +866,6 @@ func TestASessionBackAfterItsRecordWasSweptRevokesTheOldEnrollment(t *testing.T)
 	}
 }
 
-// refuseEveryRevoke has r's broker answer every revoke 503 from now on.
 func refuseEveryRevoke(r *rig) {
 	r.fake.mu.Lock()
 	defer r.fake.mu.Unlock()
