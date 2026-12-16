@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "oci-context_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/oci/cmd/oci-context",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_moby_patternmatcher//:patternmatcher",
+        "@com_github_moby_patternmatcher//ignorefile",
+    ],
+)
+
+go_binary(
+    name = "oci-context",
+    embed = [":oci-context_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "oci-context_test",
+    srcs = ["main_test.go"],
+    embed = [":oci-context_lib"],
+)

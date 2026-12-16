@@ -1,2 +1,48 @@
 # The worker image build: oci_context and oci_archive (defs.bzl), and the repository rules that
 # prepare its inputs by checksum (inputs.bzl).
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "oci_archive", "oci_context")
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The check each oci_archive_test runs (defs.bzl) over its archive's metadata.
+exports_files(["metadata-test.sh"])
+
+# metadata-test.sh over one passing metadata file and one that fails it for each field.
+harness_test(
+    name = "metadata_test_test",
+    src = "metadata-test.test.sh",
+    data = ["metadata-test.sh"],
+)
+
+# The modes control: a real build that COPYs a committed 0644 and a committed 0755 file, whose
+# archive's layer must carry each mode. It needs the runner's Docker, so it runs in a test-x86_64
+# leg; a change to either file's mode alone changes the context tar, and so the archive's key.
+oci_context(
+    name = "modes_context",
+    srcs = glob(["testdata/modes/**"]),
+)
+
+oci_archive(
+    name = "modes_archive",
+    context = ":modes_context",
+    dockerfile = "testdata/modes/Dockerfile",
+    metadata = "modes.oci.json",
+    out = "modes.oci.tar",
+)
+
+harness_test(
+    name = "context_modes_test",
+    src = "context-modes.test.sh",
+    data = [":modes.oci.tar"],
+    tags = [
+        "oci-archive",
+        "x86_64",
+    ],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)

@@ -1,0 +1,1 @@
+A file the image must hold with mode 0644.
