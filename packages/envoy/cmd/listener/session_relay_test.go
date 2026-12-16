@@ -2113,19 +2113,26 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 // holdReplies holds every reply the rig's relay takes at the start of its reply handler
 // (sessionRelays.beforeReply) until the returned function lets them go: the session's answers sit
 // delivered to the listener's connection and unread, as they do while a stopped process is not
-// scheduled. The returned channel closes when the first reply arrives. It must be called before
-// any relay of the rig starts.
-func holdReplies(t *testing.T, rig *relayRig) (arrived <-chan struct{}, letGo func()) {
+// scheduled. arrived closes when the first reply arrives, and reading once a read of the replies
+// the connection holds (readReplies) has queued its barrier behind the held reply and waits for it
+// (bus.SessionConsumers.SetReadObserver). A row lets the reply go only once reading has closed, so
+// its verdict is the read's: a relay that does not read never closes reading, and the row gives up
+// waiting for it. It raises the relay's read wait (replyReadWait) from its 2 s to an hour, so a
+// read that waits for the held reply does not end at its bound before the row lets the reply go,
+// however loaded the machine. It must be called before any relay of the rig starts.
+func holdReplies(t *testing.T, rig *relayRig) (arrived, reading <-chan struct{}, letGo func()) {
 	t.Helper()
-	first, let := make(chan struct{}), make(chan struct{})
-	var arriving, letting sync.Once
+	first, waiting, let := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var arriving, reached, letting sync.Once
 	rig.relays.beforeReply = func() {
 		arriving.Do(func() { close(first) })
 		<-let
 	}
+	rig.relays.replyReadWait = time.Hour
+	rig.relays.delivery.consumers.SetReadObserver(func() { reached.Do(func() { close(waiting) }) })
 	letGo = func() { letting.Do(func() { close(let) }) }
 	t.Cleanup(letGo)
-	return first, letGo
+	return first, waiting, letGo
 }
 
 // A relay whose receipt wait passes while the session's answer to its frame is delivered to the
@@ -2134,12 +2141,12 @@ func holdReplies(t *testing.T, rig *relayRig) (arrived <-chan struct{}, letGo fu
 // listener process stopped past the receipt wait wakes to both at once, and whichever of its relay
 // and its reply handler runs first must not decide whether the session sees the message twice. The
 // row holds the reply at the start of the reply handler (holdReplies) while it moves the relay's
-// clock past the receipt wait, and lets it go 1 s later.
+// clock past the receipt wait, and lets it go once the relay's read waits for it.
 func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
 	sessionID := "ses_relay_unread_wait_" + id.New()
-	arrived, letGo := holdReplies(t, rig)
+	arrived, reading, letGo := holdReplies(t, rig)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	now := fake.Now()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -2148,13 +2155,13 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.
 	testwait.Receive(t, "the session's answer to reach the listener's reply handler", arrived)
 	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
 	fake.Advance(relayReceiptWait)
-	time.Sleep(time.Second)
+	testwait.Receive(t, "the relay, past its receipt wait, to read the replies its connection holds", reading)
 	letGo()
 
+	awaitAckState(t, rig.consumers, sessionID, 0, seq)
 	if cause := relayCopyCause(rig.harness.logs.String(), sessionID); cause != "" {
 		t.Fatalf("the relay logged %q for a frame whose answer it held unread", cause)
 	}
-	awaitAckState(t, rig.consumers, sessionID, 0, seq)
 	// A relay that paused would restart at the ack floor after its first backoff and send the
 	// message again.
 	fake.Advance(relayPauseFirst)
@@ -2165,19 +2172,19 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.
 // connection and not yet read reads that answer before it hands its frames back: the frame is
 // acked, not naked, so the session is not sent the message again by whichever listener relays it
 // next. The row holds the reply at the start of the reply handler (holdReplies) while it ends the
-// term, and lets it go 1 s later.
+// term, and lets it go once the hand-over's read waits for it.
 func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
 	sessionID := "ses_relay_unread_handback_" + id.New()
-	arrived, letGo := holdReplies(t, rig)
+	arrived, reading, letGo := holdReplies(t, rig)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.receive(t, 1), item)
 	testwait.Receive(t, "the session's answer to reach the listener's reply handler", arrived)
 	rig.relays.setOwned(false)
-	time.Sleep(time.Second)
+	testwait.Receive(t, "the relay's hand-over to read the replies its connection holds", reading)
 	letGo()
 
 	awaitLogLine(t, rig, "session relay stopped;")
