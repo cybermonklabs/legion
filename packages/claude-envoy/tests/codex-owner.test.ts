@@ -87,22 +87,16 @@ function heldListing() {
   }
 }
 
-/** Reads the output of the process `name` names a line at a time: each call answers the next line,
- *  without its newline, and fails, naming the process and `what` the line was to say, when the
- *  output ends first. */
-function lineReader(
-  stream: ReadableStream<Uint8Array>,
-  name: string,
-): (what: string) => Promise<string> {
+/** Reads `stream` a line at a time: each call answers the next line, without its newline, and
+ *  fails, naming `what` the line was to say, when the stream ends first. */
+function lineReader(stream: ReadableStream<Uint8Array>): (what: string) => Promise<string> {
   const reader = stream.getReader()
   const decoder = new TextDecoder()
   let buffered = ""
   return async (what) => {
     while (!buffered.includes("\n")) {
       const { done, value } = await reader.read()
-      if (done) {
-        throw new Error(`${name}'s output ended before ${what}, after ${JSON.stringify(buffered)}`)
-      }
+      if (done) throw new Error(`the output ended before ${what}, after "${buffered}"`)
       buffered += decoder.decode(value, { stream: true })
     }
     const end = buffered.indexOf("\n")
@@ -626,26 +620,37 @@ describe("the owner of a codex process's Envoy session", () => {
               ),
             )
           }
-          const lines = racers.map((racer) => lineReader(racer.stdout, `racer ${racer.pid}`))
-          const bothSaid = (what: string) =>
-            settled(what, Promise.all(lines.map((next) => next(what))))
+          const lines = racers.map((racer) => ({
+            name: `racer ${racer.pid}`,
+            next: lineReader(racer.stdout),
+          }))
+          // Each racer's line is a wait of its own, so a wait that gives up names the racer it
+          // waited on, as a line that never comes names it.
+          const bothSaid = async (step: string) => {
+            const said: string[] = []
+            for (const { name, next } of lines) {
+              const what = `${name}'s ${step}`
+              said.push(await settled(what, next(what)))
+            }
+            return said
+          }
           const stepBoth = async (step: "publish" | "look") => {
             for (const racer of racers) {
               await racer.stdin.write(`${step}\n`)
               await racer.stdin.flush()
             }
           }
-          expect(await bothSaid("both racers' directory reads")).toEqual(["listed", "listed"])
+          expect(await bothSaid("directory read")).toEqual(["listed", "listed"])
           await stepBoth("publish")
           // Both read the directory before either linked, so one link lost the number after the
           // dead owner's and took the next.
-          const registered = await bothSaid("both racers' entries")
+          const registered = await bothSaid("entry")
           expect([...registered].sort()).toEqual(["registered 2", "registered 3"])
           await stepBoth("look")
           // Both name as owner the racer that took number 2: two self-owners fail, and so does a
           // look that decided no owner.
           const owner = String(racers[registered.indexOf("registered 2")]?.pid)
-          expect(await bothSaid("both racers' owners")).toEqual([owner, owner])
+          expect(await bothSaid("owner")).toEqual([owner, owner])
         } finally {
           // A racer waits on its stdin until the row is done with it, or hangs where a failed step
           // left it; SIGKILL ends either at once, so the wait for the exits is no wait for a fact.
