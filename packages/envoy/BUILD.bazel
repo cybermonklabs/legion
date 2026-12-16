@@ -1235,11 +1235,9 @@ go_vet_darwin(
 
 # rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
 # needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
-# SDK, in the checkout (checkout.sh) and outside the sandbox, where go vet writes its build cache.
-# Its inputs are declared: the module's every file (:tree), the workspace and module files with
-# their go.sum (//:go_work) and the SDK; the modules it reads are the ones go.sum pins, which go
-# checks against go.sum, so cacheable lifts the external no-sandbox adds, and daily-compare runs it
-# uncached each day beside its cached result.
+# SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
+# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 sh_binary(
     name = "go_vet_linux_command",
@@ -1263,14 +1261,13 @@ with_tools_test(
         "vet",
         "./...",
     ],
-    cacheable = True,
     env = {"GOOS": "linux"},
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-    ],
+    tags = ["daily-compare"],
     test = ":go_vet_linux_command",
-    tools = ["go"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # Job test-x86_64: `gofmt -l packages/envoy` from the root, which fails naming each file gofmt would

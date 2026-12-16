@@ -1,8 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
-# The test that builds this package's tests with the host go in the checkout (testcheckout), which
-# docs_block_path_test runs alone.
+# The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
+# alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
 # The tests that walk every non-test Go file under internal/dispatch and cmd (dispatchSourceFiles,
@@ -496,7 +496,7 @@ go_test(
         "xid_window_test.go",
     ],
     # The third group of test_groups.bzl, and every test no group names. The block-path test runs
-    # in docs_block_path_test, since it runs the host go, and the source walks in docs_walks_test.
+    # in docs_block_path_test, since it runs go, and the source walks in docs_walks_test.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + BLOCK_PATH + WALKS),
@@ -649,10 +649,9 @@ go_test_part(
     race = "on",
 )
 
-# The block-path test, which builds this package's tests with the host go in the checkout's module
-# (testcheckout: go:embed refuses runfiles symlinks) and runs that counted binary against the
-# Postgres server DISPATCH_TEST_DATABASE_URL names: so it runs outside the sandbox, on the job's
-# server, and is external.
+# The block-path test, which builds this package's tests with the declared go and module proxy in
+# the tree of the files declared here (source_tree, testcheckout; go:embed takes its real files)
+# and runs that counted binary against the Postgres server docs_test's services start.
 # keep
 go_test_part(
     name = "docs_block_path_test",
@@ -668,10 +667,10 @@ go_test_part(
         "//packages/envoy/internal/dispatch:tree",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
-    services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 

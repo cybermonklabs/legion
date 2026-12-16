@@ -70,12 +70,11 @@ go_test(
     ],
 )
 
-# The counted row: it builds this package's tests again with coverage counters, with the declared
-# Go SDK (tools) in the checkout (testcheckout), outside the sandbox, where go writes its build
-# cache. Every input of that build is declared: the counted packages' sources (counted_go_srcs),
-# the workspace and module files with go.sum (the go tool's //:go_work) and the SDK; the modules it
-# reads are the ones go.sum pins, which go checks. So cacheable lifts the external no-sandbox adds,
-# and daily-compare runs it uncached each day beside its cached result.
+# The counted row: it builds this package's tests again with coverage counters (go list, go test
+# -c), with the declared Go SDK and module proxy, in the tree of its declared files (source_tree,
+# testcheckout): the counted packages' sources (counted_go_srcs), this package's test files and
+# testdata, and the workspace and module files (the go tool's //:go_work). A file it does not
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 go_test_part(
     name = "specform_counted_test",
@@ -84,13 +83,15 @@ go_test_part(
         "-test.run",
         anchored(COUNTED),
     ],
-    cacheable = True,
-    data = glob(["testdata/**"]) + [":counted_go_srcs"],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + [":counted_go_srcs"],
+    tags = ["daily-compare"],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # keep
