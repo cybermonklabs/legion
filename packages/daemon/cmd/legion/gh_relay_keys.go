@@ -616,10 +616,12 @@ func (k *ghKeyedWrite) settle(ctx context.Context) {
 
 // update changes the session's journal under the journal directory's lock: it reads the journal,
 // drops the attempts sent and the workflow reads made before ghKeyedKeep, applies change and
-// writes it whole. With sweep it also removes the journal of any other session no attempt has
-// changed for ghKeyedKeep, and the lock file of any attempt no call holds (lockAttempt); a file it
-// cannot remove is reported on stderr and the update stands, since the session's own journal is
-// written by then.
+// writes it whole. A journal it cannot read or parse starts empty, which it reports on stderr: the
+// attempts it held are lost, so a run of a write whose answer was lost finds none to look for and
+// writes again. With sweep it also removes the journal of any other session no attempt has changed
+// for ghKeyedKeep, and the lock file of any attempt no call holds (lockAttempt); a file it cannot
+// remove is reported on stderr and the update stands, since the session's own journal is written
+// by then.
 func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
@@ -630,6 +632,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 			data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
 			file.Close()
 			if readErr != nil || json.Unmarshal(data, &journal) != nil || journal.Writes == nil {
+				fmt.Fprintf(w.stderr, "legion gh: the write journal %s could not be read, so it starts empty, and a run again of a write whose answer was lost may make it twice\n", filepath.Join(w.dir, name))
 				journal = ghKeyedJournal{Writes: map[string][]ghKeyedAttempt{}}
 			}
 		case !os.IsNotExist(err):

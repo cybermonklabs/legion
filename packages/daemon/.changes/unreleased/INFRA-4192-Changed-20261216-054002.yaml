@@ -7,10 +7,11 @@ body: |-
     run whose title holds it; the same dispatch made after that answer goes out as a new one. Where
     the session's journal cannot be opened or written, or the attempt's lock cannot be taken, the
     dispatch still goes out unkeyed with a warning on standard error, as before, and a run of it
-    again can start a second run. A keyed dispatch asks GitHub for the run it starts
-    (`return_run_details`, in API version 2022-11-28 or a request that names none), so gh gets the
-    run's `workflow_run_id`, `run_url` and `html_url` from GitHub's answer, and a run found after a
-    lost answer is answered the same way, never with a 204.
+    again can start a second run. A journal that cannot be read or does not parse now prints such a
+    warning too, naming its file, before it starts empty. A keyed dispatch asks GitHub for the run
+    it starts (`return_run_details`, in API version 2022-11-28 or a request that names none), so gh
+    gets the run's `workflow_run_id`, `run_url` and `html_url` from GitHub's answer, and a run found
+    after a lost answer is answered the same way, never with a 204.
 time: 2026-12-16T05:40:02Z
 custom:
     Issue: INFRA-4192

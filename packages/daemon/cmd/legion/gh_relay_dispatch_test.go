@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -205,6 +206,44 @@ func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t 
 				t.Fatalf("the next identical dispatch's request_id = %q, want an id of its own, not the unknown attempt's %s", again, id)
 			}
 		})
+	}
+}
+
+// A session's journal that does not parse holds no attempt the relay can read, so it starts empty,
+// and a run of a dispatch whose answer was lost finds no attempt to look for and dispatches again,
+// which can start a second run. The relay says so on standard error, naming the journal's file, as
+// it does when the journal cannot be written. A relay that reset the journal with no word would
+// leave the agent no sign that its retry may have started the workflow twice.
+func TestAJournalThatDoesNotParseIsReported(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Close: true},
+		ghRelayReply{Status: 200, Details: true, Body: `{"workflow_run_id":920,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/920","html_url":"https://github.com/acme/widgets/actions/runs/920"}`})
+	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
+
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the dispatch whose answer was lost exited 0: stdout %q", run.stdout)
+	}
+	sent := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(sent) != 1 {
+		t.Fatalf("the first run dispatched %d times, want once", len(sent))
+	}
+	journal := ghRelayJournalPath(env)
+	if err := os.WriteFile(journal, []byte("{\"writes\":"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rerun := ghRelayRun(t, env, args...)
+
+	posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(posts) != 1 || rerun.code != 0 || ghRelayDispatchInputs(t, posts[0])["request_id"] == ghRelayDispatchInputs(t, sent[0])["request_id"] {
+		t.Fatalf("the run after the journal broke sent %d dispatches and = exit %d, stdout %q; want one dispatch under a new key: the journal held no attempt it could read",
+			len(posts), rerun.code, rerun.stdout)
+	}
+	if !strings.Contains(rerun.stderr, journal) {
+		t.Fatalf("the run after the journal broke wrote %q to stderr, want a warning that names the journal %s", rerun.stderr, journal)
 	}
 }
 
