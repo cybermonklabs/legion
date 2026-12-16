@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 // results.go records and reads the results of an issue's checks. A check is a `check` block of
@@ -1115,27 +1115,49 @@ func blockWords(node *pmdoc.Node) string {
 // cover both.
 const lineMark = "…"
 
+// lineReadBytes is how much of a text the line reads: its first 8 KiB, which hold the
+// checkResultReadingRunes runes the line prints and the credentials it leaves out around them, an
+// RSA private key of 4096 bits (about 3.2 KB) among them. The detector's work grows with the text,
+// and for a text made to cost it the most, a long line of many matches, faster than the text, so
+// the cap is what bounds the work of a line from a reading of any length.
+const lineReadBytes = 8 << 10
+
 // lineText is a text as a pull-request body line carries it: the reading a recorded result's line
 // carries (checkResultLine) and the check's words a CI result's line carries (ciVerdictLine). The
 // line is pasted into the pull request's body unchanged, and a pull request can be public, so it
-// is one line, the text's words joined by single blanks, with every word that holds a credential
-// left out (lineWordsThrough), cut to checkResultReadingRunes (lineCut). Every other word stays as
-// written. No line is stored: each is written when the record, its dry run or the results read
-// answers it.
+// is one line, the text's words joined by single blanks, with every word that holds part of a
+// credential left out (lineWordsThrough), cut to checkResultReadingRunes (lineCut). Every other
+// word stays as written. No line is stored: each is written when the record, its dry run or the
+// results read answers it.
 func lineText(s string) string {
-	return lineCut(lineWordsThrough(s, checkResultReadingRunes))
+	read, found, cut := lineReading(s)
+	joined := lineWordsThrough(read, found, checkResultReadingRunes)
+	if cut && !strings.HasSuffix(joined, lineMark) {
+		joined = strings.TrimPrefix(joined+" "+lineMark, " ")
+	}
+	return lineCut(joined)
+}
+
+// lineReading is the part of s the line reads, its first lineReadBytes bytes, with the span of
+// each credential in it, and whether s goes on past it. That part of a longer text is read as cut
+// (credentials.CutSpans): the word the cut runs through is left out with the credentials, since
+// the rest of it, which may complete a credential, is never read.
+func lineReading(s string) (read string, found [][]int, cut bool) {
+	if len(s) <= lineReadBytes {
+		return s, credentials.Spans(s), false
+	}
+	return s[:lineReadBytes], credentials.CutSpans(s[:lineReadBytes]), true
 }
 
 // lineWordsThrough is s's words joined by single blanks, each run of consecutive words that are
 // left out replaced by one `…`, stopped once what it has joined is longer than budget runes. A word
-// is left out where any byte of it is in a credential redact.Credentials finds in s, so every word
-// of a PEM private key, which spans several, is left out with it; a word that is a `…` of its own
-// joins a run, so no two marks stand side by side. lineCut reads no more of a text than the
-// budget (text.HeadWords reads its first budget runes and whether there are more), so a word past
-// that point can change no line, and joining it would cost work that grows with the text and
-// changes nothing.
-func lineWordsThrough(s string, budget int) string {
-	credentials := redact.Credentials(s)
+// is left out where any byte of it is in a span of found, the credentials in s, so every word of a
+// private key, which spans several, is left out with it; a word that is a `…` of its own joins a
+// run, so no two marks stand side by side. lineCut reads no more of a text than the budget
+// (text.HeadWords reads its first budget runes and whether there are more), so a word past that
+// point can change no line, and joining it would cost work that grows with the text and changes
+// nothing.
+func lineWordsThrough(s string, found [][]int, budget int) string {
 	var joined strings.Builder
 	runes := 0
 	lastLeftOut := false
@@ -1153,10 +1175,10 @@ func lineWordsThrough(s string, budget int) string {
 			end += size
 		}
 		word := s[start:end]
-		for len(credentials) > 0 && credentials[0][1] <= start {
-			credentials = credentials[1:]
+		for len(found) > 0 && found[0][1] <= start {
+			found = found[1:]
 		}
-		leftOut := word == lineMark || (len(credentials) > 0 && credentials[0][0] < end)
+		leftOut := word == lineMark || (len(found) > 0 && found[0][0] < end)
 		start = end
 		if leftOut {
 			if lastLeftOut {
@@ -1178,9 +1200,7 @@ func lineWordsThrough(s string, budget int) string {
 // lineCut is joined cut at a word boundary to checkResultReadingRunes (text.HeadWords), with `…`
 // at a cut unless a mark already ends what it keeps. Where the budget's only blank follows a
 // leading mark, whose word boundary would lose the word after it, the cut falls at the limit itself
-// (text.HeadRunes). A cut at the limit keeps the start of a word, and where that start begins a
-// credential (redact.CredentialAtEnd) the word is left out, so the cut prints no key's first
-// characters, also of a word whose whole holds no credential the table finds. lineCut is empty when
+// (text.HeadRunes), keeping the start of a word the detector judged whole. lineCut is empty when
 // only a mark or nothing remains, so a caller never prints a bare ellipsis.
 func lineCut(joined string) string {
 	head, cut := text.HeadWords(joined, checkResultReadingRunes)
@@ -1192,14 +1212,6 @@ func lineCut(joined string) string {
 	}
 	if head == lineMark {
 		head = text.HeadRunes(joined, checkResultReadingRunes)
-	}
-	// Both cuts read joined as runes, a byte that is no UTF-8 as one, so head's rune count is where
-	// it ends in joined, whose words are parted by single blanks.
-	if kept, runes := utf8.RuneCountInString(head), []rune(joined); kept < len(runes) && runes[kept] != ' ' {
-		word := strings.LastIndexByte(head, ' ') + 1
-		if redact.CredentialAtEnd(head[word:]) != nil {
-			head = strings.TrimSuffix(head[:word], " ")
-		}
 	}
 	if head == "" || head == lineMark {
 		return ""

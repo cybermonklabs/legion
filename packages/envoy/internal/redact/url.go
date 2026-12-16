@@ -32,9 +32,6 @@
 // Named, Class, Masked and File return keeps the failure they withheld reachable for errors.As, so
 // a second Error or Cause of it, beside any URL and under any wrapper, prints the words already
 // given, never the answer the first one withheld.
-//
-// Credentials and CredentialAtEnd find a credential of a well-known shape in any text, for a
-// writer that must leave one out of what it records or publishes (credentials.go).
 package redact
 
 import (

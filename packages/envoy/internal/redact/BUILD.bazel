@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "redact",
     srcs = [
-        "credentials.go",
         "failure.go",
         "url.go",
     ],
@@ -20,7 +19,6 @@ go_test(
     name = "redact_test",
     srcs = [
         "brokeranswer_test.go",
-        "credentials_test.go",
         "failure_test.go",
         "tlsalert_class_test.go",
         "url_test.go",

@@ -2907,12 +2907,11 @@ export const dispatchToolSpecs = [
       "Record one result of one check of an issue's Verification document, or retract a result " +
       "recorded before. A record prints the pull-request body line it implies. Write that line " +
       "into the pull-request body unchanged: it is the one grammar every writer uses. It carries " +
-      "the reading's words as written on one line, but leaves out each word that holds a " +
-      "credential of a known shape (a GitHub, AWS, Google, Slack, Anthropic or Dispatch token, a " +
-      "PEM private key, a password in a URL, a credential query parameter such as access_token= " +
-      "or X-Goog-Signature=, or a JWT), with one `…` in place of each run of them, and cuts the " +
-      "rest at a word boundary to 80 characters with `…` at the cut, leaving out a word the cut " +
-      "ends inside whose start begins such a credential. The record keeps the whole reading. " +
+      "the reading's words as written on one line, but leaves out each word that holds part of " +
+      "a credential the detector finds (gitleaks' default rules and the rules Dispatch adds to " +
+      "them), with one `…` in place of each run of them. It reads the first 8 KiB of the reading, " +
+      "leaving out the word that limit runs through, and cuts the rest at a word boundary to 80 " +
+      "characters with `…` at the cut. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +

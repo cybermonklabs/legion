@@ -8,20 +8,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
 // TestAResultLineKeepsEveryWordOfTheReading: a pull-request body line carries the reading's words
 // as written, in the record's line and in its dry run's: issue keys of projects this Dispatch
 // holds, a dispatch:// address, a URL, a host below `.internal`, a Tailscale MagicDNS host, this
-// Dispatch's own host, a mention, a reference and markup. A credential of a known shape is the one
-// word it leaves out, each probe of credentialProbes among them. The controls are what the line
-// still does to a reading: it joins a reading's lines into one, and cuts a long reading at a word
-// boundary, with `…` at the cut.
+// Dispatch's own host, a mention, a reference and markup. A word that holds part of a credential
+// is the one word it leaves out, each probe of credentialProbes among them. The controls are what
+// the line still does to a reading: it joins a reading's lines into one, and cuts a long reading at
+// a word boundary, with `…` at the cut.
 func TestAResultLineKeepsEveryWordOfTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -31,9 +33,9 @@ func TestAResultLineKeepsEveryWordOfTheReading(t *testing.T) {
 	holdRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	long := "The rig drove the command against a local Dispatch and the refusal named the flag it wanted, which is the whole of the case."
-	agent := shapedCredential("ds", "p_", strings.Repeat("NotASecret", 5)[:43])
-	github := shapedCredential("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
-	aws := shapedCredential("AK", "IA", "NOTASECRET000000")
+	agent := credentialstest.SecretOf("a Dispatch agent token")
+	github := credentialstest.SecretOf("a GitHub token")
+	aws := credentialstest.SecretOf("an AWS access key id")
 	rows := append([]struct{ name, reading, want string }{
 		{
 			"credentials drop, and a host, a key and an address beside them stay",
@@ -263,11 +265,12 @@ func TestTheCIVerdictLineNamesTheRunThatProvedIt(t *testing.T) {
 func TestTheLineStopsReadingOnceItsTextPassesTheCut(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("abcd ", 17) + "box.example-tailnet.ts.net dispatch.internal.example/x efgh"
+	_, found, _ := lineReading(body)
 	whole := lineCut(strings.Join(strings.Fields(body), " "))
-	if got := lineCut(lineWordsThrough(body, checkResultReadingRunes)); got != whole {
+	if got := lineCut(lineWordsThrough(body, found, checkResultReadingRunes)); got != whole {
 		t.Fatalf("the line from the shortened reading = %q, want the whole reading's %q", got, whole)
 	}
-	if early := lineCut(lineWordsThrough(body, checkResultReadingRunes-2)); early == whole {
+	if early := lineCut(lineWordsThrough(body, found, checkResultReadingRunes-2)); early == whole {
 		t.Fatalf("a stop one word too early gave the whole reading's line %q: the comparison cannot fail", early)
 	}
 }
@@ -373,24 +376,37 @@ var earlyStopTokens = []string{
 	"ACME-12", "acme-3", "(ACME-4)", "dispatch://ACME-5", "dispatch://x/y", "https://dispatch.example/a", "dispatch.example",
 	"vm-1.c.proj-1.internal", "vm.internal.", "box.example-tailnet.ts.net", "a->b", "Vec<u8>", "[ACME](#)-12",
 	"ACME<!--", "-->-12", "**ACME**-12", "ACME\u034f-12", "ACME&#45;12", "\xff\xfe", "\xff",
-	shapedCredential("ds", "p_", strings.Repeat("NotASecret", 5)[:43]),
-	shapedCredential("(gh", "p_", strings.Repeat("NotASecret", 4)[:36], ")"),
-	shapedCredential("AK", "IA", "NOTASECRET000000"),
+	credentialstest.SecretOf("a Dispatch agent token"),
+	"(" + credentialstest.SecretOf("a GitHub token") + ")",
+	credentialstest.SecretOf("an AWS access key id"),
 	"…",
 }
 
 // wholeTextKept is text's words joined by single blanks, every word judged, with each run of
-// consecutive words that hold a credential (redact.Credentials) or are a `…` of their own as one
-// `…`: the rule lineWordsThrough follows, without its early stop. A body of earlyStopTokens holds
-// no credential that spans two words, so each word is judged alone.
-func wholeTextKept(text string) string {
+// consecutive words that hold part of a span of found, the credentials in text, or are a `…` of
+// their own as one `…`: the rule lineWordsThrough follows, without its early stop.
+func wholeTextKept(text string, found [][]int) string {
 	var kept []string
-	for _, word := range strings.Fields(text) {
-		if word == lineMark || redact.Credentials(word) != nil {
-			if len(kept) > 0 && kept[len(kept)-1] == lineMark {
-				continue
+	for start := 0; start < len(text); {
+		r, size := utf8.DecodeRuneInString(text[start:])
+		if unicode.IsSpace(r) {
+			start += size
+			continue
+		}
+		end := start + size
+		for end < len(text) {
+			if r, size = utf8.DecodeRuneInString(text[end:]); unicode.IsSpace(r) {
+				break
 			}
+			end += size
+		}
+		word := text[start:end]
+		if word == lineMark || slices.ContainsFunc(found, func(span []int) bool { return span[0] < end && start < span[1] }) {
 			word = lineMark
+		}
+		start = end
+		if word == lineMark && len(kept) > 0 && kept[len(kept)-1] == lineMark {
+			continue
 		}
 		kept = append(kept, word)
 	}
@@ -457,9 +473,10 @@ func TestTheEarlyStopPrintsWhatJoiningTheWholeTextPrints(t *testing.T) {
 				r := rand.New(&start)
 				for range min(perShard, earlyStopBodies-shard*perShard) {
 					body := earlyStopBody(r)
-					wholeJoined := wholeTextKept(body)
+					read, found, _ := lineReading(body)
+					wholeJoined := wholeTextKept(read, found)
 					whole := lineCut(wholeJoined)
-					stoppedJoined := lineWordsThrough(body, checkResultReadingRunes)
+					stoppedJoined := lineWordsThrough(read, found, checkResultReadingRunes)
 					if stoppedJoined != wholeJoined {
 						stopped.Add(1)
 					}
@@ -471,7 +488,7 @@ func TestTheEarlyStopPrintsWhatJoiningTheWholeTextPrints(t *testing.T) {
 							t.Errorf("for %q the early stop prints %q, joining the whole text prints %q", body, got, whole)
 						}
 					}
-					if lineCut(lineWordsThrough(body, checkResultReadingRunes-1)) != whole {
+					if lineCut(lineWordsThrough(read, found, checkResultReadingRunes-1)) != whole {
 						controlMismatches.Add(1)
 					}
 				}
@@ -523,37 +540,38 @@ func TestBothLineKindsCarryTheTextWholeButForTheCut(t *testing.T) {
 }
 
 // shapedCredential joins parts into one fixture credential, written in pieces so no line of this
-// file holds a whole credential shape for a scanner to report. None is a real credential: its
-// random-looking part spells NotASecret.
+// file holds a whole credential shape for a scanner to report. None is a real credential.
 func shapedCredential(parts ...string) string { return strings.Join(parts, "") }
 
-// credentialProbes are readings that each quote a credential of a shape the line leaves out
-// beside words it keeps, with the text the line keeps of each: a password in a URL, a password in a
-// connection string assigned to a name, a bearer JWT, an Anthropic key assigned to a name in a word
-// of 79 runes, and a signed query.
+// credentialProbes are readings that each quote a credential beside words the line keeps, with
+// the text the line keeps of each: a password in a URL, a password in a connection string assigned
+// to a name, a bearer JWT and a signed query.
 func credentialProbes() []struct{ name, reading, want string } {
 	return []struct{ name, reading, want string }{
 		{"a password in a clone URL", "cloned " + shapedCredential("https://deploy:", "hunter2", "@db.example/x") + " then ran", "cloned … then ran"},
 		{"a password in a connection string", shapedCredential("DATABASE_URL=postgres://dispatch:", "s3cr3tPassw0rd", "@10.0.0.5:5432/dispatch") + " failed", "… failed"},
 		{"a bearer JWT", "bearer " + shapedCredential("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJOb3RBU2VjcmV0In0.", "Not_A-SecretSig") + " then ran", "bearer … then ran"},
-		{"an Anthropic key in a word of 79 runes", "set " + shapedCredential("ANTHROPIC_API_KEY=", "sk-", "ant-api03-", strings.Repeat("NotASecret", 5)[:48]) + " then ran", "set … then ran"},
-		{"a signed query", "fetched " + shapedCredential("https://storage.example/o?X-Goog-", "Signature=", "NotASecret") + " ok", "fetched … ok"},
+		{"a signed query", "fetched " + shapedCredential("https://storage.example/o?X-Goog-", "Signature=", "0b1f3a5c7e9d2468ace0") + " ok", "fetched … ok"},
 	}
 }
 
-// Both line kinds leave out each word that holds a credential of a known shape (redact.Credentials),
-// with one `…` in place of each run of such words: a Dispatch agent token, a GitHub token and an AWS
-// access key id, every word of a PEM private key, which spans several words, and each probe of
-// credentialProbes. A host, an issue key and a dispatch:// address in the same text stay. A word the
-// cut ends inside, whose kept start begins a credential (redact.CredentialAtEnd), is left out too,
-// so the cut prints no start of a key; a reading of which only left-out words remain says so. The
-// control is a word one character short of a GitHub token's shape, which stays.
+// Both line kinds leave out each word that holds part of a credential the detector finds, with
+// one `…` in place of each run of such words: a Dispatch agent token, a GitHub token and an AWS
+// access key id, every word of a PEM private key, which spans several words, a word of more than
+// the budget that holds a token, and each probe of credentialProbes. A host, an issue key and a
+// dispatch:// address in the same text stay. A reading of which only left-out words remain says
+// so. The line reads no further than lineReadBytes: the word that limit runs through is left out,
+// and no word past it is read. The control is a word one character short of a GitHub token's
+// shape, which stays.
 func TestBothLineKindsDropEachCredential(t *testing.T) {
 	t.Parallel()
-	agent := shapedCredential("ds", "p_", strings.Repeat("NotASecret", 5)[:43])
-	github := shapedCredential("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
-	aws := shapedCredential("AK", "IA", "NOTASECRET000000")
-	pem := shapedCredential("-----BEGIN ", "RSA PRIVATE KEY----- NotASecret -----END RSA PRIVATE KEY-----")
+	agent := credentialstest.SecretOf("a Dispatch agent token")
+	github := credentialstest.SecretOf("a GitHub token")
+	aws := credentialstest.SecretOf("an AWS access key id")
+	pem := credentialstest.SecretOf("a PEM private key")
+	// Agent tokens to within 128 bytes of the line's read limit, then a word that runs through the
+	// limit, then a word past it.
+	filler := strings.Repeat(agent+" ", (lineReadBytes-128)/(len(agent)+1))
 	rows := append([]struct{ name, reading, want string }{
 		{
 			"a Dispatch token, a GitHub token and an AWS key beside a host, a key and an address",
@@ -562,7 +580,8 @@ func TestBothLineKindsDropEachCredential(t *testing.T) {
 		},
 		{"consecutive credentials leave one mark", "Set " + agent + " " + github + " " + aws + " then.", "Set … then."},
 		{"every word of a PEM private key", "key " + pem + " done", "key … done"},
-		{"a word cut at the limit that begins a credential", strings.Repeat("/", 70) + shapedCredential("gh", "p_", "NotASecret"), ""},
+		{"a word of more than the budget that holds a token", strings.Repeat("/", 70) + github, ""},
+		{"the word the read's limit runs through, and every word past it", filler + strings.Repeat("z", 200) + " visible", ""},
 		{"control: a word one character short of a GitHub token stays", "Saw " + github[:len(github)-1] + " once.", "Saw " + github[:len(github)-1] + " once."},
 	}, credentialProbes()...)
 	for _, row := range rows {
@@ -589,5 +608,77 @@ func TestBothLineKindsDropEachCredential(t *testing.T) {
 	}
 	if got, want := ciRunOfLine("e2e "+github), "the CI run the check names"; got != want {
 		t.Errorf("a run named with a credential reads %q, want %q", got, want)
+	}
+}
+
+// lineTails are the readings the two line kinds write of text: the recorded result's line and the
+// CI line, each after its fixed head.
+func lineTails(t *testing.T, text string) []string {
+	t.Helper()
+	check := resolvedCheck{checkBlockRef: checkBlockRef{BlockID: "k1"}}
+	check.Attributes.When = "before_merge"
+	recorded := checkResultLine(check, displaymodel.CheckResult{Role: "implementer", Verdict: "pass", CommitSHA: headCommit, Observed: text})
+	ci := ciVerdictLine(displaymodel.CheckBlock{BlockID: "k1", When: "before_merge", Text: text}, "checks", "pass", headCommit)
+	var tails []string
+	for _, line := range []struct{ line, head string }{
+		{recorded, "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. "},
+		{ci, "- Check k1 (before_merge): pass at " + headCommit + ", from CI run checks. "},
+	} {
+		// A CI line whose text leaves only marks ends at its head's full stop.
+		tail, ok := strings.CutPrefix(line.line+" ", line.head)
+		if !ok {
+			t.Fatalf("the line %q does not open with %q", line.line, line.head)
+		}
+		tails = append(tails, strings.TrimSuffix(tail, " "))
+	}
+	return tails
+}
+
+// Both line kinds leave out every word that holds part of a credential, for each shape of
+// credentialstest: no piece of any of its secrets reaches either line. Each near miss stays whole,
+// so the line leaves out none of its words and marks only a cut at its end.
+func TestBothLineKindsLeaveOutEachShapeOfCredential(t *testing.T) {
+	t.Parallel()
+	for _, shape := range credentialstest.Shapes() {
+		t.Run(shape.Name, func(t *testing.T) {
+			for _, tail := range lineTails(t, shape.Text) {
+				for _, piece := range shape.Pieces() {
+					if strings.Contains(tail, piece) {
+						t.Errorf("the line %q holds the secret's piece %q", tail, piece)
+					}
+				}
+			}
+			if shape.NearMiss == "" {
+				return
+			}
+			whole := strings.Join(strings.Fields(shape.NearMiss), " ")
+			for _, tail := range lineTails(t, shape.NearMiss) {
+				kept := strings.TrimSuffix(tail, lineMark)
+				if strings.Contains(kept, lineMark) || !strings.HasPrefix(whole, kept) || kept == "" {
+					t.Errorf("the near miss's line %q left out a word of %q", tail, whole)
+				}
+			}
+		})
+	}
+}
+
+// The lines of a reading of 1 MiB, the most a request's body holds, are written in well under a
+// second, for a reading made to cost a scan the most: one run of short Slack-shaped words. They
+// are written in a goroutine, so a line that takes far longer fails at the second, not at the
+// package's deadline.
+func TestTheLineOfAMebibyteReadingTakesWellUnderASecond(t *testing.T) {
+	t.Parallel()
+	unit := strings.Join([]string{"xo", "xb-a."}, "")
+	crafted := strings.Repeat(unit, (1<<20)/len(unit)+1)[:1<<20]
+	done := make(chan struct{})
+	go func() {
+		checkResultLine(resolvedCheck{}, displaymodel.CheckResult{Role: "implementer", Verdict: "pass", Observed: crafted})
+		ciVerdictLine(displaymodel.CheckBlock{BlockID: "k1", When: "before_merge", Text: crafted}, "checks", "pass", headCommit)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("the lines of a 1 MiB crafted reading took more than a second")
 	}
 }

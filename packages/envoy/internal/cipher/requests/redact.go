@@ -4,7 +4,7 @@
 // and then with every secret this file can name in it replaced by redactedArgument. It names two
 // kinds of secret. The first is the values this release handed out (handedOut): each value
 // whole, each string of a stored JSON value, each token of a minted document and each airlock
-// placeholder. The second is a credential of a well-known shape (redact.Credentials), whatever its
+// placeholder. The second is a credential the detector finds (credentials.Spans), whatever its
 // source, which covers a token an earlier release minted. A secret of neither kind is logged as the
 // session typed it; ReleasedMessage says so to its reader.
 package requests
@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 // redactedArgument is what a release records in place of each run of an argument that holds a
@@ -56,12 +56,12 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 }
 
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every credential redact.Credentials
-// finds; and, in an argument that record.ReachesTheCut, an end that is the start of a value or of
-// a credential of a known shape (redact.CredentialAtEnd), which is what a cut leaves of a secret it
-// ran through. It marks every such byte before it writes anything, so two secrets that overlap are
-// one run with no tail of either left over, and a marker the replacement writes is never matched
-// again.
+// place a value of values occurs, overlapping ones included; every credential credentials.Spans
+// finds; and, in an argument that record.ReachesTheCut, its last word (credentials.CutSpans), where
+// the cut may have run through a credential that no rule finds until it is whole, and an end that
+// is the start of a value. It marks every such byte before it writes anything, so two secrets that
+// overlap are one run with no tail of either left over, and a marker the replacement writes is
+// never matched again.
 func redactArgument(arg string, values []string) string {
 	var covered []bool
 	mark := func(from, to int) {
@@ -82,10 +82,9 @@ func redactArgument(arg string, values []string) string {
 			at += found + 1
 		}
 	}
-	for _, match := range redact.Credentials(arg) {
-		mark(match[0], match[1])
-	}
+	found := credentials.Spans
 	if record.ReachesTheCut(arg) {
+		found = credentials.CutSpans
 		for _, value := range values {
 			for k := min(len(value)-1, len(arg)); k > 0; k-- {
 				if strings.HasSuffix(arg, value[:k]) {
@@ -94,9 +93,9 @@ func redactArgument(arg string, values []string) string {
 				}
 			}
 		}
-		if match := redact.CredentialAtEnd(arg); match != nil {
-			mark(match[0], match[1])
-		}
+	}
+	for _, span := range found(arg) {
+		mark(span[0], span[1])
 	}
 	if covered == nil {
 		return arg

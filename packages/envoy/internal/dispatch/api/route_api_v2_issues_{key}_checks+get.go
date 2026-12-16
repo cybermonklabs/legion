@@ -88,7 +88,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. ci's line, on the check and on each subject, carries the check's words as " +
-			"written but for each word that holds a credential of a known shape, which leaves …, and ends in … " +
+			"written but for each word that holds part of a credential the detector finds, which leaves …, and ends in … " +
 			"where it cuts them. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +

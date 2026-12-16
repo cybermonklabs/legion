@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 // results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
@@ -737,11 +737,12 @@ func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.Ne
 
 // ciRunOfLine is the run a check's ci_check names as a pull-request body line names it: `CI run`
 // and the name's words joined by single blanks, so the line stays one line. A name with no words,
-// or one that holds a credential (redact.Credentials), reads `the CI run the check names`: what is
-// left of a name that lost a word is a run nobody can find.
+// one longer than the line reads of a text (lineReadBytes), which no run is named, or one that
+// holds a credential (credentials.Spans), reads `the CI run the check names`: what is left of a
+// name that lost a word is a run nobody can find.
 func ciRunOfLine(name string) string {
 	fields := strings.Fields(name)
-	if len(fields) == 0 || redact.Credentials(name) != nil {
+	if len(fields) == 0 || len(name) > lineReadBytes || credentials.Spans(name) != nil {
 		return "the CI run the check names"
 	}
 	return "CI run " + strings.Join(fields, " ")

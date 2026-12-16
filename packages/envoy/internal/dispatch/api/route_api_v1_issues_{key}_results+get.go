@@ -279,8 +279,8 @@ var _ = declareRoute(routeDecl{
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
 		"(<case>). The line carries the check's words by the same rule as a recorded result's reading. Dispatch " +
-		"joins the run name's words with single spaces; a name with no words, or one that holds a credential of a " +
-		"known shape, reads the CI run the check names. ci_check and ci.run retain the name as written.\n\n" +
+		"joins the run name's words with single spaces; a name with no words, longer than the line reads, or that " +
+		"holds part of a credential the detector finds, reads the CI run the check names. ci_check and ci.run retain the name as written.\n\n" +
 		"Each passing or failing head contributes a derived result. Its id is ci-run:<check run id>, role is " +
 		"ci and actor is {kind: github_app, id: <app slug>}. session is empty. run names the run. surface, " +
 		"negative_control and check_sha256 come from the check. commit_sha is the head and created_at is " +

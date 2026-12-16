@@ -404,10 +404,10 @@ type grantValuesBody struct {
 	// Optional: the command this release starts, as its argument vector. The broker logs it with
 	// the grant's reason: its first 32 arguments, each cut to 256 bytes, with `[redacted]` in place
 	// of each value of 8 bytes or more that the release hands out, each string of 8 bytes or more
-	// in a stored JSON value, and each credential of a well-known shape. Any other secret in it is
-	// logged as sent. It decides nothing about the release. A broker from before this field
-	// refuses a body that holds it, as INVALID_NARROWING naming the unknown field, and releases
-	// nothing.
+	// in a stored JSON value, each credential the detector finds (credentials.Spans), and the last
+	// word of an argument the cut may have run through. Any other secret in it is logged as sent.
+	// It decides nothing about the release. A broker from before this field refuses a body that
+	// holds it, as INVALID_NARROWING naming the unknown field, and releases nothing.
 	Command []string `json:"command"`
 	// Optional: the reason this call of the session gave, which can differ from the reason of the
 	// request the grant came of when the call got a live grant back. The broker logs it beside the

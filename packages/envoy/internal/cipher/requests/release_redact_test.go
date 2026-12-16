@@ -4,68 +4,53 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
-// shaped joins parts into one fixture credential. Each fixture is written in pieces so no line of
-// this file holds a whole credential shape for a scanner to report, and each holds no real
-// credential: its random-looking part spells NotASecret.
+// shaped joins parts into one fixture value. Each fixture is written in pieces so no line of this
+// file holds a whole credential field next to its value for a scanner to report, and each holds no
+// real credential.
 func shaped(parts ...string) string { return strings.Join(parts, "") }
 
-// TestACommandHoldingAKnownCredentialShapeIsRedacted: a release redacts a credential of a
-// well-known shape wherever it came from — a token an earlier release minted, a key the session
-// read from somewhere else — since the values this release handed out are not the only ones a
-// command can hold: GitHub tokens, AWS access key ids, Google OAuth access tokens, Slack tokens of
-// every xox prefix and a PEM private key. A shape the client's cut ran through at the argument's
-// end is redacted too. Text that only begins like one of them, away from the cut, is left as
+// TestACommandHoldingAKnownCredentialShapeIsRedacted: a release redacts a credential wherever it
+// came from — a token an earlier release minted, a key the session read from somewhere else —
+// since the values this release handed out are not the only ones a command can hold, and it keeps
+// the rest of the argument: a header's name and scheme, an assignment's name, a URL around its
+// userinfo. In an argument as long as one the client's cut ended, the last word goes too, since
+// the cut may have run through a credential no rule finds until it is whole; one that ends in a
+// blank loses nothing. Text that only begins like a credential, away from the cut, is left as
 // written.
 func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	t.Parallel()
-	classic := shaped("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
-	installation := shaped("gh", "s_", strings.Repeat("NotASecret", 4)[:36])
-	fineGrained := shaped("github", "_pat_", "11NOTASECRET0000000000", "_", strings.Repeat("NotASecret", 6)[:59])
-	accessKey := shaped("AK", "IA", "NOTASECRET000000")
-	sessionKey := shaped("AS", "IA", "NOTASECRET111111")
-	google := shaped("ya", "29.", "NotASecret-token_0")
-	slack := shaped("xo", "xb-", "0000-NotASecret")
-	slackRefresh := shaped("xo", "xe-", "1-NotASecret0000")
-	slackClient := shaped("xo", "xc-", "NotASecret-0000")
-	slackCookie := shaped("xo", "xd-", "NotASecret0000")
-	// A Slack d cookie's body is base64, which a -b d=… argument usually carries URL-encoded.
-	cookieEncoded := shaped("xo", "xd-", "NotASecret%2BNotA%2FSecret%3D%3D")
-	cookieDecoded := shaped("xo", "xd-", "NotASecret+NotA/Secret==")
-	pem := shaped("-----BEGIN ", "RSA PRIVATE KEY-----\n", "NotASecret\n", "-----END RSA PRIVATE KEY-----")
-	pemCut := shaped("-----BEGIN ", "PRIVATE KEY-----\n", "NotASecret")
+	github := credentialstest.SecretOf("a GitHub token")
+	aws := credentialstest.SecretOf("an AWS access key id")
+	google := credentialstest.SecretOf("a Google OAuth access token")
+	pem := credentialstest.SecretOf("a PEM private key")
 	for _, row := range []struct {
 		name          string
 		command, want []string
 	}{
-		{"a classic GitHub token", []string{"curl", "-H", "Authorization: token " + classic}, []string{"curl", "-H", "Authorization: token [redacted]"}},
-		{"a GitHub App installation token", []string{"git", "-c", "http.extraheader=Authorization: Bearer " + installation}, []string{"git", "-c", "http.extraheader=Authorization: Bearer [redacted]"}},
-		{"a fine-grained GitHub token", []string{"gh", "--token=" + fineGrained}, []string{"gh", "--token=[redacted]"}},
-		{"AWS access key ids", []string{"env", "AWS_ACCESS_KEY_ID=" + accessKey, "OTHER=" + sessionKey}, []string{"env", "AWS_ACCESS_KEY_ID=[redacted]", "OTHER=[redacted]"}},
-		{"a Google access token", []string{"curl", "-H", "Authorization: Bearer " + google}, []string{"curl", "-H", "Authorization: Bearer [redacted]"}},
-		{"a Slack bot token", []string{"slack", "--token", slack}, []string{"slack", "--token", "[redacted]"}},
-		{"a Slack refresh token", []string{"slack", "--refresh", slackRefresh}, []string{"slack", "--refresh", "[redacted]"}},
-		{"a Slack client token and cookie", []string{"curl", "-H", "Authorization: Bearer " + slackClient, "-b", "d=" + slackCookie},
-			[]string{"curl", "-H", "Authorization: Bearer [redacted]", "-b", "d=[redacted]"}},
-		{"an encoded Slack cookie", []string{"curl", "-b", "d=" + cookieEncoded}, []string{"curl", "-b", "d=[redacted]"}},
-		{"a decoded Slack cookie", []string{"curl", "-b", "d=" + cookieDecoded + "; x=1"}, []string{"curl", "-b", "d=[redacted]; x=1"}},
-		{"an encoded Slack cookie the cut ran through", []string{"echo", strings.Repeat("a", 240) + cookieEncoded[:16]}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
-		{"a decoded Slack cookie the cut ran through", []string{"echo", strings.Repeat("a", 240) + cookieDecoded[:17]}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
+		{"a GitHub token in a header", []string{"curl", "-H", "Authorization: token " + github}, []string{"curl", "-H", "Authorization: token [redacted]"}},
+		{"a Google access token in git's header", []string{"git", "-c", "http.extraheader=Authorization: Bearer " + google}, []string{"git", "-c", "http.extraheader=Authorization: Bearer [redacted]"}},
+		{"a token and a password as a clone URL's user and password", []string{"git", "clone", "https://" + github + ":x-oauth-basic@github.com/o/r.git"},
+			[]string{"git", "clone", "https://[redacted]@github.com/o/r.git"}},
+		{"an AWS access key id", []string{"env", "AWS_ACCESS_KEY_ID=" + aws}, []string{"env", "AWS_ACCESS_KEY_ID=[redacted]"}},
 		{"a PEM private key", []string{"sh", "-c", "key=" + pem + " tail"}, []string{"sh", "-c", "key=[redacted] tail"}},
-		{"a PEM private key the cut ran through", []string{"printf", pemCut}, []string{"printf", "[redacted]"}},
-		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("a", 250) + classic[:6]}, []string{"echo", strings.Repeat("a", 250) + "[redac"}},
+		{"a PEM private key a cut ended before its END line", []string{"printf", pem[:100]}, []string{"printf", "[redacted]"}},
+		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("word ", 50) + github[:6]}, []string{"echo", strings.Repeat("word ", 50) + "[redac"}},
+		{"control: an argument of the cut's length that ends in a blank", []string{"echo", strings.Repeat("word ", 51)}, []string{"echo", strings.Repeat("word ", 51)}},
 		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("logged %d arguments; argument by argument, want %q, got lengths %v", len(got), row.want, argLengths(got))
 				for i := range min(len(got), len(row.want)) {
-					if got[i] != row.want[i] && !strings.Contains(row.want[i], "[redac") {
+					if got[i] != row.want[i] && !strings.Contains(row.want[i], "[red") {
 						t.Errorf("argument %d is %q, want %q", i, got[i], row.want[i])
 					}
 				}
@@ -89,17 +74,21 @@ func argLengths(args []string) []int {
 // bytes is not redacted, since marking every place its few bytes occur would garble the command
 // and show the value by where the marks land; and a value the client's cut ran through, which
 // reaches the broker as the start of the value at the end of an argument cut to 256 bytes, leaves
-// no part of that start behind.
+// no part of that start behind, a value of several words among them, whose start is more than the
+// cut's last word.
 func TestAHandedOutValueIsRedactedOnceAndOnlyWhenLongEnough(t *testing.T) {
 	t.Parallel()
 	const value = "v7c1e9a2-stored-0123456789abcdef"
+	const passphrase = "correct horse battery staple"
 	for _, row := range []struct {
 		name                  string
 		values, command, want []string
 	}{
 		{"two values that overlap", []string{"abcdefghij", "efghijklmn"}, []string{"abcdefghijklmn!"}, []string{"[redacted]!"}},
 		{"a value shorter than eight bytes", []string{"e"}, []string{"echo", "hello"}, []string{"echo", "hello"}},
-		{"a value the client's cut ran through", []string{value}, []string{"echo", strings.Repeat("a", 248) + value[:8]}, []string{"echo", strings.Repeat("a", 248) + "[redacte"}},
+		{"a value the client's cut ran through", []string{value}, []string{"echo", strings.Repeat("a", 247) + " " + value[:8]}, []string{"echo", strings.Repeat("a", 247) + " [redacte"}},
+		{"a value of several words the client's cut ran through", []string{passphrase}, []string{"echo", strings.Repeat("a", 240) + " " + passphrase[:15]},
+			[]string{"echo", strings.Repeat("a", 240) + " [redacted]"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, row.values); !reflect.DeepEqual(got, row.want) {
@@ -118,8 +107,9 @@ func TestAHandedOutValueIsRedactedOnceAndOnlyWhenLongEnough(t *testing.T) {
 func TestALargeCommandCostsTheRedactionNoMoreThanItRecords(t *testing.T) {
 	t.Parallel()
 	const value = "v7c1e9a2-stored-0123456789abcdef"
-	command := repeated(40, strings.Repeat("a", 32<<10))
-	command[1] = strings.Repeat("a", 250) + value + strings.Repeat("b", 32<<10)
+	words := strings.Repeat("abc ", 64)
+	command := repeated(40, strings.Repeat(words, 128))
+	command[1] = strings.Repeat("abc ", 62) + "a " + value + strings.Repeat("b", 32<<10)
 	scanned := 0
 	got := redactCommand(command, []string{value}, func(arg string, values []string) string {
 		scanned += len(arg)
@@ -128,15 +118,60 @@ func TestALargeCommandCostsTheRedactionNoMoreThanItRecords(t *testing.T) {
 	if limit := record.MaxCommandArguments * record.MaxCommandArgumentBytes; scanned > limit {
 		t.Errorf("the redaction was handed %d bytes of a %d-byte command, want at most %d: what a release records", scanned, 40*(32<<10), limit)
 	}
-	if len(got) != record.MaxCommandArguments || got[0] != strings.Repeat("a", 256) || got[1] != strings.Repeat("a", 250)+"[redac" {
-		t.Errorf("logged %d arguments, the first two %d and %d bytes; want 32, 256 a's, then 250 a's and the marker's start", len(got), len(got[0]), len(got[1]))
+	if want := strings.Repeat("abc ", 62) + "a [redac"; len(got) != record.MaxCommandArguments || got[0] != words || got[1] != want {
+		t.Errorf("logged %d arguments, the first two %d and %d bytes; want 32, 64 words of abc, then 62 and the marker's start", len(got), len(got[0]), len(got[1]))
+	}
+}
+
+// TestACommandHoldingEachShapeOfCredentialIsRedacted: a release records no piece of a credential,
+// for each shape of credentialstest, whatever its source, as one argument of a command. Each near
+// miss is recorded as written.
+func TestACommandHoldingEachShapeOfCredentialIsRedacted(t *testing.T) {
+	t.Parallel()
+	for _, shape := range credentialstest.Shapes() {
+		t.Run(shape.Name, func(t *testing.T) {
+			logged := loggedCommand([]string{"sh", "-c", shape.Text}, nil)
+			for i, piece := range shape.Pieces() {
+				if strings.Contains(logged[2], piece) {
+					t.Errorf("the record holds piece %d of the secret, in an argument of %d bytes", i, len(logged[2]))
+				}
+			}
+			if shape.NearMiss == "" {
+				return
+			}
+			if got := loggedCommand([]string{"sh", "-c", shape.NearMiss}, nil); got[2] != shape.NearMiss {
+				t.Errorf("the near miss is recorded as %q, want it as written, %q", got[2], shape.NearMiss)
+			}
+		})
+	}
+}
+
+// TestARedactionOfAMebibyteCommandTakesWellUnderASecond: a session's whole body is at most 1 MiB,
+// and a command of 32 arguments of that much text, made to cost a scan the most, one run of short
+// Slack-shaped words, is redacted in well under a second. The redaction runs in a goroutine, so
+// one that takes far longer fails at the second, not at the package's deadline.
+func TestARedactionOfAMebibyteCommandTakesWellUnderASecond(t *testing.T) {
+	t.Parallel()
+	unit := strings.Join([]string{"xo", "xb-a."}, "")
+	command := repeated(record.MaxCommandArguments, strings.Repeat(unit, (1<<20)/len(unit)+1)[:1<<20])
+	done := make(chan struct{})
+	go func() {
+		loggedCommand(command, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("the redaction of 32 arguments of 1 MiB took more than a second")
 	}
 }
 
 // TestAStoredJSONValueIsRedactedLeafByLeaf: a stored value that is a JSON document — a database
 // login, an AWS key pair — is redacted string by string, every string of eight or more bytes at
 // any depth, since a command takes the fields apart and never holds the whole document. Shorter
-// strings, such as a user name or a host, are left as written. (The values are fixtures.)
+// strings, such as a user name or a host, are left as written. Each value stands alone in an
+// argument, where no rule of the credential detector reads it, so the values alone redact it.
+// (The values are fixtures.)
 func TestAStoredJSONValueIsRedactedLeafByLeaf(t *testing.T) {
 	t.Parallel()
 	const password = "not-a-secret-pw-0001"
@@ -153,11 +188,11 @@ func TestAStoredJSONValueIsRedactedLeafByLeaf(t *testing.T) {
 			`{"access_key_id":"`+accessKey+`","`+secretKeyField+`":"`+secretKey+`"}`),
 	)
 	_, grantID := grantOf(t, m, enr, key, "migrate the schema", "AWS_PAIR", "DB_LOGIN")
-	command := []string{"psql", "postgresql://app:" + password + "@db/app", "AWS_SECRET_ACCESS_KEY=" + secretKey}
+	command := []string{"psql", "-U", "app", password, secretKey}
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
 		t.Fatalf("Values: %v", err)
 	}
-	want := []string{"psql", "postgresql://app:[redacted]@db/app", "AWS_SECRET_ACCESS_KEY=[redacted]"}
+	want := []string{"psql", "-U", "app", "[redacted]", "[redacted]"}
 	if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
 		t.Errorf("the row's command has argument lengths %v, want %q", argLengths(got), want)
 	}
