@@ -111,24 +111,27 @@ type Summary struct {
 	Cancelled            StatusGroup    `json:"cancelled"`
 	Skipped              StatusGroup    `json:"skipped"`
 	FailingChecks        []FailingCheck `json:"failing_checks"`
-	// Statuses names each commit status the record holds with its state and GitHub's created_at,
-	// in context order, and is left out when the record holds none, so a head with no status
-	// settles in the same bytes as before the record held statuses. A status is no check run:
-	// check_runs, the groups from failed to skipped and failing_checks name check runs alone, and
-	// a check run and a status of one name are two entries. A status has no id, and a record the
-	// bucket's TTL removed numbers its settlements afresh when it is written again, so the
-	// generation does not order two statuses of one context across such a record: each entry's
-	// created_at does, as it orders them in the record (statusMayReplace).
+	// Statuses names each commit status the record holds in success, failure or error with its
+	// state and GitHub's created_at, in context order, and is left out when the record holds none of
+	// them, so a head with no status settles in the same bytes as before the record held statuses. A
+	// context whose newest status is pending is named nowhere: the record keeps that status so a
+	// reader of the record does not take the earlier one, and the settlement's consumers read no
+	// pending state. A status is no check run: check_runs, the groups from failed to skipped and
+	// failing_checks name check runs alone, and a check run and a status of one name are two
+	// entries. A status has no id, and a record the bucket's TTL removed numbers its settlements
+	// afresh when it is written again, so the generation does not order two statuses of one context
+	// across such a record: each entry's created_at does, as it orders them in the record
+	// (statusMayReplace).
 	Statuses []StatusRef `json:"statuses,omitempty"`
 	// ConcludedRuns names each check whose own run concluded skipped while its record keeps an
-	// older run of its name that concluded otherwise (Check.Concluded), sorted by name. It is left
+	// older run of its name that concluded otherwise (State.concluded), sorted by name. It is left
 	// out when no check keeps one, so every other head settles in the bytes of the release before
 	// the field. check_runs, the groups and failing_checks name each check's own run as they did
 	// before, so a consumer of the release before, which ignores the field, decides as it did.
 	ConcludedRuns []ConcludedRunRef `json:"concluded_runs,omitempty"`
 }
 
-// ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
+// ConcludedRunRef names a check's concluded run (State.concluded): the check's name, the run's id,
 // GitHub's conclusion word of that run, and the name of the group the listener's rule (classify)
 // puts that run in, which a consumer decides by as it decides by the groups: passed, failed,
 // cancelled, or skipped for a neutral run, which classify groups skipped and which is no skipped
@@ -154,7 +157,9 @@ type CheckRunRef struct {
 
 // StatusRef names one commit status, its state (success, failure or error) and GitHub's
 // created_at as the record keeps it (Status.CreatedAt), GitHub's RFC 3339 text. The snapshot
-// (State.Hash) takes the context and the state alone, so a new created_at alone settles nothing.
+// (State.Hash) takes a status's context, its state and, where the status names a creator id, that
+// id and the creator's lower-cased login, never its created_at, so a new created_at alone settles
+// nothing.
 type StatusRef struct {
 	Context   string `json:"context"`
 	State     string `json:"state"`
@@ -165,6 +170,12 @@ type StatusRef struct {
 // did not.
 func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
+}
+
+// statusSettled reports whether a commit status in state is one a settlement names: success, or
+// one that failed. A pending status is not.
+func statusSettled(state string) bool {
+	return state == "success" || statusFailed(state)
 }
 
 // SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
@@ -190,9 +201,11 @@ func SummaryOf(s State) Summary {
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
 		}
-		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
-			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
-			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
+		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() {
+			if kept := s.concluded(key); kept != (ConcludedRun{}) {
+				concluded := Check{Status: "completed", Conclusion: kept.Conclusion}
+				concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(kept.CheckRunID), Conclusion: kept.Conclusion, Group: classify(concluded).name()})
+			}
 		}
 	}
 	sort.Slice(failingChecks, func(i, j int) bool {
@@ -221,11 +234,9 @@ func SummaryOf(s State) Summary {
 		FailingChecks: failingChecks,
 		ConcludedRuns: concludedRuns,
 	}
-	if contexts := statusContexts(s.Statuses); contexts != nil {
-		sum.Statuses = make([]StatusRef, len(contexts))
-		for i, name := range contexts {
-			status := s.Statuses[name]
-			sum.Statuses[i] = StatusRef{Context: name, State: status.State, CreatedAt: status.CreatedAt}
+	for _, name := range statusContexts(s.Statuses) {
+		if status := s.Statuses[name]; statusSettled(status.State) {
+			sum.Statuses = append(sum.Statuses, StatusRef{Context: name, State: status.State, CreatedAt: status.CreatedAt})
 		}
 	}
 	if s.EmittedCount > 0 {

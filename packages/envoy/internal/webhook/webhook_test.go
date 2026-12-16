@@ -41,10 +41,12 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 
 // mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
-	err        error
-	suiteErr   error
+	calls         []contracts.CIObservation
+	suiteCalls    []contracts.CIObservation
+	suiteEvents   []contracts.SuiteEventObservation
+	err           error
+	suiteErr      error
+	suiteEventErr error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -55,6 +57,11 @@ func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObserva
 func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
 	m.suiteCalls = append(m.suiteCalls, observation)
 	return m.suiteErr
+}
+
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
+	m.suiteEvents = append(m.suiteEvents, observation)
+	return m.suiteEventErr
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters

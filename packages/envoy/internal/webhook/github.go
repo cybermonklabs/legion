@@ -45,10 +45,12 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
+// CIRecorder folds check-run and check-suite observations, and the workflow events of check
+// suites, into CI state, each within ctx.
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
+	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -103,7 +105,9 @@ var (
 // App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
-// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
+// or a repository's, so the webhook that delivered it cannot say whose suite it is. A workflow_run
+// that lists pull requests has the workflow event of its check suite recorded for each of them
+// (CIRecorder.RecordSuiteEvent) before its envelopes are built and published. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
@@ -218,6 +222,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
+		// A workflow_run is the one delivery that names the event that started a check suite's run,
+		// which decides whether GitHub counts the suite's check runs for the pull request, so the
+		// event of each pull request the run lists is recorded before the run is published.
+		recordedEvents := 0
+		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
+			if err := ci.RecordSuiteEvent(answer, o); err != nil {
+				failures.deliveryFailed(w, delivery, "github ci suite event record", err)
+				return
+			}
+			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(o.Number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event))
+			recordedEvents++
+		}
 		trigger := mentionTrigger
 		if trigger == "" {
 			trigger = "@legion"
@@ -254,8 +272,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		effect := "ignored"
-		if len(items) > 0 {
+		switch {
+		case len(items) > 0:
 			effect = "published"
+		case recordedEvents > 0:
+			effect = "ci-recorded"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for

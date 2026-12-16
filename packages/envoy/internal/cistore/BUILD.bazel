@@ -43,6 +43,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
+        "counted_events_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
         "expiry_test.go",

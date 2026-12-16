@@ -27,6 +27,7 @@ const tables = [
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
   "architecture_sources",
+  "ci_check_maps",
   "legion_current",
   "legion_observations",
   "legion_reads",

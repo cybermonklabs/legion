@@ -27,12 +27,17 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// object is one JSON object as a fixture writes it and the stand-in answers it: a check run, a
+// check suite, a commit status, a workflow run, or a webhook's body.
+type object = map[string]any
+
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
-// token mint, the named-pull read, and the three reads this package makes of a commit -- its check
-// runs, check suites and commit statuses -- each paged as GitHub pages them, each answered with an
-// ETag of its own, and each recorded with the route it was answered by. It answers GitHub's
-// GraphQL query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
+// token mint, the named-pull read, the three reads this package makes of a commit -- its check
+// runs, check suites and commit statuses -- and the listing of the repository's workflow runs at
+// one head commit, each paged as GitHub pages them, each answered with an ETag of its own, and each
+// recorded with the route it was answered by. It answers GitHub's GraphQL query of commits' CI
+// rollups too (graphQLRoute), from the same check runs and statuses.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -53,10 +58,11 @@ type fakeGitHub struct {
 	// pulls holds raw named-pull answers by "owner/repo#number". Raw bodies allow missing fields,
 	// wrong numbers and malformed JSON; answerStatus controls the status independently.
 	pulls map[string]string
-	// runs, suites and statuses are keyed by "owner/repo@sha".
-	runs     map[string][]object
-	suites   map[string][]object
-	statuses map[string][]object
+	// runs, suites, statuses and workflowRuns are keyed by "owner/repo@sha".
+	runs         map[string][]object
+	suites       map[string][]object
+	statuses     map[string][]object
+	workflowRuns map[string][]object
 	// granted is the App installation's grant, which the installation lookup answers, as GitHub
 	// answers it beside the installation's id. A mint that asks for a permission beyond it is
 	// refused, and a token holds what its mint asked for, or the whole grant where the mint names
@@ -150,7 +156,8 @@ const (
 	pullRoute         = "GET /repos/{owner}/{repo}/pulls/{number}"
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
-	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
+	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/statuses"
+	workflowRunsRoute = "GET /repos/{owner}/{repo}/actions/runs"
 	graphQLRoute      = "POST " + graphQLPath
 )
 
@@ -162,15 +169,16 @@ const graphQLPath = "/graphql"
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
 	f := &fakeGitHub{
-		t:         t,
-		mux:       http.NewServeMux(),
-		installID: 1,
-		clock:     clocktest.New(harnessStart),
-		repos:     map[string]fakeRepository{},
-		pulls:     map[string]string{},
-		runs:      map[string][]object{},
-		suites:    map[string][]object{},
-		statuses:  map[string][]object{},
+		t:            t,
+		mux:          http.NewServeMux(),
+		installID:    1,
+		clock:        clocktest.New(harnessStart),
+		repos:        map[string]fakeRepository{},
+		pulls:        map[string]string{},
+		runs:         map[string][]object{},
+		suites:       map[string][]object{},
+		statuses:     map[string][]object{},
+		workflowRuns: map[string][]object{},
 		// The installation's grant, with metadata, which GitHub grants every installation: no
 		// Commit statuses, so a pass reads no status unless a test grants it (setGrant).
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
@@ -337,14 +345,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		statuses := f.statuses[commitKey(r)]
 		f.mu.Unlock()
-		// GitHub's combined status: the newest status of each context, and the state it makes of
-		// them, which the pass does not read.
-		f.answer(w, r, map[string]any{
-			"state":       combinedState(statuses),
-			"sha":         r.PathValue("sha"),
-			"total_count": len(statuses),
-			"statuses":    onePage(r, statuses),
-		})
+		// GitHub's list of the commit's statuses: a bare JSON array, [] past the last page.
+		page := onePage(r, statuses)
+		if page == nil {
+			page = []object{}
+		}
+		f.answer(w, r, page)
+	})
+	f.mux.HandleFunc(workflowRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		runs := f.workflowRuns[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.URL.Query().Get("head_sha")]
+		f.mu.Unlock()
+		f.answer(w, r, map[string]any{"total_count": len(runs), "workflow_runs": onePage(r, runs)})
 	})
 	// GitHub's CI rollup of commits, one aliased field of the query for each: field h<i> names
 	// its repository's owner, its repository's name and its commit in the variables o<i>, n<i>
@@ -435,24 +447,6 @@ func (f *fakeGitHub) statusesReadable(r *http.Request, repository, sha string) b
 	}
 	held := f.minted[token]["statuses"]
 	return held == "read" || held == "write"
-}
-
-// combinedState is GitHub's state of a commit's statuses taken together: failure where any is a
-// failure or an error, pending where any is pending or none was posted, and success otherwise.
-func combinedState(statuses []object) string {
-	state := "success"
-	if len(statuses) == 0 {
-		return "pending"
-	}
-	for _, status := range statuses {
-		switch status["state"] {
-		case "failure", "error":
-			return "failure"
-		case "pending":
-			state = "pending"
-		}
-	}
-	return state
 }
 
 // rollupState is the state of GitHub's statusCheckRollup of one commit, made of its check runs and
@@ -710,12 +704,20 @@ func (f *fakeGitHub) setCheckSuites(repository, sha string, suites ...object) {
 	f.suites[repository+"@"+sha] = suites
 }
 
-// setStatuses makes the commit statuses of one commit exactly these, each the newest of its
-// context as GitHub's combined status lists it, which changes the ETag of the URL that lists them.
+// setStatuses makes the commit statuses of one commit exactly these, as GitHub lists them: newest
+// first, every status of every context, which changes the ETag of the URL that lists them.
 func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statuses[repository+"@"+sha] = statuses
+}
+
+// setWorkflowRuns makes the workflow runs GitHub lists at one head commit of a repository exactly
+// these (workflowRun).
+func (f *fakeGitHub) setWorkflowRuns(repository, sha string, runs ...object) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workflowRuns[repository+"@"+sha] = runs
 }
 
 // setGrant makes the App's installation grant exactly these permissions from now on. The

@@ -428,7 +428,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 	t.Run("a record of a commit status alone", func(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "53", "5e1d000000000000000000000000000000000053"}
-		if _, err := r.store.recordStatus(context.Background(), h.status("local/test", "success", "2026-11-30T01:00:00Z")); err != nil {
+		if _, err := listedAlone(context.Background(), r.store, h.status("local/test", "success", "2026-11-30T01:00:00Z")); err != nil {
 			t.Fatalf("record the status: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

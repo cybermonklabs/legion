@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch's check states take a check's CI result only from a run GitHub counts for the pull
+  request. A GitHub Actions run whose workflow ran on an event other than push, pull_request,
+  pull_request_review, pull_request_target, deployment or deployment_status, such as a
+  workflow_dispatch run of the same commit, no longer replaces the pull request's own run, holds
+  its settlement or shows as its result, whichever of the run and its workflow's event arrives
+  first. The listener records each workflow run's event from its workflow_run webhook, and the CI
+  reconcile pass reads the events of a head's suites the record lacks from GitHub's run listing.
+  A check counts only the run of the App the repository's `.dispatch/ci-checks.yaml` names for it
+  (`apps`, else `app_id`, else GitHub Actions). Where no such run exists, the newest commit status
+  of the check's name decides, in any state, when the account that posted it is the one
+  `.dispatch/ci-checks.yaml` names under `status_creator` (a login and an account id); the CI
+  record keeps the newest status of each context with its creator, pending statuses included.
+  Where the last read of a head's statuses did not take them all, that check reads unknown instead
+  of reusing a status the record kept.
+time: 2026-12-16T09:12:53Z
+custom:
+  Issue: ci-counted-runs

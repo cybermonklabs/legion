@@ -437,7 +437,7 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 	if _, err := w.checkStream(ctx, w.store.kv(), stream); err != nil {
 		return false, err
 	}
-	return w.store.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
+	return w.store.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, func(st *State) bool {
 		if len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
 			// The bucket holds no record of the head (write hands a missing one over as its
 			// identity alone), so no claim waits on this answer.

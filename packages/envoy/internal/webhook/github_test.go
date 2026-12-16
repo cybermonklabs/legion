@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1563,4 +1564,72 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 			t.Errorf("the payload on %s gives event %q of run %q, want schedule of run 46014564776", message.Subject, payload["event"], payload["run_id"])
 		}
 	}
+}
+
+// A workflow_run names the check suite of its run and the event that started it, which no check
+// run names: the route records that event for each pull request the run lists before it builds the
+// run's envelopes, logging a github recorded line for each, and publishes a CI-results run's
+// envelope as before. A run of another workflow that lists a pull request is published nowhere,
+// and its events are recorded all the same. A record that fails answers 503 and publishes nothing.
+func TestGitHubHandlerRecordsTheSuiteEventOfAWorkflowRun(t *testing.T) {
+	const sha = "a368687e0000000000000000000000000000beef"
+	run := func(path string) []byte {
+		return []byte(fmt.Sprintf(`{"action": "completed", "workflow_run": {"id": 44860489650, "run_attempt": 1, "name": "CI",
+			"event": "pull_request", "status": "completed", "conclusion": "failure", "head_sha": %q, "head_branch": "feature",
+			"check_suite_id": 135000000001, "path": %q, "pull_requests": [{"number": 3513}, {"number": 3514}],
+			"updated_at": "2026-11-21T10:00:00Z"},
+			"repository": {"name": "widgets", "full_name": "acme/widgets", "owner": {"login": "acme"}}}`, sha, path))
+	}
+	want := []contracts.SuiteEventObservation{
+		{Owner: "acme", Repo: "widgets", Number: "3513", SHA: sha, SuiteID: "135000000001", Event: "pull_request"},
+		{Owner: "acme", Repo: "widgets", Number: "3514", SHA: sha, SuiteID: "135000000001", Event: "pull_request"},
+	}
+	for _, tc := range []struct {
+		name, path string
+		published  int
+		effect     string
+	}{
+		{"a CI-results run", contracts.CIResultsPushPath, 1, "published"},
+		{"another workflow's run", ".github/workflows/ci.yaml", 0, "ci-recorded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			pub, rec := &mockPublisher{}, &mockRecorder{}
+			handler := GitHubHandler("s", "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+			postDelivery(t, handler, "workflow_run", "d-run", run(tc.path), appDelivery("5341240"))
+			if !slices.Equal(rec.suiteEvents, want) {
+				t.Fatalf("the delivery recorded suite events %+v, want %+v", rec.suiteEvents, want)
+			}
+			if len(pub.published) != tc.published || len(rec.calls) != 0 || len(rec.suiteCalls) != 0 {
+				t.Fatalf("the delivery published %d envelopes and recorded %d runs and %d suites, want %d, none and none",
+					len(pub.published), len(rec.calls), len(rec.suiteCalls), tc.published)
+			}
+			var lines []string
+			for _, number := range []string{"3513", "3514"} {
+				lines = append(lines, fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q",
+					"d-run", "5341240", "workflow_run", "acme/widgets", "44860489650", sha, number, "135000000001", "pull_request"))
+			}
+			if got := linesStarting(logged.String(), "github recorded "); !slices.Equal(got, lines) {
+				t.Fatalf("the delivery logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(lines, "\n"))
+			}
+			outcome := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", "d-run", "5341240", tc.effect)
+			if got := linesStarting(logged.String(), "github delivery outcome "); !slices.Equal(got, []string{outcome}) {
+				t.Fatalf("the delivery's outcome lines are %q, want %q", got, outcome)
+			}
+		})
+	}
+	t.Run("a record that fails", func(t *testing.T) {
+		pub, rec := &mockPublisher{}, &mockRecorder{suiteEventErr: errors.New("kv down")}
+		handler := GitHubHandler("s", "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		body := run(contracts.CIResultsPushPath)
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+		req.Header.Set("X-GitHub-Delivery", "d-run-failed")
+		req.Header.Set("X-GitHub-Event", "workflow_run")
+		req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusServiceUnavailable || len(pub.published) != 0 {
+			t.Fatalf("a failed suite event record answered %d and published %d envelopes, want 503 and none", rr.Code, len(pub.published))
+		}
+	})
 }

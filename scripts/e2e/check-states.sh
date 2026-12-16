@@ -32,6 +32,49 @@
 #         is published yes after that read.
 #     In every row the stand-in's log holds no request attributable to state settlement, and the
 #     daemon holds the row's yes in its store, its engine logging that it holds it.
+#   - ci-counted-events: a group of nine rows, which always runs whole, in which a CI check counts
+#     a GitHub Actions run only where its suite's workflow run was started by push, pull_request,
+#     pull_request_review, pull_request_target, deployment or deployment_status, or by an event
+#     nobody could learn, and a run of the App .dispatch/ci-checks.yaml names for its name
+#     whatever its suite. Each suite's event reaches the CI record from a workflow_run delivery to
+#     the listener or from the CI reconcile pass's listing of the head's workflow runs; each state
+#     is read on the bus, in Dispatch's check_states and in the daemon, with the run it stands on
+#     (ci-run:<check run>), and each run's App, suite and event are read from the record:
+#       manual-newer: a higher-id workflow_dispatch success never replaces a counted failure;
+#       manual-failure: a higher-id workflow_dispatch failure never replaces a success of each of
+#         the six counted events, nor an external App's success, whose suite no event names;
+#       lower-id-counted-late: a lower-id counted failure delivered after a dispatched success
+#         decides, with the suites classified after both runs and before;
+#       rerun-same-suite and rerun-counted-suite: a higher-id run of the same counted suite, and
+#         of another counted suite, replaces the counted run;
+#       late-classification: a yes from a run whose suite is classified workflow_dispatch later is
+#         revoked, and the remaining counted run decides;
+#       unknown-event: a run whose suite's event GitHub does not list counts, Dispatch's log names
+#         the suite, and a later workflow_dispatch classification removes it;
+#       uncounted-running: a running workflow_dispatch suite changes no state, settlement or
+#         record field the settlement reads; and, with the listener's verify on, it holds no
+#         verify answer while the counted run completes, so the head settles on that answer;
+#       old-record-repaired: a record as the release before wrote it, holding a dispatched run, is
+#         repaired by the CI reconcile pass's read, and the state with it.
+#   - ci-status-fallback: a group of thirteen rows, which always runs whole, in which a CI check
+#     with no counted run of its name takes the newest commit status of that context, in any
+#     state, from the trusted creator .dispatch/ci-checks.yaml names (status_creator) and from no
+#     other; statuses reach the record only from the CI reconcile pass's read of the head's
+#     statuses, each with its creator, and the answer names the status as its source
+#     (ci-status:<context, created_at, creator, creator_id>):
+#       trusted-success; wrong-writer (another login, another id, or a newer untrusted status after
+#         a trusted one, which is never searched past); newer-pending (across a restart of
+#         Dispatch); newer-failure; newer-error; older-delivery (with the listener's verify on, an
+#         older status in a read held open until a newer read wrote the newer status);
+#       counted-run-wins (a counted run queued, running, failed, passed, or of an unknown event,
+#         decides); excluded-run-ignored (a workflow_dispatch run neither proves nor blocks);
+#       no-identity (a file naming only an App id trusts no status); incomplete-record (a status
+#         with no creator, or a read GitHub refuses); no-status; other-head (a status at H2 proves
+#         nothing at H1); verdict-status (a status never stands in for Legion verification or
+#         legion-verdict).
+#   Both groups import the stand-in's .dispatch/ci-checks.yaml through Dispatch's architecture
+#   source of the repository before their rows, and every row that needs the CI reconcile pass
+#   opens its pull request with GitHub's updated_at past the pass's grace, as former-head does.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends

@@ -51,6 +51,16 @@ type fixtureStatus struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// fixtureCommitStatus is a commit status as a fixture writes it, in the shape GitHub's REST
+// listing gives it: a null link decodes as no link.
+type fixtureCommitStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	CreatedAt   string `json:"created_at"`
+	TargetURL   string `json:"target_url"`
+	Description string `json:"description"`
+}
+
 // fixtureRun is a check_runs entry of a settlement as a fixture writes it, and as the listener's
 // payload carries it: the check's name, its run's id and GitHub's conclusion word of that run,
 // decoded apart from cistore.CheckRunRef for the reason a status is (fixtureStatus).
@@ -79,7 +89,7 @@ type fixtureConcludedRun struct {
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
-	Statuses     []map[string]any             `json:"statuses"`
+	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
 		CheckRuns     []fixtureRun          `json:"check_runs"`
 		Failed        []fixtureName         `json:"failed"`
@@ -114,20 +124,20 @@ type fixtureHead struct {
 // packages/contracts/fixtures/checks-settlement/listener-rules.json says (settlesAsTheFixtureSays):
 // the settlement names each check's highest-id run with GitHub's conclusion word of that run, an
 // unknown future word passed on as it is, its name cut as the store keys it, the failed, cancelled
-// and skipped checks, a tester or architect run only from the verdict App, and each terminal
-// status with its state and its created_at, apart from the check runs. The Legion daemon's pass
-// that built a settlement from this fixture went with its own periodic reads of GitHub
-// (dispatch://INFRA-714 R1). A rule changed here and not in the listener fails this test, and a
-// reader looking for the daemon's half of these rules will not find one.
+// and skipped checks, a tester or architect run only from the verdict App, and each status in
+// success, failure or error with its state and its created_at, apart from the check runs. The
+// record keeps the fixture's pending status, and the settlement names it nowhere. The Legion
+// daemon keeps no half of these rules, so a rule changed here and not in the listener fails this
+// test.
 func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
 	fixture := readSettlementFixture(t, "listener-rules.json")
 	if len(fixture.Settlement.Statuses) == 0 {
 		t.Fatal("the shared fixture's settlement names no status")
 	}
-	// The reconcile's mapping keeps no pending status, so the fixture's pending one is never
-	// recorded.
-	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"},
-		[]string{"pending"})
+	if !slices.ContainsFunc(fixture.Statuses, func(status fixtureCommitStatus) bool { return status.State == "pending" }) {
+		t.Fatal("the shared fixture holds no pending status")
+	}
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"})
 }
 
 // The listener settles a real head of this repository as
@@ -145,7 +155,7 @@ func TestTheListenerSettlesACapturedHeadAsItsFixtureSays(t *testing.T) {
 		t.Fatalf("the captured fixture's settlement names %d skipped checks and %d runs of its %d; want skipped checks and a name that ran twice",
 			len(fixture.Settlement.Skipped), len(fixture.Settlement.CheckRuns), len(fixture.CheckRuns))
 	}
-	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "cybermonklabs", repo: "legion", number: "4464", sha: "4198cda5fd0ae76e055089846f40f7be0d10dcf4"}, nil)
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "cybermonklabs", repo: "legion", number: "4464", sha: "4198cda5fd0ae76e055089846f40f7be0d10dcf4"})
 }
 
 // The listener settles a head where a job's newest run skipped over an older run of its name that
@@ -161,20 +171,20 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 	if len(fixture.Settlement.ConcludedRuns) == 0 {
 		t.Fatal("the fixture's settlement names no concluded run")
 	}
-	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "43", sha: "1234567890abcdef1234567890abcdef12345678"}, nil)
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "43", sha: "1234567890abcdef1234567890abcdef12345678"})
 }
 
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
 // the listener settles them as the fixture says. Each run is delivered as its check_run webhook
 // through the real handler, configured with the fixture's verdict App, into the real CI store;
-// each status the reconcile's mapping keeps is recorded by a writer of the same bucket, and the
-// states of the statuses it keeps none of are wantUnrecorded. The store, the writer and the summary
-// loop run at cmd/listener's debounce and tick on one fake clock the test moves past the debounce
-// once every delivery is in the cache (loopClock), so the loop settles the head once, on all of
-// them. That settlement must name the fixture's check_runs entries, each with its name, its run's
-// id and GitHub's conclusion word of that run, the fixture's failed, cancelled and skipped checks,
-// its passed ones where it writes them, its statuses and its concluded_runs.
-func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
+// each status is recorded by a writer of the same bucket, as the reconcile's mapping gives it. The
+// store, the writer and the summary loop run at cmd/listener's debounce and tick on one fake clock
+// the test moves past the debounce once every delivery is in the cache (loopClock), so the loop
+// settles the head once, on all of them. That settlement must name the fixture's check_runs
+// entries, each with its name, its run's id and GitHub's conclusion word of that run, the
+// fixture's failed, cancelled and skipped checks, its passed ones where it writes them, its
+// statuses and its concluded_runs.
+func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
 		out := []string{}
@@ -238,22 +248,23 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	// Each status goes through the reconcile's mapping into its writer, as Dispatch's CI reconcile
-	// records what it reads of GitHub: the listener drops every status webhook. They are recorded
-	// before the check runs, so the settlement that names every run already holds them.
-	var unrecorded []string
+	// Each status goes through contracts.NormalizeStatusObservation, which the reconcile's mapping
+	// of a listed status ends in, into its writer, as Dispatch's CI reconcile records what it reads
+	// of GitHub: the listener drops every status webhook. They are recorded before the check runs,
+	// so the settlement that names every run already holds them.
 	for _, status := range fixture.Statuses {
-		observation, ok := contracts.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
+		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
+			URL: status.TargetURL, Description: status.Description,
+		})
 		if !ok {
-			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
-			continue
+			t.Fatalf("the fixture's status %s in %s maps to no observation", status.Context, status.State)
 		}
-		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {
+		if changed, err := writer.RecordStatusRead(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha},
+			[]contracts.StatusObservation{observation}, 0); err != nil || !changed {
 			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
 		}
-	}
-	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName

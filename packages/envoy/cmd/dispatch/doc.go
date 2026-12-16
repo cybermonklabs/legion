@@ -192,9 +192,12 @@
 //
 // The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
 // It also reads commit statuses over REST if the repository token grants Commit statuses access.
+// It lists the workflow runs at a head over REST where a GitHub Actions check suite's workflow event is not in the head's record.
 //
 // A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
 // The error is from the REST read. The pass can still record the check runs and suites.
+// A failed workflow runs read reports this note: ci reconcile read no workflow event of <owner>/<repo>#<n> at <sha>: <error>
+// The pass can still record the check runs, suites and statuses.
 //
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.

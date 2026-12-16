@@ -851,17 +851,21 @@ func (h *harness) verifyRequestWrites(sub *nats.Subscription) int {
 	return writes
 }
 
+// assertRunningSuiteReads fails the test unless GitHub was sent whole reads of the head and pulls
+// named-pull reads, and one token. Each whole read lists the head's workflow runs too: GitHub lists
+// none for the running suite, so its event stays unknown and the next read asks again
+// (readSuiteEvents).
 func (h *harness) assertRunningSuiteReads(whole, pulls int) {
 	h.t.Helper()
 	counts := h.github.byRoute()
 	for route, want := range map[string]int{
-		installationRoute: 1, tokenRoute: 1, checkRunsRoute: whole, checkSuitesRoute: whole, pullRoute: pulls,
+		installationRoute: 1, tokenRoute: 1, checkRunsRoute: whole, checkSuitesRoute: whole, workflowRunsRoute: whole, pullRoute: pulls,
 	} {
 		if got := counts[route]; got != want {
 			h.t.Errorf("GitHub received %d requests on %s, want %d", got, route, want)
 		}
 	}
-	if got, want := h.github.count(), 2+2*whole+pulls; got != want {
+	if got, want := h.github.count(), 2+3*whole+pulls; got != want {
 		h.t.Errorf("GitHub received %d total requests, want %d: %v", got, want, counts)
 	}
 	for _, request := range h.github.received() {
@@ -1210,7 +1214,10 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 }
 
 // A commit status listing GitHub refuses costs the verify answer the head's statuses alone, as it
-// costs the walk: the answer is written and the head is published.
+// costs the walk: the answer is written and the head is published. The record says its statuses
+// are unread, so the status it kept from an earlier read decides nothing. The mark is a change of
+// the head, as a changed status is, so the head it first marks is verified once more, and that
+// read, refused again, changes nothing and is published.
 func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -1221,19 +1228,57 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.post("check_run", webhookBody("check_run", run), "d1")
-	h.waitForRequest(0)
+	first := h.waitForRequest(0)
 	before := h.github.count()
 
 	h.verifyPass()
 
-	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/status"); len(asked) == 0 {
+	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/statuses"); len(asked) == 0 {
 		t.Fatal("the verify read never asked GitHub for the head's statuses")
 	}
+	if state, _, _ := h.record(); !state.StatusesUnread {
+		t.Fatal("after a refused status listing the record's statuses are read, want unread")
+	}
+	h.waitForRequest(first.Revision)
+	h.verifyPass()
 	if settled := h.settlement(settlements, "after a verify read whose status listing GitHub refused"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want ci-ok passed", settled)
 	}
 	if !h.logged("ci reconcile read no commit status of a head") {
 		t.Fatal("the refused status listing was named at no WARN")
+	}
+	if state, _, _ := h.record(); !state.StatusesUnread {
+		t.Fatal("after a second refused status listing the record's statuses are read, want unread")
+	}
+}
+
+// A whole status listing clears the record's mark of an earlier read that took none, so the
+// statuses it wrote decide again.
+func TestAWholeStatusListingClearsTheUnreadMark(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+	h.listHead()
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open a writer: %v", err)
+	}
+	if changed, err := writer.RecordStatusesUnread(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}); err != nil || !changed {
+		t.Fatalf("mark the record unread: changed %v, %v", changed, err)
+	}
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	h.waitForRequest(0)
+	before := h.github.count()
+
+	h.verifyPass()
+
+	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/statuses"); len(asked) == 0 {
+		t.Fatal("the verify read never asked GitHub for the head's statuses")
+	}
+	if state, _, _ := h.record(); state.StatusesUnread {
+		t.Fatal("after a whole status listing the record's statuses are unread, want read")
 	}
 }
 

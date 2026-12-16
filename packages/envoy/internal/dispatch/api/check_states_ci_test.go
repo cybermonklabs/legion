@@ -108,11 +108,14 @@ func ciRecordSHA(number int) string {
 }
 
 // webhook records a run of pull request number of owner/repo at sha as the listener's webhook
-// route does.
+// route does, posted by GitHub Actions, the CI App of a repository whose CI checks map names none,
+// in the check suite the reconcile's stand-in lists every run in (checkRunAnswer), as a webhook
+// names its run's suite.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
-		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		SHA: sha, AppID: contracts.GithubActionsAppID, SuiteID: ciStandInSuite, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
 	}
@@ -1260,7 +1263,8 @@ func (g *reconcileStandIn) releaseAll() {
 	}
 }
 
-// checkRunAnswer is one check run of name at sha as GitHub's listing answers it.
+// checkRunAnswer is one check run of name at sha as GitHub's listing answers it, made by GitHub
+// Actions, the CI App of a repository whose CI checks map names none.
 func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[string]any {
 	completed := any(nil)
 	if status == "completed" {
@@ -1270,9 +1274,12 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
 		"started_at": ciRunCompletedAt, "completed_at": completed,
 		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", ciJobRepository, id),
-		"app":      map[string]any{"id": 98765}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
+		"app":      map[string]any{"id": 15368}, "check_suite": map[string]any{"id": json.Number(ciStandInSuite), "head_branch": "legion/work"},
 	}
 }
+
+// ciStandInSuite is the check suite the reconcile's stand-in lists each run in (checkRunAnswer).
+const ciStandInSuite = "900"
 
 // reconciler is a CI reconcile (cireconcile.Reconciler) over the rig's database and CI bucket,
 // writing through the listener's own writer, which wrap may wrap (nil keeps it), and reading
@@ -1337,8 +1344,9 @@ func (r *ciRecordRig) writer() *cistore.Writer {
 	return writer
 }
 
-// unmarked writes a run of name of pull request number of owner/repo at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordRuns): a record no webhook marked.
+// unmarked writes a run of name of pull request number of owner/repo at sha, made by GitHub
+// Actions, as the CI reconcile's writer does (cistore.Writer.RecordRuns): a record no webhook
+// marked.
 func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := ""
@@ -1346,19 +1354,21 @@ func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string,
 		observed = ciRunCompletedAt
 	}
 	if _, err := r.writer().RecordRuns(testnats.Context(r.t), []contracts.CIObservation{{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		Number: strconv.Itoa(number), SHA: sha, AppID: contracts.GithubActionsAppID, SuiteID: ciStandInSuite, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
 		Status: status, Conclusion: conclusion, ObservedAt: observed}}); err != nil {
 		r.t.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
 	}
 }
 
 // status writes a commit status of pull request number of owner/repo at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordStatus): a record of statuses alone, no webhook's.
+// writer writes a whole read that listed it (cistore.Writer.RecordStatusRead): a record of
+// statuses alone, no webhook's.
 func (r *ciRecordRig) status(owner, repo string, number int, sha, context, state string) {
 	r.t.Helper()
-	if _, err := r.writer().RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, Context: context, State: state, CreatedAt: ciRunCompletedAt,
-		URL: "https://example.test/status"}); err != nil {
+	at := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
+	if _, err := r.writer().RecordStatusRead(testnats.Context(r.t), at, []contracts.StatusObservation{{Owner: owner, Repo: repo,
+		Number: at.Number, SHA: sha, Context: context, State: state, CreatedAt: ciRunCompletedAt,
+		URL: "https://example.test/status"}}, 0); err != nil {
 		r.t.Fatalf("write the status of %s/%s#%d: %v", owner, repo, number, err)
 	}
 }
@@ -3017,7 +3027,7 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 	}
 	testcleanup.Add(t, listener.StopWatch)
 	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
-		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
+		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha, AppID: contracts.GithubActionsAppID,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,
 	}); err != nil {
 		t.Fatalf("record the old-clock webhook: %v", err)

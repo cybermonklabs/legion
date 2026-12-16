@@ -80,6 +80,21 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+The CI record of a head counts the check runs GitHub counts for the pull request. A run of GitHub
+Actions counts only where its own suite's workflow ran on `push`, `pull_request`,
+`pull_request_review`, `pull_request_target`, `deployment` or `deployment_status`; a run of another
+App counts whatever its suite. The listener learns each suite's event from the App's
+`workflow_run` webhook, and Dispatch's CI reconcile reads the events the record lacks from
+GitHub's run listing of the head. A run of a suite whose event is known and not one of those, such
+as a `workflow_dispatch` run of the same commit, is in no list of the record: it replaces no run of
+its name, holds no settlement and is in no settlement, whichever of the run and its event arrived
+first. A suite whose event neither source gives counts, and the reconcile names it in its log. The
+record also keeps the newest commit status of each context in every state, `pending` included,
+with the login and account id of the account that posted it; the settlement's `statuses` lists
+only those in `success`, `failure` or `error`. Where Dispatch's last read of a head's statuses
+did not take and record every status GitHub lists, the record says so (`statuses_unread`) until
+a read does, and no status it kept decides a check meanwhile.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,

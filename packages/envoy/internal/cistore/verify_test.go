@@ -756,7 +756,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		{name: "the old bucket's revision under the new bucket's identity", revision: stale.Revision, stream: current},
 		{name: "the new request's revision under the old bucket's identity", revision: fresh, stream: stale.Stream},
 	} {
-		if _, err := s.update(ctx, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, "", func(st *State) bool {
+		if _, err := s.update(ctx, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, func(st *State) bool {
 			st.VerifiedRev, st.VerifiedStream = stamp.revision, stamp.stream
 			return true
 		}); err != nil {

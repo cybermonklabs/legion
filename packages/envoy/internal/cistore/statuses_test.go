@@ -23,7 +23,7 @@ import (
 // statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
-// status is a commit status of h as the reconcile's mapping gives it (contracts.GithubStatusObservation).
+// status is a commit status of h as the reconcile's mapping gives it (contracts.NormalizeStatusObservation).
 func (h head) status(name, state, createdAt string) contracts.StatusObservation {
 	return contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
@@ -32,9 +32,10 @@ func (h head) status(name, state, createdAt string) contracts.StatusObservation 
 	}
 }
 
-// recordStatus records one status as the reconcile's writer does (Writer.RecordStatus), waiting for
-// the call through the shared wait (testwait.Returns), which fails t naming the call rather than
-// hanging the test binary when it never returns.
+// recordStatus records one status as a whole read of its head that listed it alone, as the
+// reconcile's writer does (Writer.RecordStatusRead), waiting for the call through the shared wait
+// (testwait.Returns), which fails t naming the call rather than hanging the test binary when it
+// never returns.
 func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservation) (bool, error) {
 	t.Helper()
 	var (
@@ -42,9 +43,26 @@ func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservatio
 		err     error
 	)
 	testwait.Returns(t, fmt.Sprintf("the record of the %s status %q to return", observation.State, observation.Context), func() {
-		changed, err = s.recordStatus(context.Background(), observation)
+		changed, err = listedAlone(context.Background(), s, observation)
 	})
 	return changed, err
+}
+
+// listedAlone writes a whole read of observation's head that listed observation alone, of a
+// record no read has marked unread (recordStatusRead).
+func listedAlone(ctx context.Context, s *Store, observation contracts.StatusObservation) (bool, error) {
+	return s.recordStatusRead(ctx, headOf(observation), &statusRead{listed: []contracts.StatusObservation{observation}})
+}
+
+// writtenAlone is listedAlone through writer, as the reconcile writes a read
+// (Writer.RecordStatusRead).
+func writtenAlone(ctx context.Context, writer *Writer, observation contracts.StatusObservation) (bool, error) {
+	return writer.RecordStatusRead(ctx, headOf(observation), []contracts.StatusObservation{observation}, 0)
+}
+
+// headOf is the head observation is a status of.
+func headOf(observation contracts.StatusObservation) contracts.CIHead {
+	return contracts.CIHead{Owner: observation.Owner, Repo: observation.Repo, Number: observation.Number, SHA: observation.SHA}
 }
 
 // lastSettlement decodes the payload of pub's last settlement, and returns it with its one line.
@@ -124,12 +142,12 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	}
 }
 
-// The record keeps the newest success, failure or error status of each context, by the time GitHub
-// gives it: a newer status replaces the kept one whatever its state, and an older one, or the kept
-// one read again, changes nothing. The reconcile records no pending status: GitHub's mapping gives
-// no observation of one, so a newer pending status leaves the kept one in place. The store itself
-// refuses a status in any other state, or with no context, before it reads or writes a record.
-func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
+// The record keeps the newest status of each context, by the time GitHub gives it, in success,
+// failure, error or pending: a newer status replaces the kept one whatever its state, a newer
+// pending status replacing an earlier success among them, and an older one, or the kept one read
+// again, changes nothing. The store refuses a status in any other state, or with no context,
+// before it reads or writes a record.
+func TestTheNewestStatusOfAContextIsKept(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -140,6 +158,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		t2 = "2026-11-17T05:02:00Z"
 		t3 = "2026-11-17T05:03:00Z"
 		t4 = "2026-11-17T05:04:00Z"
+		t5 = "2026-11-17T05:05:00Z"
 	)
 	kept := func(t *testing.T, what, state, createdAt string) {
 		t.Helper()
@@ -161,6 +180,8 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		{"the kept status read again", h.status("ci/build", "failure", t2), false, "failure", t2},
 		{"a newer status that succeeded", h.status("ci/build", "success", t3), true, "success", t3},
 		{"an older error", h.status("ci/build", "error", t1), false, "success", t3},
+		{"a newer pending status", h.status("ci/build", "pending", t4), true, "pending", t4},
+		{"an older success", h.status("ci/build", "success", t3), false, "pending", t4},
 	} {
 		changed, err := recordStatus(t, s, step.status)
 		if err != nil || changed != step.changed {
@@ -169,29 +190,94 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		kept(t, step.what, step.state, step.createdAt)
 	}
 
-	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
-	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); ok {
-		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
-	}
 	before := getRecord(t, s, h.key()).revision
-	for _, state := range []string{"pending", "expected", "EXPECTED", "SUCCESS", "cancelled", ""} {
-		if changed, err := recordStatus(t, s, h.status("ci/build", state, t4)); err == nil || changed {
+	for _, state := range []string{"expected", "EXPECTED", "SUCCESS", "cancelled", ""} {
+		if changed, err := recordStatus(t, s, h.status("ci/build", state, t5)); err == nil || changed {
 			t.Fatalf("the store took a status in state %q: changed %v, %v; want it refused", state, changed, err)
 		}
 	}
-	if changed, err := recordStatus(t, s, h.status("", "success", t4)); err == nil || changed {
+	if changed, err := recordStatus(t, s, h.status("", "success", t5)); err == nil || changed {
 		t.Fatalf("the store took a status with no context: changed %v, %v; want it refused", changed, err)
+	}
+	if changed, err := readStatuses(t, s, h, false, head{h.owner, h.repo, "9", h.sha}.status("ci/build", "success", t5)); err == nil || changed {
+		t.Fatalf("the store took a status of another head in a read of this one: changed %v, %v; want it refused", changed, err)
 	}
 	if after := getRecord(t, s, h.key()).revision; after != before {
 		t.Fatalf("a refused status wrote the record (revision %d to %d)", before, after)
 	}
-	kept(t, "the refused statuses", "success", t3)
+	kept(t, "the refused statuses", "pending", t4)
 	other := head{h.owner, h.repo, "8", h.sha}
-	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
-		t.Fatal("the store took a pending status of a head it holds no record of")
+	if _, err := recordStatus(t, s, other.status("ci/build", "expected", t1)); err == nil {
+		t.Fatal("the store took an expected status of a head it holds no record of")
 	}
 	if _, err := s.kv().WatchHandle().Get(testnats.Context(t), other.key()); !errors.Is(err, jetstream.ErrKeyNotFound) {
 		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
+	}
+}
+
+// createdBy is status with the creator login and id.
+func createdBy(status contracts.StatusObservation, login string, id int64) contracts.StatusObservation {
+	status.CreatorLogin, status.CreatorID = login, id
+	return status
+}
+
+// A reader trusts a status by its creator's login and account id and does not keep an earlier
+// success under a newer pending status, so each is a fact of the head's CI: the record keeps each
+// status with its creator, and a newer pending status, or a newer status in the same state of
+// another creator or of the same id under another login, moves the snapshot and re-arms the head.
+// A login that differs in case alone is the same login, as GitHub compares them. An older status
+// changes nothing. The settlement still names a status in success, failure or error alone, so a
+// context whose newest status is pending is named in no settlement.
+func TestAPendingStatusOrAnotherCreatorsStatusMovesTheSnapshot(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := statusHead
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "31", "https://github.com/acme/widgets/runs/31", "completed", "success", "2026-11-17T05:00:00Z"); err != nil {
+		t.Fatalf("record the check run: %v", err)
+	}
+	snapshot := func() string { return getState(t, s, h.owner, h.repo, h.number, h.sha).Hash() }
+	for i, step := range []struct {
+		what          string
+		status        contracts.StatusObservation
+		changed       bool
+		moves         bool
+		login, state  string
+		id            int64
+		summaryStates []StatusRef
+	}{
+		{"the trusted success", createdBy(h.status("ci", "success", "2026-11-17T05:01:00Z"), "ci-bot", 9001), true, true, "ci-bot", "success", 9001,
+			[]StatusRef{{"ci", "success", "2026-11-17T05:01:00Z"}}},
+		{"a newer pending status", createdBy(h.status("ci", "pending", "2026-11-17T05:02:00Z"), "ci-bot", 9001), true, true, "ci-bot", "pending", 9001, nil},
+		{"an older success", createdBy(h.status("ci", "success", "2026-11-17T05:01:30Z"), "ci-bot", 9001), false, false, "ci-bot", "pending", 9001, nil},
+		{"a newer success", createdBy(h.status("ci", "success", "2026-11-17T05:03:00Z"), "ci-bot", 9001), true, true, "ci-bot", "success", 9001,
+			[]StatusRef{{"ci", "success", "2026-11-17T05:03:00Z"}}},
+		{"a newer success of another creator", createdBy(h.status("ci", "success", "2026-11-17T05:04:00Z"), "mallory", 666), true, true, "mallory", "success", 666,
+			[]StatusRef{{"ci", "success", "2026-11-17T05:04:00Z"}}},
+		{"a newer success of the same creator under a new login", createdBy(h.status("ci", "success", "2026-11-17T05:05:00Z"), "mallory-renamed", 666), true, true, "mallory-renamed", "success", 666,
+			[]StatusRef{{"ci", "success", "2026-11-17T05:05:00Z"}}},
+		{"a newer success of the same creator under its login in another case", createdBy(h.status("ci", "success", "2026-11-17T05:06:00Z"), "Mallory-Renamed", 666), true, false, "Mallory-Renamed", "success", 666,
+			[]StatusRef{{"ci", "success", "2026-11-17T05:06:00Z"}}},
+	} {
+		before := getState(t, s, h.owner, h.repo, h.number, h.sha)
+		changed, err := recordStatus(t, s, step.status)
+		if err != nil || changed != step.changed {
+			t.Fatalf("%s: changed %v, %v; want changed %v", step.what, changed, err, step.changed)
+		}
+		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+		if got := st.Statuses["ci"]; got.State != step.state || got.CreatorLogin != step.login || got.CreatorID != step.id {
+			t.Fatalf("%s: the record keeps %+v, want ci in %s by %s (%d)", step.what, got, step.state, step.login, step.id)
+		}
+		if moved := snapshot() != before.Hash(); moved != step.moves {
+			t.Fatalf("%s moved the snapshot %v, want %v", step.what, moved, step.moves)
+		}
+		if i > 0 && step.moves && (st.Generation <= before.Generation || st.LastEventAt < before.LastEventAt) {
+			t.Fatalf("%s moved the snapshot and left generation %d, last event %d; want both past %d, %d",
+				step.what, st.Generation, st.LastEventAt, before.Generation, before.LastEventAt)
+		}
+		if got := SummaryOf(st).Statuses; !slices.Equal(got, step.summaryStates) {
+			t.Fatalf("%s: the settlement names statuses %+v, want %+v", step.what, got, step.summaryStates)
+		}
 	}
 }
 
@@ -286,6 +372,72 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 	runSummaryTick(s, pub, 0, logger)
 	if pub.count() != published {
 		t.Fatalf("a newer status in the same state was followed by %d settlements, want none", pub.count()-published)
+	}
+}
+
+// A read that took none of a head's commit statuses leaves the kept ones as they were, though
+// GitHub may hold a newer one, so the record says its statuses are unread until a whole listing is
+// written: a reader then takes no decision from them. Marking a settled head unread, and clearing
+// the mark, each move the snapshot and re-arm the head, as a changed status does, so a decision a
+// kept status made is taken again. Marking a marked record moves only its count of such reads
+// (StatusesMarked), which moves neither the snapshot, the generation nor the settlement, and
+// clearing an unmarked one writes nothing. A record never marked hashes as it did before the mark
+// existed, and a merge of records is unread where any of them is.
+func TestAnUnreadStatusListingMarksTheRecordUntilAWholeOneIsWritten(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	pub := &recPub{}
+	h := statusHead
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "31", "https://github.com/acme/widgets/runs/31", "completed", "success", "2026-11-17T05:00:00Z"); err != nil {
+		t.Fatalf("record the check run: %v", err)
+	}
+	success := createdBy(h.status("ci", "success", "2026-11-17T05:01:00Z"), "ci-bot", 9001)
+	if changed, err := recordStatus(t, s, success); err != nil || !changed {
+		t.Fatalf("record the trusted success: changed %v, %v", changed, err)
+	}
+	waitCached(t, s, h.key(), func(st State) bool { return len(st.Statuses) == 1 })
+	runSummaryTick(s, pub, 0, logging.New("test"))
+	settled := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if !settled.SettledEmitted || settled.StatusesUnread {
+		t.Fatalf("the head before any failed read is settled %v, unread %v; want settled and read", settled.SettledEmitted, settled.StatusesUnread)
+	}
+
+	if changed, err := readStatuses(t, s, h, true); err != nil || !changed {
+		t.Fatalf("a read that took no status: changed %v, %v; want the record marked", changed, err)
+	}
+	unread := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if !unread.StatusesUnread || unread.Statuses["ci"].State != "success" {
+		t.Fatalf("after a read that took no status the record is unread %v and keeps %+v; want it unread, keeping the success", unread.StatusesUnread, unread.Statuses["ci"])
+	}
+	if unread.SettledEmitted || unread.Generation <= settled.Generation || unread.Hash() == settled.Hash() {
+		t.Fatalf("marking the head unread left it settled %v at generation %d, snapshot moved %v; want it re-armed past generation %d with a new snapshot",
+			unread.SettledEmitted, unread.Generation, unread.Hash() != settled.Hash(), settled.Generation)
+	}
+	if changed, err := readStatuses(t, s, h, true); err != nil || !changed {
+		t.Fatalf("a second read that took no status: changed %v, %v; want its count of marks moved", changed, err)
+	}
+	if again := getState(t, s, h.owner, h.repo, h.number, h.sha); again.StatusesMarked <= unread.StatusesMarked || again.Hash() != unread.Hash() ||
+		again.Generation != unread.Generation || again.SettledEmitted != unread.SettledEmitted {
+		t.Fatalf("a second read that took no status left marks %d (from %d), snapshot moved %v, generation %d (from %d); want the count moved alone",
+			again.StatusesMarked, unread.StatusesMarked, again.Hash() != unread.Hash(), again.Generation, unread.Generation)
+	}
+	unread = getState(t, s, h.owner, h.repo, h.number, h.sha)
+
+	if changed, err := readStatuses(t, s, h, false, success); err != nil || !changed {
+		t.Fatalf("a whole status read: changed %v, %v; want the mark cleared", changed, err)
+	}
+	read := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if read.StatusesUnread || read.Hash() != settled.Hash() || read.Generation < unread.Generation {
+		t.Fatalf("after a whole read the record is unread %v, its snapshot back %v, generation %d; want it read, hashing as before the mark, generation at least %d",
+			read.StatusesUnread, read.Hash() == settled.Hash(), read.Generation, unread.Generation)
+	}
+	if changed, err := readStatuses(t, s, h, false, success); err != nil || changed {
+		t.Fatalf("a second whole status read: changed %v, %v; want no write", changed, err)
+	}
+
+	if merged := MergeStates(read, unread); !merged.StatusesUnread {
+		t.Fatal("a merge of a read record and an unread one is read, want unread")
 	}
 }
 
@@ -557,10 +709,11 @@ func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<
 // check of bigCheckName does.
 func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	t.Helper()
-	observation, ok := contracts.GithubStatusObservation(map[string]any{
-		"context": bigText(i), "state": "failure", "created_at": "2026-11-17T05:00:00Z",
-		"target_url": bigText(i), "description": bigText(i),
-	}, h.owner, h.repo, h.number, h.sha)
+	observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Context: bigText(i), State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
+		URL: bigText(i), Description: bigText(i),
+	})
 	if !ok {
 		t.Fatal("a big failed status maps to no observation")
 	}
@@ -754,7 +907,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z"))
 			case 1:
-				changed, err := s.recordStatus(context.Background(), status)
+				changed, err := listedAlone(context.Background(), s, status)
 				statusChanged = changed
 				return err
 			default:
@@ -807,7 +960,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return recordBigCheck(s, h, first)
 			case 1:
-				statusChanged, statusErr = s.recordStatus(context.Background(), status)
+				statusChanged, statusErr = listedAlone(context.Background(), s, status)
 				return nil
 			default:
 				return recordBigCheck(s, h, second)
@@ -835,4 +988,360 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		}
 		assertWarning(t, &logs, "ci record refused a commit status past its bound", h, map[string]any{"context": status.Context})
 	})
+}
+
+// readStatuses writes one read of h's commit statuses that begins now, as the reconcile's writer
+// does: a whole read of statuses, the newest status of each context it listed, taking the record's
+// StatusesMarked as it finds it, or, where unread, a read that took not every status GitHub holds.
+// It waits through the shared wait.
+func readStatuses(t *testing.T, s *Store, h head, unread bool, statuses ...contracts.StatusObservation) (bool, error) {
+	t.Helper()
+	read := &statusRead{unread: true}
+	if !unread {
+		read = &statusRead{listed: statuses, since: marksOf(t, s, h)}
+	}
+	var (
+		changed bool
+		err     error
+	)
+	testwait.Returns(t, fmt.Sprintf("the record of a read of %d statuses (unread %v) to return", len(statuses), unread), func() {
+		changed, err = s.recordStatusRead(context.Background(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, read)
+	})
+	return changed, err
+}
+
+// marksOf is the StatusesMarked of h's record as the bucket holds it, 0 where it holds none.
+func marksOf(t *testing.T, s *Store, h head) uint64 {
+	t.Helper()
+	entry, err := s.kv().WatchHandle().Get(testnats.Context(t), h.key())
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", h.key(), err)
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		t.Fatalf("decode the record of %s: %v", h.key(), err)
+	}
+	return st.StatusesMarked
+}
+
+// A whole read of a head's commit statuses whose newer status of a context the record's bound
+// refuses leaves the record's statuses unread: the trusted success the record keeps of that
+// context is no longer its newest, so no reader may take a pass from it. The record keeps the
+// success and every check run, is not marked Overflowed, and names the refused context at WARN;
+// the mark moves the snapshot and re-arms the settled head, as a changed status does. The control
+// is the same read with room under the bound, which records the newer status and leaves the
+// statuses read.
+func TestAStatusTheBoundRefusesLeavesTheRecordsStatusesUnread(t *testing.T) {
+	const (
+		succeeded = "2026-11-17T05:01:00Z"
+		pended    = "2026-11-17T05:02:00Z"
+	)
+	for _, row := range []struct {
+		name    string
+		room    int
+		refused bool
+	}{
+		{"a newer status past the bound", 1 << 10, true},
+		{"a newer status within the bound", 64 << 10, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			var logs logtest.Buffer
+			s.logger = logging.NewWithWriter("test", &logs)
+			pub := &recPub{}
+			h := statusHead
+			if err := recordBigCheck(s, h, 0); err != nil {
+				t.Fatalf("record check 0: %v", err)
+			}
+			success := createdBy(h.status("ci", "success", succeeded), "ci-bot", 9001)
+			if changed, err := readStatuses(t, s, h, false, success); err != nil || !changed {
+				t.Fatalf("a read of the trusted success: changed %v, %v; want it recorded", changed, err)
+			}
+			checks := fillChecks(t, s, h, 1, row.room)
+			waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, checks)
+			runSummaryTick(s, pub, 0, logging.New("test"))
+			settled := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if pub.count() != 1 || !settled.SettledEmitted || settled.StatusesUnread || settled.Statuses["ci"].State != "success" {
+				t.Fatalf("before the read the head published %d settlements, is settled %v, unread %v, keeps %+v; want one settlement of a read record keeping the success",
+					pub.count(), settled.SettledEmitted, settled.StatusesUnread, settled.Statuses["ci"])
+			}
+
+			long := createdBy(h.status("ci", "pending", pended), "ci-bot", 9001)
+			long.URL, long.Description = bigText(0), bigText(1)
+			pending, ok := contracts.NormalizeStatusObservation(long)
+			if !ok {
+				t.Fatal("the pending status maps to no observation")
+			}
+			size := sizeWith(t, s, h, func(st *State) {
+				st.Statuses["ci"] = Status{Context: "ci", State: pending.State, CreatedAt: pending.CreatedAt, URL: pending.URL,
+					Description: pending.Description, CreatorLogin: pending.CreatorLogin, CreatorID: pending.CreatorID}
+			})
+			if past := size > maxRecordBytes; past != row.refused {
+				t.Fatalf("the record with the pending status is %d bytes against its %d-byte bound; the row needs it past the bound %v", size, maxRecordBytes, row.refused)
+			}
+
+			changed, err := readStatuses(t, s, h, false, pending)
+			st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			refusedLines := warnings(&logs, "ci record refused a commit status past its bound")
+			if !row.refused {
+				if st.StatusesUnread || st.Statuses["ci"].State != "pending" || len(refusedLines) != 0 {
+					t.Fatalf("a read with room for the pending status left the record unread %v, keeping %+v, with %d refused lines; want it read, keeping the pending status",
+						st.StatusesUnread, st.Statuses["ci"], len(refusedLines))
+				}
+				if err != nil || !changed {
+					t.Fatalf("a read with room for the pending status: changed %v, %v; want it recorded", changed, err)
+				}
+				return
+			}
+			if !st.StatusesUnread {
+				t.Fatalf("after a whole read whose newer ci status the bound refused the record's statuses are read, keeping %+v; want them unread", st.Statuses["ci"])
+			}
+			if got := st.Statuses["ci"]; got.State != "success" || got.CreatedAt != succeeded {
+				t.Fatalf("the record keeps ci as %+v, want the success it held, marked unread", got)
+			}
+			if st.Overflowed || len(st.Checks) != checks {
+				t.Fatalf("the record is overflowed %v with %d checks, want not overflowed with %d", st.Overflowed, len(st.Checks), checks)
+			}
+			if st.SettledEmitted || st.Generation <= settled.Generation || st.Hash() == settled.Hash() {
+				t.Fatalf("marking the record unread left it settled %v at generation %d, snapshot moved %v; want it re-armed past generation %d with a new snapshot",
+					st.SettledEmitted, st.Generation, st.Hash() != settled.Hash(), settled.Generation)
+			}
+			if err != nil || !changed {
+				t.Fatalf("a whole read whose newer status the bound refused: changed %v, %v; want the record marked", changed, err)
+			}
+			assertWarning(t, &logs, "ci record refused a commit status past its bound", h, map[string]any{"context": "ci"})
+		})
+	}
+}
+
+// A read whose token holds no Commit statuses asks for none of a head's statuses: it marks unread
+// a record that holds statuses, so the trusted success it kept decides nothing, and writes nothing
+// to a record that holds none, where no kept status could decide. Marking a record already marked
+// moves only its count of such reads (StatusesMarked), not its snapshot nor its generation.
+func TestAReadThatAskedForNoStatusMarksOnlyARecordHoldingStatuses(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	bare, held := statusHead, head{statusHead.owner, statusHead.repo, "8", statusHead.sha}
+	for _, h := range []head{bare, held} {
+		if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "31", "https://github.com/acme/widgets/runs/31", "completed", "success", "2026-11-17T05:00:00Z"); err != nil {
+			t.Fatalf("record the check run of #%s: %v", h.number, err)
+		}
+	}
+	if changed, err := recordStatus(t, s, createdBy(held.status("ci", "success", "2026-11-17T05:01:00Z"), "ci-bot", 9001)); err != nil || !changed {
+		t.Fatalf("record the trusted success: changed %v, %v", changed, err)
+	}
+	at := func(h head) contracts.CIHead {
+		return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	}
+
+	before := getRecord(t, s, bare.key()).revision
+	if changed, err := writer.RecordStatusesUnasked(testnats.Context(t), at(bare)); err != nil || changed {
+		t.Fatalf("a read asking no status of a record holding none: changed %v, %v; want no write", changed, err)
+	}
+	if after, st := getRecord(t, s, bare.key()).revision, getState(t, s, bare.owner, bare.repo, bare.number, bare.sha); after != before || st.StatusesUnread {
+		t.Fatalf("a read asking no status of a record holding none moved its revision from %d to %d and left it unread %v; want it unwritten and read",
+			before, after, st.StatusesUnread)
+	}
+
+	if changed, err := writer.RecordStatusesUnasked(testnats.Context(t), at(held)); err != nil || !changed {
+		t.Fatalf("a read asking no status of a record holding one: changed %v, %v; want the record marked", changed, err)
+	}
+	if st := getState(t, s, held.owner, held.repo, held.number, held.sha); !st.StatusesUnread || st.Statuses["ci"].State != "success" {
+		t.Fatalf("after a read asking no status the record is unread %v, keeping %+v; want it unread, keeping the success", st.StatusesUnread, st.Statuses["ci"])
+	}
+	marked := getState(t, s, held.owner, held.repo, held.number, held.sha)
+	if changed, err := writer.RecordStatusesUnasked(testnats.Context(t), at(held)); err != nil || !changed {
+		t.Fatalf("a second read asking no status: changed %v, %v; want its count of marks moved", changed, err)
+	}
+	if again := getState(t, s, held.owner, held.repo, held.number, held.sha); again.StatusesMarked <= marked.StatusesMarked || again.Hash() != marked.Hash() || again.Generation != marked.Generation {
+		t.Fatalf("a second read asking no status left marks %d (from %d), snapshot moved %v, generation %d (from %d); want the count moved alone",
+			again.StatusesMarked, marked.StatusesMarked, again.Hash() != marked.Hash(), again.Generation, marked.Generation)
+	}
+}
+
+// A record whose trusted success fills it to within a byte of its bound, unsettled so no
+// settled snapshot's room is there to reclaim, has no room for the unread mark. A read that must
+// mark it -- a whole read whose newer ci status the bound refuses, a read that took no status, and
+// one whose token holds no Commit statuses -- leaves no usable trusted success there: the record's
+// statuses are dropped, or marked unread, and its check run stays, not Overflowed.
+func TestAStatusReadWithNoRoomForTheMarkLeavesNoUsableSuccess(t *testing.T) {
+	const (
+		succeeded = "2026-11-17T05:01:00Z"
+		pended    = "2026-11-17T05:02:00Z"
+	)
+	for _, row := range []string{"a newer status past the bound", "a read that took no status", "a read asking no status"} {
+		t.Run(row, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			writer := dispatchWriter(t, conn)
+			h := statusHead
+			if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "31", "https://github.com/acme/widgets/runs/31", "completed", "success", "2026-11-17T05:00:00Z"); err != nil {
+				t.Fatalf("record the check run: %v", err)
+			}
+			success := createdBy(h.status("ci", "success", succeeded), "ci-bot", 9001)
+			observed := s.clock.Now().UnixMilli()
+			described := func(length int) func(*State) {
+				return func(st *State) {
+					st.Statuses = map[string]Status{"ci": {Context: "ci", State: success.State, CreatedAt: success.CreatedAt, URL: success.URL,
+						Description: strings.Repeat("a", length), ObservedAt: observed, CreatorLogin: success.CreatorLogin, CreatorID: success.CreatorID}}
+					st.LastEventAt = observed
+				}
+			}
+			// The longest description, one byte a character, that keeps the record a few bytes within
+			// its bound, fewer than the unread mark costs.
+			const slack = 8
+			low, high := 0, maxRecordBytes
+			for low < high {
+				mid := (low + high + 1) / 2
+				if sizeWith(t, s, h, described(mid)) <= maxRecordBytes-slack {
+					low = mid
+				} else {
+					high = mid - 1
+				}
+			}
+			success.Description = strings.Repeat("a", low)
+			if changed, err := readStatuses(t, s, h, false, success); err != nil || !changed {
+				t.Fatalf("a read of the trusted success: changed %v, %v; want it recorded", changed, err)
+			}
+			held := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if held.SettledHash != "" || held.StatusesUnread || held.Statuses["ci"].State != "success" {
+				t.Fatalf("before the read the record has settled snapshot %q, unread %v, keeps %+v; want no settled snapshot and a read success",
+					held.SettledHash, held.StatusesUnread, held.Statuses["ci"])
+			}
+			if size := sizeWith(t, s, h, func(st *State) { st.StatusesUnread = true }); size <= maxRecordBytes {
+				t.Fatalf("the record with the unread mark is %d bytes, within its %d-byte bound; the test needs it past", size, maxRecordBytes)
+			}
+
+			switch row {
+			case "a newer status past the bound":
+				pending := createdBy(h.status("ci", "pending", pended), "ci-bot", 9001)
+				pending.Description = strings.Repeat("b", low+64)
+				if _, err := readStatuses(t, s, h, false, pending); err != nil {
+					t.Fatalf("a read of the newer pending status: %v", err)
+				}
+			case "a read that took no status":
+				if _, err := readStatuses(t, s, h, true); err != nil {
+					t.Fatalf("a read that took no status: %v", err)
+				}
+			default:
+				if _, err := writer.RecordStatusesUnasked(testnats.Context(t), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}); err != nil {
+					t.Fatalf("a read asking no status: %v", err)
+				}
+			}
+
+			st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if got := st.Statuses["ci"]; got.State == "success" && !st.StatusesUnread {
+				t.Fatalf("after %s the record keeps the trusted success read (created %s); want it dropped or marked unread", row, got.CreatedAt)
+			}
+			if st.Overflowed || len(st.Checks) != 1 {
+				t.Fatalf("after %s the record is overflowed %v with %d checks, want not overflowed with its check run", row, st.Overflowed, len(st.Checks))
+			}
+		})
+	}
+}
+
+// A whole read takes the record's StatusesMarked before it lists the head's statuses, and leaves
+// them read only where no read has marked them unread since: one that began before a later read
+// that took no status, or one whose token held no Commit statuses, and lands after it, leaves them
+// unread, though every status it listed is held. A whole read that begins after the mark leaves
+// them read again. A later read that marks them unread again moves the count each time, so a
+// whole read that began between two such reads does not leave them read either.
+func TestAWholeReadLeavesReadNoStatusesALaterReadMarked(t *testing.T) {
+	for _, row := range []string{"a later read that took no status", "a later read asking no status"} {
+		t.Run(row, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			writer := dispatchWriter(t, conn)
+			h := statusHead
+			at := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "31", "https://github.com/acme/widgets/runs/31", "completed", "success", "2026-11-17T05:00:00Z"); err != nil {
+				t.Fatalf("record the check run: %v", err)
+			}
+			success := createdBy(h.status("ci", "success", "2026-11-17T05:01:00Z"), "ci-bot", 9001)
+			if changed, err := readStatuses(t, s, h, false, success); err != nil || !changed {
+				t.Fatalf("a whole read of the trusted success: changed %v, %v; want it recorded", changed, err)
+			}
+			later := func() {
+				t.Helper()
+				var err error
+				if row == "a later read that took no status" {
+					_, err = writer.RecordStatusesUnread(testnats.Context(t), at)
+				} else {
+					_, err = writer.RecordStatusesUnasked(testnats.Context(t), at)
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", row, err)
+				}
+			}
+			unread := func(what string, want bool) {
+				t.Helper()
+				if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.StatusesUnread != want || st.Statuses["ci"].State != "success" {
+					t.Fatalf("%s: the record is unread %v, keeping %+v; want unread %v, keeping the success", what, st.StatusesUnread, st.Statuses["ci"], want)
+				}
+			}
+
+			older := marksOf(t, s, h)
+			later()
+			if _, err := writer.RecordStatusRead(testnats.Context(t), at, []contracts.StatusObservation{success}, older); err != nil {
+				t.Fatalf("the older whole read: %v", err)
+			}
+			unread("after a whole read that began before the later read's mark", true)
+
+			between := marksOf(t, s, h)
+			later()
+			if _, err := writer.RecordStatusRead(testnats.Context(t), at, []contracts.StatusObservation{success}, between); err != nil {
+				t.Fatalf("the whole read between two marks: %v", err)
+			}
+			unread("after a whole read that began between two marks", true)
+
+			if changed, err := readStatuses(t, s, h, false, success); err != nil || !changed {
+				t.Fatalf("a whole read that began after the marks: changed %v, %v; want the mark cleared", changed, err)
+			}
+			unread("after a whole read that began after the marks", false)
+		})
+	}
+}
+
+// A whole read takes the count of each record of its head as it begins, under every spelling of
+// the repository's name, before it knows the spelling GitHub gives the repository: asked by a
+// row's lower-cased spelling, it answers the count of the record under GitHub's spelling, which
+// the read's write goes to, apart from the lower-cased record's own, and 0 for a spelling that
+// holds no record.
+func TestStatusMarksAnswerTheCountOfEachSpellingOfTheHead(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	canonical := head{"Acme", "Widgets", "7", statusHead.sha}
+	lower := head{"acme", "widgets", "7", statusHead.sha}
+	for _, h := range []head{canonical, canonical, lower} {
+		if _, err := writer.RecordStatusesUnread(testnats.Context(t), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}); err != nil {
+			t.Fatalf("mark %s/%s unread: %v", h.owner, h.repo, err)
+		}
+	}
+	if got := marksOf(t, s, canonical); got != 2 {
+		t.Fatalf("the record under GitHub's spelling counts %d marks, want 2", got)
+	}
+	marks, err := writer.StatusMarks(lower.owner, lower.repo, lower.number, lower.sha)
+	if err != nil {
+		t.Fatalf("read the marks of the head: %v", err)
+	}
+	if got := marks.Of(canonical.owner, canonical.repo); got != 2 {
+		t.Fatalf("asked by the lower-cased spelling, the marks answer %d for GitHub's spelling, want 2", got)
+	}
+	if got := marks.Of(lower.owner, lower.repo); got != 1 {
+		t.Fatalf("the marks answer %d for the lower-cased spelling, want 1", got)
+	}
+	if got := marks.Of("ACME", "WIDGETS"); got != 0 {
+		t.Fatalf("the marks answer %d for a spelling with no record, want 0", got)
+	}
 }

@@ -3,6 +3,7 @@ package cistore
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -77,7 +78,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			var statusAt string
 			if scenario == "a status returning to success needs one more answer" {
 				statusAt = "2026-11-22T00:05:00Z"
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", statusAt)); err != nil || !changed {
+				if changed, err := writtenAlone(t.Context(), writer, h.status("ci/x", "success", statusAt)); err != nil || !changed {
 					t.Fatalf("record the initial success: changed %v, %v", changed, err)
 				}
 				afterWriter()
@@ -216,7 +217,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			for _, state := range []string{"failure", "success"} {
 				fake.Advance(time.Second)
 				statusAt = fake.Now().Format(time.RFC3339)
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", state, statusAt)); err != nil || !changed {
+				if changed, err := writtenAlone(t.Context(), writer, h.status("ci/x", state, statusAt)); err != nil || !changed {
 					t.Fatalf("record %s: changed %v, %v", state, changed, err)
 				}
 				st, _ := recordRunsStored(t, s)
@@ -278,7 +279,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			case "a verify answer":
 				answer(t, writer, 1, s)
 			case "a newer status in the same state":
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
+				if changed, err := writtenAlone(t.Context(), writer, h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
 					t.Fatalf("newer status: changed %v, %v", changed, err)
 				}
 			case "a listener claim refresh":
@@ -465,7 +466,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				} else if tc.name == "a new status context" {
 					status.Context = "ci/y"
 				}
-				if changed, err := writer.RecordStatus(t.Context(), status); err != nil || !changed {
+				if changed, err := writtenAlone(t.Context(), writer, status); err != nil || !changed {
 					t.Fatalf("record the status: changed %v, %v", changed, err)
 				}
 			case "a verify answer":
@@ -529,7 +530,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 					return s.RecordSuite(t.Context(), observation)
 				case "a commit status":
 					at := []string{"2026-11-22T00:06:00Z", "2026-11-22T00:07:00Z"}[i-1]
-					_, err := s.recordStatus(t.Context(), h.status("ci/x", conclusion, at))
+					_, err := listedAlone(t.Context(), s, h.status("ci/x", conclusion, at))
 					return err
 				default:
 					return fmt.Errorf("unknown coalesced kind %q", kind)
@@ -777,5 +778,170 @@ func TestAReaderOfTheReleaseBeforeIgnoresTheConcludedRun(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read, want) {
 		t.Fatalf("a consumer of the release before reads the settlement as\n%+v\nwant\n%+v", read, want)
+	}
+}
+
+// hashPinHead is a record of the fields before suite runs, suite events and status creators: a
+// passed run, a skipped run keeping a failed one as its concluded run, a running run, a run of the
+// merge window's own, a suite and two statuses.
+func hashPinHead() State {
+	return State{
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567",
+		Checks: map[string]Check{
+			"build":    {Name: "build", CheckRunID: 11, AppID: "15368", URL: "https://github.com/acme/widgets/runs/11", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T06:00:00Z"},
+			"go-tests": {Name: "go-tests", CheckRunID: 300, AppID: "15368", URL: "https://github.com/acme/widgets/runs/300", Status: "completed", Conclusion: "skipped", ObservedAt: "2026-11-17T06:02:00Z", Concluded: concludedFailure},
+			"lint":     {Name: "lint", CheckRunID: 12, URL: "https://github.com/acme/widgets/runs/12", Status: "in_progress", ObservedAt: "2026-11-17T06:01:00Z"},
+			"merge-window": {Name: "merge-window", CheckRunID: 13, AppID: "5341305", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-17T06:03:00Z",
+				MergeWindow: true},
+		},
+		Suites: map[string]Suite{"900": {ID: "900", AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-17T06:00:00Z"}},
+		Statuses: map[string]Status{
+			"ci/x": {Context: "ci/x", State: "failure", CreatedAt: "2026-11-17T06:00:00Z"},
+			"ci/y": {Context: "ci/y", State: "success", CreatedAt: "2026-11-17T06:00:30Z"},
+		},
+		Generation: 3,
+	}
+}
+
+// hashPinGolden is hashPinHead's snapshot as the release before suite runs, suite events and
+// status creators computed it, on that release's State.Hash.
+const hashPinGolden = "974ecbdb671ce1290dd3cb0574cc217656ff2459a3775302a5d51c0220a7669f"
+
+// A record with no suite runs and no status creator id hashes byte for byte as the release before
+// those fields hashed it, whatever suite its runs name, whatever events it knows and whatever
+// creator login a status names, so no deployed record's snapshot moves when this release reads or
+// writes it. A suite run, and a status's creator id, move the snapshot.
+func TestARecordWithoutSuiteRunsOrCreatorsHashesAsTheReleaseBefore(t *testing.T) {
+	if got := hashPinHead().Hash(); got != hashPinGolden {
+		t.Fatalf("the snapshot of a record of the fields before is %s, want the release before's %s", got, hashPinGolden)
+	}
+	named := hashPinHead()
+	for name, check := range named.Checks {
+		check.SuiteID = prSuite
+		named.Checks[name] = check
+	}
+	named.SuiteEvents = map[string]string{prSuite: "pull_request", dispatchSuite: "workflow_dispatch"}
+	status := named.Statuses["ci/x"]
+	status.CreatorLogin = "ci-bot"
+	named.Statuses["ci/x"] = status
+	if got := named.Hash(); got != hashPinGolden {
+		t.Fatalf("suites, events and a creator login moved the snapshot to %s, want the release before's %s", got, hashPinGolden)
+	}
+	created := hashPinHead()
+	status = created.Statuses["ci/x"]
+	status.CreatorID = 9001
+	created.Statuses["ci/x"] = status
+	if created.Hash() == hashPinGolden {
+		t.Fatal("a status's creator id left the snapshot as it was")
+	}
+	suiteRun := hashPinHead()
+	suiteRun.SuiteRuns = map[string]map[string]Check{"build": {pushSuite: {Name: "build", CheckRunID: 10, SuiteID: pushSuite, Status: "completed", Conclusion: "failure"}}}
+	if suiteRun.Hash() == hashPinGolden {
+		t.Fatal("a suite's run left the snapshot as it was")
+	}
+}
+
+// releaseBeforeStatus and releaseBeforeState are Status and State as the release before suite
+// runs, suite events and status creators declares them, and releaseBeforeCheck is its Check: the
+// shape that release's listener and Dispatch read a record in.
+type releaseBeforeCheck struct {
+	Name        string       `json:"name,omitempty"`
+	CheckRunID  checkRunID   `json:"check_run_id,omitempty"`
+	URL         string       `json:"url"`
+	Status      string       `json:"status"`
+	Conclusion  string       `json:"conclusion"`
+	ObservedAt  string       `json:"observed_at"`
+	AppID       string       `json:"app_id,omitempty"`
+	MergeWindow bool         `json:"merge_window,omitempty"`
+	Concluded   ConcludedRun `json:"concluded,omitzero"`
+}
+
+type releaseBeforeStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	CreatedAt   string `json:"created_at"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	ObservedAt  int64  `json:"observed_at"`
+}
+
+type releaseBeforeState struct {
+	Owner            string                         `json:"owner"`
+	Repo             string                         `json:"repo"`
+	Number           string                         `json:"number"`
+	SHA              string                         `json:"sha"`
+	Checks           map[string]releaseBeforeCheck  `json:"checks"`
+	Suites           map[string]Suite               `json:"suites"`
+	Statuses         map[string]releaseBeforeStatus `json:"statuses,omitempty"`
+	LastEventAt      int64                          `json:"last_event_at"`
+	Generation       uint64                         `json:"generation"`
+	EmittedCount     uint64                         `json:"emitted_count"`
+	SettledEmitted   bool                           `json:"settled_emitted"`
+	Claim            *SettlementClaim               `json:"claim,omitempty"`
+	Overflowed       bool                           `json:"overflowed,omitempty"`
+	Webhook          bool                           `json:"webhook,omitempty"`
+	WebhookAt        int64                          `json:"webhook_at,omitempty"`
+	Schema           int                            `json:"schema,omitempty"`
+	VerifiedRev      uint64                         `json:"verified_rev,omitempty"`
+	VerifiedStream   int64                          `json:"verified_stream,omitempty"`
+	VerifyHeldRev    uint64                         `json:"verify_held_rev,omitempty"`
+	VerifyHeldStream int64                          `json:"verify_held_stream,omitempty"`
+	VerifyHeldAt     int64                          `json:"verify_held_at,omitempty"`
+	VerifyStopped    string                         `json:"verify_stopped,omitempty"`
+	VerifyStops      int                            `json:"verify_stops,omitempty"`
+	VerifyRetryAt    int64                          `json:"verify_retry_at,omitempty"`
+	SettledHash      string                         `json:"settled_hash,omitempty"`
+}
+
+// A reader of the release before reads a record that keeps suite runs, suite events, the runs'
+// suites and the statuses' creators exactly as it reads the same record without them: it ignores
+// the new fields and loses nothing it read before.
+func TestAReaderOfTheReleaseBeforeReadsARecordWithSuitesAndCreators(t *testing.T) {
+	plain := hashPinHead()
+	plain.Webhook, plain.WebhookAt, plain.Schema, plain.LastEventAt = true, 1763359200000, recordSchema, 1763359200000
+	extended := plain
+	extended.Checks = maps.Clone(plain.Checks)
+	extended.Statuses = maps.Clone(plain.Statuses)
+	check := extended.Checks["build"]
+	check.SuiteID = prSuite
+	extended.Checks["build"] = check
+	extended.SuiteRuns = map[string]map[string]Check{"build": {pushSuite: {Name: "build", CheckRunID: 10, SuiteID: pushSuite, Status: "completed", Conclusion: "failure"}}}
+	extended.SuiteEvents = map[string]string{prSuite: "pull_request", pushSuite: "push", dispatchSuite: "workflow_dispatch"}
+	status := extended.Statuses["ci/x"]
+	status.CreatorLogin, status.CreatorID = "ci-bot", 9001
+	extended.Statuses["ci/x"] = status
+	withNew, err := json.Marshal(extended)
+	if err != nil {
+		t.Fatalf("encode the record: %v", err)
+	}
+	var wire struct {
+		Checks      map[string]map[string]json.RawMessage `json:"checks"`
+		Statuses    map[string]map[string]json.RawMessage `json:"statuses"`
+		SuiteRuns   json.RawMessage                       `json:"suite_runs"`
+		SuiteEvents json.RawMessage                       `json:"suite_events"`
+	}
+	if err := json.Unmarshal(withNew, &wire); err != nil {
+		t.Fatalf("decode the record's wire: %v", err)
+	}
+	if wire.Checks["build"]["suite_id"] == nil || wire.Statuses["ci/x"]["creator_id"] == nil || wire.Statuses["ci/x"]["creator_login"] == nil ||
+		wire.SuiteRuns == nil || wire.SuiteEvents == nil {
+		t.Fatalf("the record does not write every new field: %s", withNew)
+	}
+	without, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("encode the record without the new fields: %v", err)
+	}
+	var readNew, readPlain releaseBeforeState
+	if err := json.Unmarshal(withNew, &readNew); err != nil {
+		t.Fatalf("the release before cannot read a record with the new fields: %v", err)
+	}
+	if err := json.Unmarshal(without, &readPlain); err != nil {
+		t.Fatalf("the release before cannot read the record without them: %v", err)
+	}
+	if len(readPlain.Checks) != 4 || len(readPlain.Statuses) != 2 || len(readPlain.Suites) != 1 || !readPlain.Webhook {
+		t.Fatalf("the release before read the plain record as %+v, want its runs, statuses, suite and mark", readPlain)
+	}
+	if !reflect.DeepEqual(readNew, readPlain) {
+		t.Fatalf("the release before reads the extended record as\n%+v\nwant, as without the new fields,\n%+v", readNew, readPlain)
 	}
 }

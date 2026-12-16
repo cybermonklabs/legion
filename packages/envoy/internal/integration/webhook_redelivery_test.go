@@ -143,6 +143,10 @@ func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) 
 	return r.refuse("suite")
 }
 
+func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return r.refuse("suite event")
+}
+
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {
 	t.Helper()
 	postGitHubExpecting(t, handler, event, delivery, body, http.StatusOK)

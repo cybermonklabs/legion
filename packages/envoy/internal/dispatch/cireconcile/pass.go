@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -888,8 +889,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
-	answer, err := r.readWhole(ctx, pull, c)
-	if err != nil {
+	// unread is the way out of a read GitHub did not answer whole: a rate limit ends the pass at
+	// this head, the pass's own end leaves it as it was, and any other failure is the head's.
+	unread := func(err error) *stop {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head)
 			return at
@@ -899,12 +901,17 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		}
 		return nil
 	}
+	answer, err := r.readWhole(ctx, writer, pull, c)
+	if err != nil {
+		return unread(err)
+	}
 	// The record is keyed by the name GitHub gave the repository in its answer, the name the
 	// listener's webhook records are keyed by, which the row may spell in another case.
 	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
-	// before is the record the read's writes are judged against (noteRepair): the record under the
+	// before is the record the read's writes are judged against (noteRepair), and the one whose
+	// suites' workflow events the read does not list again (readSuiteEvents): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them
 	// (cistore's ReadHead). It is read here, before the writes, under that key alone: the look that
 	// took the head up (carriesHead) reads every spelling of the repository's name and answers no
@@ -913,6 +920,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// pass GitHub's name. A read that fails leaves the writes unjudged, and they name no repair.
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 	judged := err == nil
+	if err := r.readSuiteEvents(ctx, pull, before, &answer, c); err != nil {
+		return unread(err)
+	}
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
@@ -1315,19 +1325,25 @@ func (r *Reconciler) githubName(row string) string {
 }
 
 // learnGitHubName takes the name GitHub gives a row's repository from the check suites of a
-// head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
-// the row's later heads, and answers it split into owner and name. A read that answered no suite
-// names nothing, and the row's own name stands.
-func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
-	for _, suite := range suites {
-		repository, _ := suite["repository"].(map[string]any)
-		fullName, _ := repository["full_name"].(string)
-		owner, name, err := refs.SplitGitHubRepo(fullName)
-		if err != nil {
-			continue
+// head's read (suitesRepository), remembers it for the row's later heads, and answers it split into
+// owner and name. A read that answered no suite names nothing, and the row's own name stands.
+func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (owner, name string, ok bool) {
+	owner, name, ok = suitesRepository(suites)
+	if ok {
+		remember(&r.githubNames, row, owner+"/"+name)
+	}
+	return owner, name, ok
+}
+
+// suitesRepository is the name GitHub gives the repository of suites, a head's check suites as a
+// read answered them -- each carries its repository's full_name, in GitHub's case -- split into
+// owner and name, and nothing where no suite names one.
+func suitesRepository(suites []github.CheckSuite) (owner, name string, ok bool) {
+	for i := range suites {
+		owner, name, err := refs.SplitGitHubRepo(suites[i].GetRepository().GetFullName())
+		if err == nil {
+			return owner, name, true
 		}
-		remember(&r.githubNames, row, fullName)
-		return owner, name, true
 	}
 	return "", "", false
 }

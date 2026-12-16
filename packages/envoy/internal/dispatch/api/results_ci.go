@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -568,20 +569,18 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 	}
 	newest := map[string]*ciRun{}
 	for number := 1; number <= ciCheckRunPages; number++ {
-		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number, "")
+		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number)
 		if err != nil {
 			return nil, err
 		}
-		for _, object := range page.Objects {
-			name, _ := object["name"].(string)
+		for i := range page.Runs {
+			run := &page.Runs[i]
+			name := run.GetName()
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			// encoding/json decodes a number into float64, which holds a check run's id exactly:
-			// GitHub's ids are far below 2^53.
-			id, _ := object["id"].(float64)
-			if held, ok := newest[name]; !ok || int64(id) > held.id {
-				newest[name] = ciRunOf(int64(id), name, object)
+			if held, ok := newest[name]; !ok || run.GetID() > held.id {
+				newest[name] = ciRunOf(run)
 			}
 		}
 		if !page.Full {
@@ -654,25 +653,15 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-// ciRunOf reads the check run id named name out of the object GitHub listed. A field GitHub
-// left null or out reads as its zero value: a run not completed carries no conclusion and no
+// ciRunOf keeps the parts of a check run GitHub listed that a result uses. A field GitHub left
+// null or out reads as its zero value: a run not completed carries no conclusion and no
 // completion time, and GitHub Actions fills no output for its own jobs.
-func ciRunOf(id int64, name string, object map[string]any) *ciRun {
-	run := &ciRun{id: id, name: name}
-	run.status, _ = object["status"].(string)
-	run.conclusion, _ = object["conclusion"].(string)
-	run.htmlURL, _ = object["html_url"].(string)
-	if completed, ok := object["completed_at"].(string); ok {
-		run.completedAt, _ = time.Parse(time.RFC3339, completed)
+func ciRunOf(run *github.CheckRun) *ciRun {
+	return &ciRun{
+		id: run.GetID(), name: run.GetName(), status: run.GetStatus(), conclusion: run.GetConclusion(),
+		htmlURL: run.GetHTMLURL(), completedAt: run.GetCompletedAt().Time,
+		title: run.GetOutput().GetTitle(), summary: run.GetOutput().GetSummary(), appSlug: run.GetApp().GetSlug(),
 	}
-	if output, ok := object["output"].(map[string]any); ok {
-		run.title, _ = output["title"].(string)
-		run.summary, _ = output["summary"].(string)
-	}
-	if app, ok := object["app"].(map[string]any); ok {
-		run.appSlug, _ = app["slug"].(string)
-	}
-	return run
 }
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head
