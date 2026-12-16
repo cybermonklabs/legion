@@ -522,8 +522,10 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 // r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
 // search item the window wrote copies into written_at (store/search_items.go searchItemSources) as
 // after, the window's last snapshot, holds it: an issue's created_at, the created_at of a
-// document's search row, and a message's edited_at or, never edited, its created_at. An issue is
-// named by its key, a document by its issue or project and its slug, and a message by its id.
+// document's search row, and a message's edited_at or, never edited, its created_at; and the
+// created_at of the message each message delivery row the window wrote names, which the attempt's
+// delivery frame carries (api/message_delivery.go finishPendingMessageDelivery). An issue is named
+// by its key, a document by its issue or project and its slug, and a message by its id.
 func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]time.Time {
 	column := func(table string, key map[string]any, name string) json.RawMessage {
 		encoded, err := json.Marshal(key)
@@ -563,6 +565,12 @@ func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEf
 				copied = "edited_at"
 			}
 			keep("messages."+copied+"[id="+id+"]", column("messages", message, copied))
+		}
+	}
+	for _, row := range delta.Tables["message_deliveries"] {
+		attempt, _ := row.Columns["after"].(map[string]any)
+		if id, _ := attempt["message_id"].(string); id != "" {
+			keep("messages.created_at[id="+id+"]", column("messages", map[string]any{"id": id}, "created_at"))
 		}
 	}
 	return out
@@ -2948,6 +2956,64 @@ func TestR4SettleWaitsForEachCheckStateMarkDue(t *testing.T) {
 		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settle: %+v", name, got)
 		}
+	}
+}
+
+// TestIdentifierR4WindowSourceTimesKeepEachDeliveredMessagesCreation holds a window that writes a
+// message's delivery attempt, as a retry's does, to the message's created_at as found before the
+// window (r4WindowSourceTimes), which the attempt's delivery frame carries: each side's frame binds
+// to its own stored message, and a time that is not its side's stored one fails.
+func TestIdentifierR4WindowSourceTimesKeepEachDeliveredMessagesCreation(t *testing.T) {
+	const message = "0195d1a0-3242-7000-8000-0000000000d3"
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	window := func(win identifierTimeWindow, stored, sent time.Time) r4Observation {
+		frame, err := json.Marshal(map[string]any{"event": map[string]any{"payload": map[string]any{"id": message, "created_at": sent.Format(time.RFC3339Nano)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]string{"target_session": "s", "payload": string(frame)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := json.Marshal(stored.Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := json.Marshal(map[string]any{"id": message})
+		if err != nil {
+			t.Fatal(err)
+		}
+		delta := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"message_deliveries": {{Key: "message_id=" + message + ",attempt=2", Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"message_id": message, "attempt": json.Number("2"), "state": "sent"},
+			}}}},
+			Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodPost, "/v1/messages/send", http.StatusOK, &identifierCapturedRequest{
+				Host: "h", EscapedPath: "/v1/messages/send", RequestURI: "/v1/messages/send", Query: map[string]any{}, Header: map[string]any{}, Body: body,
+			})}},
+			Window: win,
+		}
+		delta.SourceTimes = r4WindowSourceTimes(delta, identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{
+			"messages": {PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{string(key): {"created_at": created}}},
+		}})
+		var obs r4Observation
+		r4ObserveWindow(&obs, "retry", delta)
+		return obs
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		r4BindWindows(&cfg, b, h)
+		return compareR4BToH(b, h, cfg)
+	}
+	lStored, rStored := lWin.Start.Add(-time.Second), rWin.Start.Add(-2*time.Second)
+	b := window(lWin, lStored, lStored)
+	if res := compare(b, window(rWin, rStored, rStored)); !res.Equal {
+		t.Fatalf("the created_at each side's delivery frame copied from its own stored message must bind: %v", res.Differences)
+	}
+	if res := compare(b, window(rWin, rStored, rStored.Add(time.Millisecond))); res.Equal {
+		t.Fatal("a delivery frame's created_at that is not its side's stored message's must fail")
 	}
 }
 
