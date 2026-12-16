@@ -112,6 +112,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -185,15 +186,18 @@ def quoted_set(labels):
     return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
 
 
-def run_query(expression):
+def run_query(expression, timeout=None):
     """`bazel query --output=xml` over expression, through --query_file, since an impacted set can
-    hold thousands of labels. Returns the finished process."""
+    hold thousands of labels. Returns the finished process, or None where it ran past timeout
+    seconds (subprocess.run then kills it)."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
         path = handle.name
     try:
         return subprocess.run([bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
     finally:
         os.unlink(path)
 
@@ -201,43 +205,100 @@ def run_query(expression):
 # A line of Bazel's stderr that names what broke the query: a label the graph does not hold, and the
 # rule whose attribute names it ("no such target '//x:gone': ... and referenced by '//x:test'").
 QUERY_FAULT = re.compile(r"no such (target|package)|referenced by '")
+MISSING_TARGET = re.compile(r"no such target '([^']+)'")
+MISSING_PACKAGE = re.compile(r"no such package '([^']+)'")
+# Bazel's closing line of a failed query, which names nothing the lines before it do not.
+QUERY_SUMMARY = re.compile(r"ERROR: Evaluation of query .*failed")
+# The most the search for a failed query's one failing label may take, all its queries together:
+# five minutes, well inside the targets job's 60. Past it the refusal keeps Bazel's own lines.
+DIAGNOSIS_SECONDS = 300
 
 
-def query_faults(stderr):
-    """The ERROR lines of Bazel's stderr that name a missing label or the rule that names it."""
-    return [line.strip() for line in stderr.splitlines() if line.startswith("ERROR:") and QUERY_FAULT.search(line)]
+class QueryFailed(Refusal):
+    """A failed bazel query's refusal, with the labels and packages Bazel named missing and the one
+    label whose query alone fails, where the search found it."""
+
+    def __init__(self, message, targets, packages, alone):
+        super().__init__(message)
+        self.targets, self.packages, self.alone = targets, packages, alone
 
 
-def failing_label(expression, labels):
-    """The one label of labels, the set the expression names, whose query alone still fails, with
-    that query's process: halves of the set are queried until one label is left. None where no single
-    label fails alone."""
-    whole, group = quoted_set(labels), sorted(labels)
-    while len(group) > 1:
-        half = group[:len(group) // 2]
-        group = half if run_query(expression.replace(whole, quoted_set(half))).returncode != 0 else group[len(half):]
-    result = run_query(expression.replace(whole, quoted_set(group)))
-    return (group[0], result) if result.returncode != 0 else (None, None)
+def error_lines(stderr):
+    """Bazel's ERROR lines, each joined with the lines after it that start with whitespace (Bazel
+    breaks a missing package's message before its "and referenced by '<rule>'"), without Bazel's
+    closing summary, each once in order."""
+    joined = []
+    for line in stderr.splitlines():
+        if line[:1].isspace() and joined:
+            joined[-1] = f"{joined[-1]} {line.strip()}"
+        else:
+            joined.append(line.strip())
+    kept = []
+    for line in joined:
+        if line.startswith("ERROR:") and not QUERY_SUMMARY.match(line) and line not in kept:
+            kept.append(line)
+    return kept
 
 
-def query_xml(expression, labels=()):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
-    labels are the labels of the set the expression names, if it names one. A failed query refuses
-    with the lines of Bazel's stderr that name the missing label and the rule that names it, and
-    where none does, with the one label of labels whose query alone fails, found by halving the set."""
+def failing_label(render, labels):
+    """The one label of labels whose query, render([label]), still fails alone, with that query's
+    process. First render([]), the query over no label: where that fails too, the fault is outside
+    the set. Then render over halves of the set until one label is left, all of it within
+    DIAGNOSIS_SECONDS. Returns (label, process), (None, "outside"), (None, "budget") where the queries
+    ran past the budget, or (None, None) where no single label fails alone."""
+    deadline = time.monotonic() + DIAGNOSIS_SECONDS
+
+    def failed(group):
+        left = deadline - time.monotonic()
+        result = run_query(render(group), timeout=left) if left > 0 else None
+        if result is None:
+            raise TimeoutError
+        return result if result.returncode != 0 else None
+
+    try:
+        if failed([]):
+            return None, "outside"
+        group = sorted(labels)
+        while len(group) > 1:
+            half = group[:len(group) // 2]
+            group = half if failed(half) else group[len(half):]
+        result = failed(group)
+    except TimeoutError:
+        return None, "budget"
+    return (group[0], result) if result else (None, None)
+
+
+def query_xml(query, labels=None):
+    """The rules `bazel query` answers, by label: kind, tags, data and env_inherit. query is the
+    expression, or, where labels are given, a function that renders the expression over a set of
+    labels, which is queried over labels. A failed query refuses (QueryFailed) with Bazel's ERROR
+    lines; where none names a missing label or the rule that names it, the query over no label tells
+    a fault outside the set from one in it, and the halving within DIAGNOSIS_SECONDS names the one
+    label whose query alone fails."""
+    expression = query(labels) if labels is not None else query
     result = run_query(expression)
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
-        faults = query_faults(result.stderr)
-        where = ""
-        if not faults and len(labels) > 1:
-            label, alone = failing_label(expression, labels)
-            if label is not None:
-                faults = query_faults(alone.stderr)
-                where = f"; the query fails on {label} alone"
-        named = ": " + "; ".join(faults) if faults else (
-            "; Bazel's stderr names no missing label" if not where else "")
-        raise Refusal(f"bazel query exited {result.returncode} on {one_line(expression)}{named}{where}")
+        lines, where, alone = error_lines(result.stderr), "", None
+        if not any(QUERY_FAULT.search(line) for line in lines) and labels:
+            if query([]) == expression:
+                where = "; the query does not depend on its set of labels"
+            else:
+                alone, found = failing_label(query, labels)
+                if alone is not None:
+                    lines += [line for line in error_lines(found.stderr) if line not in lines]
+                    where = f"; the query fails on {alone} alone"
+                elif found == "outside":
+                    where = "; the query fails with no label of its set too, so the fault is outside the set"
+                elif found == "budget":
+                    where = f"; the search for the failing label stopped at its budget of {DIAGNOSIS_SECONDS} s"
+        if not any(QUERY_FAULT.search(line) for line in lines):
+            where = where or "; Bazel's stderr names no missing label"
+        shown = lines or [line.strip() for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+        text = " ".join(lines)
+        raise QueryFailed(f"bazel query exited {result.returncode} on {one_line(expression)}: "
+                          f"{'; '.join(shown) or 'Bazel printed no ERROR line'}{where}",
+                          set(MISSING_TARGET.findall(text)), set(MISSING_PACKAGE.findall(text)), alone)
     rules = {}
     for element in ET.fromstring(result.stdout):
         if element.tag != "rule":
@@ -263,10 +324,15 @@ def population(universe):
     skill-scenario rig runs with its own selection, so no leg runs them whole."""
     if universe is not None and not universe:
         return {}
-    pattern = "//..." if universe is None else quoted_set(universe)
-    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
-                     'except attr(tags, "\\bci-service-inner\\b", $t) '
-                     'except labels(binaries, kind("^rig_binaries rule$", //...))', universe or ())
+
+    def tests_of(pattern):
+        return (f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
+                'except attr(tags, "\\bci-service-inner\\b", $t) '
+                'except labels(binaries, kind("^rig_binaries rule$", //...))')
+
+    if universe is None:
+        return query_xml(tests_of("//..."))
+    return query_xml(lambda labels: tests_of(quoted_set(labels)), universe)
 
 
 def main_repository_label(label):
@@ -464,14 +530,27 @@ def pack(times, legs):
 def data_reach(labels, rules):
     """For each label, every data label it reaches through the data of this repository's rules,
     up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
-    repository is fetched to answer it."""
+    repository is fetched to answer it. Where a load fails, the refusal names each rule whose data
+    lists the label Bazel named missing, a label in the package Bazel named missing, or the one label
+    whose query alone fails: Bazel names no rule there, since the query names the data labels
+    themselves."""
     known = dict(rules)
     frontier = {data for label in labels for data in known[label]["data"]}
     for _ in range(DATA_DEPTH):
         load = {label for label in (main_repository_label(item) for item in frontier) if label} - set(known)
         if not load:
             break
-        loaded = query_xml(quoted_set(load), load)
+        try:
+            loaded = query_xml(quoted_set, load)
+        except QueryFailed as failure:
+            named = failure.targets | ({failure.alone} if failure.alone else set())
+            listers = sorted({(rule, inner) for rule, entry in known.items() for item in entry["data"]
+                              if (inner := main_repository_label(item))
+                              and (inner in named or inner[2:].split(":", 1)[0] in failure.packages)})
+            if not listers:
+                raise
+            raise QueryFailed(str(failure) + "".join(f"; {rule} lists {label} in its data" for rule, label in listers),
+                              failure.targets, failure.packages, failure.alone) from None
         known.update(loaded)
         for label in load - set(loaded):
             known[label] = {"kind": "file", "tags": [], "data": []}
