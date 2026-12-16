@@ -1076,8 +1076,9 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 	return podOf(c.Locator)
 }
 
-// resumedRefused is a resume of role's suspended claim (supervise.RequestResume), whose launch the runtime
-// refuses for the pod refuseLaunches names for it: the claim waits on that pod with no process.
+// resumedRefused is the daemon's start of role's queued claim after a restart
+// (supervise.RequestSpawn), whose launch the runtime refuses for the pod refuseLaunches names for
+// it: the claim waits on that pod with no process.
 func (r *podUpdateRig) resumedRefused(role claim.Role) {
 	r.t.Helper()
 	m := r.machineOf(role)

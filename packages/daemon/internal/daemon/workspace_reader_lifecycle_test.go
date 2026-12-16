@@ -127,7 +127,7 @@ func unownedReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutc
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// leftPodCloseRig is the parked child whose planner RequestResume brought back, live in a pod built
+// leftPodCloseRig is the parked child whose planner an operator's start brought back, live in a pod built
 // again (TestALeftPodWithALiveRoleIsReadBeforeItsClose), the runtime holding readerPod,
 // before any pass decides its close.
 func leftPodCloseRig(t *testing.T) *idleRig {

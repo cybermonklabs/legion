@@ -91,7 +91,7 @@ func resumedWithTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *s
 	// session claimed its role.
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
 	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
-		t.Fatalf("RequestResume of the implementer: %v", err)
+		t.Fatalf("the operator's start of the implementer: %v", err)
 	}
 	machine.Wait()
 	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation < 2 {
