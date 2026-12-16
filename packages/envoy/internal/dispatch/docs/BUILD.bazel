@@ -654,9 +654,10 @@ go_test_part(
     tags = ["resources:memory:5800"],
 )
 
-# The block-path test, which builds this package's tests with the declared go and module proxy in
-# the tree of the files declared here (source_tree, testcheckout; go:embed takes its real files)
-# and runs that counted binary against the Postgres server docs_test's services start.
+# The block-path test, in the race build as the race-docs job ran it, which builds this package's
+# tests with the declared go and module proxy in the tree of the files declared here (source_tree,
+# testcheckout; go:embed takes its real files) and runs that counted binary against the Postgres
+# server docs_test's services start.
 # keep
 go_test_part(
     name = "docs_block_path_test",
@@ -672,6 +673,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch:tree",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
+    race = "on",
     tags = [],
     tools = [
         "go",
