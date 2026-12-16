@@ -11,9 +11,11 @@ import (
 )
 
 // processLives answers whether the process pid still runs with the start identity start
-// (processStart). It is gone only where /proc has no process pid, or has one of another identity:
-// the pid reused later in this boot, or a boot other than the one start names. Any other failure
-// to read it leaves that unknown (err).
+// (processStart). It is gone only where /proc has no process pid, has one of another identity (the
+// pid reused later in this boot, or a boot other than the one start names), or shows it exited and
+// not yet reaped: such a process runs nothing and writes nothing more, and where its parent died
+// first, a PID 1 that reaps no orphan keeps it so for good. Any other failure to read it leaves
+// that unknown (err).
 func (cfg Config) processLives(pid int, start string) (bool, error) {
 	boot, err := cfg.bootID()
 	if err != nil {
@@ -30,7 +32,14 @@ func (cfg Config) processLives(pid int, start string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return boot+":"+ticks == start, nil
+	return boot+":"+ticks == start && !exited(stat), nil
+}
+
+// exited is whether stat, a /proc/<pid>/stat that startTicks read, shows a process that has exited
+// and that its parent has not reaped: state Z, or X while it is being reaped.
+func exited(stat []byte) bool {
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X" || fields[0] == "x")
 }
 
 // processStart is the start identity of process pid: the boot's id and the process's start time

@@ -9,8 +9,8 @@ import (
 )
 
 // Only /proc's positive answer ends the wait for an earlier Claude Code: no process with its pid,
-// or one of another identity. A read of /proc that fails otherwise, or a stat this bridge cannot
-// read, says nothing.
+// one of another identity, or one that exited and that no parent has reaped. A read of /proc that
+// fails otherwise, or a stat this bridge cannot read, says nothing.
 func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
 	const pid = 4242
 	const boot = "11111111-2222-4333-8444-555555555555"
@@ -30,6 +30,8 @@ func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
 		{name: "no such process", statErr: missing, start: boot + ":777"},
 		{name: "a reused pid", stat: stat, start: boot + ":776"},
 		{name: "another boot", stat: stat, start: "00000000-0000-4000-8000-000000000000:777"},
+		{name: "exited, not yet reaped", stat: []byte("4242 (claude (code)) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 19 20\n"), start: boot + ":777"},
+		{name: "being reaped", stat: []byte("4242 (claude (code)) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 19 20\n"), start: boot + ":777"},
 		{name: "boot id denied", bootErr: denied, stat: stat, start: boot + ":777", unknown: true},
 		{name: "boot id missing", bootErr: missing, stat: stat, start: boot + ":777", unknown: true},
 		{name: "stat denied", statErr: denied, start: boot + ":777", unknown: true},
