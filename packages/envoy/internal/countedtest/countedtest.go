@@ -29,8 +29,7 @@ func declared(srcdir string, actions bool, env, path string) (string, bool, erro
 		if actions {
 			return "", true, fmt.Errorf("a CI job builds no counted test binary with the host go: CI runs this test in its " +
 				"package's counted Bazel part (COUNTED in its BUILD.bazel), from the binary go_cover_test_binary builds, " +
-				"so name it there and in the native leg's skip (the --skip of .github/workflows/ci-job-envoy-go.yaml, " +
-				"the -skip of ci-job-envoy-go-race-docs.yaml)")
+				"so name it there and in the skip_counted of the native leg's go_legs.py step (.github/workflows)")
 		}
 		return "", false, nil
 	}

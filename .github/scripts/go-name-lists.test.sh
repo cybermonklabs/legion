@@ -16,9 +16,14 @@
 # naming the !race file's test once its only plain part is a race build, the tagged wrapper
 # covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
-# reads its -test.run, and one whose env names no inner it holds fails by name; and a
-# failed query fails the check. go_build_tags.py lists the package's test files with the go on
-# PATH, as it does in CI.
+# reads its -test.run, and one whose env names no inner it holds fails by name; daemon_counted_test,
+# a counted part (its data holds daemon_counted_test_binary, a go_cover_test_binary), runs
+# TestCountedA, which the step of the fixture workflow that runs job daemon-go's legs (the job
+# .github/go-legs.yaml places the package in) names in its skip_counted and puts in its go test's
+# skip: rule 5 fails naming a test the part adds that skip_counted lacks, a name skip_counted keeps
+# that the part dropped, a skip that leaves skip_counted out, and a counted part with no -test.run;
+# and a failed query fails the check. go_build_tags.py lists the package's test files with the go
+# on PATH, as it does in CI.
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
@@ -35,8 +40,9 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
-mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir"
-cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel" "$root/$dir"
+cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$script_dir/go_legs.py" \
+  "$script_dir/shell_commands.py" "$root/.github/scripts/"
 cp "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/"
 printf 'module example.com/daemon\n\ngo 1.21\n' > "$root/packages/daemon/go.mod"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n\nfunc TestB(t *testing.T) {}\n' \
@@ -47,6 +53,10 @@ printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestPlain
   > "$root/$dir/plain_norace_test.go"
 printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmoke(t *testing.T) {}\n' \
   > "$root/$dir/smoke_test.go"
+printf 'package daemon\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n\nfunc TestCountedB(t *testing.T) {}\n' \
+  > "$root/$dir/counted_test.go"
+printf 'packages/daemon:\n  daemon-go:\n    1:\n      - internal/daemon\n  unlisted: daemon-go\n' \
+  > "$root/.github/go-legs.yaml"
 
 # The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
 # $STUB_QUERY; each query's text is logged; STUB_FAIL makes it fail with that ERROR: line.
@@ -109,6 +119,9 @@ defaults() {
   timed_run='^(TestA)$$'
   service_runner="$pkg:daemon_service_test_run"
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
+  counted_run='^(TestCountedA)$$'
+  native_counted='TestCountedA'
+  native_skip="-skip '^(TestOther|'\"\${skip_counted}\"')\$'"
 }
 
 # graph <file>: the fixture graph.
@@ -147,15 +160,37 @@ graph() {
       smoke "$dir" "$tagged_inner"
     rule "$pkg:daemon_tagged_service_test_run" sh_test - manual "$pkg:daemon_tagged_service_test_inner"
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+    rule "$pkg:daemon_counted_test" go_test - - "$pkg:all_files,$pkg:daemon_counted_test_binary" \
+      ${counted_run:+-test.run} ${counted_run:+"$counted_run"}
+    rule "$pkg:daemon_counted_test_binary" go_cover_test_binary - - -
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
   } > "$1"
 }
 
-# run_check <name>: go_name_lists.py over the fixture graph the variables give, from the root;
-# sets status and out (its stdout and stderr).
+# workflow: the fixture workflow, whose one step runs job daemon-go's legs through go_legs.py, sets
+# skip_counted to $native_counted (none for -) and gives its go test $native_skip.
+workflow() {
+  local counted=
+  [ "$native_counted" = - ] || counted="          skip_counted='$native_counted'"
+  cat > "$root/.github/workflows/native.yaml" <<YAML
+on: push
+jobs:
+  legs:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          set -o pipefail
+$counted
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go \${{ matrix.leg }} 1 | xargs -r go test -count=1 $native_skip
+YAML
+}
+
+# run_check <name>: go_name_lists.py over the fixture graph and workflow the variables give, from
+# the root; sets status and out (its stdout and stderr).
 run_check() {
   graph "$work/$1.jsonl"
+  workflow
   status=0
   out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" \
     PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py 2>&1) || status=$?
@@ -167,7 +202,7 @@ run_check pass
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, including service test wrappers" \
-  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$", //packages/...))')"
+  "$(is "$(cat "$work/pass.log")" 'kind("((go|sh|service|timed_service)_test|go_cover_test_binary) rule", //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$", //packages/...))')"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
@@ -276,6 +311,40 @@ run_check service_tagged_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
+
+echo "case: rule 5 fails naming a test a counted part runs that the native leg's skip_counted lacks"
+defaults
+counted_run='^(TestCountedA|TestCountedB)$$'
+run_check counted_added
+check "exits 1" "$(is "$status" 1)"
+check "names the test, the part and the step" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go runs the package of $pkg:daemon_counted_test, a counted part that runs TestCountedB, and its skip_counted does not name it")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 fails naming a name skip_counted keeps that the counted part dropped"
+defaults
+native_counted='TestCountedA|TestCountedB'
+run_check counted_dropped
+check "exits 1" "$(is "$status" 1)"
+check "names the name no counted part runs" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go names TestCountedB in its skip_counted, which no counted part of a package its legs run runs by its -test.run")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 fails naming a counted test the go test's skip does not take"
+defaults
+native_skip="-skip '^(TestOther)\$'"
+run_check counted_unused
+check "exits 1" "$(is "$status" 1)"
+check "names the skip and the test it leaves" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go: its skip '\\^(TestOther)\\$', with skip_counted put in, does not take TestCountedA")"
+
+echo "case: rule 5 fails naming a counted part with no -test.run"
+defaults
+counted_run=
+run_check counted_whole
+check "exits 1" "$(is "$status" 1)"
+check "names the part and its binary" \
+  "$(contains "$out" "^$pkg:daemon_counted_test: its data holds the counted test binary $pkg:daemon_counted_test_binary, and its args give no -test.run")"
 
 echo "case: a failed query fails the check"
 defaults

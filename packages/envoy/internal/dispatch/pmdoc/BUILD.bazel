@@ -12,7 +12,7 @@ WEB_FIXTURE = [
 # The rows that count work in pmdoc_counted_test_binary (countedRows in counted_work_test.go, each
 # a runLinearRow) and the census of that binary against this build: they run in
 # pmdoc_counted_test alone, whose data holds that binary, so pmdoc_test skips them, and so does the
-# --skip of .github/workflows/ci-job-envoy-go.yaml, which names each of them.
+# envoy-go legs' skip_counted (.github/workflows/ci-job-envoy-go.yaml).
 # keep
 COUNTED = [
     "TestBareURLShapesParseAndRenderLinearly",

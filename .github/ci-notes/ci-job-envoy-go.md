@@ -60,10 +60,11 @@ The native command's anchored `--skip` leaves the following rows out of the unit
 - the rows whose bound is on time, which run as targets of their own (each package's
   `go_test_part` of its alone rows);
 
-- the counted rows of `internal/dispatch/pmdoc` and the work table of `internal/dispatch/specform`, each package's `COUNTED` in its `BUILD.bazel`.
+- the counted rows of `internal/dispatch/pmdoc` and the work table of `internal/dispatch/specform`, which the step's `skip_counted` names and the `--skip` takes.
   Each counts statements in a second build of its package's tests with coverage counters, and CI builds that binary only in a Bazel action (`go_cover_test_binary`, `bazel/go/cover_test_binary.bzl`), never with the host go when a test runs.
   The plain parts `pmdoc_counted_test` and `specform_counted_test` run them from that binary in a test-arm64 leg, so a run here would compile the binary again with the host go.
-  In a GitHub Actions job a plain `go test` of one fails rather than builds (`countedtest.Declared`), so a row missing from this `--skip` fails by name;
+  In a GitHub Actions job a plain `go test` of one fails rather than builds (`countedtest.Declared`).
+  Rule 5 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, holds `skip_counted` to exactly the tests those parts run, so a row a part adds or drops and `skip_counted` does not fails there;
 
 - the two released-client tests of `cmd/cipherd`.
   `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs an actual released scalar introspection client against this checkout's broker.
