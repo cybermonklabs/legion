@@ -237,7 +237,9 @@ async function activeOrUnreadable(entries: string[]): Promise<boolean> {
 /** Takes have no age limit of their own: an as-of cut can keep an old message relevant.
  *  Remove them only with an untouched session's turns state. Cached/cut answers count as
  *  activity too, but are never removed here: a later token can impose that old cut afresh.
- *  After full cleanup an old targeted item has no local take and is excluded again. */
+ *  After full cleanup an old targeted item has no local take and is excluded again, except a
+ *  queued Codex take: its record lives in the Codex inbox's `sent/`, which this sweep keeps, so
+ *  the take is recorded again when a resumed session's follower reads its rollout. */
 export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
   const directory = join(stateDirectory, TURNS_DIRECTORY)
   const names = await readdir(directory).catch((error: unknown) => {

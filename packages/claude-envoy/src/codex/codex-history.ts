@@ -40,11 +40,6 @@ import {
  * over, is refused with the reason, never drawn from other words.
  */
 
-/** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
- *  takes the place just after the row before it (`at`, `./codex-agent-stream`) in every process
- *  that reads the rollout, and never the clock of the one that read it. */
-const UNDATED_LINE_AT = 0
-
 /** One completed line of the rollout: the byte it starts at, its length in bytes without its
  *  newline, and the sha256 of those bytes. */
 export interface RolloutLine {
@@ -338,7 +333,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
-        last = { events: reader(await lineAt(file, line), UNDATED_LINE_AT), line }
+        last = { events: reader(await lineAt(file, line)), line }
       }
       return last.events
     }
@@ -415,7 +410,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   return followTranscript(
     path,
     (line, at) => {
-      const events = read(line, UNDATED_LINE_AT)
+      const events = read(line)
       options.onLine?.(line, at, events)
       const where = rollout?.line(at, events)
       for (const event of events) {

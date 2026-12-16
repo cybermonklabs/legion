@@ -13,15 +13,16 @@ export interface TakenMessage {
 /** The suffix of a session's take directory under `turns/`, and of each take marker in it. */
 export const TAKEN_SUFFIX = ".taken"
 
-/** The suffix of a session's directory of queued Codex take attributions under `turns/`
- *  (`codexTakes`). */
+/** The suffix of a session's directory of queued Codex take attributions under `turns/`. The
+ *  plugin keeps each queued message's take in its inbox (`recordQueued`), but the directories a
+ *  plugin of an earlier release wrote stay on disk, so the stale-session sweep removes them. */
 export const QUEUED_SUFFIX = ".queued"
 
 export function takenMessagesDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${TAKEN_SUFFIX}`)
 }
 
-/** The directory of the Codex thread's queued take attributions (`codexTakes`), beside its take
+/** The directory of the Codex thread's queued take attributions (`QUEUED_SUFFIX`), beside its take
  *  directory. */
 export function queuedTakesDirectory(stateDirectory: string, thread: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(thread)}${QUEUED_SUFFIX}`)

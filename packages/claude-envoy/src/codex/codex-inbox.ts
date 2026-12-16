@@ -18,8 +18,9 @@ import type { TakenMessage } from "../taken-messages"
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
  * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
- * `contexts/` and `sent/` hold what the session was handed, by the text Codex received
- * (`inboxDeliveries`).
+ * `contexts/` and `sent/` hold what the session was handed, by the text Codex received, and
+ * `sent/` the take of each message `codex queue` was handed, which the session records where it
+ * took the message (`inboxDeliveries`).
  */
 export interface CodexInboxItem {
   readonly content: string
@@ -27,6 +28,10 @@ export interface CodexInboxItem {
   readonly eventId?: string
   /** The Dispatch message this is, when it is a person's own message. */
   readonly dispatchMessageId?: string
+  /** The Dispatch message this card delivers, where its delivery named one: a person's Send the
+   *  session takes as a card (`ChannelNotification.dispatchMessageId`). It tags the card's row on
+   *  the live view and, unlike `dispatchMessageId`, never changes inboxContext's wording. */
+  readonly cardDispatchMessageId?: string
   /** A take for either a person turn or a card. It never changes inboxContext's wording. */
   readonly take?: TakenMessage
 }
@@ -232,12 +237,14 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
  */
 export const QUEUE_RUN_MAX_MS = 30_000
 
-/** What this plugin handed `codex queue` as one text: whose message it was, and whether
- *  `fitArgument` (`./codex-cli`) cut it, so that the text ends with the line naming the file that
- *  holds all of it. */
+/** What this plugin handed `codex queue` as one text: whose message it was, the take the session
+ *  records where it took it, and whether `fitArgument` (`./codex-cli`) cut it, so that the text
+ *  ends with the line naming the file that holds all of it. */
 export interface CodexQueuedDelivery {
   readonly eventId?: string
   readonly dispatchMessageId?: string
+  readonly cardDispatchMessageId?: string
+  readonly take?: TakenMessage
   readonly cut?: true
 }
 
@@ -256,8 +263,8 @@ export interface CodexDeliveries {
   /** The messages the hook handed Codex, in order, as the context `text`, or undefined where this
    *  session's hook handed it no such text. */
   context(text: string): readonly CodexInboxItem[] | undefined
-  /** Whose message the user message `text` with the client id `clientId` is, where this plugin
-   *  handed it to `codex queue`, or undefined where it did not. */
+  /** Whose message the user message `text` with the client id `clientId` is, and the take its row
+   *  records, where this plugin handed it to `codex queue`, or undefined where it did not. */
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
 }
 
@@ -292,8 +299,10 @@ async function recordContext(directory: string, items: readonly CodexInboxItem[]
 /**
  * Keeps that this plugin is about to hand `codex queue` the text `text` for `item`, at `at`, under
  * the session's inbox `directory`, before the run starts, so the record is there before Codex can
- * write the message into the rollout. Each text's records are one file, rewritten whole and
- * synchronously, so two writes of one process never interleave.
+ * write the message into the rollout. The record holds the item's take, which the session records
+ * where the rollout holds the row Codex wrote for that run (`inboxDeliveries`), live and at each
+ * later read of the rollout. Each text's records are one file, rewritten whole and synchronously,
+ * so two writes of one process never interleave.
  */
 export function recordQueued(
   directory: string,
@@ -314,6 +323,10 @@ export function recordQueued(
       ...(item.dispatchMessageId === undefined
         ? {}
         : { dispatchMessageId: item.dispatchMessageId }),
+      ...(item.cardDispatchMessageId === undefined
+        ? {}
+        : { cardDispatchMessageId: item.cardDispatchMessageId }),
+      ...(item.take === undefined ? {} : { take: item.take }),
     },
   ]
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
@@ -324,6 +337,18 @@ export function recordQueued(
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function takenMessage(value: unknown): TakenMessage | undefined {
+  const fields = record(value)
+  const sessionId = fields?.["sessionId"]
+  const messageId = fields?.["messageId"]
+  return typeof sessionId === "string" &&
+    sessionId !== "" &&
+    typeof messageId === "string" &&
+    messageId !== ""
+    ? { messageId, sessionId }
     : undefined
 }
 
@@ -388,10 +413,14 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
         const eventId = fields?.["eventId"]
         const dispatchMessageId = fields?.["dispatchMessageId"]
+        const cardDispatchMessageId = fields?.["cardDispatchMessageId"]
+        const take = takenMessage(fields?.["take"])
         return {
           ...(fields?.["cut"] === true ? { cut: true as const } : {}),
           ...(typeof eventId === "string" ? { eventId } : {}),
           ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
+          ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
+          ...(take === undefined ? {} : { take }),
         }
       }
       return undefined

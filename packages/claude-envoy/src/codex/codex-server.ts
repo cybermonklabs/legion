@@ -63,10 +63,10 @@ import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv, fitArgument } from "./codex-cli"
+import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { codexInboxDirectory, discardWaiting, recordQueued } from "./codex-inbox"
+import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -103,12 +103,7 @@ import { ThreadStartBackoff } from "./codex-start-backoff"
 import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
-import {
-  findTranscript,
-  latestTurnCwd,
-  type TranscriptFollower,
-  transcriptReader,
-} from "./codex-transcript"
+import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
 /**
@@ -1314,7 +1309,6 @@ function startCodexThreadRuntime(
      *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
      *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
-    let moving: Promise<void> = Promise.resolve()
     // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
     // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
@@ -1386,7 +1380,6 @@ function startCodexThreadRuntime(
      *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
-    await takes.restore(bound.session_id)
     let following: string | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
@@ -1395,8 +1388,6 @@ function startCodexThreadRuntime(
         const signal = AbortSignal.any([stopping.signal, timer.signal])
         const read = async (): Promise<() => boolean> => {
           for (;;) {
-            const move = moving
-            await move
             signal.throwIfAborted()
             if (following !== record.session_id) {
               moveTo(record)
@@ -1405,15 +1396,12 @@ function startCodexThreadRuntime(
             const current = follower
             const target = record
             const bindingCurrent = (): boolean =>
-              move === moving &&
-              current === follower &&
-              target === record &&
-              following === target.session_id
+              current === follower && target === record && following === target.session_id
             await current?.read(signal)
             if (legacy === undefined) await requireActive()
             signal.throwIfAborted()
-            // A /new may stop the old read while restoring the next session's takes. Classify
-            // only after that move and a fresh read of its follower, under the same bound.
+            // A /new may replace the follower while this one reads. Classify only after a fresh
+            // read of the follower of the session the record names now, under the same bound.
             if (bindingCurrent()) return bindingCurrent
           }
         }
@@ -1443,13 +1431,7 @@ function startCodexThreadRuntime(
         if (follower === undefined && transcript !== null) {
           follow(target.session_id, transcript)
         }
-        const message = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-        // Kept before the run, so the transcript reader finds whose message it is however soon
-        // Codex writes it.
-        recordQueued(codexInboxDirectory(stateDirectory, target.session_id), message, item)
-        // `message` already fits what `codex queue` takes, so the take fits it again unchanged
-        // and queues the same words the inbox kept (`fitArgument`, `./codex-cli`).
-        await takes.queue(command(), target.session_id, { ...item, content: message }, transcript)
+        await takes.queue(command(), target.session_id, item, transcript)
       },
       sessionId: runningSession,
       warn,
@@ -1468,17 +1450,10 @@ function startCodexThreadRuntime(
       follower = undefined
       following = sessionId
       if (path === null) return
-      // A take is the words `codex queue` was handed, seen again as a user row (`codexTakes`).
-      // The reader that names rows from the inbox draws a long message's file as `[local path]`,
-      // so a line it drew a person's message from is read again without the inbox's names.
-      const unnamed = transcriptReader()
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
-        onLine: (line, at, events) => {
-          if (!events.some((event) => event.kind === "user")) return
-          for (const event of unnamed(line)) takes.observe(sessionId, event, at.start)
-        },
         onEvent: (event) => {
+          takes.observe(event)
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
             void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -1491,15 +1466,10 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      moving = takes.restore(next.session_id).then(() => {
-        if (stopping.signal.aborted || record.session_id !== next.session_id) return
-        stream?.rebind(next.session_id)
-        follow(next.session_id, next.transcript_path)
-        void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-      })
-      void moving.catch((error: unknown) =>
-        warn(`could not restore queued takes — ${messageFor(error)}`),
-      )
+      if (stopping.signal.aborted || record.session_id !== next.session_id) return
+      stream?.rebind(next.session_id)
+      follow(next.session_id, next.transcript_path)
+      void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
 
     await requireActive()
@@ -1603,10 +1573,13 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: ({ content, eventId, take }) =>
+          notification: ({ content, eventId, dispatchMessageId, take }) =>
             deliver({
               content,
               ...(eventId === undefined ? {} : { eventId }),
+              ...(dispatchMessageId === undefined
+                ? {}
+                : { cardDispatchMessageId: dispatchMessageId }),
               ...(take === undefined ? {} : { take }),
             }),
         },

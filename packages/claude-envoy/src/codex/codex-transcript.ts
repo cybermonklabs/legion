@@ -3,7 +3,8 @@ import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
-import { envoyCardEvent } from "../envoy-card-event"
+import { dispatchCardWords, envoyCardEvent } from "../envoy-card-event"
+import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
@@ -22,7 +23,8 @@ import { threadIdShape } from "./codex-thread-id"
  * messages and compaction summaries become conversation rows, including runtime instructions
  * and hook deliveries. A row this plugin delivered is named from what its inbox kept of the
  * delivery (`CodexDeliveries`, `./codex-inbox`), never from its words: a hook context's messages,
- * and a message `codex queue` was handed, an Envoy card's or a person's Dispatch message. Every
+ * and a message `codex queue` was handed, an Envoy card's or a person's Dispatch message, where a
+ * person's Send that came as a card is theirs, tagged with the Send its delivery named. Every
  * other completed UserMessage is the person's own, with all of its words, except a whole realtime
  * delegation block with no client id. Codex submits its own delegation with no client id, and an
  * app-server client, such as `codex exec`, submits its input with none too; nothing in the
@@ -49,11 +51,14 @@ export type CodexTranscriptEvent =
       readonly text: string
       readonly at: number
       readonly dispatchMessageId?: string
-      /** A completed UserMessage's own text items, in its order; absent on a Dispatch message
-       *  the hook delivered. */
+      /** The take the session records at this row: a message `codex queue` was handed is taken
+       *  where the rollout holds the row Codex wrote for it (`CodexQueuedDelivery.take`). */
+      readonly take?: TakenMessage
+      /** A completed UserMessage's own text items, in its order; absent on a row the hook
+       *  delivered. */
       readonly texts?: readonly string[]
-      /** A completed UserMessage's local pictures and sounds; absent on a Dispatch message the
-       *  hook delivered. */
+      /** A completed UserMessage's local pictures and sounds; absent on a row the hook
+       *  delivered. */
       readonly attachments?: readonly CodexLocalAttachment[]
     }
   | {
@@ -73,6 +78,8 @@ export type CodexTranscriptEvent =
       /** The local paths this row's message names (`contextPaths`, `permissionsPaths`), which the
        *  host hides from this row on, as it hides the paths of a `paths` event. */
       readonly paths?: readonly string[]
+      /** The take the session records at this row, as a person's row's `take` is. */
+      readonly take?: TakenMessage
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -150,10 +157,15 @@ function outputText(output: unknown): string {
   return contentText(output)
 }
 
-function lineTime(line: Json, fallback: number): number {
+/** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
+ *  takes the place just after the row before it (`at`, `./codex-agent-stream`) in every process
+ *  that reads the rollout, and never the clock of the one that read it. */
+const UNDATED_LINE_AT = 0
+
+function lineTime(line: Json): number {
   const stamp = text(line["timestamp"])
   const parsed = stamp === undefined ? Number.NaN : Date.parse(stamp)
-  return Number.isFinite(parsed) ? parsed : fallback
+  return Number.isFinite(parsed) ? parsed : UNDATED_LINE_AT
 }
 
 /** Codex's content annotations are positional, one kind per content item. */
@@ -330,11 +342,24 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
   }
 }
 
+/** A person's Send a card delivers, as their row's tag and words: where its delivery named the
+ *  Send (`CodexInboxItem.cardDispatchMessageId`) and its words are a Dispatch message's
+ *  (`dispatchCardWords`), which are that Send's stored body. */
+function cardSend(
+  tag: string | undefined,
+  words: string,
+): { readonly dispatchMessageId: string; readonly text: string } | undefined {
+  if (tag === undefined) return undefined
+  const delivered = dispatchCardWords(words)
+  return delivered === undefined ? undefined : { dispatchMessageId: tag, text: delivered }
+}
+
 /** The UserMessage `words`, of the input `content`, that this plugin handed `codex queue` as
- *  `queued` says: a person's Dispatch message, theirs and tagged with it, else an Envoy message.
- *  A text `fitArgument` cut (it cuts every queued text past its bound) shows the start Codex got,
- *  read as a card where it reads as one, then the line naming the file that holds all of it, a
- *  local path of this plugin's, hidden. */
+ *  `queued` says: a person's Dispatch message, theirs and tagged with it; a card that delivers a
+ *  person's Send, theirs, tagged with it and in its words (`cardSend`); else an Envoy message.
+ *  Each carries the take `queued` holds. A text `fitArgument` cut (it cuts every queued text past
+ *  its bound) shows the start Codex got, read as a card where it reads as one, then the line
+ *  naming the file that holds all of it, a local path of this plugin's, hidden. */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -345,20 +370,27 @@ function queuedEvent(
   const cut = queued.cut === true ? readSpilledEnding(words) : undefined
   const start = cut === undefined ? words : words.slice(0, cut.start)
   const ending = cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]")
-  if (queued.dispatchMessageId === undefined) return envoyEvent(start, id, at, ending)
+  const take = queued.take === undefined ? {} : { take: queued.take }
+  const person =
+    queued.dispatchMessageId === undefined
+      ? cardSend(queued.cardDispatchMessageId, start)
+      : { dispatchMessageId: queued.dispatchMessageId, text: start }
+  if (person === undefined) return { ...envoyEvent(start, id, at, ending), ...take }
   return {
     at,
-    dispatchMessageId: queued.dispatchMessageId,
+    dispatchMessageId: person.dispatchMessageId,
     id,
     kind: "user",
-    text: `${start}${ending}`,
+    text: `${person.text}${ending}`,
     ...userInput(content),
+    ...take,
   }
 }
 
 /** The rows of a hook context whose messages the inbox kept (`CodexDeliveries.context`), each in
- *  its place: a person's Dispatch message theirs, with all of its words and its tag, and an Envoy
- *  message Envoy's. */
+ *  its place: a person's Dispatch message theirs, with all of its words and its tag, a card that
+ *  delivers a person's Send theirs, tagged with it and in its words (`cardSend`), and an Envoy
+ *  message Envoy's. None carries a take: the hook records its own once Codex has its context. */
 function hookEvents(
   items: readonly CodexInboxItem[],
   id: string,
@@ -366,14 +398,18 @@ function hookEvents(
 ): CodexTranscriptEvent[] {
   return items.map((item, index): CodexTranscriptEvent => {
     const itemId = `${id}:${index}`
-    return item.dispatchMessageId === undefined
+    const person =
+      item.dispatchMessageId === undefined
+        ? cardSend(item.cardDispatchMessageId, item.content)
+        : { dispatchMessageId: item.dispatchMessageId, text: item.content }
+    return person === undefined
       ? envoyEvent(item.content, itemId, at)
       : {
           at,
-          dispatchMessageId: item.dispatchMessageId,
+          dispatchMessageId: person.dispatchMessageId,
           id: itemId,
           kind: "user",
-          text: item.content,
+          text: person.text,
         }
   })
 }
@@ -704,11 +740,11 @@ function contextEvents(
  */
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
-): (raw: string, now?: number) => CodexTranscriptEvent[] {
-  return (raw, now = Date.now()) => lineEvents(raw, now, deliveries)
+): (raw: string) => CodexTranscriptEvent[] {
+  return (raw) => lineEvents(raw, deliveries)
 }
 
-function lineEvents(raw: string, now: number, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
+function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -718,7 +754,7 @@ function lineEvents(raw: string, now: number, deliveries: CodexDeliveries): Code
   const line = record(parsed)
   const payload = record(line?.["payload"])
   if (line === undefined || payload === undefined) return []
-  const at = lineTime(line, now)
+  const at = lineTime(line)
   // No process-local counter or clock enters an identity, including on old, unnumbered rollouts.
   let entryId = text(payload["id"])
   const id = (): string =>

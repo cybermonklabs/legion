@@ -34,7 +34,7 @@ function eventsOf(path: string): CodexTranscriptEvent[] {
   return readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line !== "")
-    .flatMap((line) => read(line, 0))
+    .flatMap((line) => read(line))
 }
 
 /** The events of one line read alone, by a reader that has read no `session_meta` and whose
@@ -133,6 +133,16 @@ describe("transcriptReader", () => {
     expect(transcriptEvents(JSON.stringify({ type: "event_msg" }))).toEqual([])
   })
 
+  // Every process that reads the rollout, live, after a restart or for a history page, gives the
+  // line the same time, so its row takes the place just after the row before it in each.
+  test("a line with no timestamp of its own is read at the epoch, never at the reader's clock", () => {
+    const line = JSON.stringify({
+      payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
+      type: "event_msg",
+    })
+    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+  })
+
   // The reader runs in the session's Envoy server over each line of the rollout, live and again
   // at each replay, so it reads a line in time that grows with the line's length and no faster.
   // Each line below is a context item or a person's message of Codex's shape that holds what
@@ -224,7 +234,8 @@ describe("transcriptReader", () => {
   })
 
   // A UserMessage's words are looked up once, by their digest, in what the session's inbox kept
-  // of what `codex queue` was handed.
+  // of what `codex queue` was handed. The inbox kept these words as a text `fitArgument` cut, so
+  // the reader looks for the line naming the file that holds all of it, which they never end with.
   test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
     const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
     const words = `hello${opened.repeat(10_000)}`
@@ -242,13 +253,28 @@ describe("transcriptReader", () => {
       timestamp: "2026-11-14T00:00:00.000Z",
       type: "event_msg",
     })
-    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
+    const inbox = join(directory, "long-cut")
+    recordQueued(
+      inbox,
+      words,
+      { content: "the whole message", dispatchMessageId: "long-send" },
+      QUEUED_AT,
+    )
+    const read = transcriptReader(inboxDeliveries(inbox))
     const started = performance.now()
     const events = read(line)
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, attachments: [], id: "long", kind: "user", text: words, texts: [words] },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "long-send",
+        id: "long",
+        kind: "user",
+        text: words,
+        texts: [words],
+      },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -496,6 +522,103 @@ describe("the sender of a row this plugin delivered", () => {
       ["typed", undefined],
     ])
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+  })
+
+  // A person's Send that arrives as a card - its Dispatch attempt spent - names the Send in the
+  // card's delivery, never in its words: it is the person's row, tagged with that Send and in the
+  // words the card delivered, wherever the card came in.
+  const sendCard =
+    "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    payload:\n      body: Ship it."
+  const sendTake = { messageId: "send-1", sessionId: "session-1" }
+  const sendAsCard: CodexInboxItem = {
+    cardDispatchMessageId: "send-1",
+    content: sendCard,
+    eventId: "event-1",
+    take: sendTake,
+  }
+
+  test("a Send codex queue was handed as a card is the person's row, tagged with that Send, in its words, with its take", () => {
+    const inbox = inboxes()
+    recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
+    const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
+
+    expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        take: sendTake,
+        text: "Ship it.",
+        texts: [sendCard],
+      },
+    ])
+  })
+
+  // The hook records its own take once its context reached Codex, so the row carries none.
+  test("a Send the hook delivered as a card is the person's row, tagged with that Send, in its words", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [sendAsCard])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+  })
+
+  // `codex queue`'s return says only that Codex stored the message: the row Codex wrote for that
+  // run is where the session took it, so the row carries the take its delivery was kept with.
+  test.each([
+    [
+      "a person's Dispatch message",
+      { content: "Ship it.", dispatchMessageId: "send-1", take: sendTake },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        take: sendTake,
+        text: "Ship it.",
+        texts: ["Ship it."],
+      },
+    ],
+    [
+      "an issue's card",
+      { content: sendCard, eventId: "event-1", take: sendTake },
+      {
+        at,
+        card: true,
+        content: sendCard,
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message from dispatch",
+        take: sendTake,
+      },
+    ],
+    [
+      "a tagged card that delivers no Dispatch message's words",
+      {
+        cardDispatchMessageId: "send-1",
+        content: "envoy:\n  from: alice\n  message: hi",
+        take: sendTake,
+      },
+      {
+        at,
+        card: true,
+        content: "hi",
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message from alice",
+        take: sendTake,
+      },
+    ],
+  ] as const)("%s codex queue was handed carries its take on its row", (_label, item, row) => {
+    const inbox = inboxes()
+    recordQueued(inbox, item.content, item, QUEUED_AT)
+    const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
+
+    expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
   })
 
   // A whole realtime delegation block names no sender: Codex submits its own with no client id,
