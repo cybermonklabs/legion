@@ -383,11 +383,14 @@ func (b *bridge) readAgain() {
 
 // awaitsRead is whether a delivery or a stop waits for a read of the native transcript: one in
 // unechoed, a stop in settling that waits for the transcript (awaitsTranscript), a frame that
-// became undecided since the last read started or a journal that opened during it (readWanted),
-// or, while no snapshot is loaded, a queued delivery with a native UUID (deliver).
+// became undecided since the last read started (readWanted), while no snapshot is loaded a queued
+// delivery with a native UUID (deliver), or an open journal beside a snapshot that a read made
+// while it was shut loaded without the restored rows, since no frame is handed over before a read
+// loads them (sendable).
 func (b *bridge) awaitsRead() bool {
 	return len(b.unechoed) > 0 || slices.ContainsFunc(b.settling, b.awaitsTranscript) || b.readWanted ||
-		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" })
+		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" }) ||
+		b.native != nil && b.journal != nil && !b.restoredLoaded
 }
 
 // transcriptEvidence decides each frame the evidence rule holds after its step ended (stepEnded,

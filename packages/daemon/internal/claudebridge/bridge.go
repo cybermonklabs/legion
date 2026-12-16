@@ -315,9 +315,8 @@ type bridge struct {
 	untold             map[string]struct{}
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
-	// readWanted is a frame having become undecided while a read was under way, or the journal
-	// having opened while a read that loads no restored rows was: the next read may find what
-	// Claude Code recorded of the frame since (undecide), and loads them (journalOpenEnded).
+	// readWanted is a frame having become undecided while a read was under way: the next read
+	// may find what Claude Code recorded of it since (undecide).
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
 	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
 	// decided them, each with the number of the first read that started after its step's end, the
