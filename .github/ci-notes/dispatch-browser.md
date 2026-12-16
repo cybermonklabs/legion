@@ -258,9 +258,10 @@ puts the heaviest leg at 1.03 times the mean at those runs' four legs, and at 1.
 packages/dispatch/e2e/shard-split.ts says why Playwright 1.64.1 has no split by time of its own,
 what the unit is and why, how every leg computes one placement, and what a row with no
 measured time is placed by; `bun e2e/tools/shard-weights.ts --main <count>` reads the table
-again, and `--run <id>` adds a named full-lane run's report. Each leg prints its own line before
-its first row, `shard N of M, placed by measured row time: ...`, with the rows of it that were
-placed by an estimate.
+again, and `--run <id>` adds a named full-lane run's report. A run of more than one part, which
+only the concurrent-edit witness's two parts are, prints its own line before its first row,
+`shard N of M, placed by measured row time: ...`, with the rows of it that were placed by an
+estimate; a whole group (`--shard=1/1`) places nothing, and neither reads the table nor prints it.
 
 Each leg also writes two row lists into the rows/ directory its blob upload carries: every row
 of the selection it read, and the rows Playwright gave it to run
