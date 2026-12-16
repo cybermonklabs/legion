@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+    The daemon's start reads an open pull request again only where its record owes the start a
+    read: it holds no merge answer the merge-state readers stop at (`unknown`, `mergeable` null, an
+    incomplete `blocked`, none read, or one read before its base moved), or a check result of its
+    head would owe a read of GitHub's merge state (its review round waits on GitHub's answer or an
+    approval ends it, a technical review stands at a confirmed conflict, or a check result decides a
+    conflict again), or its debt cannot be worked out. Events keep every other record current, and a
+    delivery GitHub failed is Dispatch's redelivery sweep's, so the start no longer spends the
+    implement App's REST budget (`pull_request_reads`) repeating them. The `recovered_by_boot_read`
+    line is gone. The `boot_read_summary` line now counts the open pull requests owed a read
+    (`owed`), those skipped (`skipped`), and those of the owed whose read failed or that a rate
+    limit left unread (`failed`).
+time: 2026-12-16T10:11:25Z
+custom:
+    Issue: INFRA-4192

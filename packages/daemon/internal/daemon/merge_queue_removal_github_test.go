@@ -106,15 +106,6 @@ func (g *dequeueGitHub) reads(number int) int {
 	return g.pulls[number].reads
 }
 
-// startRead is whether the per-issue read has made both its calls of pull request number: the
-// pull request, and then its reviews.
-func (g *dequeueGitHub) startRead(number int) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull := g.pulls[number]
-	return pull.reads >= 1 && pull.reviewReads >= 1
-}
-
 // holdRead makes GitHub keep the next read of pull request number unanswered until release is
 // called, as GitHub keeps a read it is slow to answer, and answer it then as its answer says.
 // release may be called more than once.

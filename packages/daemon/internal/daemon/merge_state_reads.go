@@ -43,12 +43,13 @@ import (
 // (conflict_confirm.go's conflictConfirm, queueMergeStateFollow). A request for a read that arrives
 // meanwhile ends the follow's wait and starts a climb at once. The reads are held in memory, as the
 // climb is: no row waits in the outbox, and a restart ends them; the daemon's start reads each
-// open pull request again and queues a ladder again for each one GitHub still answers `unknown`
-// for (readIssuesAtStart), which climbs and follows in turn - but for an issue in merging, for
-// which that start read was its one read (ladderAtStart, classify.MergeStateReadOnce), or, where it
-// failed, its base's batch makes that one read (startReadFailed), as a push to its base asks one
-// read of it (queueBaseMergeStates, baseOwed.once): its head sits in GitHub's merge queue, where
-// GitHub answers `unknown`. An issue can hold several pull requests, and each of these reads is of
+// open pull request whose record still owes such a read (startReadOwed) and queues a ladder again
+// for each one GitHub still answers `unknown` for (readIssuesAtStart), which climbs and follows in
+// turn - but for an issue in merging, for which that start read was its one read (ladderAtStart,
+// classify.MergeStateReadOnce), or, where it failed, its base's batch makes that one read
+// (startReadFailed), as a push to its base asks one read of it (queueBaseMergeStates,
+// baseOwed.once): its head sits in GitHub's merge queue, where GitHub answers `unknown`. An issue
+// can hold several pull requests, and each of these reads is of
 // one pull request (pullRead, its repository and its number): its ladder, its place in its base's
 // batch and its log lines, which name the issue the record holds it for. `unknown` is no answer
 // about the head, so nobody is told of it, and a `blocked` answer missing part of what the round

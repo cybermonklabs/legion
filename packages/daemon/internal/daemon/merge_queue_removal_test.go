@@ -102,16 +102,15 @@ const dequeueRetry = 20 * time.Millisecond
 // runtime over a Kubernetes stand-in and a real listener, and the rows under test read only the
 // claim's state.
 //
-// The reads of GitHub are counted from the moment the event is published. The daemon's per-issue
-// read asks the same path once for every issue with an open pull request as the runtime starts
-// (readIssuesAtStart), and logs no line when it ends, so the boot waits until GitHub has counted
-// that read and its reviews read, its last call, for every issue before any case publishes. The
-// per-issue read asks again only after a recorded handoff, and the merge-state ladder only after
-// an opened, synchronize, push, check, review or base-push fact, a start read GitHub answered
-// `unknown`, or a second read of a conflicting head that read no answer, and no case records or
-// applies any of them: GitHub answers no read `unknown` and no head conflicting. Each case then
-// holds the count to the read executor's own lines (one per read), so a read anything else made
-// would fail it.
+// The reads of GitHub are counted from the moment the event is published. The daemon's start
+// reads an open pull request only where its record owes the start a read (readIssuesAtStart,
+// startReadOwed), and the boot waits for the boot_read_summary line it logs once its reads end, so
+// no read of the start lands inside a case. The per-issue read asks again only after a recorded
+// handoff, and the merge-state ladder only after an opened, synchronize, push, check, review or
+// base-push fact, a start read GitHub answered `unknown`, or a second read of a conflicting head
+// that read no answer, and no case records or applies any of them: GitHub answers no read
+// `unknown` and no head conflicting. Each case then holds the count to the read executor's own
+// lines (one per read), so a read anything else made would fail it.
 //
 // Each case has an issue of its own, and each issue but the tenth's and the twelfth's is its own
 // tree root, so the seventeen share one daemon:
@@ -735,7 +734,7 @@ func dequeueHead(number int) string {
 }
 
 // boot runs the daemon over the seeded record until the test ends, and returns once it answers
-// /healthz and its start read (readIssuesAtStart) has read every issue's pull request, which is
+// /healthz and its start read (readIssuesAtStart) has logged its boot_read_summary line, which is
 // the moment the cases' counts of GitHub's reads start from. A failed test prints the end of the
 // daemon's log, which is where a row that never finished says why.
 func (r *dequeueRig) boot(t *testing.T) {
@@ -747,13 +746,8 @@ func (r *dequeueRig) boot(t *testing.T) {
 			t.Logf("the end of the daemon's log:\n%s", log[max(0, len(log)-idleRigLogTailBytes):])
 		}
 	})
-	r.await(t, "the start read of every issue's pull request and its reviews (readIssuesAtStart)", func() bool {
-		for _, issue := range r.issues {
-			if !r.github.startRead(issue.number) {
-				return false
-			}
-		}
-		return true
+	r.await(t, "the start read's boot_read_summary line (readIssuesAtStart)", func() bool {
+		return len(loggedMessages(t, r.logs.String(), "boot_read_summary")) == 1
 	})
 }
 
