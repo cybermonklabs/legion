@@ -135,12 +135,12 @@
 # digest of that release's archive, and it moves with the pin.
 ARG BUN_VERSION=1.4.4
 ARG MISE_VERSION=v2026.8.12
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only; `install-jj`'s
-# mise step reads this pair from here too). Take the hash from the output of
-# `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a forged line added
-# outside its signed block does not stop `gpg --verify` from reporting a good signature, but
-# `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash only once that
-# command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
+# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only). Take the hash
+# from the output of `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a
+# forged line added outside its signed block does not stop `gpg --verify` from reporting a good
+# signature, but `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash
+# only once that command reports a good signature from release key
+# 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
@@ -594,9 +594,8 @@ RUN set -eu; \
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
 # anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# CLI. The image carries this mise for the scripts a role runs (the runtime stage says which), and the
+# build runs nothing of it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION

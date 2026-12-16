@@ -17,7 +17,6 @@
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
-# `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
@@ -66,7 +65,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -108,18 +107,19 @@
 # reader is a Bazel repository rule rather than an action, bazel/ci_tools.bzl's ci_tools_archive,
 # which holds the release and the copy to the row's digest as .github/scripts/ci-tools.sh does.
 # That rule reads the jj, changie, helm, pulumi-cli, crane, bazel and Quint rows too, beside the
-# installs that read them, for the tests that run those tools as declared inputs; it reads a jj
-# row's primary bytes at its `mirror_from`, the release mise reads, and holds the member to the
-# row's digest.
+# installs that read them, for the tests that run those tools as declared inputs; for a jj row it
+# holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
+# digest.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
-# `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
-# and .github/actions/install-jj verifies the mise archive and nothing of the jj binary mise then
-# builds or downloads.
-# A GitHub zip and an npm tarball are different archives of the same program, so the only literal
-# both can be held to is the digest of the binary that ends up installed.
-# That is what those rows pin, and the check runs on the primary path too: an install that got its
-# bytes from the third party verifies the same digest as one that got them from the second source.
+# Each of those rows has two sources that serve different archives of the same program: a GitHub
+# zip and an npm tarball for Bun, and a GitHub tarball and a copy of the binary alone for jj.
+# The only literal both can be held to is the digest of the binary that ends up installed, so that
+# is what those rows pin, and the check runs on the primary path too.
+# `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
+# that action holds the Bun the third party installed to the same digest as one the second source
+# served. The jj tarball the primary serves carries a digest of its own in `primary_digest`, as
+# uv's does, and .github/scripts/ci-tools.sh holds it to that before it takes the member out.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -267,79 +267,42 @@ tools:
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
 
-  # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
-  # stage installs the same way. The version and the digest are the `ARG MISE_VERSION` and
-  # `ARG MISE_SHA256` pair of packages/daemon/docker/worker.Dockerfile, without the tag's `v`.
-  - name: mise
-    version: 2026.8.12
-    digest: 0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-    digest_of: the release tarball mise-v2026.8.12-linux-x64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
-    mirror_member: ""
-
-  # mise for an arm64 runner, which .github/actions/install-jj installs jj with there. The worker
-  # image builds for linux/amd64 alone, so no ARG of its Dockerfile pins this digest: it is the
-  # one the release's own SHASUMS256.txt gives for this tarball, and the version is the mise
-  # row's, which check-ci-tools.sh holds to ARG MISE_VERSION.
-  - name: mise-aarch64
-    version: 2026.8.12
-    digest: 3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756184
-    digest_of: the release tarball mise-v2026.8.12-linux-arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
-    mirror_member: ""
-
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
   # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
   # `v` that tool spec does not.
-  # `primary` is empty because mise fetches the primary bytes: .github/actions/install-jj runs
-  # `mise x github:sjawhar/jj@<version>`, and no CI job of this repository reaches that asset
-  # itself. The worker image's tools stage fetches the same archive and holds it to its own
-  # `ARG JJ_SHA256`, which is this row's `primary_digest`: the digest of the tarball the primary
-  # serves, which bazel/ci_tools.bzl checks before it takes the member out.
-  # The digest is of the binary mise installs, so the second source and the primary path are held
-  # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
-  # it, which is what the copy holds.
+  # .github/actions/install-jj fetches `primary` with .github/scripts/ci-tools.sh, as the worker
+  # image's tools stage fetches the same archive. The image holds it to its own `ARG JJ_SHA256`,
+  # which is this row's `primary_digest`: the digest of the tarball the primary serves, which the
+  # helper and bazel/ci_tools.bzl each check before they take `primary_member` out.
+  # The digest is of that member, the binary itself, so the primary and the second source are held
+  # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
+  # which is what the copy holds.
   - name: jj
     version: 0.46.0-sami.20261209-063922
     digest: c014ba367efa7c7af98ae9237dcd653a8ca7c71f45855bc27894659ac278ce1c
     digest_of: the jj binary itself, the 26414784-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: ""
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
     primary_digest: 2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
     primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz, whole
-    primary_member: ""
+    primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
-  # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
-  # on the row above, `primary` is empty because mise fetches the primary bytes, and the digest is
-  # of the binary mise installs; `primary_digest` is the release's own asset digest for the
-  # tarball `mirror_from` names, which this one was read out of.
+  # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
+  # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
+  # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
     version: 0.46.0-sami.20261209-063922
     digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c
     digest_of: the jj binary itself, the 22513376-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: ""
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
     primary_digest: 39cf7c142b0f2590dd301090bb1d78615956319740c4c6aa95927529c11f0486
     primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz, whole
-    primary_member: ""
+    primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
