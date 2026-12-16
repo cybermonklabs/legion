@@ -533,6 +533,7 @@ MODULES = {
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartHandedOff",
         "Cores.Workflow.StartOneDecider",
         "Cores.Workflow.Step",
@@ -887,6 +888,10 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
     ],
+    "Cores.Workflow.StartAgentExclusive": [
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.StartOneDecider",
+    ],
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
     ],
@@ -1045,6 +1050,7 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.Witnesses.WorkStandsGap",
