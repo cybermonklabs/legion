@@ -1145,6 +1145,62 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
   expectWholeHolders(judged, "code", "the open of A");
 });
 
+// SLOW(>=2s): a thread with no document whose reply, by a session the registry names late, holds a long code line scrolled sideways while the open waits.
+test("a code block in a thread with no document, scrolled sideways while the open waits, is judged by its own box: in view and counted while any of it is in view, on an entry of its own, and the open ends on an element entry", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const longLine = `const route = "${"wide/".repeat(80)}"; // the line runs past the column`;
+  const thread = await seedThread(issue, "A thread with no document.", [
+    {
+      body: ["The reviewer's reply holds a long code line.", "", "```ts", longLine, "```"].join(
+        "\n"
+      ),
+      by: "other",
+    },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await readAll(thread.root);
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const reply = turnOf(thread.replies[0]);
+  const target = threadTarget(thread.root, { kinds: { code: `${reply} pre` } });
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  // The reply's byline stands naming, in view, so the open waits while the reader scrolls the
+  // code block sideways.
+  await expect(
+    pane.locator(`${reply} [data-agent-name][data-inbox-open-naming]`),
+    "cannot decide: the byline never stood unsettled"
+  ).toHaveCount(1);
+  await paintedAfterInsertion(page, `${reply} pre`);
+  const scrolled = await pane.locator(`${reply} pre`).evaluate((pre) => {
+    pre.scrollLeft = Math.floor((pre.scrollWidth - pre.clientWidth) / 2);
+    return { at: performance.now(), offset: pre.scrollLeft };
+  });
+  expect(scrolled.offset, "cannot decide: the code block does not scroll sideways").toBeGreaterThan(
+    0
+  );
+  registry.release();
+  const opened = await awaitMark(page, from, target);
+  expect(
+    scrolled.at,
+    "cannot decide: the open was marked before the code block was scrolled sideways"
+  ).toBeLessThan(opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY);
+  const judged = expectElementEnd(opened, "the open with its code block scrolled sideways");
+  expectCounted(judged, "code", "the open with its code block scrolled sideways");
+  expect(
+    shownOf(judged, "code")
+      .filter(({ element }) => element.tag === "pre")
+      .map(({ end }) => !Number.isNaN(end)),
+    "the pre itself in view at the mark, with a valid entry of its own"
+  ).toEqual([true]);
+});
+
 /** One frame of a decision reply's body across a reopen: whether the body element the reader had
  *  before B was pressed stands there, whether the reply's body holds no block or is gone, and its
  *  table's sideways offset and how far that table can scroll, null with no table. */
@@ -1260,7 +1316,9 @@ function keptAfterReopen(page: Page, ask: string, reply: string) {
  *  reopen takes item 5's swap: the card and its option rows keep their elements, the reply's body
  *  element stays and holds blocks in every frame, and its text holders are new elements tagged
  *  for the new selection. The table holds the reader's offset in every frame of the reopen in
- *  which it can scroll that far, and in the last. Answers the reopen's judgement. */
+ *  which it can scroll that far, and in the last, and its cells outside its scrollport at the
+ *  reopen's mark are not in view and not counted (`expectCellsNotCounted`). Answers the reopen's
+ *  judgement. */
 async function reopenDecisionTable(
   page: Page,
   table: string,
@@ -1367,19 +1425,20 @@ async function reopenDecisionTable(
   expect(frames.at(-1)?.table?.scrollLeft, "the table's offset in the last frame").toBe(
     scrolled.offset
   );
+  expectCellsNotCounted(reopened, "cells scrolled out of the scroller, kept across the reopen");
   expectTagsWrittenAtBuild(reopened, "the reopen of decision A");
   return judged;
 }
 
 // SLOW(>=2s): a document of two open decisions, A's ask carrying a reply with a wide table scrolled sideways, opened A, B, A.
-test("a wide table in a reply on a decision's ask, scrolled sideways, keeps the reader's offset through the reselection's swap (A, then B, then A): in every frame of the reopen in which it can scroll that far, and in the last", async ({
+test("a wide table in a reply on a decision's ask, scrolled sideways, keeps the reader's offset through the reselection's swap (A, then B, then A): in every frame of the reopen in which it can scroll that far, and in the last, and its cells scrolled out are not in view and not counted", async ({
   page,
 }) => {
   await reopenDecisionTable(page, wideTable(3, 30, "column"), 0);
 });
 
 // SLOW(>=2s): a document of two open decisions, A's ask carrying a reply with a table of sixty rows of ten cells scrolled sideways, opened A, B, A.
-test("a table of more than one batch of nodes in a reply on a decision's ask, scrolled sideways, goes through the reselection's swap on the painter's shell path, ends on an element entry with its cells counted, and keeps the reader's offset in every frame of the reopen in which it can scroll that far", async ({
+test("a table of more than one batch of nodes in a reply on a decision's ask, scrolled sideways, goes through the reselection's swap on the painter's shell path, ends on an element entry with its cells in view counted and those scrolled out not, and keeps the reader's offset in every frame of the reopen in which it can scroll that far", async ({
   page,
 }) => {
   const judged = await reopenDecisionTable(page, wideTable(60, 10), 500);
