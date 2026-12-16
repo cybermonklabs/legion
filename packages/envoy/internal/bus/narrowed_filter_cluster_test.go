@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +31,7 @@ import (
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_a"
 	agent := contracts.LegacyAgentSubject(session)
 	const teamT, teamU, teamOther = "notifications.team.t", "notifications.team.u", "notifications.team.other"
