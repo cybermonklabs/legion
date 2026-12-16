@@ -14,8 +14,11 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
-- `entries/<id>.json`: one file per step entry, which `ci-job-lean-cores` reads as its matrix.
-- `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `ci-job-lean-cores`'s `lean-cores-models` job builds every model's modules beside the legs, so a broken proof or `#guard_msgs` line fails CI; no model entry at all fails it as UNKNOWN.
+- `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
+- `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
+- `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
+- `modules.bzl`: every module and what it imports, and each entry's modules, which `leancores` writes from the Lean files' imports and the entry files (`go run ./internal/core/lean/leancores generate`, in `packages/daemon`); `leancores_test` fails while it is stale, so no BUILD line names a module.
+- `cores.bzl`, `lean-module.sh` and `entry-test.sh`: the Bazel targets, below.
 
 ## The pattern a core follows
 
@@ -31,6 +34,23 @@ Lean proves the core's theorems over the copy.
 - The copy is written by structural recursion, so `decide` can evaluate a concrete sequence.
 
 ## Build and run it
+
+Bazel builds and tests each entry with the Lean toolchain `MODULE.bazel` declares, so no elan and no network are needed:
+
+```sh
+bazel test //packages/daemon/internal/core/lean:all   # every entry, the harness and the models
+bazel test //packages/daemon/internal/core/lean:step_workflow_test
+bazel build //packages/daemon/internal/core/lean:Cores.Workflow.Step   # one module and its imports
+```
+
+Each module is a target of its own, named after it: `lake build <module>` in a project that holds its source, its imports' sources and their builds, so Lake builds that module alone, and Bazel's caches rebuild a changed module and its importers and nothing else.
+A broken proof or a `#guard_msgs` axioms line fails the module's build.
+An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project, every source and the build of each of the entry's modules, so each `TestLean_` test's own `lake build` finds the entry's modules built, and builds there a module the entry does not.
+It fuzzes the entry's fuzz target for 60 s beside them, then holds each test the entry names to a pass, the targets' packages to `go.packages`, and the run to the entry's `limit`, the target's deadline.
+`harness_test` does the same for the harness every copy links.
+The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
+
+By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
 
 ```sh
 cd packages/daemon/internal/core/lean

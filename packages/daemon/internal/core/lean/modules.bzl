@@ -1,0 +1,964 @@
+"""The daemon cores' Lake project as its Bazel targets read it (cores.bzl): each module of Cores
+and the modules of Cores it imports, and each entry's modules.
+
+Generated from the Lean files' imports and the entry files by
+`go run ./internal/core/lean/leancores generate`, run in packages/daemon; leancores_test fails while
+this file is not what that writes. Do not edit it.
+"""
+
+# Each module of Cores, and the modules of Cores it imports.
+MODULES = {
+    "Cores.Acceptance.Daemon.ControllerUnfaulted": [
+        "Cores.Daemon.Faults.RouteDropController",
+        "Cores.Daemon.WorkflowOnce",
+    ],
+    "Cores.Acceptance.Daemon.RouteEffectIds": [
+        "Cores.Daemon.WorkflowOnce",
+    ],
+    "Cores.Acceptance.Daemon.RouteReuseItem": [
+        "Cores.Daemon.TableWitnesses",
+        "Cores.Daemon.WorkflowWitnesses",
+    ],
+    "Cores.Acceptance.Daemon.RouteStateForgotten": [
+        "Cores.Daemon.WorkflowFrame",
+        "Cores.Daemon.WorkflowRun",
+    ],
+    "Cores.Acceptance.Daemon.RouteTellAgain": [
+        "Cores.Daemon.WorkflowOnce",
+    ],
+    "Cores.Acceptance.Daemon.TableDoNothing": [
+        "Cores.Daemon.Faults.OutageDoNothing",
+        "Cores.Daemon.TableProofs",
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Acceptance.Daemon.TableOutageForgotOnRestart": [
+        "Cores.Daemon.Faults.OutageForgotOnRestart",
+        "Cores.Daemon.TableProofs",
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Acceptance.Settle.Common": [
+        "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Acceptance.Settle.DoneMidLoop": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.DoneUnattested": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.GateIdentity": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.MoveOnUnconstrained": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.OneRound": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.ReadNotAsked": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.Rejections": [
+        "Cores.Acceptance.Settle.MoveOnUnconstrained",
+        "Cores.Workflow.Faults.SettleLeavesComplete",
+    ],
+    "Cores.Acceptance.Settle.RejoinKeepsOwed": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.SettleGateFrame": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Settle.SettleRunEndNotOver": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Acceptance.Settle.StayMoved": [
+        "Cores.Acceptance.Settle.Common",
+    ],
+    "Cores.Acceptance.Workflow.AttestingPartition": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed": [
+        "Cores.Acceptance.Workflow.StillDropsMergerOwed",
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed": [
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.AwaitBusyStartClosed": [
+        "Cores.Workflow.C5Points",
+    ],
+    "Cores.Acceptance.Workflow.AwaitKeepsOwedClosed": [
+        "Cores.Acceptance.Workflow.Transport",
+    ],
+    "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed": [
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.AwaitPayloadForged": [
+        "Cores.Acceptance.Workflow.Transport",
+    ],
+    "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed": [
+        "Cores.Workflow.C5Points",
+    ],
+    "Cores.Acceptance.Workflow.AwaitStartStateClosed": [
+        "Cores.Acceptance.Workflow.Transport",
+    ],
+    "Cores.Acceptance.Workflow.AwaitStateUnheld": [
+        "Cores.Acceptance.Workflow.Transport",
+    ],
+    "Cores.Acceptance.Workflow.B1Closed": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.B3Closed": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.B4Closed": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Acceptance.Workflow.C7Closed": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.EntryForgetsHeldStart": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.FaultTypes": [
+        "Cores.Workflow.Faults.AttestingApprovalRefused",
+        "Cores.Workflow.Faults.AttestingFail",
+        "Cores.Workflow.Faults.AttestingMoves",
+        "Cores.Workflow.Faults.AttestingPass",
+        "Cores.Workflow.Faults.AttestingPassThrough",
+        "Cores.Workflow.Faults.AttestingReviewGate",
+        "Cores.Workflow.Faults.AttestingSilent",
+        "Cores.Workflow.Faults.AwaitAgentAgain",
+        "Cores.Workflow.Faults.AwaitAgentRetakes",
+        "Cores.Workflow.Faults.CloseEarly",
+        "Cores.Workflow.Faults.L15",
+        "Cores.Workflow.Faults.MootAnyBy",
+        "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.OpenOnResend",
+        "Cores.Workflow.Faults.OpenTwice",
+        "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.RefusalReceipt",
+        "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.ResetAllocator",
+        "Cores.Workflow.Faults.RestartMoots",
+        "Cores.Workflow.Faults.ReturnOweFailure",
+        "Cores.Workflow.Faults.RunEndLeavesOwed",
+        "Cores.Workflow.Faults.RunEndOwnEnds",
+        "Cores.Workflow.Faults.SettleReleaseFirst",
+        "Cores.Workflow.Faults.SettleStartOpens",
+        "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.StartMootUnwithdrawn",
+        "Cores.Workflow.Faults.StartPointClosesOther",
+        "Cores.Workflow.Faults.WorkPointCloses",
+    ],
+    "Cores.Acceptance.Workflow.IdentityAndControls": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.InvalidSpendsKey": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.L15Reading": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.Faults.L15",
+    ],
+    "Cores.Acceptance.Workflow.LeftForgetsHeldStart": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.OpenOnceSilent": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Faults.SilentAnswers",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.OtherEventOfKind": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Acceptance.Workflow.PullRequestMootsOther": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Acceptance.Workflow.PullRequestSilent": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Acceptance.Workflow.SettleSkipsAttest": [
+        "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Acceptance.Workflow.StartOutputCorrupted": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.StillDropsMergerOwed": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.StuckForgesApproval": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.StuckForgetsHeldStart": [
+        "Cores.Acceptance.Workflow.Transport",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Acceptance.Workflow.Transport": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.C5",
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.C5Points",
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.C5Starts",
+    ],
+    "Cores.Codec": [
+        "Cores.Core",
+    ],
+    "Cores.Core": [],
+    "Cores.Core.Link": [
+        "Cores.Codec",
+    ],
+    "Cores.Core.OutcomeTests": [
+        "Cores.Core",
+    ],
+    "Cores.Daemon.Faults.AcceptCloseNeverOpened": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.AcceptInvalidOpen": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.AcceptInvalidOutcome": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropControllerNotice": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropOnRestart": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropOutageJoin": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropOwnerNotice": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropPointRequests": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropWorkPoint": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.EndItemEarly": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.ExtraJoin": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.IgnoreBadMoot": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.KeepEnded": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.LateOutagePoint": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.LateOutagePointInt64": [
+        "Cores.Daemon.Faults.LateOutagePoint",
+    ],
+    "Cores.Daemon.Faults.MootAnyBy": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.MoveDeadline": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.NoticeDischarge": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.OutageDoNothing": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.OutageEndWhileOpen": [
+        "Cores.Daemon.Faults.EndItemEarly",
+    ],
+    "Cores.Daemon.Faults.OutageForgotOnRestart": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.PruneUnended": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.RepeatOpen": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.RouteCarryAny": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteDropController": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteForget": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteLater": [
+        "Cores.Daemon.WorkflowRun",
+    ],
+    "Cores.Daemon.Faults.RouteLaterInt64": [
+        "Cores.Daemon.Faults.RouteLater",
+    ],
+    "Cores.Daemon.Faults.RouteOpenNotice": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteOwnerOnly": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteShift": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteTellAnyway": [
+        "Cores.Daemon.Faults.WorkflowStart",
+    ],
+    "Cores.Daemon.Faults.RouteTellTwice": [
+        "Cores.Daemon.WorkflowOnce",
+    ],
+    "Cores.Daemon.Faults.TellAtWorkPoint": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.TellBeforeWorkPoint": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.WorkflowCompare": [
+        "Cores.Daemon.Workflow",
+    ],
+    "Cores.Daemon.Faults.WorkflowDropsOpen": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.WorkflowMootPassed": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.WorkflowNoOwnerCheck": [
+        "Cores.Daemon.Faults.WorkflowCompare",
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.WorkflowSkipsOutage": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.WorkflowStart": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.WorkflowStartBound": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Table": [
+        "Cores.Core",
+    ],
+    "Cores.Daemon.TableLink": [
+        "Cores.Daemon.TableWire",
+    ],
+    "Cores.Daemon.TableProofs": [
+        "Cores.Daemon.TableSpec",
+    ],
+    "Cores.Daemon.TableRules": [
+        "Cores.Daemon.Table",
+    ],
+    "Cores.Daemon.TableSpec": [
+        "Cores.Daemon.TableRules",
+    ],
+    "Cores.Daemon.TableWire": [
+        "Cores.Codec",
+        "Cores.Daemon.Table",
+    ],
+    "Cores.Daemon.TableWitnesses": [
+        "Cores.Daemon.TableSpec",
+    ],
+    "Cores.Daemon.Workflow": [
+        "Cores.Daemon.Table",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Daemon.WorkflowFrame": [
+        "Cores.Daemon.Faults.WorkflowStart",
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.WorkflowLink": [
+        "Cores.Core.Link",
+        "Cores.Daemon.Faults.WorkflowCompare",
+        "Cores.Daemon.TableLink",
+        "Cores.Workflow.Link",
+    ],
+    "Cores.Daemon.WorkflowOnce": [
+        "Cores.Daemon.WorkflowRun",
+    ],
+    "Cores.Daemon.WorkflowProofs": [
+        "Cores.Daemon.TableProofs",
+        "Cores.Daemon.TableRules",
+        "Cores.Daemon.Workflow",
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Daemon.WorkflowRun": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.WorkflowWitnesses": [
+        "Cores.Daemon.Faults.WorkflowStart",
+        "Cores.Daemon.WorkflowRun",
+        "Cores.Workflow.PullRequestMergeWitness",
+    ],
+    "Cores.Tree": [
+        "Cores.Tree.Cases",
+        "Cores.Tree.Faults.AnyUnlabelledStops",
+        "Cores.Tree.Faults.BacklogRefusal",
+        "Cores.Tree.Faults.ReopenKeepsPlan",
+        "Cores.Tree.Faults.StopOnlyRoot",
+        "Cores.Tree.Faults.UnlinkAtBoot",
+        "Cores.Tree.Faults.UnlistedParentAccepted",
+        "Cores.Tree.Faults.WalkStopsAtUnlisted",
+        "Cores.Tree.Model",
+        "Cores.Tree.Proofs",
+        "Cores.Tree.State",
+    ],
+    "Cores.Tree.Cases": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.AnyUnlabelledStops": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.BacklogRefusal": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.ReopenKeepsPlan": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.StopOnlyRoot": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.UnlinkAtBoot": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.UnlistedParentAccepted": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Faults.WalkStopsAtUnlisted": [
+        "Cores.Tree.Proofs",
+    ],
+    "Cores.Tree.Model": [
+        "Cores.Tree.State",
+    ],
+    "Cores.Tree.Proofs": [
+        "Cores.Tree.Model",
+    ],
+    "Cores.Tree.State": [],
+    "Cores.Workflow": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.C5",
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.C5Points",
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Codec",
+        "Cores.Workflow.Faults.AttestNamesOnly",
+        "Cores.Workflow.Faults.AttestingApprovalRefused",
+        "Cores.Workflow.Faults.AttestingFail",
+        "Cores.Workflow.Faults.AttestingMoves",
+        "Cores.Workflow.Faults.AttestingPass",
+        "Cores.Workflow.Faults.AttestingPassThrough",
+        "Cores.Workflow.Faults.AttestingReviewGate",
+        "Cores.Workflow.Faults.AttestingSilent",
+        "Cores.Workflow.Faults.AwaitAgentAgain",
+        "Cores.Workflow.Faults.AwaitAgentRetakes",
+        "Cores.Workflow.Faults.AwaitDropsOwed",
+        "Cores.Workflow.Faults.AwaitLosesSince",
+        "Cores.Workflow.Faults.CloseEarly",
+        "Cores.Workflow.Faults.Compare",
+        "Cores.Workflow.Faults.DeliveredDiscards",
+        "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.FailedFixCountsAll",
+        "Cores.Workflow.Faults.FailedFixUncounted",
+        "Cores.Workflow.Faults.L15",
+        "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MootAnyBy",
+        "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.OpenOnResend",
+        "Cores.Workflow.Faults.OpenTwice",
+        "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.QueueReversed",
+        "Cores.Workflow.Faults.RefusalReceipt",
+        "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.ResetAllocator",
+        "Cores.Workflow.Faults.RestartMoots",
+        "Cores.Workflow.Faults.ReturnOweFailure",
+        "Cores.Workflow.Faults.RoundStuckOpened",
+        "Cores.Workflow.Faults.RunEndLeavesOwed",
+        "Cores.Workflow.Faults.RunEndOwnEnds",
+        "Cores.Workflow.Faults.SettleGateFaults",
+        "Cores.Workflow.Faults.SettleLeavesComplete",
+        "Cores.Workflow.Faults.SettleReleaseFirst",
+        "Cores.Workflow.Faults.SettleStartOpens",
+        "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SilentAnswers",
+        "Cores.Workflow.Faults.StartMootUnwithdrawn",
+        "Cores.Workflow.Faults.StartPointClosesOther",
+        "Cores.Workflow.Faults.WithdrawalSilent",
+        "Cores.Workflow.Faults.WorkPointCloses",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.Link",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.PullRequestRules",
+        "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.Rows.FailedFix",
+        "Cores.Workflow.SettleDetermined",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.SettleRules",
+        "Cores.Workflow.Step",
+        "Cores.Workflow.Types",
+        "Cores.Workflow.Witnesses.Restated",
+        "Cores.Workflow.Witnesses.ReturnSettle",
+        "Cores.Workflow.Witnesses.StationaryMove",
+        "Cores.Workflow.Words",
+    ],
+    "Cores.Workflow.AgentWaitRules": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Attest": [
+        "Cores.Workflow.GoText",
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.AttestRules": [
+        "Cores.Workflow.RoundRules",
+    ],
+    "Cores.Workflow.AwaitAgentRepeat": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.C5": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.PullRequestMergeWitness",
+    ],
+    "Cores.Workflow.C5Answers": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.ProofsAttest",
+    ],
+    "Cores.Workflow.C5Frames": [
+        "Cores.Workflow.ProofsBase",
+    ],
+    "Cores.Workflow.C5Points": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.C5Queue": [
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.C5Reach": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.C5Settle": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.C5Starts": [
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.CaseRules": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Codec": [
+        "Cores.Codec",
+        "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.Faults.AttestNamesOnly": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingApprovalRefused": [
+        "Cores.Workflow.Faults.AttestingMoves",
+    ],
+    "Cores.Workflow.Faults.AttestingFail": [
+        "Cores.Workflow.Faults.AttestingMoves",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingMoves": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingPass": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingPassThrough": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingReviewGate": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestingSilent": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AwaitAgentAgain": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.AwaitAgentRetakes": [
+        "Cores.Workflow.AwaitAgentRepeat",
+    ],
+    "Cores.Workflow.Faults.AwaitDropsOwed": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.AwaitLosesSince": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.CloseEarly": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.Compare": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Faults.DeliveredDiscards": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.FailReturns": [
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.FailedFixCountsAll": [
+        "Cores.Workflow.Rows.FailedFix",
+    ],
+    "Cores.Workflow.Faults.FailedFixUncounted": [
+        "Cores.Workflow.Rows.FailedFix",
+    ],
+    "Cores.Workflow.Faults.L15": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.LateReviewAnyTask": [
+        "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.MootAnyBy": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.MootUnentered": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OpenOnResend": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OpenTwice": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.OweAgain": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.PullRequestIgnored": [
+        "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.QueueReversed": [
+        "Cores.Workflow.C5Points",
+        "Cores.Workflow.C5Starts",
+    ],
+    "Cores.Workflow.Faults.RefusalReceipt": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.ReleaseKeepsOwed": [
+        "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.Faults.ResetAllocator": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.RestartMoots": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.ReturnOweFailure": [
+        "Cores.Workflow.ProofsReturn",
+    ],
+    "Cores.Workflow.Faults.RoundStuckOpened": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.RunEndLeavesOwed": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.RunEndOwnEnds": [
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.Faults.SettleGateFaults": [
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.SettleLeavesComplete": [
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.SettleReleaseFirst": [
+        "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.Faults.SettleStartOpens": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.SettleStartRetro": [
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.Faults.SilentAnswers": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.StartMootUnwithdrawn": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.StartPointClosesOther": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.WithdrawalSilent": [
+        "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.WorkPointCloses": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.GateRules": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.GoText": [
+        "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.Held": [
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.Link": [
+        "Cores.Workflow.Codec",
+        "Cores.Workflow.Faults.Compare",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Merger": [
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.Proofs": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.C5",
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.RoundRules",
+    ],
+    "Cores.Workflow.ProofsAttest": [
+        "Cores.Workflow.ProofsBase",
+    ],
+    "Cores.Workflow.ProofsBase": [
+        "Cores.Workflow.AttestRules",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.ProofsReturn": [
+        "Cores.Workflow.ProofsAttest",
+    ],
+    "Cores.Workflow.ProofsSettle": [
+        "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.ProofsBase",
+    ],
+    "Cores.Workflow.PullRequestMergeWitness": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.PullRequestRules": [
+        "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.ReportRuleSettle": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Review": [
+        "Cores.Workflow.Attest",
+        "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.RoundRules": [
+        "Cores.Workflow.Review",
+    ],
+    "Cores.Workflow.Rows.FailedFix": [
+        "Cores.Workflow.Rows.Fixtures",
+        "Cores.Workflow.Rows.Return",
+    ],
+    "Cores.Workflow.Rows.Fixtures": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Rows.Frame": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Rows.Return": [
+        "Cores.Workflow.Rows.Frame",
+    ],
+    "Cores.Workflow.SettleAttest": [
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.SettleDetermined": [
+        "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.SettleKeeps": [
+        "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.SettlePasses": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.SettleRules": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.Step": [
+        "Cores.Workflow.Merger",
+        "Cores.Workflow.Techread",
+        "Cores.Workflow.Tree",
+    ],
+    "Cores.Workflow.Stepping": [
+        "Cores.Workflow.Words",
+    ],
+    "Cores.Workflow.Techread": [
+        "Cores.Workflow.Review",
+    ],
+    "Cores.Workflow.Tree": [
+        "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.Types": [
+        "Cores.Core",
+    ],
+    "Cores.Workflow.Witnesses.Restated": [
+        "Cores.Workflow.ProofsBase",
+    ],
+    "Cores.Workflow.Witnesses.ReturnSettle": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Witnesses.StationaryMove": [
+        "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.Witnesses.WorkStandsGap": [
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Words": [
+        "Cores.Workflow.Types",
+    ],
+}
+
+# Each step entry's lean.modules and lean.archive.
+ENTRIES = {
+    "step-daemon": {
+        "archive": "Cores.Daemon.WorkflowLink",
+        "modules": [
+            "Cores.Acceptance.Daemon.ControllerUnfaulted",
+            "Cores.Acceptance.Daemon.RouteEffectIds",
+            "Cores.Acceptance.Daemon.RouteReuseItem",
+            "Cores.Acceptance.Daemon.RouteStateForgotten",
+            "Cores.Acceptance.Daemon.RouteTellAgain",
+            "Cores.Acceptance.Daemon.TableDoNothing",
+            "Cores.Acceptance.Daemon.TableOutageForgotOnRestart",
+            "Cores.Daemon.Faults.AcceptCloseNeverOpened",
+            "Cores.Daemon.Faults.AcceptInvalidOpen",
+            "Cores.Daemon.Faults.AcceptInvalidOutcome",
+            "Cores.Daemon.Faults.DropControllerNotice",
+            "Cores.Daemon.Faults.DropOnRestart",
+            "Cores.Daemon.Faults.DropOutageJoin",
+            "Cores.Daemon.Faults.DropOwnerNotice",
+            "Cores.Daemon.Faults.DropPointRequests",
+            "Cores.Daemon.Faults.DropWorkPoint",
+            "Cores.Daemon.Faults.EndItemEarly",
+            "Cores.Daemon.Faults.ExtraJoin",
+            "Cores.Daemon.Faults.IgnoreBadMoot",
+            "Cores.Daemon.Faults.KeepEnded",
+            "Cores.Daemon.Faults.LateOutagePoint",
+            "Cores.Daemon.Faults.LateOutagePointInt64",
+            "Cores.Daemon.Faults.MootAnyBy",
+            "Cores.Daemon.Faults.MoveDeadline",
+            "Cores.Daemon.Faults.NoticeDischarge",
+            "Cores.Daemon.Faults.OutageDoNothing",
+            "Cores.Daemon.Faults.OutageEndWhileOpen",
+            "Cores.Daemon.Faults.OutageForgotOnRestart",
+            "Cores.Daemon.Faults.PruneUnended",
+            "Cores.Daemon.Faults.RepeatOpen",
+            "Cores.Daemon.Faults.RouteCarryAny",
+            "Cores.Daemon.Faults.RouteDropController",
+            "Cores.Daemon.Faults.RouteForget",
+            "Cores.Daemon.Faults.RouteLater",
+            "Cores.Daemon.Faults.RouteLaterInt64",
+            "Cores.Daemon.Faults.RouteOpenNotice",
+            "Cores.Daemon.Faults.RouteOwnerOnly",
+            "Cores.Daemon.Faults.RouteShift",
+            "Cores.Daemon.Faults.RouteTellAnyway",
+            "Cores.Daemon.Faults.RouteTellTwice",
+            "Cores.Daemon.Faults.TellAtWorkPoint",
+            "Cores.Daemon.Faults.TellBeforeWorkPoint",
+            "Cores.Daemon.Faults.WorkflowDropsOpen",
+            "Cores.Daemon.Faults.WorkflowMootPassed",
+            "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+            "Cores.Daemon.Faults.WorkflowSkipsOutage",
+            "Cores.Daemon.Faults.WorkflowStart",
+            "Cores.Daemon.Faults.WorkflowStartBound",
+            "Cores.Daemon.TableProofs",
+            "Cores.Daemon.TableRules",
+            "Cores.Daemon.TableWire",
+            "Cores.Daemon.TableWitnesses",
+            "Cores.Daemon.WorkflowFrame",
+            "Cores.Daemon.WorkflowOnce",
+            "Cores.Daemon.WorkflowProofs",
+            "Cores.Daemon.WorkflowRun",
+            "Cores.Daemon.WorkflowWitnesses",
+        ],
+    },
+    "step-workflow": {
+        "archive": "Cores.Workflow.Link",
+        "modules": [
+            "Cores.Acceptance.Settle.Common",
+            "Cores.Acceptance.Settle.DoneMidLoop",
+            "Cores.Acceptance.Settle.DoneUnattested",
+            "Cores.Acceptance.Settle.GateIdentity",
+            "Cores.Acceptance.Settle.MoveOnUnconstrained",
+            "Cores.Acceptance.Settle.OneRound",
+            "Cores.Acceptance.Settle.ReadNotAsked",
+            "Cores.Acceptance.Settle.Rejections",
+            "Cores.Acceptance.Settle.RejoinKeepsOwed",
+            "Cores.Acceptance.Settle.SettleGateFrame",
+            "Cores.Acceptance.Settle.SettleRunEndNotOver",
+            "Cores.Acceptance.Settle.StayMoved",
+            "Cores.Acceptance.Workflow.AttestingPartition",
+            "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
+            "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+            "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
+            "Cores.Acceptance.Workflow.AwaitKeepsOwedClosed",
+            "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+            "Cores.Acceptance.Workflow.AwaitPayloadForged",
+            "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+            "Cores.Acceptance.Workflow.AwaitStartStateClosed",
+            "Cores.Acceptance.Workflow.AwaitStateUnheld",
+            "Cores.Acceptance.Workflow.B4Closed",
+            "Cores.Acceptance.Workflow.C7Closed",
+            "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
+            "Cores.Acceptance.Workflow.FaultTypes",
+            "Cores.Acceptance.Workflow.IdentityAndControls",
+            "Cores.Acceptance.Workflow.InvalidSpendsKey",
+            "Cores.Acceptance.Workflow.L15Reading",
+            "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
+            "Cores.Acceptance.Workflow.OpenOnceSilent",
+            "Cores.Acceptance.Workflow.OtherEventOfKind",
+            "Cores.Acceptance.Workflow.PullRequestMootsOther",
+            "Cores.Acceptance.Workflow.PullRequestSilent",
+            "Cores.Acceptance.Workflow.SettleSkipsAttest",
+            "Cores.Acceptance.Workflow.StartOutputCorrupted",
+            "Cores.Acceptance.Workflow.StillDropsMergerOwed",
+            "Cores.Acceptance.Workflow.StuckForgesApproval",
+            "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
+            "Cores.Acceptance.Workflow.Transport",
+            "Cores.Workflow",
+        ],
+    },
+}
+
+# Each model entry's lean.modules.
+MODELS = {
+    "tree": [
+        "Cores.Tree",
+    ],
+}
+
+# The harness every copy links: its lean.modules and lean.archive.
+HARNESS = {
+    "archive": "Cores.Core.Link",
+    "modules": [
+        "Cores.Codec",
+    ],
+}

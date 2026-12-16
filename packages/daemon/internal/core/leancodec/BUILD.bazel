@@ -22,6 +22,7 @@ go_test(
         "leancodec_test.go",
     ],
     embed = [":leancodec"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/leancopy",

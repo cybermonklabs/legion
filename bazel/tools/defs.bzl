@@ -23,6 +23,8 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
+    # lean and lake of the toolchain lean-toolchain names, with its library beside them.
+    "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -34,6 +36,37 @@ TOOLS = {
         data = ["//bazel/postgres:postgres"],
     ),
 }
+
+_LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
+_LINUX_ARM64 = "@rules_go//go/platform:linux_arm64"
+
+def linux_tool(name, repository, target, arm64 = True, row = True):
+    """`name`, the target `target` of the repository `repository`_linux_amd64 or _linux_arm64, for
+    the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
+    runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
+    x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
+    binary the machine cannot execute; such a test also carries the x86_64 tag, which is what sends
+    it to an x86_64 leg of CI (.github/scripts/ci-targets). With row, `name`_row is that
+    repository's ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+    for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
+        amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
+        if not arm64:
+            native.filegroup(
+                name = name + suffix,
+                srcs = [amd64],
+                target_compatible_with = ["@platforms//cpu:x86_64"],
+                visibility = ["//visibility:public"],
+            )
+            continue
+        native.alias(
+            name = name + suffix,
+            actual = select({
+                _LINUX_AMD64: amd64,
+                _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
+                "//conditions:default": amd64,
+            }),
+            visibility = ["//visibility:public"],
+        )
 
 def tool_attributes(tools):
     """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
