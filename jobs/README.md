@@ -31,16 +31,30 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 
 `launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census`, a `census` without `--set 1` or `--set 2`, `--shard` outside `browser` and `census` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
 
-Default sizes, for `browser` and `census` those of each shard's Job; each is a choice for one run, not a limit on what a check covers:
+Default sizes, for `browser` and `census` those of each shard's Job; each is a choice for one run, not a limit on what a check covers.
+A request is the test container's; PostgreSQL's memory request follows it, its CPU request stays 1, and the runner's NATS asks 0.25 CPU and 512Mi.
+A given `--cpus` or `--mem` sets that request to its limit.
 
-| Check | CPUs | Memory | Work disk | Expected seconds | Deadline |
-| --- | --- | --- | --- | --- | --- |
-| `web` | 3 | 8Gi | 20Gi | 2400 | 7200 |
-| `browser` | 2 | 6Gi | 20Gi | 3300 | 10800 |
-| `compare` | 4 | 20Gi | 20Gi | 14400 | 21600 |
-| `census` | 2 | 6Gi | 20Gi | 3600 | 10800 |
+| Check | CPUs (request) | Memory (request) | PostgreSQL memory request | Work disk | Expected seconds | Deadline |
+| --- | --- | --- | --- | --- | --- | --- |
+| `web` | 3 (1) | 8Gi (7Gi) | 1Gi | 6Gi | 2400 | 7200 |
+| `browser` | 2 (1) | 6Gi (5Gi) | 3Gi | 14Gi | 3300 | 10800 |
+| `compare` | 4 (2) | 20Gi (20Gi) | 1Gi | 16Gi | 14400 | 21600 |
+| `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 4Gi | 3600 | 10800 |
+| `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 4Gi | 3600 | 10800 |
 
-A whole-set `compare` run peaks near 17 GiB and runs near 13,200 seconds, so with less memory its four collect processes end at the memory limit.
+The requests ask at most about twice what the whole pod used in the runs at `43330afc`, as the runner's usage line reads it from the gVisor sandbox, and each work disk about twice what its work directories held when the run ended (`/work/out` not counted but for `compare`, whose output is large):
+
+| Check | Mean cores | Busiest minute | Memory peak | Work directories at the end |
+| --- | --- | --- | --- | --- |
+| `web` | 1.50 | 3.58 | 4.43 GiB | 3.2 GiB |
+| `browser`, each shard of three | 1.52 to 1.54 | 3.14 to 3.20 | 4.57 to 4.93 GiB | 6.8 GiB |
+| `compare`, the whole set | 1.85 to 2.00 | 4.39 to 4.55 | 17.26 to 19.61 GiB | 6.4 GiB, and 2.4 GiB of `/work/out` |
+| `census`, set 1, each shard of six | 1.01 to 1.03 | 1.36 to 1.42 | 2.00 to 2.14 GiB | 2.3 GiB |
+| `census`, set 2, each shard of two | 1.04 to 1.05 | 1.33 to 1.42 | 1.10 to 1.13 GiB | 2.3 GiB |
+
+Two floors of the runner hold a pod above twice its use: PostgreSQL and NATS each take 1Gi of ephemeral storage beside the work disk, in every Job; and a census Job asks 2.25 CPU, since the runner takes whole CPUs for the test container and PostgreSQL and starts PostgreSQL and NATS for every Job, though the census uses neither.
+A whole-set `compare` run peaks near 20 GiB, so with less memory its four collect processes end at the memory limit.
 
 ## How a Job runs
 

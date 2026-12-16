@@ -42,9 +42,8 @@ options:
                     set's texts, 1 <= I <= N (default 1/1, every row or text); README.md says
                     which rows or texts each shard runs
   --cpus N --mem NGi --work-disk NGi --expect-secs S --deadline S
-                    the Job's size; defaults: web 3, 8Gi; browser 2, 6Gi; compare 4, 10Gi;
-                    census 2, 6Gi; work disk 20Gi; expected seconds and deadline web 2400, 7200;
-                    browser 3300, 10800; compare 3600, 21600; census 3600, 10800
+                    the Job's size; README.md's table gives each kind's defaults, and the
+                    requests below the limits that it takes where --cpus or --mem is not given
   --title T         the Job's title (default: <kind> <head's first 12>); a census Job adds
                     " set K", and a shard of N > 1 adds " shard I/N"
   --owner LOGIN     the Job's owner label, where the runner cannot read it from the environment
@@ -58,7 +57,7 @@ refuse() {
 }
 
 kind="" head="" base="" tools="" runner="" namespace="" project="" out="" merge_with="" texts="" shards="" shard="" census_set=""
-cpus="" mem="" work_disk=20Gi expect_secs="" deadline="" title="" owner="" dry_run=0
+cpus="" mem="" work_disk="" expect_secs="" deadline="" title="" owner="" dry_run=0
 while [ $# -gt 0 ]; do
   case $1 in
   -h | --help)
@@ -104,11 +103,19 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 
+# The default requests of the test container and PostgreSQL, with the runner's NATS beside them,
+# ask at most about twice the use that README.md's size table gives for the kind: the pool keeps
+# what a Job does not use. The limits stay where the kind's peaks need them, and the requests no
+# lower than the runner's floors for PostgreSQL and NATS (README.md).
 case $kind in
-web) default_cpus=3 default_mem=8Gi default_expect=2400 default_deadline=7200 ;;
-browser) default_cpus=2 default_mem=6Gi default_expect=3300 default_deadline=10800 ;;
-compare) default_cpus=4 default_mem=20Gi default_expect=14400 default_deadline=21600 ;;
-census) default_cpus=2 default_mem=6Gi default_expect=3600 default_deadline=10800 ;;
+web) default_cpus=3 default_cpu_request=1 default_mem=8Gi default_mem_request=7Gi default_pg_mem_request=1Gi
+  default_work_disk=6Gi default_expect=2400 default_deadline=7200 ;;
+browser) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=5Gi default_pg_mem_request=3Gi
+  default_work_disk=14Gi default_expect=3300 default_deadline=10800 ;;
+compare) default_cpus=4 default_cpu_request=2 default_mem=20Gi default_mem_request=20Gi default_pg_mem_request=1Gi
+  default_work_disk=16Gi default_expect=14400 default_deadline=21600 ;;
+census) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=2Gi default_pg_mem_request=1Gi
+  default_work_disk=4Gi default_expect=3600 default_deadline=10800 ;;
 "") refuse "no --kind: name web, browser, compare or census" ;;
 *) refuse "--kind $kind is not web, browser, compare or census" ;;
 esac
@@ -139,6 +146,7 @@ if [ "$kind" = census ]; then
   [ -n "$census_set" ] || refuse "no --set: name census set 1 or 2"
   [[ $census_set =~ ^[12]$ ]] || refuse "--set $census_set is not 1 or 2"
   label=" set $census_set"
+  [ "$census_set" = 1 ] || default_mem_request=1Gi default_pg_mem_request=512Mi
 else
   [ -z "$census_set" ] || refuse "--set is for --kind census"
 fi
@@ -150,7 +158,10 @@ if [ "$kind" = browser ] || [ "$kind" = census ]; then
 else
   [ -z "$shard" ] || refuse "--shard is for --kind browser or census"
 fi
-cpus=${cpus:-$default_cpus} mem=${mem:-$default_mem}
+# A given --cpus or --mem sets that request to its limit, as the runner does.
+[ -z "$cpus" ] || default_cpu_request=$cpus
+[ -z "$mem" ] || default_mem_request=$mem
+cpus=${cpus:-$default_cpus} mem=${mem:-$default_mem} work_disk=${work_disk:-$default_work_disk}
 expect_secs=${expect_secs:-$default_expect} deadline=${deadline:-$default_deadline}
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || refuse "--cpus $cpus is no positive whole number"
 for pair in "mem:$mem" "work-disk:$work_disk"; do
@@ -190,7 +201,8 @@ echo "Verified exact tools commit $tools_head at $tools"
 exec python3 -u "$tools/jobs/$JOB_KIND.py"
 EOF
 
-args=(--ref "$head" --namespace "$namespace" --project "$project" --cpus "$cpus" --mem "$mem" --work-disk "$work_disk"
+args=(--ref "$head" --namespace "$namespace" --project "$project" --cpus "$cpus" --cpu-request "$default_cpu_request"
+  --mem "$mem" --mem-request "$default_mem_request" --postgres-mem-request "$default_pg_mem_request" --work-disk "$work_disk"
   --expect-secs "$expect_secs" --deadline "$deadline" --title "$title" --out "$out" --artifacts /work/out)
 [ "$kind" != browser ] || args+=(--browser)
 [ -z "$owner" ] || args+=(--owner "$owner")
