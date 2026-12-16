@@ -18546,8 +18546,8 @@ console.log(JSON.stringify(args));
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
-      // A person's own turn, sent with no `origin`: it ends no cyber-policy hold of the host's,
-      // which only its time ends.
+      // A person's own turn, sent with no `origin`: it ends no cooldown of the host's, which only
+      // its time ends.
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
@@ -19137,7 +19137,7 @@ console.log(JSON.stringify(args));
     // did not run, is the session's reply on Dispatch, which the conversation shows; a turn the
     // model now works on is its own answer.
     describe("on a host that runs typed input", () => {
-      // Each is the person's own turn, sent with no `origin`: it ends no cyber-policy hold.
+      // Each is the person's own turn, sent with no `origin`: it ends no cooldown.
       for (const [name, frameMode, acceptedMode, inputOptions] of [
         ["a Send accepted as a Send", "steer", "steer", { tag: DIRECT_MESSAGE_ID }],
         [

@@ -173,11 +173,25 @@ func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 
 func TestMergeableBootTransportKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
 	t.Parallel()
+	requireIdleConnectionOutlivesAnotherServersClose(t, &http.Client{Transport: newMergeableBootTransport(t)})
+}
+
+// The package's shared requests (dispatchTestClient) keep their idle connections when another test's
+// server closes, as the package's parallel tests close theirs beside them.
+func TestTheSharedTestClientKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
+	t.Parallel()
+	requireIdleConnectionOutlivesAnotherServersClose(t, dispatchTestClient)
+}
+
+// requireIdleConnectionOutlivesAnotherServersClose fails t unless client's request to a server that
+// answers with no body reuses the connection of the request before it, after another
+// httptest.Server has closed in between: Close closes http.DefaultTransport's idle connections.
+func requireIdleConnectionOutlivesAnotherServersClose(t *testing.T, client *http.Client) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	client := &http.Client{Transport: newMergeableBootTransport(t)}
 	send := func() bool {
 		t.Helper()
 		var reused atomic.Bool
