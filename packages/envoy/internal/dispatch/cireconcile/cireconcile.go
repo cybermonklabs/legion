@@ -84,14 +84,15 @@
 // each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
 // fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
 // re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
-// sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
-// recorded of with the reader of CI-results runs (delivery.CIResults), at most
-// CIResultsReadsPerPass of them, under the same bound, pace and limits. Ahead of any sweep, a
-// process's first listing of each workflow lists the runs of its recent window
-// (Reconciler.recentSince and recentUntil, readRecentRuns), and moves neither a watermark nor a
-// sweep's position. The heads leave the runs a fifth of the pass's bound (CIResultsShare), and the
-// heads they left are taken up in what the runs leave of it, so heads that outlast a bound never
-// keep the runs from being read.
+// sweep from where it stopped. A run GitHub has held queued for more than a day with no job
+// (CIResultsQueueLimit, abandonedRun) counts as finished, so it holds neither the watermark nor a
+// sweep. The pass reads each completed run whose latest attempt no read is recorded of with the
+// reader of CI-results runs (delivery.CIResults), at most CIResultsReadsPerPass of them, under the
+// same bound, pace and limits. Ahead of any sweep, a process's first listing of each workflow lists
+// the runs of its recent window (Reconciler.recentSince and recentUntil, readRecentRuns), and moves
+// neither a watermark nor a sweep's position. The heads leave the runs a fifth of the pass's bound
+// (CIResultsShare), and the heads they left are taken up in what the runs leave of it, so heads
+// that outlast a bound never keep the runs from being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
@@ -121,6 +122,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -299,6 +301,11 @@ type Reconciler struct {
 	// recent window (recentSince, recentUntil) has finished (readRecentRuns). It is in memory
 	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
+	// queuedJobs is what each listing of the jobs of an attempt GitHub held queued past
+	// CIResultsQueueLimit answered (abandonedRun): a job, no job, or 404. It holds only such
+	// attempts, a handful, in memory alone, so a process lists each one's jobs once and names each
+	// abandoned one once. Only Pass touches it.
+	queuedJobs map[specresults.RunKey]jobsAnswer
 	// recentSince and recentUntil are the window of creation times this process's recent listings
 	// list (readRecentRuns), every one of them, a retry in a later pass included.
 	//

@@ -55,12 +55,15 @@ func (row storedAttribution) String() string {
 }
 
 // TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but stale — its trailer keys were never read (#503), or an edit after the
-// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, that
-// row is not marked unfetchable: it is complete, the timeline's metrics read it, and nothing clears
-// the mark. Nor does it lose the inputs it has, which are all the batch can credit it by. The read
-// ends, the row keeps every input, its sessions and its issue exactly, #503's null trailer columns
-// becoming empty, and the backfill does not list it again.
+// inputs are stored but unread — its trailer keys were never read (pull request 503), or an edit
+// after the merge asked for a fresh read (pull request 504). When GitHub answers that the pull
+// request is gone, neither row is marked unfetchable: each is complete, the timeline's metrics read
+// it, and nothing clears that mark. Nor does either lose the inputs it has. The read of 503 ends:
+// it keeps every input, its sessions and its issue exactly, its null trailer columns becoming
+// empty, and the backfill does not list it again. The inputs of 504 are the text from before the
+// edit, so it keeps them and its stale mark (StoreGoneAttributionInputs), and the walk judges
+// nothing of it until a read of GitHub answers; the gone answer backs it off
+// (attributionGoneBackOff), so the backfill does not list it again before its retry time either.
 //
 // The pull request names something in every input, so an input written over with an empty array,
 // or with another read's, differs from the one stored, and the check before the read fails the
@@ -121,6 +124,15 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		t.Fatalf("list the unread rows: %v", err)
 	}
 	if len(listed) != 0 {
-		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: a gone pull request is read once", len(listed))
+		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: #503 is read once, and #504 is backed off", len(listed))
+	}
+	var stale, backedOff bool
+	if err := pool.QueryRow(ctx, `
+		select attribution_inputs_stale, attribution_retry_after > now() from delivery_pull_requests where repo = 'acme/gadgets' and number = 504
+	`).Scan(&stale, &backedOff); err != nil {
+		t.Fatalf("read #504: %v", err)
+	}
+	if !stale || !backedOff {
+		t.Errorf("after GitHub answered #504 gone it holds stale %v and a retry time ahead %v, want both: its inputs are older than the edit", stale, backedOff)
 	}
 }

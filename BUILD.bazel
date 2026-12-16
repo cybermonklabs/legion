@@ -210,6 +210,7 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
+        "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
