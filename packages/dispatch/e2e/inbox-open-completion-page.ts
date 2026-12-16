@@ -658,7 +658,8 @@ function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEn
 export interface Judgement {
   readonly renderSource: unknown;
   readonly missedPaint: unknown;
-  /** The press, from the input the mark's own `press_to_mark_ms` points at. */
+  /** The press: the latest click or key the record saw at or before the time the mark's own
+   *  `press_to_mark_ms` points at. */
   readonly press: number | null;
   /** The mark's end: its press and its `duration_ms`. */
   readonly markEnd: number | null;
@@ -676,17 +677,27 @@ export function endOf(result: InboxOpenEnd<number> | null | undefined): number {
   return result !== null && result !== undefined && "end" in result ? result.end : Number.NaN;
 }
 
+/** The inputs an Inbox open's press starts from (`beginNamedPress`): a click on a row, or a key. */
+const PRESS_INPUTS = ["click", "keydown"];
+
 export function judge(evidence: OpenEvidence): Judgement {
   const mark = evidence.mark;
   const context = mark?.context ?? {};
   const decision = mark?.decision ?? null;
   const pressToMark = context.press_to_mark_ms;
   const derived = mark !== null && typeof pressToMark === "number" ? mark.at - pressToMark : null;
-  const press =
+  // The page reads its clock for `press_to_mark_ms`, then in the same task calls the SDK whose
+  // `addAction` the record stamps as `mark.at`: the press stands at or before `derived`, by
+  // whatever ran or paused between the two reads. The tolerance covers the subtraction's rounding.
+  const pressed =
     derived === null
-      ? null
-      : (evidence.inputs.find((input) => Math.abs(input.at - derived) <= END_TOLERANCE_MS)?.at ??
-        derived);
+      ? []
+      : evidence.inputs
+          .filter(
+            (input) => PRESS_INPUTS.includes(input.type) && input.at <= derived + END_TOLERANCE_MS
+          )
+          .map((input) => input.at);
+  const press = derived === null || pressed.length === 0 ? derived : Math.max(...pressed);
   const duration = context.duration_ms;
   const shown = decision?.shown ?? [];
   const inserted = new Map(shown.map((element) => [element.element, element.inserted]));
