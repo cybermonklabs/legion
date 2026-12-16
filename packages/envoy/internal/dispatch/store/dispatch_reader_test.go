@@ -30,9 +30,12 @@ var dispatchReaderWithheld = []string{
 // dispatchReaderNeverRead is each column that dispatch_reader may never read on the newest schema,
 // the store's one list of them: the columns of dispatchReaderWithheld, and each credential column
 // that a later migration adds, which that migration names here and grants to no one
-// (TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema).
+// (TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema). A column named here before a migration
+// makes it is not read until then.
 var dispatchReaderNeverRead = slices.Concat(dispatchReaderWithheld, []string{
-	// A migration after dispatch_reader_columns that adds a credential column names it here.
+	// The hash of a passkey link's token, the credential column of a table no migration has made
+	// yet; the production read login's grants withheld it ahead of that table.
+	"passkey_links.token_sha256",
 })
 
 // readerProbe is one transaction, rolled back when the test ends, that holds a role of its own
