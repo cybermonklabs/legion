@@ -34,7 +34,22 @@ this file runs no job for ([the reference rows](#the-third-lane-references)).
 
 The ask-card target has [its own placement](ci-job-test-x86_64.md#ask-card-placement): reached pull requests, scheduled full and named x86 dispatches retain it; merge groups, trains and manual-main full exclude it.
 That exclusion does not remove the ask-card rows that the full browser suite itself covers.
-The full-lane and pull-request shards may be served from the cache.
+
+The parallel projects' rows run as spec groups. Each group is one Bazel test target of each lane,
+`e2e_full_shard_<n>` and `e2e_pull_request_shard_<n>` (packages/dispatch/BUILD.bazel), that
+declares its specs, their import closure and the fixtures they open, so a change to one spec
+reaches its group's two targets and no other. The real-stack groups are the lists of
+`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
+runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
+to, so a pull request that adds a spec changes one group and edits no list of them. Until the
+import manifest (`e2e/browser-imports.bzl`) is generated again, that group takes the whole
+harness as its inputs, and the manifest's drift test fails. The files no group holds are
+`e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
+holds the groups' union to the files each lane's projects select. The stub specs, the
+layout rows among them, are one group, which serves the web build and starts no server; a
+real-stack group starts its own file store, database and servers. The concurrent-edit witness,
+the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target carries
+`daily-compare` and may be served from the cache.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -86,8 +101,9 @@ run's jobs through the API). No job of this file posts a check run.
 
 ## Bazel budgets
 
-Every job runs its rows as Bazel targets. The jobs set up Bazel, publish the declared Bun
-checkout install, and build `//packages/dispatch:e2e_data` before running their targets.
+Every job runs its rows as Bazel targets. The jobs set up Bazel and publish the declared Bun
+checkout install. The shard job's legs build each group's data in their test invocation; the other
+jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 Builds and test results use the S3 remote cache; there is no Bazel disk cache.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
@@ -147,11 +163,13 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 
 ## Bazel units
 
-Each leg of the shard job runs one target, `//packages/dispatch:e2e_full_shard_<n>`, whose
-`--shard=<n>/6` splits the lane's rows; each alone leg runs its project's target. The nightly
-selects nothing: every job runs every leg. ci.yaml's test legs run the same targets as the graph
-places them, each `exclusive`, so Bazel runs each alone in its leg, as one target per runner ran
-it here.
+Each leg of the shard job runs one suite, `//packages/dispatch:e2e_full_leg_<n>`: the full-lane
+groups `packages/dispatch/browser-legs.bzl` places on that leg by the seconds the BUILD file
+passes it (`browser-groups.bzl`'s packing estimates, each group's measured spec seconds summed),
+longest first onto the least loaded leg, which the leg runs one after another. Each alone leg runs
+its project's target. The nightly selects nothing: every job runs every leg. ci.yaml's test legs
+run the same group targets as the graph places them, each `exclusive`, so Bazel runs each alone in
+its leg.
 
 ## The third lane, references
 
@@ -190,7 +208,7 @@ This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on th
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
 The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
 The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
-Each is data of the legs' targets, and each target's command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports them from the target's runfiles under the variables the harness reads, DISPATCH_E2E_PG_CONNECTIONS, what `connections` prints, among them.
+Each build is data of the targets that read it. Real-stack commands use `.github/scripts/dispatch-browser-built-inputs.sh`; stub targets resolve the web build directly.
 
 One tree builds one set of these bytes, and each leg's key holds their digests as it holds those of its other data.
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
@@ -198,9 +216,7 @@ The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
-The step "Build the legs' data with Bazel" builds or fetches `:e2e_data`, which holds the web app and the Go programs.
-The historical web app is data of the full lane's shard targets alone, so their browser step's `bazel test` builds or fetches it.
-A run whose remote cache holds none of them builds them inside those steps: [the Bazel budgets](#bazel-budgets) count the data build at its cold maximum, and a full-lane shard's browser step builds the historical web app inside its 34 minutes, in which the six legs of the cold run took 1,144 to 1,599 s.
+Other browser jobs build or fetch `:e2e_harness_data` before their tests. Shard groups build only their own declared data when Bazel runs them.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
 The multiprocess job's retention step reads the web app outside a target.
 Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
@@ -210,19 +226,20 @@ Its step "Find this tree's web dist, which the build above downloaded" names the
 Each job installs the workspace's packages once.
 `bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
-A `bun install` of the job's own would be a second install, since `:e2e_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
+A `bun install` of the job's own would be a second install, since `:e2e_harness_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
 The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
 
 ## Shard container
 
-One leg of the lane's rows. Each leg runs the lane's projects with `--shard=N/M`, M the job's leg
-count, over four Playwright workers, and the run's `globalSetup` starts one stack per worker, each
+One group target of a lane's rows. Each runs its group's specs in its stack's projects of the
+lane, as `--shard=1/1` (the witness's two parts as `1/2` and `2/2`), over four Playwright
+workers, and the run's `globalSetup` starts one stack per worker, each
 with a Postgres, a harness and a file-store bucket of its own (packages/dispatch/e2e/
 harness-pool.ts), so this job has no `postgres:` service and no job-level DATABASE_URL:
 one database cannot serve stacks that truncate it per row, and a run of more than one
 stack starts a server per stack and hands each its own (e2e/harness-postgres.ts).
 
-A leg's share is a share of the lane's row time, not of its rows. Playwright's own
+A split group's part is a share of its rows' time, not of its rows. Playwright's own
 `--shard` cuts the rows into runs of equal count, and rows do not cost the same: at main
 f02514268a it gave the full lane's heaviest leg 1.115 to 1.225 times the mean row time.
 packages/dispatch/e2e/shard-reporter.ts, which the browser step names beside the failure
@@ -241,9 +258,10 @@ puts the heaviest leg at 1.03 times the mean at those runs' four legs, and at 1.
 packages/dispatch/e2e/shard-split.ts says why Playwright 1.64.1 has no split by time of its own,
 what the unit is and why, how every leg computes one placement, and what a row with no
 measured time is placed by; `bun e2e/tools/shard-weights.ts --main <count>` reads the table
-again, and `--run <id>` adds a named full-lane run's report. Each leg prints its own line before
-its first row, `shard N of M, placed by measured row time: ...`, with the rows of it that were
-placed by an estimate.
+again, and `--run <id>` adds a named full-lane run's report. A run of more than one part, which
+only the concurrent-edit witness's two parts are, prints its own line before its first row,
+`shard N of M, placed by measured row time: ...`, with the rows of it that were placed by an
+estimate; a whole group (`--shard=1/1`) places nothing, and neither reads the table nor prints it.
 
 Each leg also writes two row lists into the rows/ directory its blob upload carries: every row
 of the selection it read, and the rows Playwright gave it to run
@@ -355,7 +373,7 @@ job of each (`run/job`):
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
   Build dispatch dashboard                              45   44430694686/135248042392   (no step: Bazel builds the dashboard)
-  Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
+  Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348   (no shard step: each real target starts its own database)
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815   (no step: the browser step's target runs it)
   Wait for the S3-compatible server                     35   44495468251/135462529348   (no step: the browser step's target runs it)
   Browser-test dispatch dashboard                      531   44917245139/136888588252   (carries its own budget)
@@ -418,18 +436,13 @@ Use Playwright's `--list` with the three `-alone` projects for their current row
 
 ## Where the leg count is written, and how it was chosen
 
-The shard job's matrix is the one place the leg count is written. The browser step hands its
-script `${{ strategy.job-total }}`, the number of jobs the matrix starts, and the script passes it
-to Playwright as the `--shard` denominator
-(`.github/scripts/dispatch-browser-shard-suite.sh#--shard=$shard/$legs`). The step's name reads the
-count the same way, and the split by row time (packages/dispatch/e2e/shard-reporter.ts) reads it
-from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
-disagree with it. A denominator other than the jobs that run would leave the rows the placement
-gives the missing legs on no leg, and the merge job's reading one would name each of them
-(packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
-reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
-than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
-GitHub starts without changing that list.
+ci.yaml's planner (`.github/scripts/ci-targets/targets.py`) places the group targets it selects
+on at most seven `test-browser` legs (`JOBS`), by their measured times; a pull request runs only
+the groups its change reaches. The nightly's shard job runs six legs, one suite each
+(`e2e_full_leg_<n>`). Each group target runs its spec files with one Playwright process, the
+whole group as `--shard=1/1`; the concurrent-edit witness alone runs as two targets, `--split 1/2`
+and `2/2`, which partition its rows. The row readers check each group's selection against what
+its targets ran, and the two witness parts as one selection.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
@@ -481,13 +494,10 @@ carries are recorded here or nowhere. It also prints the `id` this job's steps r
 which is what initdb stands or falls on, and times what the provider costs, which is the
 figure harness-postgres.ts records for itself.
 
-One script, called from here and from the alone job's step of this name, as this file's
-head says a body the two jobs share must be: it stood as a copy in each job's step
-list, the two differing in nothing but the number of copies they made, until a review
-read them together (dispatch://INFRA-1443).
-Its head says what each line it prints is for. The argument is this job's stack count,
-the `--workers 4` the browser step passes Playwright (.github/scripts/dispatch-browser-shard-suite.sh), so the copy time it prints
-is this job's own.
+One script, .github/scripts/dispatch-browser-postgres.sh, called from the alone job's step of
+this name. The shard job no longer runs it: each real group target starts its own stacks.
+Its head says what each line it prints is for. The argument is the job's stack count, so the
+copy time it prints is that job's own.
 
 ## File store
 
@@ -497,9 +507,13 @@ DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard ma
 through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
-(.github/docker/browser.Dockerfile) and started by the shard wrapper, in the background, on the same
-127.0.0.1:18333. Its data directory and its log go under the target's private $RUNNER_TEMP, which the
-checkout never sees.
+(.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
+A group target picks its own loopback ports for the master, filer, volume server, S3 gateway
+and their gRPC listeners with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the
+master and filer ports to `one-collection.sh` and the S3 port to the harness. The helper also
+picks the stub static server's port. These sockets close before the servers bind, so a concurrent
+bind can still fail startup; the target must not reuse a server it did not start.
+The data directory and log go under the target's private $RUNNER_TEMP.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -594,8 +608,8 @@ bound: the readiness wait's 60 tries of a 5 s bound held a store that never answ
 361 s.
 
 Before its first request the wait reads the target's own store log for "Start Seaweed S3 API
-Server ... at http port 18333", which SeaweedFS 3.97 logs only once its S3 listener is bound
-(weed/command/s3.go). A store another process left on that port then gets no request and no
+Server ... at http port <its S3 port>", which SeaweedFS 3.97 logs only once its S3 listener is
+bound (weed/command/s3.go). A store another process left on that port then gets no request and no
 `prepare`: the target's own store cannot bind the port, ends with "S3 API Server listener on ...
 error", and readiness fails naming the stopped store, with its log. The same two minutes bound
 this read and the port's first answer.
@@ -1597,8 +1611,8 @@ The rows of e2e/concurrent-witness.multiprocess.e2e.ts outside witness mode, on 
 Witness mode, which runs every control and every case in every order, runs outside CI.
 
 Why a job of its own.
-Each row takes about 48 s.
-The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds about two such rows, not these.
+Its rows are long: each runs two Dispatch processes and their edits through to the check.
+The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds only a few such rows, not these.
 This job runs on the full lane alone, as the multiprocess job does, and needs no other job, so it starts with the shard legs and runs beside them.
 
 How the file is held to this job.
@@ -1952,7 +1966,7 @@ alone), so the zips land together and the counts land beside them rather than am
 `merge-reports` reads the zips of the directory it is given.
 
 No `merge-multiple`, so when more than one artifact matches, each is extracted into a
-directory named for it (dispatch-browser-blob-shard-1-2/blob-report/report-shard-1.zip, for the dispatch-browser caller)
+directory named for it (dispatch-browser-blob-shard-1-2/blob-report/report-full-shard-11.zip, for the dispatch-browser caller)
 and the step "Take the newest attempt of each leg's blob report" can tell the attempts
 apart. A run's artifact list holds every attempt's artifacts and this pattern matches
 them all; two attempts of one leg hold the same inner paths, so merging them into one
@@ -1963,7 +1977,7 @@ jobs' upload names do, so the legs of two callers in one run would never join.
 When exactly one artifact matches, the action extracts it into `path` itself, with no
 directory named for it: v8.0.1's src/download-artifact.ts, at the pinned 3e5f45b2, writes
 into `path` when `merge-multiple` is set or when `artifacts.length === 1`. blobs/ then
-holds that artifact's blob-report/ and rows/ (blobs/blob-report/report-shard-1.zip). How
+holds that artifact's blob-report/ and rows/ (blobs/blob-report/report-full-shard-11.zip). How
 many artifacts the pattern matches, over every attempt of the run, is the run's - one leg
 that uploaded a blob on one attempt makes one - so that step reads both layouts, and takes
 a lone artifact whole: one artifact is one leg at one attempt, and there is nothing to

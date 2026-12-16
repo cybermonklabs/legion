@@ -422,13 +422,15 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 A CI leg whose part holds a test that inherits the variable builds
 `//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
 the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data. The commands the TypeScript stack helpers start are `STACK_COMMANDS`
-in `test/envoy-stack.ts`: a helper asked for a command the list does not name fails at once, set
-or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, for `natsd`,
-`fixturebuckets` and `listener`), and `//packages/envoy-client:stack_commands_bundle` fails when
-the bundle lacks a command the list names or holds one it does not. Without the variable, each
-stack builds its own binaries in its scratch directory, which can take longer under load than the
-guard allows.
+declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
+`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
+are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
+fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
+itself, for `natsd`, `fixturebuckets` and `listener`), and
+`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
+names or holds one it does not. Without the variable, each stack builds its own binaries in its
+scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
