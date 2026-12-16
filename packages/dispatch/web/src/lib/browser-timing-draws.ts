@@ -1,3 +1,4 @@
+import { thePageLeftItThere } from "../features/doc/readers-place";
 import { type ColumnMove, columnMoves } from "../features/inbox/pane-placement";
 import { takesText } from "../features/shell/keymap";
 import {
@@ -407,10 +408,16 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
     }
     const move = watched.moved();
     const was = watched.shown;
+    const sampledAt = watched.top;
     watched.shown = shownIn(column);
     watched.top = column.scrollTop;
     if (move === undefined || move.clamped) return;
-    const cause = columnScrollCause(column, was, move.by);
+    // What the column showed was sampled where it stood then. A move that began elsewhere, where
+    // the page put the column with no sample taken there, is read against nothing it showed.
+    const cause =
+      Math.abs(watched.top - move.by - sampledAt) >= 1
+        ? INBOX_AMBIGUOUS_SCROLL.firstScroll
+        : columnScrollCause(column, was, move.by);
     if (cause === "anchoring") return;
     const input = dragging || at - inputAt <= READER_SCROLL_MS;
     if (cause === "other" || (cause === INBOX_AMBIGUOUS_SCROLL.firstScroll && input)) {
@@ -430,14 +437,18 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
   };
   // Chromium makes a change's scroll anchoring, and any clamp of the column, in the first layout
   // after that change, a script's read of the layout among them (`Document::UpdateStyleAndLayout`),
-  // and dispatches that scroll only at the animation frame after the next frame's layout
+  // and dispatches that scroll no sooner than the next animation frame's scroll steps
   // (`PaintLayerScrollableArea::UpdateScrollOffset`). Reading where a column stands lays the page
-  // out first, so a column found where its last scroll left it has no such scroll still to come,
-  // and what it shows now is what the next one answers; one found elsewhere keeps what it showed
-  // before it moved, for that scroll to be read against.
+  // out first, so a column found where its last scroll left it, or where the page's own last write
+  // left it, has no such scroll still to come, and what it shows now is what the next one answers;
+  // one found elsewhere keeps what it showed before it moved, for that scroll to be read against.
   const sampleColumns = () => {
     for (const [column, watched] of columns) {
-      if (column.isConnected && column.scrollTop === watched.top) watched.shown = shownIn(column);
+      if (!column.isConnected) continue;
+      const top = column.scrollTop;
+      if (top !== watched.top && !thePageLeftItThere(column)) continue;
+      watched.shown = shownIn(column);
+      watched.top = top;
     }
   };
   const resized = () => {
@@ -1330,8 +1341,10 @@ export class BrowserDraws {
       root.addEventListener("error", loaded, true);
       root.addEventListener("transitionend", restyled, true);
       root.addEventListener("animationend", restyled, true);
-      // A scroll heard before this watch's first frame answers what the commit that armed it drew.
+      // A scroll heard before this watch's first frame answers what the commit that armed it drew,
+      // and where that commit's own effects then put the column: they run after this one.
       sampleColumns?.();
+      queueMicrotask(() => sampleColumns?.());
     }
     // No completion runs synchronously from replay: the first sample judges completeness, once
     // the caller has the watch's cancel handle. All live checks apply.

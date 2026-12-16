@@ -3279,6 +3279,122 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
   });
 });
 
+/** The forced anchoring sequence's thread as its column lays it out: the turns in a wrapper that
+ *  draws no box (`QuotableText`), the root with its byline and its body, a paragraph of the body
+ *  that the column shows once placed, and the replies under the root. Answers the boxes' places,
+ *  and what draws more of the body above that paragraph, by `grown` px. */
+function forcedThread(pane: HTMLElement): { readonly grow: (grown: number) => void } {
+  const layOut = laidOutColumn(pane);
+  const body = document.createElement("div");
+  const quotable = document.createElement("div");
+  const thread = document.createElement("div");
+  const root = document.createElement("div");
+  const byline = document.createElement("p");
+  const words = document.createElement("div");
+  const paragraph = document.createElement("p");
+  const replies = document.createElement("div");
+  quotable.style.display = "contents";
+  const boxes = [layOut(body, 0, 1_760), layOut(thread, 0, 1_760), layOut(root, 0, 1_500)];
+  layOut(byline, 20, 40);
+  const wordsAt = layOut(words, 68, 1_432);
+  const paragraphAt = layOut(paragraph, 1_300, 40);
+  const repliesAt = layOut(replies, 1_508, 200);
+  words.append(paragraph);
+  root.append(byline, words);
+  thread.append(root, replies);
+  quotable.append(thread);
+  body.append(quotable);
+  pane.prepend(body);
+  return {
+    grow: (grown) => {
+      paragraph.before(document.createElement("p"));
+      for (const box of [...boxes, wordsAt]) box.height += grown;
+      paragraphAt.offset += grown;
+      repliesAt.offset += grown;
+    },
+  };
+}
+
+// The forced anchoring sequence as Chromium 156 ran it: the commit that arms the open's watch
+// places the column at its first unread reply and gives it back to the browser's own anchoring
+// (`openThread`, `fellBack`), and a task later the root's body draws more above what the column
+// shows, which the browser's anchoring scrolls past to 1360 px before the first frame. The
+// column then stands elsewhere than the page's write left it, by the anchoring alone, which is
+// read against what the column showed once placed, not at the press.
+test("the browser's anchoring after the commit's placement and before the first frame names neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const thread = forcedThread(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 10);
+    pane.dispatchEvent(new Event("scroll"));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    moveTheBox(pane, 1_250);
+    await mutationsDelivered();
+    to(203);
+    thread.grow(100);
+    pane.scrollTop = 1_360;
+    await mutationsDelivered();
+    to(205);
+    pane.dispatchEvent(new Event("scroll"));
+    to(210);
+    screen.emit([paintedOutOfView(content, 207)]);
+    to(300);
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// A scroll whose move began where the watch never sampled the column, after the page moved it in
+// a task of its own with no frame or sample between, is read against nothing the column showed:
+// with no input of the reader's behind it, it is one the watch cannot tell from anchoring.
+test("a scroll that began where the page moved the reading column after its last sample names an ambiguous scroll and no reader's scroll", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const thread = forcedThread(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 10);
+    pane.dispatchEvent(new Event("scroll"));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    await mutationsDelivered();
+    to(202);
+    moveTheBox(pane, 1_250);
+    to(203);
+    thread.grow(100);
+    pane.scrollTop = 1_360;
+    await mutationsDelivered();
+    to(205);
+    pane.dispatchEvent(new Event("scroll"));
+    to(210);
+    screen.emit([paintedOutOfView(content, 207)]);
+    to(300);
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: {
+        ambiguous_scroll: { at_ms: 105, limit: "first_scroll" },
+        unpainted: ["root"],
+      },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+  });
+});
+
 // CSS Scroll Anchoring passes over an absolutely positioned box only where its containing block
 // stands outside the scroller: one placed against a box inside the column, first in view, is the
 // browser's anchor like any other. Placed at the foot of that box, it moves down as the box grows
