@@ -84,8 +84,12 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	// armed hands the next watch read, the row's own, to the gate: it waits for the drain to take
 	// the drop's report, reads, and only then lets the drain end the life at that report.
 	var armed atomic.Bool
+	// The keeper's passes run on the test's clock, which nothing moves, and the deployed stream's
+	// subjects are read again only after an hour, so no background call of the client's takes the
+	// row's gate.
+	fake := clocktest.New(time.Now())
 	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
-		WithClock(clocktest.New(time.Now())), clientOption(func(o *connectOpts) {
+		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
 					return take()
@@ -137,8 +141,12 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 	// follows nothing for the bus.
 	var armed atomic.Bool
 	var reconnecting chan nats.Status
+	// The keeper's passes run on the test's clock, which nothing moves, and the deployed stream's
+	// subjects are read again only after an hour, so no background call of the client's follows the
+	// connection or takes the row's gate.
+	fake := clocktest.New(time.Now())
 	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
-		WithClock(clocktest.New(time.Now())), clientOption(func(o *connectOpts) {
+		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
 					return take()
@@ -183,4 +191,80 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			_, err := kv.ReadStreamState(testwait.Context(t))
 			return err
 		}))
+}
+
+// A call made while its connection is down, which nothing tells from a call the drop cut off, is
+// waited for beside the life it took before its send (watchedBy): it answers nats.go's refusal of
+// its send when that refusal comes first, and the loss when that life ends first. The drain holds
+// nats.go's report of the drop (reportTaken), so the call takes the life the drop ended while it is
+// still current, as a call does in the drain's lag after a drop. The row's call stands in for the
+// send and answers nats.go's refusal of a send while it reconnects when the row lets it. Neither
+// answer waits for the reconnect, which the hold refuses until the row ends.
+//
+// The control for the life that ends first is a watch that follows nothing when it reads the
+// connection reconnecting while the life is current: the call is left to its own bound, and the
+// row gives up.
+func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverComesFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		lifeFirst bool
+	}{{"its refusal comes first", false}, {"its life ends first", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			t.Cleanup(hold.Restore)
+			fake := clocktest.New(time.Now())
+			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the hold: %v", err)
+			}
+			t.Cleanup(client.Close)
+			conn := client.Connection()
+			reported := make(chan struct{})
+			report := sync.OnceFunc(func() { close(reported) })
+			release := make(chan struct{})
+			endLife := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(endLife)
+			held := func() { report(); <-release }
+			lifeOf(conn).reportTaken.Store(&held)
+			hold.Cut()
+			testwait.Receive(t, "the drain to take nats.go's report of the drop", reported)
+			if life := followedLife(conn); life == nil || !lifeCurrent(life) || !connecting(conn) {
+				t.Fatal("the connection does not read reconnecting with the life the drop ended still current: the row proves nothing")
+			}
+			refuse := make(chan struct{})
+			started := make(chan struct{})
+			answers := make(chan error, 1)
+			go func() {
+				_, err := watchedBy(namedRequests{conn: conn}, testwait.Context(t), client, func() (struct{}, error) {
+					close(started)
+					<-refuse
+					return struct{}{}, nats.ErrReconnectBufExceeded
+				})
+				answers <- err
+			}()
+			testwait.Receive(t, "the call to start", started)
+			var err2 error
+			if row.lifeFirst {
+				endLife()
+				err2 = testwait.Receive(t, "the call whose life ended before its refusal", answers)
+				close(refuse)
+				if !errors.Is(err2, ErrRequestLostWithConnection) {
+					t.Fatalf("the call whose life ended before its refusal answered %v, want ErrRequestLostWithConnection", err2)
+				}
+			} else {
+				close(refuse)
+				err2 = testwait.Receive(t, "the call refused before its life ended", answers)
+				endLife()
+				if !errors.Is(err2, nats.ErrReconnectBufExceeded) || errors.Is(err2, ErrRequestLostWithConnection) {
+					t.Fatalf("the call refused before its life ended answered %v, want nats.go's refusal and not the loss", err2)
+				}
+			}
+			if natsReadsConnected(client) {
+				t.Fatalf("the call answered %v only once the client was connected again", err2)
+			}
+		})
+	}
 }

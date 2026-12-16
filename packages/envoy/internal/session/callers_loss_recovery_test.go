@@ -273,10 +273,10 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	// The hold withholds the first read of the bucket's stream the connection sends once it is set,
 	// so nothing but the write may read that stream from then on. The store reads it on its own: the
 	// sweep's start pass reads it as soon as the cache is ready (collectChunks), and StopWatch ends no
-	// pass already begun, so under load that read reached the hold first, and the write, which had
-	// sent nothing yet, waited for a reconnect the row restores only once the write has answered. So
-	// Ready never answers and no start pass runs, the hourly and marker passes tick on a clock nothing
-	// moves, the watcher probes nothing, and StopWatch retires the watcher and the sweep.
+	// pass already begun, so under load that read can reach the hold first, and the write, which has
+	// sent nothing yet, then waits for a reconnect the row restores only once the write has answered.
+	// So Ready never answers and no start pass runs, the hourly and marker passes tick on a clock
+	// nothing moves, the watcher probes nothing, and StopWatch retires the watcher and the sweep.
 	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
 		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
