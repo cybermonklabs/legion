@@ -200,13 +200,17 @@ func TestACommandHoldingEachShapeOfCredentialIsRedacted(t *testing.T) {
 }
 
 // TestACommandOfReadableTextIsRecordedAsWritten: a release records each text of
-// credentialstest.Readable, a commit SHA among them, as one argument written as the session wrote
-// it.
+// credentialstest.Readable, a commit SHA and a Dispatch key among them, as the session wrote it,
+// both as one argument and as an argument vector of its words (dispatch read --key=INFRA-4192).
 func TestACommandOfReadableTextIsRecordedAsWritten(t *testing.T) {
 	t.Parallel()
 	for _, text := range credentialstest.Readable() {
 		if got := loggedCommand([]string{"sh", "-c", text}, nil); got[2] != text {
 			t.Errorf("the record holds %q, want %q", got[2], text)
+		}
+		words := strings.Fields(text)
+		if got := loggedCommand(words, nil); !reflect.DeepEqual(got, words) {
+			t.Errorf("the record holds %q, want %q", got, words)
 		}
 	}
 }
