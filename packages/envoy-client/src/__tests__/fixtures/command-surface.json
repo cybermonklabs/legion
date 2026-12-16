@@ -612,7 +612,7 @@
       ],
       "outcome": "result",
       "text": [
-        "acme/widgets@0123456789abcdef0123456789abcdef01234567: revision 3, which intake made at 2026-01-02T03:04:05Z.",
+        "acme/widgets@0123456789abcdef0123456789abcdef01234567: revision 3, which intake's revisions stream stored at 2026-01-02T03:04:05Z.",
         "Not proven current: it is the newest revision the copy applied, and a later one may not have reached it.",
         "Not settled: at that revision a check had not finished or its settlement was pending, so this view proves no pass.",
         "Not complete: a partial view, which may lack a run or a status GitHub has, so nothing here proves a check passed.",

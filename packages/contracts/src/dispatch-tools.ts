@@ -3190,8 +3190,10 @@ export const dispatchToolSpecs = [
       "GitHub nothing and records nothing. A head the copy holds no record of prints " +
       "`unread (absent)`, and one whose record holds no revision yet `unread (not_held)`, each " +
       "with `Nothing here is a pass.`. A held head prints `<repo>@<sha>: revision <n>, which " +
-      "intake made at <time>.`, which says how old the view is, then `Not proven current`: it is " +
-      "the newest revision the copy applied, and a later one may not have reached it. Then " +
+      "intake's revisions stream stored at <time>.`, at or after intake made it, so the evidence " +
+      "is at least that old, or `<repo>@<sha>: revision <n>; the copy holds no time of it.`; " +
+      "then `Not proven current`: it is the newest revision the copy applied, and a later one " +
+      "may not have reached it. Then " +
       "`Settled` or `Not settled`: settled is intake's, every check had finished and its " +
       "settlement was ready at that revision, so a view that is not settled, where a check had " +
       "not finished or its settlement was pending, proves no pass. Then `Complete` or " +
@@ -3206,8 +3208,7 @@ export const dispatchToolSpecs = [
       "newest of its context: `- <context>: <state>, <target URL>, created <time>, creator " +
       "<login>, creator id <id>, revision <n>`, each part GitHub gave none of printed as " +
       "`no target URL`, `no creator login` or `no creator id`. A head with no run or no status " +
-      "prints `none in the copy` for it, and an answer from a Dispatch server that sends no " +
-      "statuses prints them as unknown. A run's output text and a status's description are not " +
+      "prints `none in the copy` for it. A run's output text and a status's description are not " +
       "printed. --json prints the wire answer: repo, sha, held, unread, revision, revision_at, " +
       "settled, complete, checks and statuses, each check with name, app_id, app_slug, " +
       "check_run_id, check_suite_id, workflow_event, status, conclusion, started_at, " +

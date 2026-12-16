@@ -15,10 +15,6 @@ type ciHeadRows struct {
 
 var ciRowsOfARevision = ciHeadRows{heads: 1, checks: 2, statuses: 2}
 
-// newerCIObservation is the decision the retention tests apply revisions by: each of their heads
-// takes one revision whose observations name each key once, so no two observations are compared.
-func newerCIObservation[T any](_, incoming T) (T, bool) { return incoming, true }
-
 // writeCIHeadRevision applies revision 1 of head at revisionAt through ApplyCIHeadRevision, in a
 // transaction of its own, with two check runs and two commit statuses, so the head holds rows in
 // each table of the copy.
@@ -44,7 +40,7 @@ func writeCIHeadRevision(t *testing.T, ctx context.Context, pool *store.Pool, he
 			{Status: cievidence.Status{Context: "docs/build", State: "pending", CreatedAt: revisionAt, ID: 22}},
 		},
 	}
-	applied, err := ApplyCIHeadRevision(ctx, tx, rev, newerCIObservation[CopiedCheck], newerCIObservation[CopiedStatus])
+	applied, err := ApplyCIHeadRevision(ctx, tx, rev)
 	if err != nil || !applied.Applied {
 		t.Fatalf("apply revision 1 of %s@%s = %+v, %v; want it applied", head.Repo, head.HeadSHA, applied, err)
 	}

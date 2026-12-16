@@ -38,25 +38,19 @@ var ciParityOutcomeNames = [ciParityOutcomes]string{
 	"match", "mismatch", "copy_behind", "head_absent", "incomplete", "unresolved", "copy_unreadable", "github_unreadable",
 }
 
-// ciParityFieldNames is the parity list's compared fields, as a row of ci_parity_mismatches names
-// each: the `ci` member's state, case and result id (model.CheckCI), and the derived result's
-// verdict, observed text, App slug (actor id) and completion time (created_at). The run's URL is
-// compared apart from the observed text that carries it, so a missing passing-run URL is named
-// in a row of its own.
-var ciParityFieldNames = [...]string{
-	"ci.state", "ci.case", "ci.result", "result.verdict", "result.observed", "result.actor_id", "result.created_at", "run.url",
-}
+// ciResultValues is what the parity list compares of the result derived from a run at one head:
+// its verdict, observed text, App slug (actor id), completion time (created_at) and the run's URL,
+// each "" where no result is derived.
+type ciResultValues struct{ verdict, observed, actor, createdAt, url string }
 
-// ciParityValues is the value of each of ciParityFieldNames in one answer at one head: answer, its
-// `ci`, and result, the result derived from run there, nil where none is. The fields of a result
-// are "" where none is derived.
-func ciParityValues(answer *model.CheckCI, result *displaymodel.CheckResult, run *ciRun) [len(ciParityFieldNames)]string {
-	values := [len(ciParityFieldNames)]string{answer.State, answer.Case, answer.Result}
-	if result != nil {
-		values[3], values[4], values[5], values[6], values[7] = result.Verdict, result.Observed, result.Actor.ID,
-			result.CreatedAt.UTC().Format(time.RFC3339Nano), run.htmlURL
+func ciResultValuesOf(result *displaymodel.CheckResult, run *ciRun) ciResultValues {
+	if result == nil {
+		return ciResultValues{}
 	}
-	return values
+	return ciResultValues{
+		verdict: result.Verdict, observed: result.Observed, actor: result.Actor.ID,
+		createdAt: result.CreatedAt.UTC().Format(time.RFC3339Nano), url: run.htmlURL,
+	}
 }
 
 // ciCopyRun is the copy's chosen run of one name at one head (newerCIRun), and whether the copy
@@ -205,11 +199,25 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, headAt int, wor
 		return
 	}
 	copyAnswer, copyResult := ciAnswerOf(*p.check, p.name, head, chosen.run, words)
-	ours, theirs := ciParityValues(copyAnswer, copyResult, chosen.run), ciParityValues(answer, result, run)
+	ours, theirs := ciResultValuesOf(copyResult, chosen.run), ciResultValuesOf(result, run)
 	var rows []delivery.CIParityRow
-	for index, field := range ciParityFieldNames {
-		if ours[index] != theirs[index] {
-			rows = append(rows, c.row(p, key, field, ours[index], theirs[index]))
+	// The run's URL is compared apart from the observed text that carries it, so a missing
+	// passing-run URL is named in a row of its own. Each value is compared and recorded as the copy
+	// stores text (text.StorableReplacement): the copy holds U+FFFD where GitHub's text holds
+	// U+0000, which ci_parity_mismatches cannot hold either.
+	for _, field := range [...]struct{ name, copy, github string }{
+		{"ci.state", copyAnswer.State, answer.State},
+		{"ci.case", copyAnswer.Case, answer.Case},
+		{"ci.result", copyAnswer.Result, answer.Result},
+		{"result.verdict", ours.verdict, theirs.verdict},
+		{"result.observed", ours.observed, theirs.observed},
+		{"result.actor_id", ours.actor, theirs.actor},
+		{"result.created_at", ours.createdAt, theirs.createdAt},
+		{"run.url", ours.url, theirs.url},
+	} {
+		copyValue, githubValue := text.StorableReplacement(field.copy), text.StorableReplacement(field.github)
+		if copyValue != githubValue {
+			rows = append(rows, c.row(p, key, field.name, copyValue, githubValue))
 		}
 	}
 	if len(rows) > 0 {

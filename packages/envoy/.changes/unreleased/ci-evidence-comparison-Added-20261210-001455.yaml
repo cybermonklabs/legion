@@ -26,7 +26,10 @@ body: |-
   unresolved in the copy even when its GitHub observation is unchanged, so an earlier success
   cannot stay usable after intake marks conflicting evidence; an equal observation from a new
   record series keeps its new source sequence, so later reads use the right boundary, and
-  ordinary evidence does not clear the unresolved state. A head that a writer-authorized results
+  ordinary evidence does not clear the unresolved state. Each U+0000 in a revision's run or
+  status text, which Postgres text cannot hold, is stored as U+FFFD, so such a revision is
+  written rather than given back to the stream forever, and the comparison and its record take
+  GitHub's text the same way. A head that a writer-authorized results
   read finds missing is asked of intake with a read request in envoy_ci_state, the head due
   longest first, at most 10 a pass and once an hour, and never while its installation's newest
   GitHub rate reading since the counter's reset has used more than 80% of its REST core limit.
