@@ -153,6 +153,9 @@ type accessCaseWorld struct {
 	hidden, shown, absent accessCasePlace
 	// saved is each person's saved definitions, which placeOf reads a row's own definition from.
 	saved []accessCaseSaved
+	// identities reads each id the world seeded as a name of its own (identityNames), which is
+	// how an observation keeps one row's id apart from another's.
+	identities *strings.Replacer
 	// reads records the statements a handler sends on a context the test marks, which is how the
 	// read-only cases (2c and 9) are measured.
 	reads *accessCaseReads
@@ -203,7 +206,56 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	world.seedCase12(t)
 	awaitSettled(t, rig.database, world.hidden.document, world.shown.document)
 	world.live = accessCaseLiveSockets(t, rig.handler, rig.database)
+	world.identities = world.identityNames()
 	return world
+}
+
+// identityNames reads each id the world seeded as a name of its own: a row of the private project
+// as <priv-…>, of the public project as <pub-…>, of the twin as <twin-…>, a saved definition by
+// its project and its person, the short-id items by their kind, and the lens. Upper case reads as
+// its own name too. An id the world did not seed is left to stable's ordinals.
+func (world *accessCaseWorld) identityNames() *strings.Replacer {
+	pairs := []string{}
+	seen := map[string]bool{}
+	add := func(id, name string) {
+		for _, spelled := range []struct{ id, name string }{{id, name}, {strings.ToUpper(id), strings.TrimSuffix(name, ">") + "-upper>"}} {
+			if spelled.id == "" || seen[spelled.id] {
+				continue
+			}
+			seen[spelled.id] = true
+			pairs = append(pairs, spelled.id, spelled.name)
+		}
+	}
+	for _, saved := range world.saved {
+		tag := "pub"
+		if saved.project == world.hidden.project {
+			tag = "priv"
+		}
+		add(saved.ofAsk, "<"+tag+"-def-ask-"+saved.person+">")
+		add(saved.ofDocument, "<"+tag+"-def-doc-"+saved.person+">")
+	}
+	for _, place := range []struct {
+		tag string
+		at  accessCasePlace
+	}{{"priv", world.hidden}, {"pub", world.shown}, {"twin", world.absent}} {
+		for _, row := range []struct{ id, kind string }{
+			{place.at.ask, "ask"}, {place.at.comment, "comment"}, {place.at.message, "message"},
+			{place.at.document, "document"}, {place.at.documentComment, "document-comment"},
+			{place.at.thread, "thread"}, {place.at.documentThread, "document-thread"},
+			{place.at.listAsk, "list-ask"}, {place.at.ownerAsk, "owner-ask"},
+			{place.at.definitionOfAsk, "def-ask"}, {place.at.definitionOfDocument, "def-doc"},
+		} {
+			add(row.id, "<"+place.tag+"-"+row.kind+">")
+		}
+	}
+	for _, short := range accessCaseShortKinds {
+		add(chosenID(short.shared, 1), "<pub-short-"+short.kind+">")
+		add(chosenID(short.shared, 2), "<priv-short-"+short.kind+">")
+		add(chosenID(short.hidden, 1), "<priv-short-"+short.kind+"-alone>")
+	}
+	add(accessCasePrivateLens, "<priv-lens>")
+	add(accessCaseMissingLens, "<twin-lens>")
+	return strings.NewReplacer(pairs...)
 }
 
 // seedItems opens an ask, writes a comment and sends a message on place's issue and comments on
@@ -412,12 +464,14 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 	world.hidden.shortDocument = accessCaseShortKinds[3].hidden
 }
 
-// seedLens writes the lens of the private project's issue a write under the public project's
-// issue names in its path or its body (case 9).
+// seedLens writes the lens of the private project's issue that a write under the public project's
+// issue names in its path or its body (case 9): a trade-off lens on the issue, made by newLens,
+// which also states its has_kind tuple, as the access-cases branch's node test writes it
+// (private_project_nodes_test.go:61-63 at d35f7def).
 func (world *accessCaseWorld) seedLens(t *testing.T) {
 	t.Helper()
 	writeReasoningAs(t, world.database, world.hidden.issue, model.Actor{Kind: "user", ID: brokerTestPerson},
-		reasoningNode{kind: graphstore.KindLens, id: accessCasePrivateLens, parentKind: graphstore.KindIssue, parentID: world.hidden.issue})
+		newLens(accessCasePrivateLens, "trade-off", storedEnd{kind: graphstore.KindIssue, id: world.hidden.issue}, "", nil))
 }
 
 // writeVersion writes a version of document, as the private project's owner, that adds secret,
