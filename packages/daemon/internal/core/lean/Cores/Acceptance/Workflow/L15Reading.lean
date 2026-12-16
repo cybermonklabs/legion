@@ -60,8 +60,8 @@ theorem own_row_takes_the_pass :
 /-- CLOSED: the faulted `step` is the copy's at every event but a report, so an `AwaitAgent` holds its start under it
 (it kept only the report, delivered and pull-request branches at 6ec23e15). -/
 theorem faulted_step_keeps_other_events :
-    (step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
-    (Workflow.Faults.L15.step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
+    (step C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
+    (Workflow.Faults.L15.step C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
       [EffectAwaitAgent, EffectOpen] := by
   decide +kernel
 

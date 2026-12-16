@@ -20,7 +20,7 @@ namespace AccWf.AwaitPayloadForged
 
 open Workflow
 
-def s0 : State := C5Witness.at_ 2
+def s0 : State := C5Witness.busyAt2
 
 def e0 : Event :=
   NewAwaitAgent 300 { C5Witness.implStart with report := { (default : Handoff) with body := "original" } }
@@ -48,7 +48,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hstart, -⟩ :=
     h s0 e0 rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (s0.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hforged : ∀ x ∈ (broken s0 e0).1.agentWaiters, x.start ≠ handedStart e0.agentStart := by decide +kernel
   exact hforged w hw hstart
 

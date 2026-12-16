@@ -1083,10 +1083,13 @@ theorem not_heldStartsKept_of_empties {stepFn : State → Event → State × Lis
 namespace C5Witness
 
 /-- Task `a`'s implementer start at place 2, held after an `AwaitAgent` (episode 1). -/
-def heldImpl : State := (step (at_ 2) (NewAwaitAgent 300 implStart)).1
+def heldImpl : State := (step busyAt2 (NewAwaitAgent 300 implStart)).1
 
 /-- An agent-available fact of `heldImpl`'s generation. -/
 def agentFree : Event := NewAgentAvailable 400 3
+
+/-- `heldImpl` once the claim that held its agent has ended: the record's snapshot holds it no longer. -/
+def heldFreed : State := { heldImpl with runningAgents := [] }
 
 /-- `freed` with a task `c`, a copy of task `a` at place 2 that waits for nothing, and a wait of no episode of `c`'s
 implementer start, of generation 3, since 100: the engine's legacy wait, before `a`'s held start (since 200). -/
@@ -1106,11 +1109,15 @@ def queued : State := (step legacyC heldC).1
 end C5Witness
 
 open C5Witness in
-/-- The statement's case occurs on a reachable state: `heldImpl` holds one start, episode 1; at `agentFree` its agent
-is free, so the step leaves no held start and closes that start, `started`. -/
+/-- The statement's case occurs on a reachable state: `heldImpl` holds one start, episode 1, for an agent another
+task's claim runs; at `agentFree` that claim still runs, so the start stays held, and once the record's snapshot
+holds it no longer (`heldFreed`) the same fact leaves no held start and closes that start, `started`. That is the
+hand-on of a start held against a running claim: it waits while the claim runs and starts when it ends. -/
 theorem held_starts_kept_coverage :
-    heldImpl.agentWaiters.map (·.episode) = [1] ∧ (step heldImpl agentFree).1.agentWaiters = [] ∧
-    (step heldImpl agentFree).2.any (fun f => f.kind == EffectClose && f.close.kind == "start" &&
+    heldImpl.agentWaiters.map (·.episode) = [1] ∧
+    (step heldImpl agentFree).1.agentWaiters.map (·.episode) = [1] ∧
+    (step heldFreed agentFree).1.agentWaiters = [] ∧
+    (step heldFreed agentFree).2.any (fun f => f.kind == EffectClose && f.close.kind == "start" &&
       f.close.episode == 1 && f.close.outcome == Core.Started) = true := by
   decide +kernel
 

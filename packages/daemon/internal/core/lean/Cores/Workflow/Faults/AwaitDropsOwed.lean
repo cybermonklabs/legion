@@ -15,9 +15,10 @@ namespace Workflow.Faults.AwaitDropsOwed
 
 open C5Witness
 
-/-- Task `a` running its implementer step at place 2, owed its planner step at place 1 beside it. -/
+/-- Task `a` running its implementer step at place 2, with another task's claim running under its agent, owed its
+planner step at place 1 beside it. -/
 def owedElsewhere : State :=
-  { at_ 2 with
+  { busyAt2 with
     owed := [{ effect := 9, claim := "p", task := "a", place := 1, role := Planner, entry := 1 }],
     lastEffect := 9 }
 
@@ -46,7 +47,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
     h owedElsewhere (NewAwaitAgent 300 implStart) rfl (by unfold C5Frames.DistinctTasks; decide +kernel)
       (owedElsewhere.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by show ∀ w ∈ owedElsewhere.agentWaiters, _; decide +kernel)
+      (by show ∀ w ∈ owedElsewhere.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 
 /-- info: 'Workflow.Faults.AwaitDropsOwed.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
