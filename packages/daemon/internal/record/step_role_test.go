@@ -68,16 +68,16 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		atStep := TaskPlace{Kind: PlaceStep, Position: 2}
 		v, tasks, steps := checkerPlan(running.Key, running.Generation, TaskRunning, atStep)
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		stepRun(t, tx, running.Key, running.Generation, "a", atStep, "checker")
 		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskRunning, atStep)
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		stepRun(t, tx, held.Key, held.Generation, "a", atStep, "checker")
 		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskRunning, atStep)
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		ended := stepRun(t, tx, stopped.Key, stopped.Generation, "a", atStep, "checker")
 		must(t, records.StopTask(ctx, tx, taskOf(t, tx, stopped.Key, stopped.Generation, "a").ID, "the owner stopped it"))
 		if ok, err := endTestRun(ctx, tx, ended.Ref); err != nil || !ok {
@@ -219,7 +219,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 	}
 	since := planGivenAt
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitAgent, &since))
 		stepRun(t, tx, issue.Key, issue.Generation, "b", at, "reviewer")
 	})
@@ -278,7 +278,7 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 2, Role: task.second, Type: "testing"})
 		}
 		inTx(t, st, func(tx pgx.Tx) {
-			putPlanThenMoveTasks(t, tx, v, tasks, steps)
+			seedPlan(t, tx, v, tasks, steps)
 			for _, task := range []struct{ id, second string }{{"a", tc.a}, {"b", tc.b}} {
 				stepRun(t, tx, issue.Key, issue.Generation, task.id, at, claim.Agent(task.second))
 			}
@@ -342,7 +342,7 @@ func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
 				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "checker", Type: "review"})
 		}
 		inTx(t, st, func(tx pgx.Tx) {
-			putPlanThenMoveTasks(t, tx, v, tasks, steps)
+			seedPlan(t, tx, v, tasks, steps)
 			for i, id := range ids {
 				if tc.places[i].Position == 2 {
 					stepRun(t, tx, issue.Key, issue.Generation, id, tc.places[i], "checker")

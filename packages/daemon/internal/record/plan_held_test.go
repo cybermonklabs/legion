@@ -35,7 +35,7 @@ func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 			PlanStep{Issue: planIssue, Generation: 1, Task: task.Task, Position: 1, Role: "implementer", Type: "implementation"},
 			PlanStep{Issue: planIssue, Generation: 1, Task: task.Task, Position: 2, Role: "reviewer", Type: "review"})
 	}
-	putPlanThenMoveTasks(t, tx, v, tasks, steps)
+	seedPlan(t, tx, v, tasks, steps)
 }
 
 // refusedEach fails unless each write is refused, each in a transaction of its own so a refusal by
@@ -259,7 +259,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 		steps = append(steps,
 			PlanStep{Issue: planIssue, Generation: 1, Task: "u", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 			PlanStep{Issue: planIssue, Generation: 1, Task: "u", Position: 2, Role: "tester", Type: "testing", Agent: "tester"})
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 	})
 	refusedEach(t, st, []refusedWrite{
 		{name: "a wait for the agent with no moment", check: "plan_tasks_step_wait_since_check", write: func(tx pgx.Tx) error {
@@ -369,7 +369,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 2, Role: "reviewer", Type: "review",
 					AgentKey: "r", Agent: "r"})
 		}
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Implementing)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})

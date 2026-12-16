@@ -40,7 +40,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		for i, at := range targets {
 			v, tasks, steps := ownersPlan(at.issue, at.generation, 1, planOwner, planGivenAt)
 			tasks[0].State, tasks[0].Place = record.TaskRunning, step1
-			putPlanThenMoveTasks(t, tx, v, tasks, steps)
+			seedPlan(t, tx, v, tasks, steps)
 			id, err := recordtest.TaskOf(ctx, tx, records, at.issue, at.generation, "a")
 			must(t, err)
 			if id.Issue() != at.issue || id.Generation() != at.generation || id.String() != "a" {
@@ -246,7 +246,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		tasks[0].State, tasks[0].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
 			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
-		putPlanThenMoveTasks(t, tx, version, tasks, steps)
+		seedPlan(t, tx, version, tasks, steps)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
 		must(t, err)
 		branch, err := records.AssignTaskBranch(ctx, tx, a)

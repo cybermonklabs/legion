@@ -16,39 +16,48 @@ import (
 // This package seeds through recordtest, which imports record, so it cannot be part of record.
 // The scaffold and fixtures use the one body exported by record's export_test.go.
 var (
-	emptyStore           = record.EmptyStore
-	migratedStore        = record.MigratedStore
-	inTx                 = record.InTx
-	must                 = record.Must
-	issueFixture         = record.IssueFixture
-	readIssue            = record.ReadIssue
-	written              = record.Written
-	writtenAll           = record.WrittenAll
-	forgetNothing        = record.ForgetNothing
-	sameInstant          = record.SameInstant
-	sameProductionCheck  = record.SameProductionCheck
-	closedIssueFixture   = record.ClosedIssueFixture
-	outboxKeys           = record.OutboxKeys
-	rowsText             = record.RowsText
-	putRoot              = record.PutRoot
-	architectToken       = record.ArchitectToken
-	claimRow             = record.ClaimRow
-	claimHeldBy          = record.ClaimHeldBy
-	podWaitStart         = record.PodWaitStart
-	awaitsPodSince       = record.AwaitsPodSince
-	queueWaitingChecker  = record.QueueWaitingChecker
-	taskOf               = record.TaskOf
-	planGivenAt          = record.PlanGivenAt
-	ownersPlan           = record.OwnersPlan
-	putPlan              = record.PutPlan
-	putPlanThenMoveTasks = record.PutPlanThenMoveTasks
-	implementerSteps     = record.ImplementerSteps
-	atFirstStep          = record.AtFirstStep
-	readPlan             = record.ReadPlan
-	chainIssue           = record.ChainIssue
-	recordOf             = record.RecordOf
-	inLine               = record.InLine
-	keysOf               = record.KeysOf
+	emptyStore          = record.EmptyStore
+	migratedStore       = record.MigratedStore
+	inTx                = record.InTx
+	must                = record.Must
+	issueFixture        = record.IssueFixture
+	readIssue           = record.ReadIssue
+	written             = record.Written
+	writtenAll          = record.WrittenAll
+	forgetNothing       = record.ForgetNothing
+	sameInstant         = record.SameInstant
+	sameProductionCheck = record.SameProductionCheck
+	closedIssueFixture  = record.ClosedIssueFixture
+	outboxKeys          = record.OutboxKeys
+	rowsText            = record.RowsText
+	putRoot             = record.PutRoot
+	architectToken      = record.ArchitectToken
+	claimRow            = record.ClaimRow
+	claimHeldBy         = record.ClaimHeldBy
+	podWaitStart        = record.PodWaitStart
+	awaitsPodSince      = record.AwaitsPodSince
+	queueWaitingChecker = record.QueueWaitingChecker
+	taskOf              = record.TaskOf
+	runFixtureTx        = record.RunFixtureTx
+	runStart            = record.RunStartOf
+	start               = record.StartRunAt
+	runTask             = record.RunTask
+	end                 = record.EndOpenRun
+	keyedPullRequest    = record.KeyedPullRequest
+	renameFixture       = record.RenameFixture
+	stepRoleSQL         = record.StepRoleSQL
+	readRunningRows     = record.ReadRunningRows
+	planGivenAt         = record.PlanGivenAt
+	ownersPlan          = record.OwnersPlan
+	putPlan             = record.PutPlan
+	joinedPlan          = record.JoinedPlan
+	implementerSteps    = record.ImplementerSteps
+	atFirstStep         = record.AtFirstStep
+	readPlan            = record.ReadPlan
+	chainIssue          = record.ChainIssue
+	recordOf            = record.RecordOf
+	inLine              = record.InLine
+	keysOf              = record.KeysOf
 )
 
 const (
@@ -72,6 +81,17 @@ func seedAt(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.
 		t.Fatal(err)
 	}
 	return seeded
+}
+
+// seedPlan writes version v of a plan in tx, through the record's own store (record.NewStore),
+// with each of tasks standing where it says, by recordtest.PutPlan, the daemon's own writes of a
+// start and of the end of a join; each of tasks then holds the task as stored. It fails t where
+// those writes refuse the plan or leave a task otherwise than tasks has it.
+func seedPlan(t *testing.T, tx pgx.Tx, v record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) {
+	t.Helper()
+	if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
+		t.Fatalf("seed version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
+	}
 }
 
 // seedEntry writes the entry on its run and fails t if the seed is refused.

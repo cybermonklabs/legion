@@ -484,7 +484,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
 		}
 		steps[0].Type = "implementation"
-		putPlanThenMoveTasks(t, tx, version, tasks, steps)
+		seedPlan(t, tx, version, tasks, steps)
 		open = startStep(t, ctx, tx, issue, at(2), "checker")
 		// The issue was written at admitted, as its admission writes it, so it is written again once
 		// its task stands at the step: the workflow writes the issue last in every transaction that
@@ -547,7 +547,7 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
 		}
 		steps[0].Type = "implementation"
-		putPlanThenMoveTasks(t, tx, version, tasks, steps)
+		seedPlan(t, tx, version, tasks, steps)
 		open = startStep(t, ctx, tx, issue, checkerStep, "checker")
 		r.put(t, issue)(ctx, tx)
 	})

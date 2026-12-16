@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"reflect"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // These fixtures serve both record and record_test. The external tests use the bodies exported
@@ -49,18 +49,34 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 }
 
 // ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip the plan tests can fail for.
+// owner gives it at version: every field of each of its rows is written but the task's needs, which
+// name other tasks of a plan, so a round trip that drops a column is a round trip the plan tests can
+// fail for.
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
 		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
-		Needs: []string{"b"}, Merges: true,
-		StepsByDefault: true, State: TaskWaiting,
+		Merges: true, StepsByDefault: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
 		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
 		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+	}
+	return v, tasks, steps
+}
+
+// joinedPlan is an explicitly stored joined default plan of issue at generation, with no planner:
+// one task default whose steps are `implementer tester+reviewer acceptance:owner`, running at its
+// tester's step 2, the first step of the join. This release's new default plans are serial.
+func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
+	v := PlanVersion{Issue: issue, Generation: generation, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
+	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}}}
+	steps := []PlanStep{
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 2, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 3, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 4, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
 	}
 	return v, tasks, steps
 }
@@ -78,100 +94,6 @@ func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []P
 		}
 		tasks[i].ID = row.ID
 	}
-}
-
-// putPlanThenMoveTasks writes v as a version gives it (putPlan), each of tasks given waiting at no
-// act with its text alone, and then takes each task, in tasks' order, where tasks has it, through the
-// writes the walk takes a task there with: the move of its start (MoveTask, to running for a held
-// task and a task stopped at a place, whose hold or stop is written last) and the branch that start
-// gives it (AssignTaskBranch), its counts of returns (PutReturnCounts), and its hold (HoldTask) or
-// its stop (StopTask). A task that already stands where tasks has it, as a task an earlier version
-// gave can, is not moved. It fails t where those writes leave a task otherwise than tasks has it,
-// so no test seeds a task where the daemon's own writes cannot put it. Each of tasks takes its
-// stored identity, as putPlan gives it.
-func putPlanThenMoveTasks(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) {
-	t.Helper()
-	given := make([]PlanTask, len(tasks))
-	for i, task := range tasks {
-		given[i] = PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
-			BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: TaskWaiting}
-	}
-	putPlan(t, tx, v, given, steps)
-	for i := range tasks {
-		tasks[i].ID = given[i].ID
-		moveTaskTo(t, tx, tasks[i])
-	}
-}
-
-// moveTaskTo takes the stored task want names where want has it (putPlanThenMoveTasks).
-func moveTaskTo(t *testing.T, tx pgx.Tx, want PlanTask) {
-	t.Helper()
-	ctx, records := context.Background(), NewStore()
-	stands := func() PlanTask {
-		t.Helper()
-		got, ok := readPlan(t, tx, want.Issue, want.Generation).TaskOf(want.Task)
-		if !ok {
-			t.Fatalf("the plan of %s at generation %d holds no task %s", want.Issue, want.Generation, want.Task)
-		}
-		return got
-	}
-	if sameStanding(stands(), want) {
-		return
-	}
-	moved := want.State
-	switch {
-	case want.State == TaskHeld, want.State == TaskStopped && want.Place.Started():
-		moved = TaskRunning
-	case want.State == TaskStopped:
-		moved = TaskWaiting
-	}
-	must(t, records.MoveTask(ctx, tx, want.ID, want.Place, moved))
-	if want.Branch != "" {
-		_, err := records.AssignTaskBranch(ctx, tx, want.ID)
-		must(t, err)
-	}
-	if c := want.Counts; c.Pass != 0 || c.Rounds != 0 || c.ConflictRounds != 0 || len(c.BackwardMoves) != 0 || c.CapTold != 0 {
-		must(t, records.PutReturnCounts(ctx, tx, want.Issue, want.Generation, want.Task, c))
-	}
-	switch want.State {
-	case TaskHeld:
-		must(t, records.HoldTask(ctx, tx, want.ID, want.HoldReason))
-	case TaskStopped:
-		must(t, records.StopTask(ctx, tx, want.ID, want.StoppedReason))
-	}
-	if got := stands(); !sameStanding(got, want) {
-		t.Fatalf("task %s of %s at generation %d stands as %+v after its moves, want %+v: no write of the daemon puts it there",
-			want.Task, want.Issue, want.Generation, got, want)
-	}
-}
-
-// sameStanding says whether got stands where want has it: every field of where a task stands and
-// of what its walk keeps, an empty list or map read as none, as the store reads it back.
-func sameStanding(got, want PlanTask) bool {
-	standing := func(task PlanTask) (PlanTask, *time.Time) {
-		since := task.StepWaitSince
-		task.ID, task.Issue, task.Generation, task.Task, task.PlanVersion = TaskID{}, "", 0, "", 0
-		task.BlockText, task.Needs, task.Merges, task.StepsByDefault, task.StepWaitSince = "", nil, false, false, nil
-		if len(task.Counts.BackwardMoves) == 0 {
-			task.Counts.BackwardMoves = nil
-		}
-		if len(task.JoinConflicts) == 0 {
-			task.JoinConflicts = nil
-		}
-		if len(task.JoinedInputs) == 0 {
-			task.JoinedInputs = nil
-		}
-		if len(task.JoinReported) == 0 {
-			task.JoinReported = nil
-		}
-		return task, since
-	}
-	g, gotSince := standing(got)
-	w, wantSince := standing(want)
-	if (gotSince == nil) != (wantSince == nil) || gotSince != nil && !gotSince.Equal(*wantSince) {
-		return false
-	}
-	return reflect.DeepEqual(g, w)
 }
 
 func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {

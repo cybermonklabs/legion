@@ -39,10 +39,10 @@ func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task 
 }
 
 // The plan of an issue is four tables keyed by the issue and its generation, the roles a version
-// defines among them (plan_roles): one task and its two
-// steps read back as they were written, every column of each, and the generation beside it reads
-// no plan at all. A plan given before the daemon records its issue is written at generation 0, and
-// no row of the issues table is needed for it: the plan names an issue the daemon has not recorded.
+// defines among them (plan_roles): its tasks and their steps read back as they were written, every
+// column of each, and the generation beside it reads no plan at all. A plan given before the daemon
+// records its issue is written at generation 0, its task a needing its task b, and no row of the
+// issues table is needed for it: the plan names an issue the daemon has not recorded.
 // The reviewer's step runs together with the implementer's (PlanStep.Together), a join
 // plan.Supported refuses, which the record stores as it stores any step: it judges no plan. Plan
 // and PlansOf each read that mark back.
@@ -56,10 +56,14 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
 	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
+	earlyTasks[0].Needs = []string{"b"}
+	earlyTasks = append(earlyTasks, PlanTask{Issue: unrecorded, Generation: 0, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.",
+		State: TaskWaiting})
+	earlySteps = append(earlySteps, PlanStep{Issue: unrecorded, Generation: 0, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"})
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -231,9 +235,9 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 
 // A run of a child again, a person's todo on it and a re-admission of a root start the owner's plan
 // from its start (CarryPlan with carried false): the new generation holds the same versions and
-// the same steps, each task waiting at no act with every count 0; the old generation's rows stay
-// as they were. The count of starts of each place is not the plan's: it lives in step_starts alone
-// (record.StepPlace), which the copy does not touch.
+// the same steps, each task waiting at no act with every count 0 and no branch, which its start
+// gives it again; the old generation's rows stay as they were. The count of starts of each place is
+// not the plan's: it lives in step_starts alone (record.StepPlace), which the copy does not touch.
 func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -244,14 +248,14 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
 
 	fresh := v
 	fresh.Generation = 2
 	freshTask := tasks[0]
-	freshTask.Generation, freshTask.State, freshTask.Place = 2, TaskWaiting, TaskPlace{}
+	freshTask.Generation, freshTask.State, freshTask.Place, freshTask.Branch = 2, TaskWaiting, TaskPlace{}, ""
 	freshTask.Counts = ReturnCounts{}
 	var freshSteps []PlanStep
 	for _, step := range steps {
@@ -280,7 +284,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, "LEGION-OLD", 1, 2, true))
 	})
@@ -856,7 +860,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 		for _, issue := range []Issue{current, older, elsewhere} {
 			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		olderV, olderTasks, olderSteps := ownersPlan(older.Key, older.Generation-1, 2, planOwner, planGivenAt)
 		putPlan(t, tx, olderV, olderTasks, olderSteps)
 		otherV, otherTasks, otherSteps := ownersPlan(elsewhere.Key, elsewhere.Generation, 2, planOwner, planGivenAt)
@@ -978,7 +982,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			seedAt(t, tx, member, at)
 		}
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
-		putPlanThenMoveTasks(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
+		seedPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
 			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
 				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
 		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,

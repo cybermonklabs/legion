@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // oneTaskPlan is a plan of issue at generation with one task, a, in state at place, whose steps
@@ -40,9 +41,9 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 }
 
 // putStandingPlan writes the plan with its task where state and place put it, through the moves
-// that reach it (putPlanThenMoveTasks): a held task held for the issue's hold's reason, and a
-// stopped task stopped by its owner. Placing the task before SeedAt keeps SeedAt on its
-// same-standing path, which opens no extra runs.
+// that reach it (seedPlan): a held task held for the issue's hold's reason, and a stopped task
+// stopped by its owner. Placing the task before SeedAt keeps SeedAt on its same-standing path,
+// which opens no extra runs.
 func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, place TaskPlace,
 	build func(string, uint64, TaskState, TaskPlace) (PlanVersion, []PlanTask, []PlanStep),
 ) {
@@ -54,7 +55,7 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 	case TaskStopped:
 		tasks[0].StoppedReason = "task a of " + issue.Key + " was stopped by its owner"
 	}
-	putPlanThenMoveTasks(t, tx, v, tasks, steps)
+	seedPlan(t, tx, v, tasks, steps)
 }
 
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
@@ -245,7 +246,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{planned, held} {
 			v, tasks, steps := fiveTasks(issue.Key, issue.Generation)
-			putPlanThenMoveTasks(t, tx, v, tasks, steps)
+			seedPlan(t, tx, v, tasks, steps)
 		}
 		for _, task := range []string{"a", "b"} {
 			must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))
@@ -529,7 +530,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 
 		held, err := records.Issue(ctx, tx, key(0))
 		must(t, err)
-		rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", *held)
+		rows, planned, err := readRunningRows(ctx, tx, *held)
 		must(t, err)
 		if want := []pods.RunningRow{{Task: "a", Held: true, Kind: PlaceMerge, Role: "implementer", Agent: "builder", At: 1}}; !planned || !reflect.DeepEqual(rows, want) {
 			t.Fatalf("the plan rows of %s read as %+v (planned %t), want its merge row with the step that runs its retro: %+v", held.Key, rows, planned, want)

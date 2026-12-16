@@ -158,15 +158,15 @@ func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 }
 
 // A task that the release before started holds no branch on its row and works on the issue's own
-// branch, so no task this release starts beside it takes that branch.
+// branch, so no task this release starts beside it takes that branch. Task a is that release's, on
+// its schema (releaseBeforeTheTaskCopies), and a later version gives task b beside it.
 func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
-	st := migratedStore(t)
+	st := releaseBeforeTheTaskCopies(t)
 	inTx(t, st, func(tx pgx.Tx) {
-		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: TaskRunning, Place: atFirstStep},
-			{Issue: planIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: TaskWaiting},
-		}, implementerSteps(planIssue, 1, "a"))
+		putTasks(t, tx, planIssue, 1, 2, "a", "b")
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.Branch != "" {
+			t.Fatalf("premise: task a of the release before is %s on branch %q, want running on none", a.State, a.Branch)
+		}
 		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
 			t.Fatalf("task b beside a task the release before started took %q, want legion/LEGION-208.b", b)
 		}

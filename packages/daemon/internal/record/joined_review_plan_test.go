@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -40,7 +41,7 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 		issue.Phase, issue.Generation = phase.Testing, 1
 		v, tasks, planSteps := joinedPlan(key, 1)
 		steps(planSteps)
-		putPlanThenMoveTasks(t, tx, v, tasks, planSteps)
+		seedPlan(t, tx, v, tasks, planSteps)
 		seedAt(t, tx, issue, phase.Testing)
 	}
 	inTx(t, st, func(tx pgx.Tx) {

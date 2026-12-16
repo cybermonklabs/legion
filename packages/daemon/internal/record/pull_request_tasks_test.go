@@ -61,7 +61,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
+		seedPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
@@ -132,7 +132,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, noMerge))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
+		seedPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
@@ -145,7 +145,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
-		putPlanThenMoveTasks(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
+		seedPlan(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
 			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
 			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the gadget.",
@@ -352,11 +352,11 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID, TaskPlace{}, TaskDone))
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
 		seedAt(t, tx, issue, issue.Phase)
-		putPlanThenMoveTasks(t, tx, PlanVersion{Issue: single.Key, Generation: single.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+		seedPlan(t, tx, PlanVersion{Issue: single.Key, Generation: single.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
 			{Issue: single.Key, Generation: single.Generation, Task: "x", PlanVersion: 1, BlockText: "Build the widget.", Merges: true,
 				State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge}},
-		}, nil)
+		}, implementerSteps(single.Key, single.Generation, "x"))
 		seedAt(t, tx, single, single.Phase)
 		for _, pr := range []PullRequest{ofA, ofB, one} {
 			must(t, records.PutPullRequest(ctx, tx, pr))
@@ -415,7 +415,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
+		seedPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a", "c"},
 				Merges: true, State: TaskWaiting},
@@ -504,7 +504,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
+		seedPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
@@ -578,7 +578,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlanThenMoveTasks(t, tx, v, []PlanTask{
+		seedPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
@@ -685,7 +685,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 				issue := issueFixture(planIssue)
 				inTx(t, st, func(tx pgx.Tx) {
 					if tc.planned {
-						putPlanThenMoveTasks(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+						seedPlan(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
 							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 							{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"a", "c"},
@@ -750,7 +750,7 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State, tasks[0].Place = TaskRunning, step1
-		putPlanThenMoveTasks(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		a = taskOf(t, tx, planIssue, issue.Generation, "a").ID
 		branch, err := records.AssignTaskBranch(ctx, tx, a)
 		must(t, err)
