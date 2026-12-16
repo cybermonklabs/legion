@@ -58,6 +58,7 @@ import { asSession, holdReadMarks, OTHER_SESSION, replyRowId } from "./inbox-thr
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { signIn } from "./users";
 
@@ -1140,102 +1141,245 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
   expectWholeHolders(judged, "code", "the open of A");
 });
 
-interface TableFrame {
+/** One frame of a decision reply's body across a reopen: whether the body element the reader had
+ *  before B was pressed stands there, whether the reply's body holds no block or is gone, and its
+ *  table's sideways offset and how far that table can scroll, null with no table. */
+interface ReplyFrame {
   readonly at: number;
-  /** The record's number for the table element, null in a frame with no table. */
-  readonly element: number | null;
-  /** How far the table can scroll sideways. */
-  readonly reach: number;
-  readonly scrollLeft: number;
+  readonly kept: boolean;
+  readonly empty: boolean;
+  readonly table: { readonly scrollLeft: number; readonly reach: number } | null;
 }
 
-/** Starts sampling, at every frame until the read it answers, the sideways offset of the table
- *  `table` matches and how far that table can scroll. */
-async function watchTableOffset(page: Page, table: string): Promise<() => Promise<TableFrame[]>> {
-  await page.evaluate((table) => {
-    const frames: TableFrame[] = [];
-    let stopped = false;
-    Reflect.set(window, "__tableFrames", frames);
-    Reflect.set(window, "__stopTableFrames", () => {
-      stopped = true;
-    });
-    const read = () => {
-      const element = document.querySelector(table);
-      frames.push({
-        at: performance.now(),
-        element: element === null ? null : (window.__completion?.idOf(element) ?? null),
-        reach: element === null ? 0 : element.scrollWidth - element.clientWidth,
-        scrollLeft: element?.scrollLeft ?? 0,
+/** The reply `reply`'s Markdown body. */
+function replyBody(reply: string): string {
+  return `[data-inbox-ask-reply="${reply}"] .dispatch-markdown`;
+}
+
+/** The option inputs of decision `ask`'s card. */
+function optionInputs(ask: string): string {
+  return `:is([data-inbox-decision-footer="${ask}"], [data-ask-card="${ask}"]) :is(input[type="radio"], input[type="checkbox"])`;
+}
+
+/** Records decision `ask`'s card, its option inputs and their rows, and the body of its reply
+ *  `reply` with that body's text holders, then samples the reply's body (`ReplyFrame`) at every
+ *  frame until the read it answers. */
+async function watchDecisionReply(
+  page: Page,
+  ask: string,
+  reply: string
+): Promise<() => Promise<ReplyFrame[]>> {
+  await page.evaluate(
+    ({ body, card, inputs }) => {
+      const kept = document.querySelector(body);
+      const options = [...document.querySelectorAll(inputs)];
+      Reflect.set(window, "__decisionKept", {
+        body: kept,
+        card: document.querySelector(card),
+        holders: kept === null ? [] : [...kept.querySelectorAll("[elementtiming]")],
+        inputs: options,
+        rows: options.map((input) => input.closest("label")),
       });
-      if (!stopped) requestAnimationFrame(read);
-    };
-    read();
-  }, table);
+      const frames: ReplyFrame[] = [];
+      let stopped = false;
+      Reflect.set(window, "__replyFrames", frames);
+      Reflect.set(window, "__stopReplyFrames", () => {
+        stopped = true;
+      });
+      const read = () => {
+        const now = document.querySelector(body);
+        const table = now?.querySelector("table") ?? null;
+        frames.push({
+          at: performance.now(),
+          empty: now === null || now.childElementCount === 0,
+          kept: now !== null && now === kept,
+          table:
+            table === null
+              ? null
+              : { reach: table.scrollWidth - table.clientWidth, scrollLeft: table.scrollLeft },
+        });
+        if (!stopped) requestAnimationFrame(read);
+      };
+      read();
+    },
+    {
+      body: replyBody(reply),
+      card: `[data-inbox-decision="${ask}"], [data-ask-card="${ask}"]`,
+      inputs: optionInputs(ask),
+    }
+  );
   return () =>
     page.evaluate(() => {
-      (Reflect.get(window, "__stopTableFrames") as () => void)();
-      return Reflect.get(window, "__tableFrames") as TableFrame[];
+      (Reflect.get(window, "__stopReplyFrames") as () => void)();
+      return Reflect.get(window, "__replyFrames") as ReplyFrame[];
     });
 }
 
-// SLOW(>=2s): two anchored threads in one spec, A's reply a table of sixty rows of ten cells scrolled sideways, opened A, B, A.
-test("a reselected reply whose sideways-scrolled table is more than one batch of nodes ends on an element entry, and the table holds the reader's offset in every frame of the reopen in which it can scroll that far", async ({
-  page,
-}) => {
-  const quotes = ["the first anchor stands here", "the second anchor stands here"];
-  const issue = await seedIssue(specWith(quotes));
-  const a = await seedThread(
-    issue,
-    "Thread A's root, above its reply's table.",
-    [{ body: `The table follows.\n\n${wideTable(60, 10)}` }],
-    quotes[0]
+/** What `watchDecisionReply` recorded that still stands: the card, the option inputs in their
+ *  order, their rows and the reply's body element; and the reply's body's text holders now, each
+ *  with whether the reader had it before B was pressed and the identifier it carries. */
+function keptAfterReopen(page: Page, ask: string, reply: string) {
+  return page.evaluate(
+    ({ body, inputs }) => {
+      const held = Reflect.get(window, "__decisionKept") as {
+        body: Element | null;
+        card: Element | null;
+        holders: Element[];
+        inputs: Element[];
+        rows: (Element | null)[];
+      };
+      const now = document.querySelector(body);
+      const options = [...document.querySelectorAll(inputs)];
+      return {
+        body: now !== null && now === held.body,
+        card: held.card?.isConnected === true,
+        holders:
+          now === null
+            ? []
+            : [...now.querySelectorAll("[elementtiming]")].map((holder) => ({
+                identifier: holder.getAttribute("elementtiming") ?? "",
+                kept: held.holders.includes(holder),
+              })),
+        inputs:
+          options.length === held.inputs.length &&
+          options.every((input, at) => input === held.inputs[at]),
+        rows: held.rows.every((row) => row?.isConnected === true),
+      };
+    },
+    { body: replyBody(reply), inputs: optionInputs(ask) }
   );
-  const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
-  await readAll(a.root);
-  await awaitListed([a.root, b.root]);
+}
+
+/** Opens decision A, then B, then A again, both blocks of one document, A's ask carrying a reply
+ *  whose body holds `table` of more than `fewestNodes` nodes, which the reader scrolls sideways
+ *  before B is pressed. A decision's footer stays mounted across a change of selection, so the
+ *  reopen takes item 5's swap: the card and its option rows keep their elements, the reply's body
+ *  element stays and holds blocks in every frame, and its text holders are new elements tagged
+ *  for the new selection. The table holds the reader's offset in every frame of the reopen in
+ *  which it can scroll that far, and in the last. Answers the reopen's judgement. */
+async function reopenDecisionTable(
+  page: Page,
+  table: string,
+  fewestNodes: number
+): Promise<Judgement> {
+  const issue = await seedIssue();
+  await createIssueArtifact(issue, {
+    content: [
+      "# Completion decisions",
+      "",
+      filler(3, "Decisions"),
+      "",
+      ...decisionBlock("completion-first", "Which reading ships first?", [
+        "The list",
+        "The thread",
+      ]),
+      ...decisionBlock("completion-second", "Which reading ships second?", [
+        "The short",
+        "The long",
+      ]),
+    ].join("\n"),
+    name: "completion-decisions.md",
+  });
+  const [first, second] = await decisionAsks(["completion-first", "completion-second"]);
+  const reply = (
+    await createComment(
+      issue,
+      { ask_id: first, body: `The table for the first decision:\n\n${table}` },
+      asSession(OTHER_SESSION)
+    )
+  ).id;
   await readyPage(page);
   await openInbox(page);
-  const table = `${turnOf(a.replies[0])} table`;
-  const targetA = threadTarget(a.root, { kinds: { table } });
-  expectElementEnd(await openRow(page, targetA), "the first open of A");
-  const drawn = await inboxPane(page)
-    .locator(table)
-    .evaluate((element) => {
-      element.scrollLeft = 200;
+  const shown = `[data-inbox-ask-reply="${reply}"] table`;
+  const a = askTarget(first, { kinds: { table: shown } });
+  const opened = await openRow(page, a);
+  expectElementEnd(opened, "the first open of decision A");
+  const drawn = inboxPane(page).locator(shown);
+  await drawn.scrollIntoViewIfNeeded();
+  const reach = await settledValue("the reply's table's sideways reach", () =>
+    drawn.evaluate((element) => element.scrollWidth - element.clientWidth)
+  );
+  expect(reach, "cannot decide: the reply's table does not scroll sideways").toBeGreaterThan(1);
+  const scrolled = await drawn.evaluate(
+    (element, to) => {
+      element.scrollLeft = to;
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_ALL);
       let nodes = 0;
       while (walker.nextNode() !== null) nodes += 1;
       return { nodes, offset: element.scrollLeft };
-    });
-  expect(drawn.offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
+    },
+    Math.min(200, Math.floor(reach / 2))
+  );
+  expect(scrolled.offset, "cannot decide: the table took no sideways offset").toBeGreaterThan(0);
   expect(
-    drawn.nodes,
-    "cannot decide: the table is no more than one batch of nodes, so the painter attaches it whole"
-  ).toBeGreaterThan(500);
-  const tableFrames = await watchTableOffset(page, table);
-  await openRow(page, threadTarget(b.root));
-  const reopened = await openRow(page, targetA);
-  const frames = await tableFrames();
-  const judged = expectElementEnd(reopened, "the reopen of A");
-  expectCounted(judged, "table", "the reopen of A");
+    scrolled.nodes,
+    `cannot decide: the table holds no more than ${fewestNodes} nodes`
+  ).toBeGreaterThan(fewestNodes);
+  const replyFrames = await watchDecisionReply(page, first, reply);
+  await openRow(page, askTarget(second));
+  const reopened = await openRow(page, a);
+  const frames = await replyFrames();
+  const judged = expectElementEnd(reopened, "the reopen of decision A");
+  expect(
+    generationOf(reopened.mark?.decision),
+    "the reopen's identifiers are a newer selection's than the first open's"
+  ).toBeGreaterThan(generationOf(opened.mark?.decision));
+  const after = await keptAfterReopen(page, first, reply);
+  expect(
+    after.body,
+    "a fresh draw: the reply's body element after the reopen is not the one the reader had before B"
+  ).toBe(true);
+  const press = judged.press ?? Number.NaN;
+  expect(
+    frames.filter((frame) => frame.at >= press && (frame.empty || !frame.kept)),
+    "a fresh draw: frames of the reopen in which the reply's body was gone, another element or empty"
+  ).toEqual([]);
+  expect(
+    { card: after.card, inputs: after.inputs, rows: after.rows },
+    "the card, its option inputs and its option rows after the reopen"
+  ).toEqual({ card: true, inputs: true, rows: true });
+  expect(
+    after.holders.length,
+    "cannot decide: the reply's body holds no text holder after the reopen"
+  ).toBeGreaterThan(0);
+  const prefix = reopened.mark?.decision?.prefix ?? null;
+  expect(
+    after.holders.filter(
+      (holder) => holder.kept || prefix === null || !holder.identifier.startsWith(prefix)
+    ),
+    `the reply's text holders after the reopen that are the reader's old elements or carry no identifier of the new selection (${prefix})`
+  ).toEqual([]);
   const able = frames.filter(
-    (frame) =>
-      frame.at >= (judged.press ?? Number.NaN) &&
-      frame.element !== null &&
-      frame.reach >= drawn.offset
+    (frame) => frame.at >= press && frame.table !== null && frame.table.reach >= scrolled.offset
   );
   expect(
     able.length,
     "cannot decide: no frame of the reopen drew the table able to scroll that far"
   ).toBeGreaterThan(0);
   expect(
-    able.filter((frame) => Math.abs(frame.scrollLeft - drawn.offset) > 1),
-    `frames of the reopen in which the table could scroll ${drawn.offset} px and stood elsewhere`
+    able.filter((frame) => Math.abs((frame.table?.scrollLeft ?? 0) - scrolled.offset) > 1),
+    `frames of the reopen in which the table could scroll ${scrolled.offset} px and stood elsewhere`
   ).toEqual([]);
-  expect(frames.at(-1)?.scrollLeft, "the table's offset once the reopen settled").toBe(
-    drawn.offset
+  expect(frames.at(-1)?.table?.scrollLeft, "the table's offset in the last frame").toBe(
+    scrolled.offset
   );
-  expectTagsWrittenAtBuild(reopened, "the reopen of A");
+  expectTagsWrittenAtBuild(reopened, "the reopen of decision A");
+  return judged;
+}
+
+// SLOW(>=2s): a document of two open decisions, A's ask carrying a reply with a wide table scrolled sideways, opened A, B, A.
+test("a wide table in a reply on a decision's ask, scrolled sideways, keeps the reader's offset through the reselection's swap (A, then B, then A): in every frame of the reopen in which it can scroll that far, and in the last", async ({
+  page,
+}) => {
+  await reopenDecisionTable(page, wideTable(3, 30, "column"), 0);
+});
+
+// SLOW(>=2s): a document of two open decisions, A's ask carrying a reply with a table of sixty rows of ten cells scrolled sideways, opened A, B, A.
+test("a table of more than one batch of nodes in a reply on a decision's ask, scrolled sideways, goes through the reselection's swap on the painter's shell path, ends on an element entry with its cells counted, and keeps the reader's offset in every frame of the reopen in which it can scroll that far", async ({
+  page,
+}) => {
+  const judged = await reopenDecisionTable(page, wideTable(60, 10), 500);
+  expectCounted(judged, "table", "the reopen of decision A");
 });
 
 /** Opens A, then B, then A again, both anchored in one spec, A's root holding only a diagram, with
