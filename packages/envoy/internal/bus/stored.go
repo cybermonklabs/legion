@@ -507,7 +507,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 			return nil, err
 		}
 		beforeHeldStateRead(conn)
-		watch, read := readHeldWithin(ctx, held, func() connWatch { return watchUnowned(conn) })
+		watch, read := readWithin(ctx, func() connWatch { return watchUnowned(conn) })
 		if !read {
 			return nil, unowned.unreadBeforeSend(ctx)
 		}
