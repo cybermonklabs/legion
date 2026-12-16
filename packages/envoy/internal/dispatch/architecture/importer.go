@@ -110,9 +110,8 @@ type Importer struct {
 	// clock.
 	Clock clock.Clock
 
-	// pushesArrive is set once a delivery intake hands this importer each push of a branch
-	// (ReceivePushes). Only then does a pass leave out a source a recent successful sync covers
-	// (ListDue): with no intake, the pass is the only way a push reaches the model.
+	// pushesArrive is ReceivePushes' mark, which ListDue reads. It is atomic because cmd/dispatch
+	// starts the import loop before it starts the intakes and marks the importer.
 	pushesArrive atomic.Bool
 
 	// owner outlives every caller: the process stopping (Close) is the only

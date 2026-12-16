@@ -90,9 +90,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		// From here on a push of a source's branch reaches the importer, so its pass may leave out a
-		// source a recent successful sync covers. The import loop is already running
-		// (startGitHubLoops): a pass that comes before this line reads every enabled source.
+		// The import loop is already running (startGitHubLoops), and a pass before this mark reads
+		// every enabled source (architecture.Importer.ReceivePushes).
 		appCtx.Architecture().ReceivePushes()
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion

@@ -553,11 +553,11 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
 repository to read, an architecture import with no source to read, or a delivery reconcile with
 no delivery settings and no pull request to read again. With NATS on, a push of a source's
-branch imports that source at once, and the architecture import reads a source at most once an
-hour after a successful sync, so on a healthy server its newest attempt can be up to about an
-hour old. Without NATS no push reaches it, and each pass reads every enabled source. A pass that
-the server's shutdown cut short records nothing either. The same reads made by a route or a
-command record nothing.
+branch imports that source at once, and the architecture import reads a source only once an hour
+has passed since its last successful sync, so while pushes keep every source synced its newest
+attempt can be any age on a healthy server. Without NATS no push reaches it, and each pass reads
+every enabled source. A pass that the server's shutdown cut short records nothing either. The
+same reads made by a route or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:
