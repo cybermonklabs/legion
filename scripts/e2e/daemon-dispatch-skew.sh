@@ -212,9 +212,14 @@ omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
   pin=$(<"$daemon_tree/.omp-pin")
   part='[A-Za-z0-9._-]+'
-  [[ $pin =~ ^github:($part)/($part)@($part)$ && $pin != *..* ]] || die "the daemon commit's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin"
-  omp_tag=v${BASH_REMATCH[3]}
-  omp_url="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/$omp_tag/omp-$omp_tag-linux-x64.tar.gz"
+  [[ $pin =~ ^github:$part/$part@$part$ && $pin != *..* ]] || die "the daemon commit's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin"
+  # The pin's parts are cut out by name rather than read from BASH_REMATCH, which the start scan
+  # (lib/source-scan.ts) cannot read, so every word the download, check and unpack below give is
+  # one it reads.
+  omp_repo=${pin#github:}
+  omp_repo=${omp_repo%@*}
+  omp_tag=v${pin##*@}
+  omp_url="https://github.com/$omp_repo/releases/download/$omp_tag/omp-$omp_tag-linux-x64.tar.gz"
   omp_digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$daemon_tree/packages/daemon/docker/worker.Dockerfile")
   [[ $omp_digest =~ ^[0-9a-f]{64}$ ]] || die "the daemon commit's worker.Dockerfile holds no ARG OMP_SHA256=<64 hex>"
   curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 120 -o "$work/omp.tar.gz" "$omp_url" || die "could not download $omp_url"
@@ -239,7 +244,10 @@ done
 [ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
 address=$(docker port "$pg" 5432/tcp | grep -m1 '^127\.0\.0\.1:') || die "$pg publishes no loopback port"
 dsn="postgres://postgres:ci@$address/postgres?sslmode=disable"
-connections=$(psql "$dsn" -XAtq -c 'show max_connections') || die "could not read $pg's settings"
+# psql takes the URL without its password and the password in its environment, so no process's
+# arguments hold it.
+connections=$(PGPASSWORD=ci psql "postgres://postgres@$address/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
+  die "could not read $pg's settings"
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
 echo "postgres $pg on $address, max_connections $connections"
 
@@ -308,11 +316,14 @@ PY
 echo "go test  -race -count=$count in $daemon_tree/packages/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree"
 set +e
 (
-  cd "$daemon_tree/packages/daemon" &&
-    exec env -u LEGION_TEST_BUILD_BAZEL -u LEGION_E2E_PREBUILT_ENVOY \
-      LEGION_E2E_REPO_ROOT="$dispatch_tree" LEGION_TEST_PG_DSN="$dsn" DISPATCH_TEST_DATABASE_URL="$dsn" \
-      BROKER_TEST_DATABASE_URL="$dsn" LEGION_E2E_PG_DSN="$dsn" LEGION_TEST_OMP="$omp" \
-      go test ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
+  # go test keeps the rest of the script's environment, so its settings are assignments in front
+  # of its command, which bash puts in its environment and in no process's arguments
+  # (docs/lib/source-scan.md): the DSNs hold the server's password.
+  cd "$daemon_tree/packages/daemon" || exit
+  unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
+  LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
+    BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
+    go test ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
 ) 2> "$log_dir/go-test.stderr.log" | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
 set -e
