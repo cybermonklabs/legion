@@ -158,23 +158,38 @@ func (b *scratchBroker) presented(r *http.Request) (ciphertest.Introspection, bo
 	return answer, answer.Active
 }
 
-// answersWhoami is next behind the answer a Dispatch stand-in gives GET /api/v1/whoami for a token
-// the broker minted, as Dispatch reads such a token (broker_token.go's brokerTokenActor): the
-// session, the person as its owner, and the one project it names. The daemon's boot reads it under
-// dispatch_token_broker (checkDaemonCaller).
+// answersWhoami is next behind the answers a Dispatch stand-in gives the two calls only a daemon on
+// dispatch_token_broker makes, for a token the broker minted: GET /api/v1/whoami, as Dispatch reads
+// such a token (broker_token.go's brokerTokenActor) — the session, the person as its owner, and
+// the one project it names — which the boot reads (checkDaemonCaller); and PUT
+// /api/v1/projects/{key}/controller, the controller publication the workflow queues under the
+// setting (openWorkflow, publishProjectController), answered with the binding the body sends, as
+// Dispatch stores it.
 func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer, minted := b.presented(r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami" || !minted {
+		switch {
+		case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v1/whoami":
+			caller := map[string]any{"kind": "agent", "owner": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
+			if len(answer.Projects) == 1 {
+				caller["project"] = answer.Projects[0]
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(caller)
+		case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
+			var binding struct {
+				Session  *string `json:"session"`
+				Revision int64   `json:"revision"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
+				http.Error(w, "the controller publication is no JSON body", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"session": binding.Session, "revision": binding.Revision, "written_at": time.Now().UTC()})
+		default:
 			next.ServeHTTP(w, r)
-			return
 		}
-		caller := map[string]any{"kind": "agent", "owner": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
-		if len(answer.Projects) == 1 {
-			caller["project"] = answer.Projects[0]
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(caller)
 	})
 }
 
