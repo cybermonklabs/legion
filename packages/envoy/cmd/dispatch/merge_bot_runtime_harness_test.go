@@ -123,6 +123,7 @@ type mergeBotRuntime struct {
 	jobNames                                                               []string
 	visible                                                                int
 	mode                                                                   string
+	fast                                                                   bool // DISPATCH_TEST_MERGE_BOT_FAST
 	scenario                                                               runtimeScenario
 	recorder, workerRecorder                                               runtimeRecorder
 	mu                                                                     sync.Mutex
@@ -207,7 +208,7 @@ func runtimeZip(name string, data []byte) []byte {
 
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, runByRef: map[string]int64{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, runByRef: map[string]int64{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
 	h.visible = scenario.Members
 	if h.visible == 0 {
 		h.visible = 3
@@ -326,7 +327,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			return
 		}
 		request.Header = r.Header.Clone()
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
 			h.workerRecorder.add(record)
@@ -347,11 +348,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	}})
 	h.workerURL = proxy.URL
 	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	if fast {
-		flags = append(flags, "-tags", "merge_bot_runtime_fast")
-	}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
+	// is written: the cases run beside other tests, and a start that then waited for a slot could
+	// let the claim come due before the server's startup step, whose empty window snapshot would
+	// take the first staging poll. The restart case's second start takes this slot again once its
+	// first process has exited.
+	dispatchSlots.reserve(t, 1)
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
 	// the first staging poll. This changes no interval or transition in the executable.
 	claimAge := 61 * time.Second
@@ -425,6 +429,9 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
 	env["GOMAXPROCS"] = "4"
+	if h.fast {
+		env["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
+	}
 	if h.dispatchCI() {
 		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
 	}

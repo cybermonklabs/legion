@@ -77,7 +77,7 @@
         "packages/envoy/scripts/approve/scan.ts",
         // packages/envoy/scripts/approve-check.sh runs it on the box.
         "packages/envoy/scripts/approve/session.ts",
-        // //packages/envoy/scripts:count_filters runs it.
+        // //packages/envoy/scripts:count_filters runs `bun packages/envoy/scripts/count-filters/run.ts`.
         "packages/envoy/scripts/count-filters/run.ts",
         // packages/envoy/scripts/count-filters/run.ts runs it in a child process.
         "packages/envoy/scripts/count-filters/count-filters.ts"
@@ -209,8 +209,11 @@
         "bin/stand-in-gateway.ts",
         // docs/ci-results.md gives the manual real-Actions proof command.
         "test/actions-result-proof.ts",
-        // //packages/envoy-client:bun_test_session_stall runs it (test:stall:session).
+        // //packages/envoy-client:bun_test_session_stall runs `bun test ./test/session-stall.ts`
+        // (package.json's test:stall:session).
         "test/session-stall.ts",
+        // //packages/envoy-client:stack_commands_bundle runs `bun test ./test/stack-commands-bundle.ts`.
+        "test/stack-commands-bundle.ts",
         // test/kind-at-cut/capture.sh runs it.
         "test/kind-at-cut/capture.ts",
         // README.md gives its command.

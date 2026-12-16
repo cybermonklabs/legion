@@ -1,4 +1,7 @@
 name: Release envoy-infra
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The envoy-infra Pulumi plugin and the envoy-infra command (packages/envoy/infra), released
 # together on an envoy-infra-v* tag of the commit the run checked out, as two archives per target
@@ -32,6 +35,12 @@ on:
       - ".github/scripts/ci-tools.sh"
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 

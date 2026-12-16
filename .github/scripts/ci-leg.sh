@@ -37,8 +37,11 @@
 #             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
 #             where it holds a test of the infra module (a label under //packages/envoy/infra), else
 #             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
-#             it; and dispatch-build-cache, the entry's fact. A leg number the manifest does not
-#             hold fails here, first, as validate says. It runs no Bazel command.
+#             it; go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
+#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
+#             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
+#             fact. A leg number the manifest does not hold fails here, first, as validate says. It
+#             runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -73,12 +76,9 @@
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
 #             where the part holds a label under //tools, `go mod download` in tools, which fills
 #             the exported GOMODCACHE with every module of the workspace's graph, since
-#             legion-carry_test builds with the host go and GOPROXY=off;
-#             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
-#             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
-#             the container pg-stat-statements, failing the leg unless it answers and holds its two
-#             settings, recorded in leg/pg-stat-statements; where a test of the part inherits
-#             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the listener
+#             legion-carry_test builds with the host go and GOPROXY=off; where a test of the part
+#             inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a bazel query of the
+#             part's env_inherit), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
 #             (with --nocache_test_results: a cached result would load no image into this
 #             runner's Docker), and the held-port image built on it by its own image target,
@@ -94,7 +94,7 @@
 #             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
 #             each; every later subcommand exports each recorded variable, so the ordinary and daily
 #             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), natsd, fixturebuckets and the listener, built by Bazel as
+#             (the same query), the Go commands the live stacks start, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
 #             as data, so its bytes affect the test key. The build fails the leg by name on error
@@ -122,9 +122,9 @@
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
-#             (toJSON(job.services)), with pg-stat-statements added on each nonempty arm64 leg,
-#             and the optional CI_LEG_SERVICE_IMAGES_JSON and CI_LEG_SERVICE_SETTINGS_JSON
-#             (services the job starts itself); in a test-browser leg whose entry says playwright
+#             (toJSON(job.services)) and the optional CI_LEG_SERVICE_IMAGES_JSON and
+#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-browser
+#             leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
 #             browser container), the two identities of `runtime-inputs browser <lane>` in their
 #             place instead: the bytes those targets run that no target declares (the contracts
@@ -428,19 +428,6 @@ cmd_prepare() {
   if [ "$tools" = true ]; then
     (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
   fi
-  # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
-  # pg_stat_statements, which the job's service, held to postgres-service-settings.sh --command,
-  # does not. The workflow sets the variable to this container's port, 5433.
-  local pg_stat
-  pg_stat=$(inheritors DISPATCH_PG_STAT_DATABASE_URL)
-  if [ -n "$pg_stat" ]; then
-    echo "ci-leg: $job leg $leg: starting the Postgres that preloads pg_stat_statements, for:"
-    sed 's/^/  /' <<<"$pg_stat"
-    start_pg_stat
-    # The service step adds the container to the services whose identities it writes.
-    mkdir -p "$legdir"
-    printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
-  fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load
   # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
@@ -463,8 +450,8 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
-  # The tests that start an Envoy stack (packages/envoy-client/test/envoy-stack.ts) and the role
-  # takeover smoke start natsd, fixturebuckets and the listener from the directory
+  # The tests that start a live stack (packages/envoy-client/test/envoy-stack.ts, dispatch-stack.ts,
+  # ci-results-stack.ts) and the role takeover smoke start its Go commands from the directory
   # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
   # read real clocks.
   local stack
@@ -636,30 +623,6 @@ export_prepared() {
   done
 }
 
-# start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
-# .github/ci-images.yaml with pg_stat_statements preloaded; fails unless it answers and holds the
-# two settings asked for.
-start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
-  local ready=false value
-  for _ in $(seq 1 60); do
-    if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
-      ready=true
-      break
-    fi
-    sleep 2
-  done
-  if [ "$ready" != true ]; then
-    docker logs pg-stat-statements >&2 || true
-    fail "the Postgres that preloads pg_stat_statements did not answer pg_isready within 120 s (its log above)"
-  fi
-  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries')
-  [ "$value" = pg_stat_statements,pg_textsearch ] ||
-    fail "the Postgres on port 5433 preloads \"$value\", not pg_stat_statements,pg_textsearch"
-  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments')
-  [ "$value" = off ] || fail "the Postgres on port 5433 has pg_textsearch.compress_segments \"$value\", not off"
-}
-
 # browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
 # <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
 # every other. The program reads the checkout from its working directory, which `bazel run` would
@@ -693,16 +656,6 @@ browser_identities() {
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   local services=${CI_LEG_SERVICES_JSON:-}
-  # Every arm64 leg records the same set of services, even if its part does not use pg_stat.
-  # This makes an unrelated test's action key independent of which arm64 leg it is packed into.
-  if [ "$job" = test-arm64 ] && [ ! -f "$legdir/pg-stat-statements" ]; then
-    start_pg_stat
-    mkdir -p "$legdir"
-    : > "$legdir/pg-stat-statements"
-  fi
-  if [ -f "$legdir/pg-stat-statements" ]; then
-    services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
-  fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
     browser_identities
   else
@@ -986,20 +939,22 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local empty=false infra=false label
+  local empty=false infra=false darwin_vet=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
+  echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

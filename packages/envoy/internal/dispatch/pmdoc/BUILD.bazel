@@ -101,6 +101,7 @@ go_library(
         "run_spellings.go",
         "schema.go",
         "schema_generated.go",
+        "schema_minutes.go",
         "search_origins.go",
         "settle_derived.go",
         "source_lines.go",
@@ -302,6 +303,7 @@ go_test(
     tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",

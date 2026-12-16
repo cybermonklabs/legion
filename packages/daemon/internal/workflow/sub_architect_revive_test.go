@@ -32,11 +32,11 @@ func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// seedReviveTree records reviveRoot's live tree: the root standing at rootAt, its design gate open
-// and its admission slot held, as a running tree's root stands.
+// seedReviveTree records reviveRoot's live tree: the root standing at rootAt (seedAt), its design
+// gate open and its admission slot held, as a running tree's root stands.
 func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	t.Helper()
-	seedIssue(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)))
+	seedAt(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)), rootAt)
 	seedGate(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -99,12 +99,12 @@ var plannerCompletes = reviveMove{
 	name: "the planner's completion", from: phase.Planning, to: phase.Implementing,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
 		t.Helper()
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RolePlanner, Claim: "planner-claim"})
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RolePlanner, Claim: wakeTokenOf(t, key, claim.RolePlanner)})
 	},
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		if result := applyFacts(t, pool, engine)("planned-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner,
-			Claim: "planner-claim", Summary: "the plan", HandoffRecord: "plan-" + key, HandoffVersion: 1}); result.Refusal != nil {
+			Claim: wakeTokenOf(t, key, claim.RolePlanner), Summary: "the plan", HandoffRecord: "plan-" + key, HandoffVersion: 1}); result.Refusal != nil {
 			t.Fatalf("the planner's completion of %s = %+v, want it recorded", key, result.Refusal)
 		}
 	},
@@ -179,7 +179,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 			t.Run(move.name+", "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedReviveTree(t, pool, phase.Implementing)
-				seedIssue(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)))
+				seedAt(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)), move.from)
 				move.seed(t, pool, reviveChild)
 				if tc.state != "" {
 					seedIssuesArchitect(t, pool, reviveChild, tc.state, tc.by)
@@ -217,7 +217,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 	t.Run("a second phase start while the first's architect start is queued", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviveTree(t, pool, phase.Implementing)
-		seedIssue(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)))
+		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
 		engine := testEngine(config.DesignGateRootIssues, nil)

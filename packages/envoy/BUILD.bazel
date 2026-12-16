@@ -68,6 +68,7 @@ filegroup(
         ":all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
@@ -269,6 +270,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
+        "//packages/envoy/internal/dispatch/githubauthority:all_files",
+        "//packages/envoy/internal/dispatch/githuboauth:all_files",
         "//packages/envoy/internal/dispatch/githubreads:all_files",
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
@@ -335,6 +338,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
@@ -486,6 +490,7 @@ filegroup(
         ":context_files",
         "//packages/envoy/agentloop:context_files",
         "//packages/envoy/awsbody:context_files",
+        "//packages/envoy/cicase:context_files",
         "//packages/envoy/cievidence:context_files",
         "//packages/envoy/cievidence/kvask:context_files",
         "//packages/envoy/cipheraddr:context_files",
@@ -687,6 +692,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/githubapp:context_files",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest:context_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:context_files",
+        "//packages/envoy/internal/dispatch/githubauthority:context_files",
+        "//packages/envoy/internal/dispatch/githuboauth:context_files",
         "//packages/envoy/internal/dispatch/githubreads:context_files",
         "//packages/envoy/internal/dispatch/graphcensus:context_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:context_files",
@@ -753,6 +760,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:context_files",
         "//packages/envoy/internal/dispatch/store:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:context_files",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest:context_files",
         "//packages/envoy/internal/dispatch/store/searchtest:context_files",
         "//packages/envoy/internal/dispatch/store/storetest:context_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:context_files",
@@ -1201,11 +1209,20 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the go vet of envoy for darwin, its tagged tests included (bazel/go/defs.bzl,
-# go_vet_darwin). The test takes the leg's GOCACHE (--test_env=GOCACHE).
+# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
+# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
+# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
 # exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
+# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
+# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
+# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
+# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
+# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
+# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
+# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
+# covers a vet of up to 724 s, so the cold vet with room.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
@@ -1420,20 +1437,56 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Envoy stack commands the client and plugin tests start from the leg's prepared directory.
-# Declaring this bundle in those tests' data makes their keys depend on the executable bytes.
+# The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
+# dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
+# directory under the names the stacks run them by, as `go build` names each but cipher, which the
+# CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
+# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
+# prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
+# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
+# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
+# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
+# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
+# keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
+        "//packages/envoy/cmd/ci-report": "ci-report",
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipherd": "cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dev-proxy-stands": "dev-proxy-stands",
+        "//packages/envoy/cmd/dispatch": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/spec-check": "spec-check",
+        "//packages/envoy/internal/testnats/cmd/calloutd": "calloutd",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
     visibility = [
         "//packages/claude-envoy:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
+)
+
+# The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same
+# way, in one directory: the webhook listener, the fixturebuckets beside it that
+# e2e/run-github-listener.sh provisions the listener's bus with, and cmd/dispatch's test binary,
+# whose test-only entry is the signed-IAP server (cmd/dispatch/iap_fixture_entry_test.go).
+# //packages/dispatch:e2e_verified_github alone names it, so a change to cmd/dispatch's test files,
+# or to a package only they import, selects that target and not the other browser targets.
+# keep
+static_binaries(
+    name = "dispatch_e2e_verified_github_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/envoy/cmd/dispatch:dispatch_test_inner": "dispatch-iap-e2e",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+    },
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
@@ -1473,84 +1526,15 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
-# which the session-stall suites and role takeover smoke start, and the three scripts/e2e-local.sh
-# builds in the local acceptance test (//packages/envoy/scripts:e2e_local).
+# natsd, fixturebuckets and the listener, which scripts/e2e-local.sh builds in the local acceptance
+# test (//packages/envoy/scripts:e2e_local).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
-    visibility = [
-        "//packages/claude-envoy:__pkg__",
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
     deps = [
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Envoy stack and the Dispatch server (packages/envoy-client/test/dispatch-stack.ts).
-# keep
-go_srcs(
-    name = "dispatch_stack_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Dispatch stack and the broker's (packages/envoy-client/test/ci-results-stack.ts): cipherd,
-# the stand-in OIDC issuer and proxy, and the agent-secrets CLI.
-# keep
-go_srcs(
-    name = "ci_results_stack_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The broker's stack, ci-report and spec-check (packages/envoy-client's ci-report live suites).
-# keep
-go_srcs(
-    name = "ci_report_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/ci-report",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/spec-check",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
-# The Envoy stack and the auth callout service a hub runs behind
-# (packages/envoy-client/src/__tests__/nats-credential.test.ts).
-# keep
-go_srcs(
-    name = "nats_credential_go_srcs",
-    visibility = ["//packages/envoy-client:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/calloutd",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1608,6 +1592,7 @@ go_srcs(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/awsbody",
+        "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/cievidence/kvask",
         "//packages/envoy/cipheraddr",
@@ -1795,6 +1780,8 @@ go_srcs(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
@@ -1860,6 +1847,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -2007,6 +1995,7 @@ filegroup(
         ":go_tree_srcs",
         "//packages/envoy/agentloop:go_files",
         "//packages/envoy/awsbody:go_files",
+        "//packages/envoy/cicase:go_files",
         "//packages/envoy/cievidence:go_files",
         "//packages/envoy/cievidence/kvask:go_files",
         "//packages/envoy/cipheraddr:go_files",
@@ -2186,6 +2175,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/githubapp:go_files",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest:go_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:go_files",
+        "//packages/envoy/internal/dispatch/githubauthority:go_files",
+        "//packages/envoy/internal/dispatch/githuboauth:go_files",
         "//packages/envoy/internal/dispatch/githubreads:go_files",
         "//packages/envoy/internal/dispatch/graphcensus:go_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:go_files",
@@ -2252,6 +2243,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:go_files",
         "//packages/envoy/internal/dispatch/store:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:go_files",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest:go_files",
         "//packages/envoy/internal/dispatch/store/searchtest:go_files",
         "//packages/envoy/internal/dispatch/store/storetest:go_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:go_files",

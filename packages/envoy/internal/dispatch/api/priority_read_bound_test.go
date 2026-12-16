@@ -19,10 +19,9 @@ import (
 // What R1 of dispatch://INFRA-5791 reads the priorities read at: 200 reads of each form on one
 // connection, after the reads that warm it (prioritiesReadWarmReads), and the 90th percentile of
 // them, which the bound of 200 ms is on. The bound is a time, which the race detector stretches,
-// so this file is out of the race build, and
-// //packages/envoy/internal/dispatch/api:api_pg_stat_test runs it in the plain build, on the
-// second Postgres that preloads pg_stat_statements, which .github/scripts/ci-leg.sh starts for
-// it (go_name_lists.py holds that a plain target runs it).
+// so this file is out of the race build, and api_pg_stat_test runs it, on the Postgres of its own
+// that preloads pg_stat_statements (//bazel/postgres:server_pg_stat; go_name_lists.py holds that a
+// plain unit runs it).
 // The test holds no time: c-both-forms' step holds the bound, on the median of three build Jobs'
 // readings.
 const (

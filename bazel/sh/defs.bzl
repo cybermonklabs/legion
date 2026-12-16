@@ -2,8 +2,9 @@
 
 harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
 harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
-in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its data, as every test
-target does; data holds the scripts and fixtures the harness reads.
+in the package of the harness's own directory: its BUILD.bazel, or, for .github/scripts, the file of
+.github/scripts/families that holds its script's family. It holds //:bazel_pins in its data, as
+every test target does; data holds the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs

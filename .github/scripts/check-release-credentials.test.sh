@@ -484,7 +484,7 @@ permissions: {}
 jobs:
   listener:
     if: >-
-      github.event.workflow_run.name == 'Release Envoy Listener' &&
+      github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&

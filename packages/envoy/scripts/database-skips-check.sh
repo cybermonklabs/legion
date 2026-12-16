@@ -4,9 +4,9 @@
 # The check a Go target of packages/envoy whose tests open a database runs after its tests pass
 # (its `check`; bazel/go/defs.bzl runs it): database-skips.sh's count, taken over this run of the
 # one target. The Dispatch API's race targets run it (//packages/envoy/internal/dispatch/api:api_test,
-# :api_group1_test and :api_group2_test), and so does each target of the broker's packages
-# (internal/cipher/..., cmd/cipherd and internal/holdrecord, database-skips.sh's DEFAULT_PACKAGES)
-# whose tests open the broker's Postgres. It converts the test's log with
+# :api_group1_test, :api_group2_test and :api_dispatch_cli_test), and so does each target of the
+# broker's packages (internal/cipher/..., cmd/cipherd and internal/holdrecord, database-skips.sh's
+# DEFAULT_PACKAGES) whose tests open the broker's Postgres. It converts the test's log with
 # `go tool test2json -p <package>` and runs database-skips.sh --report over those events with
 # --package <package> and with -run= and -skip= the target's own -test.run and -test.skip, so a
 # database skip that EXPECTED_SKIPS does not name, or a log that shows no test ran, fails the
