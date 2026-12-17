@@ -41,11 +41,13 @@ import (
 // searchBM25Index is the bm25 index of every search_items row's text, and searchBM25NameIndex the
 // partial one of every name, on whose corpus statistics the scores of two kinds compare. The wide
 // read (searchBM25Wide) scans searchBM25Index in score order, one scan a kind filtered to its kind,
-// and the narrow read (searchBM25Narrow) each kind's partial index; both take each candidate's
-// score from its scan and score the first searchBM25RescoreDepth of each kind again from their text
-// on searchBM25Index (searchBM25BodyScan), so a narrow candidate past that depth keeps a score on
-// its kind's own statistics. The title list reads searchBM25NameIndex only by the Boolean scan of
-// the few names that hold every word (searchBM25EveryWordNames).
+// and the narrow reads (searchBM25Narrow, searchBM25NarrowRescored) each kind's partial index. The
+// wide and narrow-rescored reads take each candidate's score from its scan and score the first
+// searchBM25RescoreDepth of each kind again from their text on searchBM25Index (searchBM25BodyScan),
+// so a narrow-rescored candidate past that depth keeps a score on its kind's own statistics; the
+// narrow read scores every candidate from its text on searchBM25Index. The title list reads
+// searchBM25NameIndex only by the Boolean scan of the few names that hold every word
+// (searchBM25EveryWordNames).
 // searchBM25CountIndex is the GIN index the count reads (searchBM25Totals), and
 // searchBM25NewestIndex the btree index read by the body list of conditions alone
 // (searchBM25NewestSQL). store.searchIndexes holds the statements; store.BuildSearchIndexes builds
@@ -155,8 +157,8 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 // The count was run as its standalone capped subquery. These compare plans, not isolated probe
 // time; the read answered the same number of rows under each plan.
 //
-// The read measured scored every candidate from its text, which neither path does now
-// (searchBM25BodyScan). Since then the
+// The read measured scored every candidate from its text, as the narrow path does now and the wide
+// and narrow-rescored paths do not (searchBM25BodyScan). Since then the
 // document branch of this filter has gained its delete test (artifact_deletions), one probe by key
 // for each document candidate, which was not measured.
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
@@ -208,34 +210,35 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // one union, so a kind few of a common word's matches belong to keeps its own best
 // contracts.SearchKindDepth matches rather than losing every place to another kind's: a body scan
 // for each kind the search asks for (searchBM25BodyScan), which on the wide path reads the index
-// over every kind filtered to the kind and on the narrow path the kind's own partial index
+// over every kind filtered to the kind and on the narrow paths the kind's own partial index
 // (searchBM25KindIndex), and a title scan of its own name index for each of those that has a name
 // (searchBM25KindNameIndex, searchBM25RankedTitleScan). Beside them one scan reads the few names of
 // those kinds that hold every word, through the name index over every kind
 // (searchBM25FewTitlesScan). A candidate is scored on the indexes over every kind (searchBM25Index,
-// searchBM25NameIndex), so the scores of two kinds compare, except a narrow body scan's candidate
-// past searchBM25RescoreDepth (below), and both lists order on those scores.
+// searchBM25NameIndex), so the scores of two kinds compare, except a narrow-rescored body scan's
+// candidate past searchBM25RescoreDepth (below), and both lists order on those scores.
 //
-// A candidate a body scan found carries that scan's score (bm25_get_current_score), which the
-// index answers from its postings without reading the candidate's text, and each scan's first
-// searchBM25RescoreDepth candidates take the score of their text on searchBM25Index, read from the
-// text the scan's own row holds (searchBM25BodyScan). A wide scan's score is on every kind's
-// statistics. A narrow scan's is on its kind's own, so on the narrow path a candidate past the depth
-// keeps a score on other statistics than the candidates inside it; cmd/dispatch/README.md's keyword
-// search section holds how that read was measured. The read scores each title-only candidate, which
-// no body scan found, from its text with bm25_text_bm25query_score, the function the <@> operator
-// calls, which pg_textsearch computes for a row outside an index scan from an index's statistics,
-// reading that text by the candidate's ctid (searchBM25TextScore). Scoring a text reads and parses
-// all of it, about 108 ns a character: it took 485 ms of a 500 ms read of `outbox latency` on the
-// load test's seed, when the read scored every candidate from its text. So the grouping of the
-// candidates scores each one once, whichever lists hold it, and both lists read that score; the
-// `offset 0` keeps the planner from copying the score into both lists' branches and scoring one
-// candidate twice. The two scores of one candidate can differ: the index keeps a float4 score,
-// computed for an unspilled row from its exact document length, where the text score uses a
-// fieldnorm-rounded length, exact only through 40 tokens (TestBM25FreshAndSpilledDocumentLengths).
-// Names are short, and the title list scores them from their text on searchBM25NameIndex.
+// A candidate a wide or narrow-rescored body scan found carries that scan's score
+// (bm25_get_current_score), which the index answers from its postings without reading the
+// candidate's text, and each such scan's first searchBM25RescoreDepth candidates take the score of
+// their text on searchBM25Index, read from the text the scan's own row holds (searchBM25BodyScan). A
+// wide scan's score is on every kind's statistics. A narrow-rescored scan's is on its kind's own, so
+// there a candidate past the depth keeps a score on other statistics than the candidates inside it;
+// cmd/dispatch/README.md's keyword search section holds how that read was measured. A narrow scan's
+// candidates carry no score, and the read scores each of them, and each title-only candidate on every
+// path, from its text with bm25_text_bm25query_score, the function the <@> operator calls, which
+// pg_textsearch computes for a row outside an index scan from an index's statistics, reading that
+// text by the candidate's ctid (searchBM25TextScore). Scoring a text reads and parses all of it,
+// about 108 ns a character: it took 485 ms of a 500 ms read of `outbox latency` on the load test's
+// seed, when the read scored every candidate from its text. So the grouping of the candidates scores
+// each one once, whichever lists hold it, and both lists read that score; the `offset 0` keeps the
+// planner from copying the score into both lists' branches and scoring one candidate twice. The two
+// scores of one candidate can differ: the index keeps a float4 score, computed for an unspilled row
+// from its exact document length, where the text score uses a fieldnorm-rounded length, exact only
+// through 40 tokens (TestBM25FreshAndSpilledDocumentLengths). Names are short, and the title list
+// scores them from their text on searchBM25NameIndex.
 //
-// While the all-kind index is missing, each body scan reads its kind's own index on either path and
+// While the all-kind index is missing, each body scan reads its kind's own index on every path and
 // supplies that scan's score (bm25_get_current_score), on its own kind's statistics; a title-only
 // candidate is scored from its text on its kind's text index if that index exists, and has no text
 // score otherwise. The list's other keys (written_at, kind, id) order equal scores.
@@ -284,13 +287,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // kinds compare less well. A read the built indexes answer nothing of is "", and readBM25 runs no
 // query. names says whether read binds the optional name-query argument, which the grouping's
 // title select names wherever any scan runs. It depends on kinds, missing and path, and not on the
-// project scope or the window, so the four forms of one path share it, and the two paths can
-// differ: with a kind's own index missing, the wide read still scans that kind through the index
-// over every kind and the narrow read does not, so a search of that kind alone has a scan on the
-// wide path only (searchStatements.bm25ReadNames, TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing).
+// project scope or the window, so the four forms of one path share it, and the paths can differ:
+// with a kind's own index missing, the wide read still scans that kind through the index over every
+// kind and the narrow reads do not, so a search of that kind alone has a scan on the wide path only
+// (searchStatements.bm25ReadNames, TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing).
 //
-// rescore is the depth of the body scans' rescore on either path (searchBM25BodyScan): production
-// passes searchBM25RescoreDepth, and requireEachKindsFirstCandidatesTextScored passes 2.
+// rescore is the depth of the body scans' rescore on the wide and narrow-rescored paths
+// (searchBM25BodyScan): production passes searchBM25RescoreDepth, and
+// requireEachKindsFirstCandidatesTextScored passes 2.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, rescore int) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
@@ -390,9 +394,9 @@ func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 //	'stack request' in JASON           15,189 ms  22,921    3,798     537
 //
 // where before is the read with no label test, each kind on its own index, and narrow the narrow
-// read when it scored every candidate from its text (searchBM25RescoreDepth holds the narrow read's
-// measurement since it scores only its first candidates so). These are single reads of one run;
-// searchBM25WideShare's ranges come from another run of more searches.
+// read, which scores every candidate from its text (searchBM25RescoreDepth holds the
+// narrow-rescored read's measurement). These are single reads of one run; searchBM25WideShare's
+// ranges come from another run of more searches.
 type searchBM25Path int
 
 const (
@@ -405,23 +409,32 @@ const (
 	// (searchBM25PathFor): its narrowing passes most rows the scan hands back.
 	searchBM25Wide searchBM25Path = iota
 	// searchBM25Narrow reads each kind's best matches through the kind's own index, whose scan
-	// walks only that kind's postings, and takes each candidate's score from that scan, on its
-	// kind's own statistics, the first searchBM25RescoreDepth scored again from their text on the
-	// index over every kind while that index is built (searchBM25BodyScan). A search of projects
-	// holding less than searchBM25WideShare, every search narrowed by more than its projects, and
-	// every search while the index over every kind is missing reads this way.
+	// walks only that kind's postings, and scores each candidate from its text on the index over
+	// every kind, or, while that index is missing, takes the scan's score on its kind's own
+	// statistics (searchBM25BodyScan). A search that does not read wide and whose projects hold
+	// less than searchBM25NarrowRescoreShare of search_items, and every search while the index over
+	// every kind is missing, reads this way (searchBM25PathFor).
 	searchBM25Narrow
+	// searchBM25NarrowRescored reads each kind's best matches through the kind's own index, as
+	// searchBM25Narrow does, and takes each candidate's score from that scan, on its kind's own
+	// statistics, the first searchBM25RescoreDepth scored again from their text on the index over
+	// every kind (searchBM25BodyScan). A search that does not read wide and whose projects hold
+	// searchBM25NarrowRescoreShare of search_items or more reads this way (searchBM25PathFor).
+	searchBM25NarrowRescored
 	// searchBM25Paths is how many paths there are.
 	searchBM25Paths
 )
 
-// String is the path's name as a search's record names it (searchStep.Path): wide or narrow.
+// String is the path's name as a search's record names it (searchStep.Path): wide, narrow or
+// narrow-rescored.
 func (p searchBM25Path) String() string {
 	switch p {
 	case searchBM25Wide:
 		return "wide"
 	case searchBM25Narrow:
 		return "narrow"
+	case searchBM25NarrowRescored:
+		return "narrow-rescored"
 	}
 	return ""
 }
@@ -431,11 +444,30 @@ func (p searchBM25Path) String() string {
 // the wide read of INFRA (46.5% of 1.02 million items) took 0.59 to 0.68 s against the narrow
 // read's 1.47 to 2.82 s; of LINUX (22.4%) the two tied, 1.29 to 1.78 s against 1.45 to 1.65 s; and
 // of BET (13.4%), OSSV (9.2%) and AHXV6 (4.4%) the narrow read took as long or less, AHXV6's wide
-// read 5.6 to 17.6 s. A tie reads narrow, which picks each kind's candidates as the read before the
-// wide path did. That narrow read scored every candidate from its text; the share was not measured
-// again against the narrow read that scores only its first searchBM25RescoreDepth so, which reads
-// faster.
+// read 5.6 to 17.6 s. A tie does not read wide, and its candidates are each kind's best on its own
+// index, as the read's before the wide path were. That narrow read scored every candidate from its
+// text; the share was not measured again against the narrow-rescored read, which reads faster.
 const searchBM25WideShare = 0.30
+
+// searchBM25NarrowRescoreShare is the least share of search_items a search's projects must hold
+// for the narrow-rescored path (searchBM25NarrowRescored), where the search does not read wide;
+// below it the search reads narrow, scoring every candidate from its text (searchBM25Narrow). On
+// production on 2026-12-17 (dispatch://INFRA-8556/artifact/infra8556-traffic-part1-production-txt,
+// in 18 parts, real callers' queries, second runs) the narrow-rescored read's time against the
+// narrow read's, the median ratio over each project's searches, was:
+//
+//	project     share of items   ratio
+//	LINUX       22.4%            0.26
+//	BET         13.4%            0.32
+//	OSSV         9.2%            0.28
+//	VLX          2.0%            0.97
+//	AENGENVS     1.7%            0.66 (2 searches)
+//	JASON        0.05%           0.94
+//
+// The gain is there by 9.2% and absent at 2% or less, where the project label (searchBM25Label)
+// already makes the narrow read cheap; 5% is between the two. So the narrow-rescored read's scores
+// on two corpora's statistics (searchBM25RescoreDepth) reach only searches that gain by them.
+const searchBM25NarrowRescoreShare = 0.05
 
 // searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
 // from the statistics Postgres keeps of search_items.project_key (pg_stats' most common values and
@@ -452,47 +484,53 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
  where c.oid = 'search_items'::regclass
    and m.project = any($1::text[])`
 
-// searchBM25RescoreDepth is how many of each kind's first candidates a body scan scores again from
-// their text on searchBM25Index, on either path, while that index is built (searchBM25BodyScan).
-// On the wide path the scan's score is on every kind's statistics, and pg_textsearch 1.5.1 can drop
-// a term from the index's score of a query of several words after a segment merge, where the score
-// of the text reads every term: 20 is the decision of
-// dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977. On the narrow path the scan's
-// score is on its kind's own statistics, and the read scored every candidate from its text before:
-// on production on 2026-12-17 (dispatch://INFRA-8556/artifact/infra8556-traffic-part1-production-txt,
-// in 18 parts, 368 real callers' queries, second runs) the narrow read that scores the first 20
-// read the searches of LINUX, BET and OSSV at a median of 0.66 s and a 90th percentile of 1.60 s,
-// against 2.39 s and 4.12 s, and the other searches of one project at 0.32 s and 1.02 s, against
-// 0.42 s and 1.25 s. cmd/dispatch/README.md's keyword search section holds both measurements, what
-// the planned repack changes, and how the narrow read's answers are measured against a read that
-// scores every candidate from its text.
+// searchBM25RescoreDepth is how many of each kind's first candidates a wide or narrow-rescored body
+// scan scores again from their text on searchBM25Index, while that index is built
+// (searchBM25BodyScan). On the wide path the scan's score is on every kind's statistics, and
+// pg_textsearch 1.5.1 can drop a term from the index's score of a query of several words after a
+// segment merge, where the score of the text reads every term: 20 is the decision of
+// dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977. On the narrow-rescored path
+// the scan's score is on its kind's own statistics, and the narrow read scores every candidate from
+// its text: on production on 2026-12-17
+// (dispatch://INFRA-8556/artifact/infra8556-traffic-part1-production-txt, in 18 parts, 368 real
+// callers' queries, second runs) the read that scores the first 20 over the kinds' own indexes read
+// the searches of LINUX, BET and OSSV at a median of 0.66 s and a 90th percentile of 1.60 s, against
+// the narrow read's 2.39 s and 4.12 s, and gained nothing on projects of 2% of the items or less
+// (searchBM25NarrowRescoreShare). cmd/dispatch/README.md's keyword search section holds both
+// measurements, what the planned repack changes, and how the narrow-rescored read's answers are
+// measured against a read that scores every candidate from its text.
 const searchBM25RescoreDepth = 20
 
-// searchBM25BodyScan is kind's body scan on path, and whether one runs: an ordered scan that
-// carries each candidate's score from that scan (bm25_get_current_score). It scans the index over
-// every kind on the wide path while that index is built, and the kind's own index otherwise, whose
-// scores are on that kind's own statistics. While the index over every kind is built, on either
-// path, the scan is rescored to the depth rescore (searchBM25RescoredScan), its first candidates
-// scored from their text on that index; while it is missing there is no index to rescore on, and
-// every candidate keeps the scan's score. A scan whose index is missing does not run, and its kind
-// has no body candidates. A scan of the index over every kind tests the row's kind first, written
-// `(s.kind = 'X') is true` for the reason searchBM25Label is written so, and a row of another kind,
-// most of what a rare kind's scan reads, costs it one comparison (TestTheWideReadTestsEachRowsKindFirst);
-// a scan of a kind's own index writes the bare `s.kind = 'X'`, the partial index's predicate, which
-// the planner must find in the query to read that index (searchBM25ReadSQL says why each scan stays
-// a subquery of a FROM).
+// searchBM25BodyScan is kind's body scan on path, and whether one runs: an ordered scan of the
+// index over every kind on the wide path while that index is built, and of the kind's own index
+// otherwise, whose scores are on that kind's own statistics. While the index over every kind is
+// built, the wide and narrow-rescored scans carry each candidate's score from the scan
+// (bm25_get_current_score), rescored to the depth rescore (searchBM25RescoredScan), its first
+// candidates scored from their text on that index, and the narrow scan carries none, as the read
+// scores each of its candidates from its text (searchBM25ReadSQL). While it is missing there is no
+// index to rescore on, and every scan's candidates keep the scan's score. A scan whose index is
+// missing does not run, and its kind has no body candidates. A scan of the index over every kind
+// tests the row's kind first, written `(s.kind = 'X') is true` for the reason searchBM25Label is
+// written so, and a row of another kind, most of what a rare kind's scan reads, costs it one
+// comparison (TestTheWideReadTestsEachRowsKindFirst); a scan of a kind's own index writes the bare
+// `s.kind = 'X'`, the partial index's predicate, which the planner must find in the query to read
+// that index (searchBM25ReadSQL says why each scan stays a subquery of a FROM).
 func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, missing store.SearchIndexSet, rescore int) (string, bool) {
-	rescored := !missing.Has(searchBM25Index)
+	built := !missing.Has(searchBM25Index)
+	rescored := built && path != searchBM25Narrow
 	quoted := store.QuoteLiteral(kind)
 	index, ordered, kindTest := searchBM25KindIndex(kind), "s.text", "s.kind = "+quoted
-	if path == searchBM25Wide && rescored {
+	if path == searchBM25Wide && built {
 		index, ordered, kindTest = searchBM25Index, "(s.text || '')", "("+kindTest+") is true"
 	} else if missing.Has(index) {
 		return "", false
 	}
 	columns := "bm25_get_current_score() as score"
-	if rescored {
+	switch {
+	case rescored:
 		columns += ", s.text"
+	case built:
+		columns = "null::float8 as score"
 	}
 	scan := fmt.Sprintf(`select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, %[6]s
    from search_items s
@@ -1149,39 +1187,48 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 
 // searchBM25PathFor is the path the read of parameters takes (searchBM25Path), engine being its
 // query's reading: wide where the search's projects are its one strong narrowing and they are every
-// project or hold searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx),
-// and narrow otherwise. The wide scan of a kind walks every kind's postings of the query's words,
-// and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back, so its cost follows
-// how many of them every narrowing passes, of which the share reads only the projects'. So a search
-// that names an author, an issue status or a date window (searchParameters.filtered), or whose
-// query writes a condition (engine.conditions, an operator query's), reads narrow, and so does a
-// restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees (searchBM25OwnerFilter). A project of 4.4% of the items
-// read wide several times slower than narrow on production (searchBM25WideShare holds the
-// measurement); a narrowing other than the project, which no measurement took apart, holds
-// back the rows the scan hands back as that project's test does. While the index over every kind is
-// missing, every search reads narrow: each kind's scan then reads its own index on either path
-// (searchBM25BodyScan), and the path the read names (searchStep.Path) is the one it took.
+// project or hold searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx);
+// otherwise narrow-rescored where the projects it reads hold searchBM25NarrowRescoreShare or more,
+// and narrow where they hold less. The wide scan of a kind walks every kind's postings of the
+// query's words, and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back, so
+// its cost follows how many of them every narrowing passes, of which the share reads only the
+// projects'. So a search that names an author, an issue status or a date window
+// (searchParameters.filtered), or whose query writes a condition (engine.conditions, an operator
+// query's), does not read wide, nor does a restricted member's search of every project, whose label
+// names every project while the owner tests keep only the few that member sees
+// (searchBM25OwnerFilter). A project of 4.4% of the items read wide several times slower than narrow
+// on production (searchBM25WideShare holds the measurement); a narrowing other than the project,
+// which no measurement took apart, holds back the rows the scan hands back as that project's test
+// does. The projects a search reads, whose share chooses between the two narrow paths, are those it
+// names, every project's search holding all of search_items, and for a restricted member's search
+// of every project the projects that member sees (model.Viewer.Sees). While the index over every
+// kind is missing, every search reads narrow, with no share read: each kind's scan then reads its
+// own index on every path and takes its scan's score (searchBM25BodyScan), and the path the read
+// names (searchStep.Path) is the one it took.
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
-	switch {
-	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
+	if parameters.missingIndexes.Has(searchBM25Index) {
 		return searchBM25Narrow, nil
-	case parameters.projectScope() == searchOneProject && parameters.project == "":
-		if parameters.viewer.Restricted {
-			return searchBM25Narrow, nil
+	}
+	every := parameters.projectScope() == searchOneProject && parameters.project == ""
+	restricted := every && parameters.viewer.Restricted
+	share := 1.0
+	if !every || restricted {
+		projects := parameters.viewer.Sees
+		switch {
+		case parameters.projectScope() == searchSeveralProjects:
+			projects = parameters.projectArgument().([]string)
+		case !every:
+			projects = []string{parameters.project}
 		}
+		if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
+			return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
+		}
+	}
+	switch {
+	case share >= searchBM25WideShare && !restricted && !parameters.filtered() && engine.conditions == "":
 		return searchBM25Wide, nil
-	}
-	projects := []string{parameters.project}
-	if parameters.projectScope() == searchSeveralProjects {
-		projects = parameters.projectArgument().([]string)
-	}
-	var share float64
-	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
-		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
-	}
-	if share >= searchBM25WideShare {
-		return searchBM25Wide, nil
+	case share >= searchBM25NarrowRescoreShare:
+		return searchBM25NarrowRescored, nil
 	}
 	return searchBM25Narrow, nil
 }
