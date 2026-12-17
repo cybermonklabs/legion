@@ -51,7 +51,7 @@ type Config struct {
 	// a proxy placeholder through which they write only the results of their project's spec
 	// checks, whitespace-separated
 	// <repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person> entries, such as
-	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com.
+	// example-org/example-repo=.github/workflows/results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com.
 	// The workflow ref is the ref the entry takes the workflow file at, a branch's ref spelled out
 	// whole with no wildcard and no "@refs/heads/" in the branch's name, since a reader of a run
 	// takes the workflow's path out of its job_workflow_ref as what lies before the last one

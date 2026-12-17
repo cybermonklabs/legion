@@ -68,7 +68,7 @@ cat <<EOF
       "check": "$check",
       "recorder": {
         "session": "` + recorderSession + `",
-        "principal": "workflow-results:example-org/example-repo/.github/workflows/ci-results.yaml"
+        "principal": "workflow-results:example-org/example-repo/.github/workflows/results.yaml"
       }
     }
   }
@@ -175,7 +175,7 @@ const answerLost = "ANSWER_LOST"
 
 // recorderSession is the session of the run that recorded every row the stub prints: a part of
 // the row that is not its id.
-const recorderSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
+const recorderSession = "ci-results:example-org/example-repo/.github/workflows/results.yaml"
 
 // call is one call of the stub: its arguments, its standard input, its DISPATCH_RESULTS_TOKEN
 // ("unset" when it had none) and the names of its ACTIONS_ID_TOKEN_* variables.

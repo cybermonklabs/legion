@@ -95,7 +95,7 @@ const (
 	claimsGitHubIssuer       = "https://token.actions.example"
 	claimsGitHubAudience     = "https://broker.example/ci"
 	claimsRepository         = "example-org/example-repo"
-	claimsResultsWorkflow    = ".github/workflows/ci-results.yaml"
+	claimsResultsWorkflow    = ".github/workflows/results.yaml"
 	claimsResultsWorkflowRef = "refs/heads/main"
 	claimsResultsCaller      = ".github/workflows/ci.yaml"
 	claimsResultsBranchRef   = "refs/heads/topic"

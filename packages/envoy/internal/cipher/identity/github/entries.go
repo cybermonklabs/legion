@@ -45,7 +45,7 @@ type ResultEntry struct {
 	// Repository is the repository the run belongs to, as WorkflowEntry.Repository is.
 	Repository string
 	// Workflow is the workflow file's path inside the repository, compared exactly, as
-	// WorkflowEntry.Workflow is: .github/workflows/ci-results.yaml, for one.
+	// WorkflowEntry.Workflow is: .github/workflows/results.yaml, for one.
 	Workflow string
 	// WorkflowRef is the ref the entry takes Workflow at: a branch's ref spelled out whole,
 	// refs/heads/<name>, with no wildcard (CheckWorkflowRef). It must be the repository's default

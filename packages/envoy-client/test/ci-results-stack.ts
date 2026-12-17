@@ -65,9 +65,10 @@ const { PATH: SHELL_PATH = "" } = process.env;
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
- *  Dispatch reads at a run's commit to know which job makes a check run. */
-export const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists: a results workflow of its own, the shape a deployment
+ *  whose jobs write their results with a results token lists, and the file Dispatch reads at a
+ *  run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/results.yaml";
 /** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
  *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
  *  that copy (its token's `job_workflow_ref`). */
@@ -814,7 +815,7 @@ function untilInterrupted(): Promise<void> {
 }
 
 /** `--forge-only`: the stand-in's token endpoint, minting a forged token of a push run of this
- *  repository's ci-results.yaml on refs/heads/probe/forge, until Ctrl-C. */
+ *  repository's results.yaml on refs/heads/probe/forge, until Ctrl-C. */
 async function forgeOnly(): Promise<void> {
   const github = startFakeGitHubActions({ issuer: GITHUB_ACTIONS_ISSUER });
   const request = github.addRun({
