@@ -104,7 +104,7 @@ func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, e
 		if until.After(end) {
 			until = end
 		}
-		prs, err := c.searchPRs(ctx, repo, "is:merged merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
+		prs, err := c.searchPRs(ctx, repo, "is:merged base:"+goalMainBranch+" merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
 		if err != nil {
 			return nil, err
 		}

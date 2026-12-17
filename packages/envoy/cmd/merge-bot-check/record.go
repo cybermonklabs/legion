@@ -133,9 +133,11 @@ type queueRead struct {
 }
 
 type pullRequest struct {
-	Number         int        `json:"number"`
-	NodeID         string     `json:"node_id"`
-	Head           string     `json:"head"`
+	Number int    `json:"number"`
+	NodeID string `json:"node_id"`
+	Head   string `json:"head"`
+	// Base is the branch the pull request merges into (base.ref); goal counts a merge into main.
+	Base           string     `json:"base,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`

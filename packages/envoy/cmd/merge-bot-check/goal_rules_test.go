@@ -201,6 +201,25 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.MergedBefore = []int{90, 90}
 			return b.record()
 		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
+		// Merges a day count merges into main: the searches are base:main, and a ready stacked pull
+		// request merged into another branch in the window is outside the count, never UNKNOWN and
+		// never a landed commit. A pull request the base:main search lists whose facts give another
+		// base, or a merge in the window whose base was not read, is UNKNOWN naming it.
+		{"a stacked pull request merged into another branch", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).based(6, "legion/ACME-1").
+				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
+		}, []string{"merges a day: 0.14", "merged in the window into another branch than main, and outside the count: #6 into legion/ACME-1"}, []string{"UNKNOWN: #6", "#6 maps to"}},
+		{"a pull request the base:main search lists whose facts give another base", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).based(6, "legion/ACME-1").
+				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
+			r.Merged = append(r.Merged, 6)
+			return r
+		}, []string{"UNKNOWN: #6 is in GitHub's merged search of the window into main, and its facts give base legion/ACME-1"}, nil},
+		{"a merge in the window whose base was not read", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.PullRequests[0].Base = ""
+			return r
+		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window, and its base was not read"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

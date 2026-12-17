@@ -245,6 +245,16 @@ func goalMerged(pr pullRequest, from, end time.Time) bool {
 	return pr.MergedAt != nil && !pr.MergedAt.Before(from) && pr.MergedAt.Before(end)
 }
 
+// goalMainBranch is the branch whose merges R10 counts, cybermonklabs/legion's default branch: the
+// merged searches are base:main, and a merge into another branch, a stacked pull request's, lands
+// nothing on main.
+const goalMainBranch = "main"
+
+// goalLanded reports whether pr merged into main in the window, so its commit landed there.
+func goalLanded(pr pullRequest, from, end time.Time) bool {
+	return goalMerged(pr, from, end) && pr.Base == goalMainBranch
+}
+
 // goalReady is a pull request of the window's population: ready and not merged at some time in the
 // window. first is the time of its first ready record, rank its rank there, and wait the time from
 // first to its merge, or to the window's end where it did not merge in the window.

@@ -277,7 +277,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	seen := map[string]bool{}
 	recordBytes := map[int64][]byte{}
 	for _, pr := range r.PullRequests {
-		if !goalMerged(pr, r.From, end) {
+		if !goalLanded(pr, r.From, end) {
 			continue
 		}
 		var matching []treeCheck
@@ -365,9 +365,12 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		Head           struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 
 func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]recordPublication, error) {
@@ -502,11 +505,13 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 	}
 }
 
-// goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts:
-// each pull request the search lists has a merged_at inside the window, and each whose merged_at
-// is inside it is in the search. Anything else is UNKNOWN naming the pull request, never a merge
-// dropped from merges a day or a merged pull request read as still waiting; so is a number the
-// search lists more than once.
+// goalCheckMerged holds GitHub's merged search of the window, base:main, to the pull requests' own
+// facts: each pull request the search lists has a merged_at inside the window and base main, and
+// each whose merged_at is inside it and whose base is main is in the search. Anything else is
+// UNKNOWN naming the pull request, never a merge dropped from merges a day or a merged pull request
+// read as still waiting; so is a number the search lists more than once, and a merge in the window
+// whose base was not read. A pull request merged in the window into another branch, a stacked one,
+// landed nothing on main: it is listed in the report and outside the count.
 func goalCheckMerged(r *goalRecord, out *result) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
@@ -528,12 +533,24 @@ func goalCheckMerged(r *goalRecord, out *result) {
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at is null", number)
 		case !goalMerged(pr, from, end):
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at %s is outside it", number, pr.MergedAt.Format(time.RFC3339))
+		case pr.Base != "" && pr.Base != goalMainBranch:
+			out.unread("#%d is in GitHub's merged search of the window into %s, and its facts give base %s", number, goalMainBranch, pr.Base)
 		}
 	}
+	var stacked []string
 	for _, pr := range r.PullRequests {
-		if goalMerged(pr, from, end) && !listed[pr.Number] {
+		switch {
+		case !goalMerged(pr, from, end):
+		case pr.Base == "":
+			out.unread("#%d merged at %s in the window, and its base was not read", pr.Number, pr.MergedAt.Format(time.RFC3339))
+		case pr.Base != goalMainBranch:
+			stacked = append(stacked, fmt.Sprintf("#%d into %s", pr.Number, pr.Base))
+		case !listed[pr.Number]:
 			out.unread("#%d merged at %s in the window by its GitHub facts, and GitHub's merged search of the window does not list it", pr.Number, pr.MergedAt.Format(time.RFC3339))
 		}
+	}
+	if len(stacked) > 0 {
+		out.summary = append(out.summary, fmt.Sprintf("merged in the window into another branch than %s, and outside the count: %s", goalMainBranch, strings.Join(stacked, ", ")))
 	}
 }
 
@@ -591,7 +608,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	}
 	bound := map[string]bool{}
 	for _, pr := range r.PullRequests {
-		if !goalMerged(pr, from, end) {
+		if !goalLanded(pr, from, end) {
 			continue
 		}
 		matches := 0

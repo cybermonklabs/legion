@@ -248,7 +248,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// out beyond_size, and does not merge: the collection reads its facts, and reads the groups back
 	// to the day before its creation, where the earliest group, older, is at or before it.
 	three := 3
-	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
+	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: "main", CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
+	// #6, stacked, merged into another branch in the window: GitHub's merged search lists it unless
+	// the search is base:main, and it is in no group, so goal never reads it.
+	stackedAt := fixture.From.Add(4 * time.Hour)
+	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "legion/ACME-1", CreatedAt: fixture.From.Add(-time.Hour), MergedAt: &stackedAt})
 	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-4", Project: "ACME", ResolvedPriority: &three, BoardRank: "a3"}}
 	for i := range fixture.Groups {
 		fixture.Groups[i].LeftOut = append(fixture.Groups[i].LeftOut, waiting)
@@ -266,7 +270,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-goalWeek + time.Duration(i+1)*time.Hour)})
 	}
 	for _, pr := range fixture.PullRequests {
-		if goalMerged(pr, fixture.From, fixture.From.Add(2*24*time.Hour)) {
+		if goalMerged(pr, fixture.From, fixture.From.Add(2*24*time.Hour)) && pr.Base == "main" {
 			history = append(history, commit{fmt.Sprintf("work (#%d)", pr.Number), *pr.MergedAt})
 		}
 	}
@@ -332,17 +336,20 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 		switch {
 		case path == "/search/issues":
-			// One day of merges: merged:<start>..<last second>, inclusive.
-			_, window, _ := strings.Cut(r.URL.Query().Get("q"), "merged:")
+			// One day of merges: merged:<start>..<last second>, inclusive; base:main leaves out a
+			// merge into another branch, as GitHub does.
+			q := r.URL.Query().Get("q")
+			_, window, _ := strings.Cut(q, "merged:")
+			window, _, _ = strings.Cut(window, " ")
 			lower, upper, _ := strings.Cut(window, "..")
 			start, err1 := time.Parse(time.RFC3339, lower)
 			last, err2 := time.Parse(time.RFC3339, upper)
 			if err1 != nil || err2 != nil {
-				t.Errorf("merged search names no time window: %q", r.URL.Query().Get("q"))
+				t.Errorf("merged search names no time window: %q", q)
 			}
 			items := []map[string]int{}
 			for _, pr := range fixture.PullRequests {
-				if pr.MergedAt != nil && !pr.MergedAt.Before(start) && !pr.MergedAt.After(last) {
+				if pr.MergedAt != nil && !pr.MergedAt.Before(start) && !pr.MergedAt.After(last) && (pr.Base == "main" || !strings.Contains(q, " base:main ")) {
 					items = append(items, map[string]int{"number": pr.Number})
 				}
 			}
@@ -366,7 +373,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 							mergedAt = nil
 						}
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 					return
 				}
 			}

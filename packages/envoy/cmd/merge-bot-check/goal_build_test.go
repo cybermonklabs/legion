@@ -45,15 +45,25 @@ func goalPriorityRank(number, priority int) *goalRank {
 	return &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", number), Project: "ACME", ResolvedPriority: &priority, BoardRank: fmt.Sprintf("b%04d", number)}
 }
 
-// pr adds pull request number's GitHub facts, ranked at priority (goalPriorityRank): created at
-// created and merged at merged, or not merged where merged is goalNotMerged.
+// pr adds pull request number's GitHub facts, ranked at priority (goalPriorityRank): based on main,
+// created at created and merged at merged, or not merged where merged is goalNotMerged.
 func (b *goalBuild) pr(number, priority int, created, merged time.Time) *goalBuild {
-	pr := pullRequest{Number: number, Head: goalHead(number), CreatedAt: created}
+	pr := pullRequest{Number: number, Head: goalHead(number), Base: "main", CreatedAt: created}
 	if !merged.IsZero() {
 		pr.MergedAt = &merged
 	}
 	b.r.PullRequests = append(b.r.PullRequests, pr)
 	b.ranks[number] = goalPriorityRank(number, priority)
+	return b
+}
+
+// based gives pull request number, already added, base in its facts.
+func (b *goalBuild) based(number int, base string) *goalBuild {
+	for i := range b.r.PullRequests {
+		if b.r.PullRequests[i].Number == number {
+			b.r.PullRequests[i].Base = base
+		}
+	}
 	return b
 }
 
@@ -119,7 +129,8 @@ func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *go
 }
 
 // record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time, GitHub's
-// merged search of the window lists each pull request whose facts merge it there, and, unless the
+// merged search of the window, base:main, lists each pull request whose facts merge it into main
+// there, and, unless the
 // test set it, main's first-parent history at origin/main holds a squash commit for each merge the
 // two searches list, committed when it merged (a minute apart from the week before's start for
 // the week before's), newest first as git log gives it, with its tip an hour past the window's end.
@@ -137,7 +148,7 @@ func (b *goalBuild) record() *goalRecord {
 		history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", number), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: number})
 	}
 	for _, pr := range r.PullRequests {
-		if goalMerged(pr, r.From, r.end()) {
+		if goalMerged(pr, r.From, r.end()) && pr.Base == "main" {
 			r.Merged = append(r.Merged, pr.Number)
 			history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", pr.Number), CommittedAt: *pr.MergedAt, Number: pr.Number})
 		}
@@ -226,7 +237,7 @@ func goalTopStarvedRecord() *goalRecord {
 		check := treeCheck{Kind: "merge_group", HeadSHA: commit, Verdict: "runs_ci", CIRun: ci}
 		for j := range size {
 			n := 100 + k*size + j
-			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: commit})
+			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), Base: "main", CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: commit})
 			r.Merged = append(r.Merged, n)
 			group.Members = append(group.Members, goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}})
 			check.Members = append(check.Members, struct {
