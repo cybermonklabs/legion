@@ -48,8 +48,8 @@ transcript_to "$evidence/transcript.log"
 # The store's image: the pinned Postgres with pgvector the repository's CI tests against, by the
 # digest of .github/ci-images.yaml's copy (Envoy's testpg.Image).
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-# The nats-server the driver starts: the version packages/envoy/go.mod pins and the VM hub runs.
-nats_version=v2.15.1
+# The nats-server the driver starts: the version packages/envoy/go.mod pins and the clustered hub runs.
+nats_version=v2.15.4
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
 cluster=legion-role-profile-$$

@@ -28,7 +28,7 @@ import (
 // (keepStream) about the server it writes to, which a deployed program reads off its connection
 // (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
 // default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.1 (go.mod), which caps such a
+// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
 // stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
 // A test of the cap itself names a server version and reads the answer from the predicate
 // (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).

@@ -895,19 +895,13 @@ const reloadRequestStep = time.Minute
 // Each request waits reloadRequestStep for its answer, and one that draws none fails the test by
 // name.
 //
-// Before the requesters start, one request is sent until it is answered, each send bounded by
-// readWait, and sent again until the row's end (until). That works
-// around a race in nats-server, not a defect of this test: v2.15.1 (and 2.15.3) makes an exporting
-// account's prefix for the replies of its service imports on the first request through one,
-// releases the account's lock, and only then subscribes to the prefix (newServiceReply,
-// server/accounts.go 2504-2522 in 2.15.1, the lock released at 2516 and the subscribe at 2521). A
-// request another connection's read loop handles in between takes the prefix, and its answer is
-// published before the subscription exists, matches nothing and is dropped; nothing sends it again.
-// The global account's $JS.API.INFO requests go through the system account's $JS.API.> export,
-// and the requesters start 32 first requests from four connections at once, so without that one
-// answer, which reaches the client only through the subscription, the first requests of a
-// connection can take the prefix before its subscription exists and lose their answers. The
-// awaited request can go once nats-server subscribes to the prefix before it hands the prefix out.
+// The requesters start 32 first requests from four connections at once. nats-server before 2.15.4
+// could drop the answer to one of them: it made the exporting account's prefix for the replies of
+// its service imports on the first request through one, released the account's lock, and only
+// then subscribed to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1), so a
+// request handled in between had its answer published before the subscription existed. v2.15.4,
+// the server this module links, makes every first request wait until that subscription exists
+// (server/accounts.go:2702-2711, nats-io/nats-server#8929), so the requesters start at once.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -925,13 +919,6 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 		t.Cleanup(conn.Close)
 		conns[c] = conn
 	}
-	until(t, end, "the first request, whose answer shows nats-server subscribed to the replies of its JetStream API", func() (error, bool) {
-		_, err := conns[0].Request("$JS.API.INFO", nil, min(readWait, end.left()))
-		if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
-			t.Fatalf("the first request, whose answer shows nats-server subscribed to the replies of its JetStream API: %v", err)
-		}
-		return err, err == nil
-	})
 	pastEnd := func() bool { return end.bounded && !time.Now().Before(end.end) }
 	stop := make(chan struct{})
 	var answered atomic.Int64
