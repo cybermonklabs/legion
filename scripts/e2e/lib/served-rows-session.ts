@@ -8,11 +8,13 @@
 // stamps each line of the bridge's stderr with the time it read it.
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -388,12 +390,89 @@ export class Session {
     this.record.emit({ kind: "signal", session: this.id, what, signal, ...who });
   }
 
+  /** Stops Claude Code (SIGSTOP of its own pid, checked by its start) and gives the process. */
+  freeze(): OwnedProcess {
+    const claude = this.claude();
+    if (!claude) throw new Error("no Claude Code of the session runs to freeze");
+    this.signal(claude, "SIGSTOP", "Claude Code");
+    return claude;
+  }
+
+  /** Continues the Claude Code `freeze` stopped. */
+  thaw(claude: OwnedProcess): void {
+    this.signal(claude, "SIGCONT", "Claude Code");
+  }
+
+  /** Makes the transcript unreadable, so each read of it by the bridge fails, and gives the
+   *  call that gives it its mode back. */
+  unreadableTranscript(): () => void {
+    const path = this.transcriptPath;
+    if (!path) throw new Error("the session has no transcript yet");
+    const mode = statSync(path).mode & 0o7777;
+    chmodSync(path, 0);
+    this.record.emit({ kind: "transcript-unreadable", session: this.id, path, mode });
+    return () => {
+      chmodSync(path, mode);
+      this.record.emit({ kind: "transcript-readable", session: this.id, path, mode });
+    };
+  }
+
+  /** Writes one of Oh My Pi's RPC frames on the bridge's stdin, as `legion worker-shim` does. */
+  rpc(frame: object): void {
+    if (!this.stdin) throw new Error("the bridge has no stdin");
+    this.stdin.write(`${JSON.stringify(frame)}\n`);
+    this.stdin.flush();
+    this.record.emit({ kind: "rpc", session: this.id, frame });
+  }
+
+  /** Starts claude-served-rows/stdin-sampler.py on the running Claude Code's stdin, and gives
+   *  the file of its readings: a rise in the bytes waiting there is a write of the bridge's. */
+  sampleStdin(): string {
+    const claude = this.claude();
+    if (!claude) throw new Error("no Claude Code of the session runs to sample");
+    const path = join(this.evidence, `stdin-${this.id.slice(0, 8)}-${this.generation}.jsonl`);
+    Bun.spawn(
+      [
+        "python3",
+        join(this.stack.root, "scripts/e2e/claude-served-rows/stdin-sampler.py"),
+        String(claude.pid),
+      ],
+      {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LEGION_E2E_RUN: this.stack.work },
+        stdout: Bun.file(path),
+        stderr: "inherit",
+      }
+    );
+    return path;
+  }
+
   /** Kills the bridge with SIGKILL; Claude Code ends with it (its parent-death signal), and the
    *  claude-envoy server once Claude Code's end closes its stdin. */
   async killBridge(): Promise<void> {
     const bridge = this.bridge;
     this.signal(bridge, "SIGKILL", "the bridge");
     await waitFor("the killed bridge to end", () => !bridge || !alive(bridge), 20_000);
+    await this.exited;
+  }
+
+  /** Kills the bridge, Claude Code and the claude-envoy server at once with SIGKILL, as a pod's
+   *  end kills them: nothing of the session deregisters, so it reads gone at the listener once its
+   *  heartbeats stop. */
+  async crash(): Promise<void> {
+    const bridge = this.bridge;
+    if (!bridge || !alive(bridge)) throw new Error("the session's bridge is not running");
+    const members = [bridge, this.claude(), this.plugin()].filter(
+      (p): p is OwnedProcess => p !== undefined
+    );
+    // Each member by its own pid as well: a child may run in a process group of its own.
+    process.kill(-bridge.pid, "SIGKILL");
+    for (const member of members) if (alive(member)) process.kill(member.pid, "SIGKILL");
+    this.record.emit({ kind: "crash", session: this.id, members });
+    await waitFor(
+      "every process of the crashed session to end",
+      () => members.every((p) => !alive(p)),
+      20_000
+    );
     await this.exited;
   }
 

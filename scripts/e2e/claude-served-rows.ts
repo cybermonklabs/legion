@@ -13,8 +13,12 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
+import { answerIdless } from "./lib/served-rows-answer";
 import { sendToHandoff } from "./lib/served-rows-durability";
+import { heldUndecidedBehind } from "./lib/served-rows-held";
+import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
+import { unrecordedRefused, unrecordedStopped } from "./lib/served-rows-refusals";
 import { RowContext } from "./lib/served-rows-run";
 import {
   PERSON,
@@ -42,12 +46,54 @@ const ROWS: Row[] = [
     procedure: "Send to handoff",
     run: sendToHandoff,
   },
+  {
+    name: "held-undecided-behind",
+    check: "c-held-status-view",
+    procedure: "L0 to L4, L-reason, L-count",
+    run: heldUndecidedBehind,
+  },
+  {
+    name: "unrecorded-refused",
+    check: "c-unrecorded-refusals",
+    procedure: "refused frame_unrecorded, held, no notice, once after the store returns",
+    run: unrecordedRefused,
+  },
+  {
+    name: "unrecorded-stopped",
+    check: "c-unrecorded-refusals",
+    procedure: "a Stop withdraws the Send refused unrecorded",
+    run: unrecordedStopped,
+  },
+  {
+    name: "gone-undecided",
+    check: "c-not-lost-local",
+    procedure: "(13) the no-resume kill before take evidence",
+    run: goneUndecided,
+  },
+  {
+    name: "gone-never-handed",
+    check: "c-not-lost-local",
+    procedure: "(13) the no-resume G row",
+    run: goneNeverHanded,
+  },
+  {
+    name: "answer-idless",
+    check: "c-recovery-answer-live",
+    procedure: "L1",
+    run: answerIdless,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
 // checkout before it builds the stack, and the rows it must fail.
 const CONTROLS: Record<string, string[]> = {
   "handoff-delay": ["send-to-handoff"],
+  "undecided-unreasoned": ["held-undecided-behind"],
+  "relay-counts-unrecorded": ["unrecorded-refused"],
+  "stop-skips-unrecorded": ["unrecorded-stopped"],
+  "no-handoff-record": ["gone-undecided"],
+  "handoff-before-queue": ["gone-never-handed"],
+  "idless-rejected": ["answer-idless"],
 };
 
 function flag(args: string[], name: string): string | undefined {

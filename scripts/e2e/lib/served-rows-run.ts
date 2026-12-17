@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { BrowserContext } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { Provider } from "./served-rows-provider";
 import { Session, type SessionOptions } from "./served-rows-session";
-import { type RunRecord, type Stack, waitFor } from "./served-rows-stack";
+import { type RunRecord, type Stack, token, waitFor } from "./served-rows-stack";
 import type { StoreProxy } from "./served-rows-store";
 import { type Dispatch, LiveView } from "./served-rows-view";
 
@@ -64,6 +64,25 @@ export class RowContext {
     this.views.push(view);
     await view.open(session.id);
     return view;
+  }
+
+  /** A fresh session and its live view, with an anchor Send answered, drawn and written, so its
+   *  transcript exists and its turn is over. */
+  async anchored(
+    options: Omit<SessionOptions, "pin"> = {}
+  ): Promise<{ session: Session; view: LiveView }> {
+    const session = await this.session(options);
+    const view = await this.view(session);
+    const anchor = token("anchor");
+    const sent = await view.send(`Served rows anchor: reply with ${anchor}.`);
+    await this.answeredAndDrawn(view, anchor);
+    await waitFor(
+      "the anchor to read written",
+      async () => (await this.dispatch.latest(sent.id))?.write_receipt === "written",
+      60_000,
+      250
+    );
+    return { session, view };
   }
 
   /** Waits until the stand-in has answered the conversation request carrying `token` and the
