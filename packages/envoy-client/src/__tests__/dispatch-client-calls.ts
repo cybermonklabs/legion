@@ -144,6 +144,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   recoverMessageDelivery: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
   confirmMessageDeliveryWritten: (client) =>
     client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
+  recordMessageDeliveryHandoff: (client) =>
+    client.recordMessageDeliveryHandoff("message-1", 1, { actor }),
   setMessageDeliveryHeld: (client) =>
     client.setMessageDeliveryHeld("message-1", 1, { actor, held: true, reason: "record_unsaved" }),
   setSessionHeld: (client) =>

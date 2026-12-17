@@ -55,7 +55,6 @@ export const DeliveryTakeSchema = z.object({
   turn_ended: z.boolean().optional(),
   history_lost: z.boolean().optional(),
 });
-export type DeliveryTake = z.output<typeof DeliveryTakeSchema>;
 
 export const messageDeliveryFields = {
   message_id: z.string(),
