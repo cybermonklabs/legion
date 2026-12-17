@@ -98,15 +98,19 @@ func TestTheIAPFixtureTakesALoopbackKeySetAlone(t *testing.T) {
 // prepareStartup reads it as a subcommand it does not know and refuses it, exit 2, exactly as
 // main does. In a build without TestMain, the testing package reads -h before any test runs,
 // prints its own flag usage and exits 0, so this test fails there by name and its copy starts no
-// copy of its own. A copy with no key set refuses before it reads a setting.
+// copy of its own. A copy with no key set refuses before it reads a setting. The refusal starts a
+// line of the copy's output, not its first: the startup's memory limit line (startup_preflight.go)
+// comes before it.
 func TestACopyStartedAsTheIAPFixtureRunsTheRealEntry(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(dispatchCopy(t), "-h")
 	cmd.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=http://127.0.0.1:9/keys")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the IAP fixture with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
+	want := `envoy-dispatch: unknown subcommand "-h"`
+	refused := strings.HasPrefix(string(out), want) || strings.Contains(string(out), "\n"+want)
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !refused {
+		t.Fatalf("a copy started as the IAP fixture with -h: %v, want exit 2 and a line that starts %q\n%s", err, want, out)
 	}
 	keyless := exec.Command(dispatchCopy(t))
 	keyless.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=")
