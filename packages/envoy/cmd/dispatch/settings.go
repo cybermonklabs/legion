@@ -318,6 +318,17 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 	return sizes, nil
 }
 
+// mergeBotChainDepths is DISPATCH_MERGE_BOT_CHAIN_DEPTHS as the boot takes it, each repository one
+// of repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseChainDepths):
+// unset, every repository has depth 1, and a refused entry refuses the start, naming the setting.
+func mergeBotChainDepths(env settingValues, repos []string) (mergebot.ChainDepths, error) {
+	depths, err := mergebot.ParseChainDepths(env.get("DISPATCH_MERGE_BOT_CHAIN_DEPTHS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_CHAIN_DEPTHS: %w", err)
+	}
+	return depths, nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
