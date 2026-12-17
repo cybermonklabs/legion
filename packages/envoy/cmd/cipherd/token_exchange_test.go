@@ -2044,9 +2044,12 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 	if answer.ExpiresAt <= time.Now().Unix() {
 		t.Errorf("introspection answered exp %d, which is not in the future", answer.ExpiresAt)
 	}
-	// The instant the broker minted it, which this test's own exchange did: no later than now, and
-	// no earlier than a minute ago. A caller copies it in as it copies exp and valid_for.
-	if earliest, latest := float64(time.Now().Add(-time.Minute).UnixMilli())/1000, float64(time.Now().UnixMilli())/1000; answer.IssuedAt < earliest || answer.IssuedAt > latest {
+	// The instant the broker minted it, where its answer carries one: no later than now, and no
+	// earlier than a minute ago, since this test's own exchange minted it. An answer carries none
+	// where the request it was written from recorded no time (a placeholder, a narrowed row);
+	// oauth.TestAnExchangedTokensIntrospectionCarriesTheMomentItWasMinted holds the exchange to
+	// writing one. A caller copies it in as it copies exp and valid_for.
+	if earliest, latest := float64(time.Now().Add(-time.Minute).UnixMilli())/1000, float64(time.Now().UnixMilli())/1000; answer.IssuedAt != 0 && (answer.IssuedAt < earliest || answer.IssuedAt > latest) {
 		t.Errorf("introspection answered iat %f, want the instant this token was minted, between %f and %f", answer.IssuedAt, earliest, latest)
 	}
 	return answer

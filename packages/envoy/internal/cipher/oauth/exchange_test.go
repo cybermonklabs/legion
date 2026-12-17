@@ -399,10 +399,13 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 
 // introspected is what the provider answers for token, failing the test on an error, on an answer
 // whose valid_for is not the one the moments around the call allow (ciphertest.RequireValidFor),
-// and on an iat that is not the instant this call's exchange minted the token: it must name a
-// moment no later than the answer's arrival, and no earlier than a minute before the call, since
-// every token a test here mints is minted in that test. A caller that compares the answer whole
-// copies iat in as it copies exp and valid_for.
+// and on an iat that is not a moment of this test: where the answer carries one it must name a
+// moment no later than the answer's arrival and no earlier than a minute before the call, since
+// every token a test here mints is minted in that test. An answer carries none where the request
+// it was written from recorded no time, which a placeholder and a narrowed row do;
+// TestAnExchangedTokensIntrospectionCarriesTheMomentItWasMinted holds the exchange itself to
+// writing one. A caller that compares the answer whole copies iat in as it copies exp and
+// valid_for.
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
 	sent := time.Now()
@@ -412,10 +415,37 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
-	if earliest, latest := float64(sent.Add(-time.Minute).UnixMilli())/1000, float64(received.UnixMilli())/1000; answer.IssuedAt < earliest || answer.IssuedAt > latest {
+	if earliest, latest := float64(sent.Add(-time.Minute).UnixMilli())/1000, float64(received.UnixMilli())/1000; answer.IssuedAt != 0 && (answer.IssuedAt < earliest || answer.IssuedAt > latest) {
 		t.Errorf("Introspect answered iat %f, want the instant this token was minted, between %f and %f", answer.IssuedAt, earliest, latest)
 	}
 	return answer
+}
+
+// TestAnExchangedTokensIntrospectionCarriesTheMomentItWasMinted: an ordinary exchanged access
+// token's introspection answers an iat, the instant the exchange minted it, to the millisecond
+// (oauthwire.Introspection.IssuedAt, from the request's own time, which the store keeps with the
+// token). A reader orders one session's tokens by it, so an answer without it orders nothing;
+// Dispatch's api.recordSessionProject is that reader.
+//
+// Control: introspect.go without its iat arm answers 0, and this fails naming it.
+func TestAnExchangedTokensIntrospectionCarriesTheMomentItWasMinted(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	key := newKey(t)
+	f.registers(t, account, "pod-uid-iat", "implementer-g1")
+	before := time.Now().Add(-time.Second)
+	token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-iat", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+	after := time.Now().Add(time.Second)
+	answer := f.introspected(t, token)
+	minted := time.UnixMilli(int64(answer.IssuedAt * 1000)).UTC()
+	switch {
+	case answer.IssuedAt == 0:
+		t.Fatal("an exchanged token's introspection answered no iat, so no reader can order a session's tokens by it")
+	case minted.Before(before) || minted.After(after):
+		t.Errorf("an exchanged token's introspection answered iat %s, want the moment of this exchange, between %s and %s", minted, before.UTC(), after.UTC())
+	case minted.Truncate(time.Millisecond) != minted:
+		t.Errorf("an exchanged token's introspection answered iat %s, which is finer than the millisecond", minted)
+	}
 }
 
 // readPodForm is an exchange request of a pod of the read entry's account, naming no session and
@@ -543,6 +573,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
+			want.IssuedAt = answer.IssuedAt
 			withRecordedAccount(t, f, kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
