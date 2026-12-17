@@ -274,7 +274,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		return false, fmt.Errorf("read whether %s exists: %w", issue, err)
 	}
 	var changed int
-	refused := false
 	if !exists {
 		// An issue nobody has any more has no state to publish, and its marks settle nothing;
 		// its published rows went with its row (on delete cascade).
@@ -295,23 +294,33 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		changed, err = c.publish(ctx, issue, marks, failures, computed)
-		var refusal *checkStateRefusal
-		switch {
-		case errors.As(err, &refusal):
-			refused = true
-			if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
-				return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
-			}
-			slog.Error("dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped",
-				"issue", issue, "repo", refusal.repo, "head", refusal.head, "check", refusal.check,
-				"constraint", refusal.pg.ConstraintName, "code", refusal.pg.Code, "marks", len(marks), "error", refusal.err)
-		case err != nil:
+		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
+			return c.dropRefused(ctx, issue, marks, refusal)
+		}
+		if err != nil {
 			return false, err
 		}
 	}
-	if !refused {
-		slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", changed)
+	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", changed)
+	return c.dueMarkLeft(ctx, issue)
+}
+
+// dropRefused ends a round whose row Postgres refused for good (checkStateRefusal): it deletes the
+// marks the round read, logs the refused row at ERROR, and answers whether a due mark is left.
+func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
+	slog.Error("dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped",
+		"issue", issue, "repo", refusal.key.repo, "head", refusal.key.head, "check", refusal.key.check,
+		"constraint", refusal.pg.ConstraintName, "code", refusal.pg.Code, "marks", len(marks), "error", refusal.err)
+	return c.dueMarkLeft(ctx, issue)
+}
+
+// dueMarkLeft reports whether issue holds a due mark after a round, which earns the settle another
+// round.
+func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (bool, error) {
+	var more bool
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())`, issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
@@ -1045,28 +1054,28 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	return published, sets, nil
 }
 
-// checkStateRefusal is a row of check_states or check_state_sets that Postgres refused for good:
-// the head's repository and commit, and the check, "" for the head's set of checks. A compute of
-// the same stored data makes the same row and is refused again, so the settle drops its marks
-// rather than read them again (settleRound).
+// checkStateRefusal is a row of check_states or check_state_sets that Postgres refused for good,
+// named by its key: the head's repository and commit, and the check, "" for the head's set of
+// checks. A compute of the same stored data makes the same row and is refused again, so the settle
+// drops its marks rather than read them again (settleRound).
 type checkStateRefusal struct {
-	repo, head, check string
-	pg                *pgconn.PgError
-	err               error
+	key checkStateKey
+	pg  *pgconn.PgError
+	err error
 }
 
 func (r *checkStateRefusal) Error() string { return r.err.Error() }
 func (r *checkStateRefusal) Unwrap() error { return r.err }
 
-// refusedForGood is err, the failed write of the row of check at repo's head, as a
-// checkStateRefusal where Postgres refused the row for good: a check_violation (23514) or a data
-// exception (class 22). Any other error is answered as it is, a unique_violation (23505) and an
-// exclusion_violation (23P01) among them, which two writers racing can raise, so the settle keeps
-// its marks and a later pass tries again.
-func refusedForGood(err error, repo, head, check string) error {
+// refusedForGood is err, the failed write of the row at key, as a checkStateRefusal where Postgres
+// refused the row for good: a check_violation (23514) or a data exception (class 22). Any other
+// error is answered as it is, a unique_violation (23505) and an exclusion_violation (23P01) among
+// them, which two writers racing can raise, so the settle keeps its marks and a later pass tries
+// again.
+func refusedForGood(err error, key checkStateKey) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == "23514" || strings.HasPrefix(pgErr.Code, "22")) {
-		return &checkStateRefusal{repo: repo, head: head, check: check, pg: pgErr, err: err}
+		return &checkStateRefusal{key: key, pg: pgErr, err: err}
 	}
 	return err
 }
@@ -1083,7 +1092,7 @@ func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkSta
 			state = excluded.state, reason = excluded.reason, roles = excluded.roles, ci_case = excluded.ci_case,
 			event_seq = excluded.event_seq`,
 		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase); err != nil {
-		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key.repo, key.head, key.check)
+		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key)
 	}
 	return nil
 }
@@ -1098,7 +1107,7 @@ func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set check
 			check_artifact_id = excluded.check_artifact_id, checks = excluded.checks,
 			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq`,
 		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests)); err != nil {
-		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), set.repo, set.head, "")
+		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil
 }
