@@ -1,10 +1,9 @@
 diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
-index 7c5fa2f89e..dc7dd7ccc1 100644
 --- a/packages/daemon/internal/claudebridge/recovery.go
 +++ b/packages/daemon/internal/claudebridge/recovery.go
-@@ -776,7 +776,7 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
- // began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
- // (repair.go). The log says why it is not handed over again.
+@@ -803,7 +803,7 @@
+ // receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
+ // (incompleteTake), which its cannot-tell answer and line carry.
  func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 -	why := b.replayBar(s, read)
 +	why := cmp.Or(b.replayBar(s, read), "the journal holds a take of it")
