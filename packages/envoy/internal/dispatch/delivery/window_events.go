@@ -184,8 +184,8 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 
 // windowMainPush is the journal's row of a push to the repository's default branch, as the
 // reconcile's last complete read recorded it (merge_window_repositories); before that read the
-// default branch is unknown, and no push is one. The listener's push payload carries no time of
-// the push, so the row takes the time it is written.
+// default branch is unknown, and no push is one. It takes GitHub's time of the push, the payload's
+// pushed_at; a payload of a listener that forwards none takes the time the row is written.
 func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]windowEvent, error) {
 	var onDefault bool
 	if err := pool.QueryRow(ctx, `
@@ -194,7 +194,7 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 		return nil, err
 	}
 	after := e.p["after"]
-	return []windowEvent{{head: after, kind: "main_push", id: after}}, nil
+	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
 // windowCheckRunEvents is the journal's rows of a checks settlement: each run that has a

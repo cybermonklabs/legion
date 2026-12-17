@@ -67,7 +67,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			"author": "alice", "review_id": id, "state": state, "commit_id": head, "head_sha": head, "submitted_at": submittedAt}
 	}
 	push := func(ref, after string) map[string]any {
-		return map[string]any{"kind": "push", "repo": "acme/widgets", "ref": ref, "before": "base", "after": after}
+		return map[string]any{"kind": "push", "repo": "acme/widgets", "ref": ref, "before": "base", "after": after, "pushed_at": "2026-01-01T00:16:30Z"}
 	}
 	settlement := func(number int, head string, runs ...cistore.CheckRunRef) map[string]any {
 		return map[string]any{"kind": "checks", "repo": "acme/widgets", "number": strconv.Itoa(number), "sha": head,
@@ -124,7 +124,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			want: []string{"acme/widgets #15 review_dismissed head=head-15 github:1501 at=recorded"}},
 		{name: "a push of another branch", event: push("refs/heads/feature", "feature-2")},
 		{name: "a push to the default branch", event: push("refs/heads/main", "main-2"),
-			want: []string{"acme/widgets #0 main_push head=main-2 github:main-2 at=recorded"}},
+			want: []string{"acme/widgets #0 main_push head=main-2 github:main-2 at=2026-01-01T00:16:30Z"}},
 		{name: "a settlement at the current head",
 			setup: []map[string]any{pr(20, "opened", headC, "main", "open", "2026-01-01T00:19:00Z")},
 			runs: []contracts.CIObservation{
