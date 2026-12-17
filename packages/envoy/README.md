@@ -140,7 +140,7 @@ A failed transaction is retried, not acknowledged.
 The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
-The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
+The browser event is `github_repository.invalidated`.
 
 
 ## Development
