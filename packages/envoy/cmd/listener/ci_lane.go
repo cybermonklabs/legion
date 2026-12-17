@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// webhookCILaneMetric counts each workflow_job delivery the GitHub route took with the CI lane on,
-// by its action and its result: stored, duplicate, marker, skipped, refused or failed.
 const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 
-// ciLaneStartWait bounds the start's reads and creates of the CI events stream and the consumers
-// its row declares (ensureCIEventsStream).
 const ciLaneStartWait = 30 * time.Second
 
 // ensureCIEventsStream makes, through client, the CI events stream and each consumer its topology

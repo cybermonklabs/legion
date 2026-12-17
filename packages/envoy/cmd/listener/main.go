@@ -1191,11 +1191,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store) http.Handler {
-			var laneOpts []webhook.GitHubOption
-			if lane != nil {
-				laneOpts = append(laneOpts, webhook.WithCILane(lane, ciLane))
-			}
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, laneOpts...)
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, webhook.WithCILane(lane, ciLane))
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {

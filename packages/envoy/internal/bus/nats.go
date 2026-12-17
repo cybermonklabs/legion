@@ -4190,8 +4190,6 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 			}
 		}
 	}
-	// The stream a send no stream took may yet be taken by: the one its expected-stream header
-	// names (PublishCI names CIEventsStream), and the notification stream for every other send.
 	expected := msg.Header.Get(nats.ExpectedStreamHdr)
 	if expected == "" {
 		expected = Stream

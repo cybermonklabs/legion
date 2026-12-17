@@ -68,7 +68,6 @@ func GithubCIMarkerEnvelope(input GithubEnvelopeInput, bodyBytes int, reason str
 	return item
 }
 
-// githubCIEnvelope is a CI-lane envelope of input with summary and no payload.
 func githubCIEnvelope(input GithubEnvelopeInput, summary string) Envelope {
 	owner, repo := githubRepo(input.Body)
 	return Envelope{
@@ -83,8 +82,6 @@ func githubCIEnvelope(input GithubEnvelopeInput, summary string) Envelope {
 	}
 }
 
-// workflowJobSummary is the one line that names a workflow_job body: its action, its repository,
-// the job's name, its run and its status, with the conclusion where it has one.
 func workflowJobSummary(body map[string]any) string {
 	owner, repo := githubRepo(body)
 	status := nestedString(body, "workflow_job", "status")

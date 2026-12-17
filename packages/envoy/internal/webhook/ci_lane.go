@@ -30,7 +30,7 @@ type githubOptions struct {
 
 // WithCILane has GitHubHandler publish each completed workflow_job delivery on lane, the CI lane,
 // and count each workflow_job delivery in counted by its action and its result (ciLaneStored and
-// the other results below).
+// the other results below). A nil lane leaves the route as it is without the option.
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane
@@ -66,7 +66,6 @@ const (
 // waiting deliveries of the same job add nothing to.
 const ciLaneAction = "completed"
 
-// ciLaneNoGUIDAnswer is the answer to a workflow_job whose X-GitHub-Delivery is no GUID.
 const ciLaneNoGUIDAnswer = "X-GitHub-Delivery is no GUID: the CI lane stores a workflow_job only under GitHub's delivery GUID"
 
 // githubDeliveryGUID reports whether delivery is a GUID in its 36-character form, as GitHub's
