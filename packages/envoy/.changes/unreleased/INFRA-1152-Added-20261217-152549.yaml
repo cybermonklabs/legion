@@ -5,14 +5,14 @@ body: |-
   conversation of theirs with an agent, as `GET /api/v2/me/threads` answers it, and the counts of
   the Inbox number (`asks_waiting`, `threads_unread`, `needs_you`, `by_type`), which are the
   person's whole Inbox whatever the query narrows. One request runs one database statement
-  (package `internal/dispatch/inbox`); `limit=0` runs a statement that counts and builds no entry.
-  `state` (`inbox` or `unread`) narrows the thread entries and keeps every ask entry; `waiting_on`
-  (`me`, an email or `anyone`) decides whose asks; `type`, `project`, and `issue` or `artifact`
-  narrow the entries. With no `limit` the answer holds every entry. Each entry carries the
-  priority rank its issue advances. `Dispatch-As-Of` gives the time of the answer, a re-read naming
-  its ETag is answered 304, and a read at a past time answers the asks open then and names the
-  threads it leaves out in `Dispatch-As-Of-Absent`. The request's log line names `shape=counts`
-  or `shape=list`.
+  (package `internal/dispatch/inbox`); `shape=counts` runs a statement that counts and builds no
+  entry. The answer is a report, not a list: it holds every entry the query keeps, with no limit
+  and no offset. `state` (`inbox` or `unread`) narrows the thread entries and keeps every ask
+  entry; `waiting_on` (`me`, an email or `anyone`) decides whose asks; `type`, and `issue` or
+  `artifact`, narrow the entries. Each entry carries the priority rank its issue advances.
+  `Dispatch-As-Of` gives the time of the answer, a re-read naming its ETag is answered 304, and a
+  read at a past time answers the asks open then and names the threads it leaves out in
+  `Dispatch-As-Of-Absent`. The request's log line names `shape=counts` or `shape=list`.
 time: 2026-12-17T15:25:49Z
 custom:
     Issue: INFRA-1152

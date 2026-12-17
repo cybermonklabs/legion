@@ -2,7 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "ask": {
-      "$ref": "#/components/schemas/InboxRow"
+      "$ref": "#/components/schemas/MeInboxAsk"
     },
     "at": {
       "type": "string"

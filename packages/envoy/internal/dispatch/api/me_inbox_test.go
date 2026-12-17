@@ -249,9 +249,9 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 			t.Fatalf("entry %d is newer than the one before it", index)
 		}
 	}
-	counts, _ := getMeInbox(t, handler, "?limit=0", false)
+	counts, _ := getMeInbox(t, handler, "?shape=counts", false)
 	if len(counts.Items) != 0 || !reflect.DeepEqual(counts.Counts, answer.Counts) || counts.Total != answer.Total {
-		t.Fatalf("limit=0: %d items, counts %+v, total %d; want none, %+v and %d", len(counts.Items), counts.Counts, counts.Total, answer.Counts, answer.Total)
+		t.Fatalf("shape=counts: %d items, counts %+v, total %d; want none, %+v and %d", len(counts.Items), counts.Counts, counts.Total, answer.Counts, answer.Total)
 	}
 }
 
@@ -285,6 +285,8 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 	for target, code := range map[string]string{
 		"/api/v2/me/inbox?assignee=me": "QUERY_KEY_UNKNOWN",
 		"/api/v2/me/inbox?cursor=x":    "QUERY_KEY_UNKNOWN",
+		"/api/v2/me/inbox?limit=10":    "QUERY_KEY_UNKNOWN",
+		"/api/v2/me/inbox?project=A":   "QUERY_KEY_UNKNOWN",
 		"/api/v2/me/inbox?issue=A-1&artifact=00000000-0000-0000-0000-000000000000": "INVALID_QUERY",
 		"/api/v2/me/inbox?waiting_on=nobody@example.com":                           "ASSIGNEE_NOT_ALLOWED",
 	} {

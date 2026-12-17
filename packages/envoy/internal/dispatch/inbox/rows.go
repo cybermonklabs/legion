@@ -51,17 +51,13 @@ type Request struct {
 	WaitingOn string
 	// Types keeps the entries of these types, every type where it is empty.
 	Types []string
-	// Projects keeps the entries of these projects, every project where it is empty; an agent
-	// conversation belongs to no project.
-	Projects []string
 	// Issue or Artifact keeps the entries of one owner, at most one of them; an agent
 	// conversation has no owner.
 	Issue    string
 	Artifact string
-	// Limit is how many entries to answer from Offset, every one where nil; 0 answers the counts
-	// and the total alone, by a statement that builds no entry.
-	Limit  *int
-	Offset int
+	// CountsOnly answers the counts and the total alone, by a statement that builds no entry;
+	// otherwise the read answers every entry the request keeps.
+	CountsOnly bool
 	// Trees reads the stored display trees of the page's texts.
 	Trees bool
 	// RewriteBound is how long an ask's rewrite reads as running (package api's
@@ -146,7 +142,7 @@ type Page struct {
 	Titles []Record
 	Trees  []Record
 	Counts Counts
-	// Total is how many entries the request's narrowing keeps, before Limit and Offset.
+	// Total is how many entries the request's narrowing keeps.
 	Total int
 	// AsOf is the statement's own time, or the cut.
 	AsOf time.Time

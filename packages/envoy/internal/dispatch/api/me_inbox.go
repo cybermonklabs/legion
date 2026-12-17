@@ -20,9 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// meInboxQuery is GET /api/v2/me/inbox's query.
+// meInboxQuery is GET /api/v2/me/inbox's query. The route is a report, not a list (INFRA-2946's
+// R1, routes_v2_shape_test.go): it answers every entry and takes no limit, offset or project, which
+// the page applies in the browser.
 type meInboxQuery struct {
-	pageQuery
+	// Shape is list, every entry and the counts, or counts, the counts and total alone, read by a
+	// statement that builds no entry.
+	Shape string `query:"shape" enum:"list,counts" default:"list"`
 	// State narrows the thread entries: inbox, every thread in the Inbox, or unread. Every ask
 	// entry is kept under both.
 	State string `query:"state" enum:"inbox,unread" default:"inbox"`
@@ -30,12 +34,14 @@ type meInboxQuery struct {
 	WaitingOn string `query:"waiting_on"`
 	// Type keeps the entries of these types.
 	Type []string `query:"type" enum:"question,decision,approval,thread"`
-	// Project keeps the entries of these projects.
-	Project []string `query:"project"`
 	// Issue and Artifact keep one owner's entries, at most one of them.
 	Issue    string `query:"issue"`
 	Artifact string `query:"artifact"`
 }
+
+// meInboxShapeCounts is the shape that answers the counts and total alone; the default, list,
+// answers every entry beside them.
+const meInboxShapeCounts = "counts"
 
 // meInbox is the body GET /api/v2/me/inbox answers.
 type meInbox struct {
@@ -51,9 +57,18 @@ type meInboxEntry struct {
 	Kind         string                   `json:"kind" enum:"ask,thread"`
 	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
 	At           string                   `json:"at"`
-	Ask          *inboxAsk                `json:"ask,omitempty"`
+	Ask          *meInboxAsk              `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
 	PriorityRank *meInboxPriorityRank     `json:"priority_rank"`
+}
+
+// meInboxAsk is an ask entry's item: the item GET /api/v1/inbox answers for the ask, with its
+// opened_event_id a value, as every ask of /api/v2 carries it (dispatch://INFRA-4071/spec R6),
+// where model.Ask's is a pointer the /api/v1 document leaves optional. Its JSON is the /api/v1
+// item's, byte for byte.
+type meInboxAsk struct {
+	inboxAsk
+	OpenedEventID int64 `json:"opened_event_id"`
 }
 
 // meInboxPriorityRank is the highest-ranked live priority an entry's issue advances.
@@ -88,8 +103,8 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	}
 	request := inbox.Request{
 		Reader: model.CanonicalLogin(caller.ID), Who: caller, State: query.State,
-		Types: query.Type, Projects: query.Project, Issue: query.Issue, Artifact: query.Artifact,
-		Offset: query.Offset, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
+		Types: query.Type, Issue: query.Issue, Artifact: query.Artifact,
+		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
 	}
 	switch query.WaitingOn {
 	case "", inbox.WaitingOnMe:
@@ -104,15 +119,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 		request.WaitingOn = login
 	}
-	shape := "list"
-	if r.URL.Query().Has("limit") {
-		limit := query.Limit
-		request.Limit = &limit
-		if limit == 0 {
-			shape = "counts"
-		}
-	}
-	accesslog.NoteShape(ctx, shape)
+	accesslog.NoteShape(ctx, query.Shape)
 	page, err := inbox.Read(ctx, s.deps.Store.Pool, request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -194,7 +201,10 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: timestampValue(entry.At)}
 		switch entry.Kind {
 		case inbox.KindAsk:
-			item.Kind, item.Ask, item.PriorityRank = inbox.KindAsk, &asks[entry.Index], askRanks[entry.Index]
+			ask := asks[entry.Index]
+			// decodeInboxAsks refuses an ask with no identity event, so the pointer is set.
+			item.Kind, item.PriorityRank = inbox.KindAsk, askRanks[entry.Index]
+			item.Ask = &meInboxAsk{inboxAsk: ask, OpenedEventID: *ask.OpenedEventID}
 			if atCut {
 				leaveOut(ctx, fmt.Sprintf("/items/%d/priority_rank", position))
 			}

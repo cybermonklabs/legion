@@ -22,7 +22,7 @@ import (
 type statement struct {
 	text string
 	args []any
-	// counting is a statement that builds no entry (Request.Limit 0); atCut one that reads at the
+	// counting is a statement that builds no entry (Request.CountsOnly); atCut one that reads at the
 	// cut its context carries, which reads no thread and no agent conversation.
 	counting, atCut bool
 }
@@ -101,7 +101,7 @@ func build(ctx context.Context, r Request) (statement, error) {
 	login := b.bind(r.Reader)
 	rawID := b.lazy(r.Who.ID)
 	_, atCut := asof.CutFrom(ctx)
-	st := statement{counting: r.Limit != nil && *r.Limit == 0, atCut: atCut}
+	st := statement{counting: r.CountsOnly, atCut: atCut}
 
 	var waiting any
 	switch r.WaitingOn {
@@ -112,14 +112,10 @@ func build(ctx context.Context, r Request) (statement, error) {
 		waiting = r.WaitingOn
 	}
 	waitingOn := b.bind(waiting) + `::text`
-	var projects, types any
-	if len(r.Projects) > 0 {
-		projects = r.Projects
-	}
+	var types any
 	if len(r.Types) > 0 {
 		types = r.Types
 	}
-	projectsParam := b.bind(projects) + `::text[]`
 	typesParam := b.bind(types) + `::text[]`
 	issue := b.bind(r.Issue) + `::text`
 	var artifact any
@@ -139,7 +135,7 @@ func build(ctx context.Context, r Request) (statement, error) {
 	// whole Inbox whatever the request narrows.
 	ctes := `
 	open_asks as materialized (
-		select a.id, a.issue_key, a.artifact_id, coalesce(i.project_key, ar.project_key) as project,
+		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
 		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
@@ -150,7 +146,6 @@ func build(ctx context.Context, r Request) (statement, error) {
 		select 'ask'::text as kind, o.id::text as id, o.type, o.at
 		from open_asks o
 		where (` + waitingOn + ` is null or o.person = ` + waitingOn + `)
-		  and (` + projectsParam + ` is null or o.project = any(` + projectsParam + `))
 		  and (` + issue + ` = '' or o.issue_key = ` + issue + `)
 		  and (` + artifactParam + ` is null or o.artifact_id = ` + artifactParam + `)
 	)`
@@ -167,7 +162,7 @@ func build(ctx context.Context, r Request) (statement, error) {
 		owned := r.Issue != "" || r.Artifact != ""
 		ctes += `,
 	thread_rows as materialized (
-		select u.thread_id, u.kind, u.replied_at, u.issue_key, u.project_key
+		select u.thread_id, u.kind, u.replied_at
 		` + bindFragment(threadRows, login, issue, artifactParam) + `
 	),
 	thread_entries as (
@@ -175,7 +170,6 @@ func build(ctx context.Context, r Request) (statement, error) {
 		       coalesce((select ` + askType + ` from asks a where t.kind = 'ask' and a.id = t.thread_id), 'thread') as type,
 		       t.replied_at as at
 		from thread_rows t
-		where (` + projectsParam + ` is null or t.project_key = any(` + projectsParam + `))
 	),
 	unread_threads as materialized (
 		select coalesce((select ` + askType + ` from asks a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
@@ -195,7 +189,6 @@ func build(ctx context.Context, r Request) (statement, error) {
 	agent_entries as (
 		select 'agent'::text as kind, a.root_id as id, 'thread'::text as type, a.replied_at as at
 		from agent_rows a
-		where ` + projectsParam + ` is null
 	)`
 			entries += `
 		union all select * from agent_entries`
@@ -228,15 +221,10 @@ func build(ctx context.Context, r Request) (statement, error) {
 		return st, nil
 	}
 
-	var limit any
-	if r.Limit != nil {
-		limit = *r.Limit
-	}
 	ctes += `,
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
 		order by e.at desc, e.id desc
-		offset ` + b.bind(r.Offset) + `::bigint limit ` + b.bind(limit) + `::bigint
 	),
 	page_asks(ids) as materialized (
 		select coalesce(array_agg(p.id::uuid order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'ask'

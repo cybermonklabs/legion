@@ -20,18 +20,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in " +
 			"the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose " +
 			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
-			"anyone. type keeps the entries of the types it names (question, decision, approval, thread), project the " +
-			"entries of the projects it names, and issue=<key> or artifact=<document id> one owner's entries, an " +
-			"agent conversation then in no answer; both are 400 INVALID_QUERY. With no limit the answer holds every " +
-			"entry; limit 1 to 200 with offset pages them, and limit 0 answers the counts and total alone. Each entry " +
-			"names its kind, its type (an ask's thread keeps the ask's type, every other thread is thread), at (the " +
-			"time it is ordered by), and priority_rank, the highest-ranked live priority its issue advances, own or " +
-			"inherited, or null. Entries are newest first by at, ids breaking ties; total counts the entries the " +
-			"query keeps. Dispatch-As-Of gives the time of the answer.",
+			"anyone. type keeps the entries of the types it names (question, decision, approval, thread), and " +
+			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
+			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
+			"limit and no offset. shape is list (the default) or counts, which answers the counts and total alone, read " +
+			"by a statement that builds no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
+			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
+			"live priority its issue advances, own or inherited, or null. Entries are newest first by at, ids breaking " +
+			"ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  s.listMyInboxV2,
-		Resource: "inbox", Kind: kindLog,
-		Query:    meInboxQuery{},
-		List:     listBounds{Default: maxInboxPage, Max: maxInboxPage, Counts: true},
+		Resource: "inbox", Kind: kindReport,
+		Query: meInboxQuery{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: meInbox{},
 		},
@@ -39,7 +38,3 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals:    listRefusals(assigneeNotSignedInRefusal),
 	}
 })
-
-// maxInboxPage is the most entries a page of GET /api/v2/me/inbox names; a request that names no
-// limit is answered with every entry (listMyInboxV2).
-const maxInboxPage = 200

@@ -116,17 +116,16 @@ func TestReadIsOneStatement(t *testing.T) {
 		from generate_series(1, 2000) n`, alice, s.issue)
 	counter := &storetest.StatementCounter{}
 	pool := storetest.Traced(t, s.db.Pool, counter, nil)
-	zero := 0
-	for _, limit := range []*int{nil, &zero} {
+	for _, countsOnly := range []bool{false, true} {
 		for _, trees := range []bool{false, true} {
 			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
-			r.Limit, r.Trees = limit, trees
+			r.CountsOnly, r.Trees = countsOnly, trees
 			before := counter.Count()
 			page := read(t, pool, r)
 			if sent := counter.Count() - before; sent != 1 {
-				t.Fatalf("Read with limit %v and trees %t sent %d statements, want 1", limit, trees, sent)
+				t.Fatalf("Read with counts only %t and trees %t sent %d statements, want 1", countsOnly, trees, sent)
 			}
-			if limit == nil && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
+			if !countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
 				t.Fatalf("Read answered %d asks and %d threads, want 499 and at least 2,002", len(page.Asks), len(page.Threads))
 			}
 		}
@@ -181,14 +180,13 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 func TestReadCounts(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	zero := 0
 	for _, waitingOn := range []string{inbox.WaitingOnMe, inbox.WaitingOnAnyone, bob} {
-		for _, limit := range []*int{nil, &zero} {
+		for _, countsOnly := range []bool{false, true} {
 			r := request(alice, waitingOn, inbox.StateInbox)
-			r.Limit = limit
+			r.CountsOnly = countsOnly
 			counts := read(t, s.db.Pool, r).Counts
 			if counts.AsksWaiting != 2 || counts.ThreadsUnread != 2 || counts.NeedsYou != 4 {
-				t.Fatalf("waiting on %s, limit %v: counts %+v, want 2 asks, 2 threads, 4", waitingOn, limit, counts)
+				t.Fatalf("waiting on %s, counts only %t: counts %+v, want 2 asks, 2 threads, 4", waitingOn, countsOnly, counts)
 			}
 		}
 	}
@@ -201,9 +199,8 @@ func TestReadCounts(t *testing.T) {
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	zero := 0
 	r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
-	r.Limit, r.Trees = &zero, true
+	r.CountsOnly, r.Trees = true, true
 	statement, args, err := inbox.StatementForTest(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
