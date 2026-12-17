@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test"
+import { appendFileSync } from "node:fs"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -937,7 +938,10 @@ test("Claude projects public attachment text once in live and replay order", asy
       native("initial", "model", { text: "Legacy model" }),
       "e:initial",
     )
-    await appendFile(
+    // Written without an await, and reported by the mod right after it, so every report reaches
+    // the stream before the follower can read any of these rows: a row the follower reads first
+    // takes a slot rather than a whole place (`timelineStep`).
+    appendFileSync(
       path,
       [
         native("new", "future_context", { text: raw }, rendered("New context.")),
