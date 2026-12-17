@@ -5375,6 +5375,67 @@ test("a decision selected again after the feed reports its block's version draws
   }
 });
 
+// An answer stays marked stale while the read its version asked for is out, so a second version
+// reported then marks nothing more, and that read's answer clears the mark: the read the second
+// version is owed (`owesRefresh`) still has to come. The column, its owner's read held so no
+// early form has drawn, draws nothing of the first read's answer, and draws the read after both.
+test("a decision's readiness read out when the feed reports a second version draws nothing of its answer, and the read after both versions draws", async () => {
+  const ask = decisionAsk();
+  const second = Promise.withResolvers<BlockReadiness>();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const readiness = spyOn(api, "blockReadiness")
+    .mockResolvedValueOnce(readinessOf({ state: "writable" }))
+    .mockImplementationOnce(() => second.promise)
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a rollback?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    const text = early?.textContent ?? "";
+    if (text !== "" && !text.includes("Ship behind a rollback?")) drawnStale.push(text);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("success")
+    );
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(2));
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await act(async () =>
+      second.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a rollback?");
+    expect(readiness).toHaveBeenCalledTimes(3);
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // The base opens a decision in its document whatever its readiness does, and so does the column
 // once the early form's reads have stayed out past the open's target, which they have missed.
 test("a decision whose readiness stays out past the open's target is shown in its built document", async () => {

@@ -37,6 +37,7 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import { owesRefresh } from "../../api/query-refresh";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -1026,36 +1027,46 @@ function earlyDecisionOf(
 
 /**
  * Whether the answer the query `queryKey` names holds was composed before a change an event
- * reported: an event's refresh marks the reads it can change (`refreshQueries`), and an answer
- * stays marked until a read lands, unless that read was already out when the mark came, whose
- * answer the mark clears all the same. Either way the read after the change is still to come.
+ * reported. An event's refresh marks the reads it can change stale and records the read it owes
+ * them (`refreshQueries`, `owesRefresh`). An answer is superseded while it is marked, and when it
+ * lands while that read is still owed: a read already out when the event came lands composed
+ * before it, and its success clears the mark, as it does after a second event that came while a
+ * read was out and marked nothing more. It stays superseded until the owed read, or one after it,
+ * lands.
  */
 function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
   const hash = hashKey(queryKey);
   const store = useMemo(() => {
     const cache = client.getQueryCache();
-    let markedWhileOut = false;
-    let landedAt: number | undefined;
+    let owedAt: number | undefined;
     return {
       read: () => {
         const query = cache.get(hash);
+        if (query?.state.data === undefined) return false;
+        const { dataUpdatedAt, fetchStatus, isInvalidated } = query.state;
+        // Once the scheduler owes nothing and no read is out, no read is coming to replace the
+        // answer, so it stands.
         return (
-          query?.state.data !== undefined &&
-          (query.state.isInvalidated || query.state.dataUpdatedAt === landedAt)
+          isInvalidated ||
+          (dataUpdatedAt === owedAt && (owesRefresh(client, query) || fetchStatus !== "idle"))
         );
       },
       subscribe: (changed: () => void) =>
         cache.subscribe((event) => {
           if (event.type !== "updated" || event.query.queryHash !== hash) return;
           const { action, query } = event;
-          if (action.type === "fetch") {
-            markedWhileOut = false;
-          } else if (action.type === "invalidate") {
-            markedWhileOut = query.state.fetchStatus !== "idle";
-          } else if (action.type === "success" && markedWhileOut) {
-            markedWhileOut = false;
-            landedAt = query.state.dataUpdatedAt;
+          if (action.type === "success") {
+            // Judged once every listener of this notification has run, the scheduler's own
+            // among them in whichever order they subscribed: the read a debt asks for starts on
+            // a timer of its own (`driveAfter`), so no debt is paid before this runs. It is
+            // queued ahead of the render `changed` asks for.
+            const at = query.state.dataUpdatedAt;
+            queueMicrotask(() => {
+              if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query)) return;
+              owedAt = at;
+              changed();
+            });
           }
           changed();
         }),
