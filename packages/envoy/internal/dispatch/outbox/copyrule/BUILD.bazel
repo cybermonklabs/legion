@@ -19,5 +19,4 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":copyrule"],
-    tags = ["native-envoy-go"],
 )

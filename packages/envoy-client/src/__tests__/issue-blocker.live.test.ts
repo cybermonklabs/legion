@@ -49,11 +49,12 @@ const SESSION = "ses-blocker";
 const ISSUE_PATCH = "dispatch-issue-patch";
 /**
  * The guard of each row and of the race row's hook: Bun's kill of it (the last argument of `test`
- * and `beforeAll`), and the race row's deadline for its wait (`useRowGuard`). The session-stall
- * job runs this file with a bare `bun test <file>`, whose own guard is Bun's 5 s default, which a
- * row's issues and its child CLI exceed, so each row and hook names its own, as the other live
- * files do. With no row-deadline preload a wait counts its deadline from its own start, so the
- * race row makes its issues in a hook and starts its wait within a second of the row's start.
+ * and `beforeAll`), and the race row's deadline for its wait (`useRowGuard`). Its target,
+ * //packages/envoy-client:bun_test_issue_blocker, runs this file with a bare `bun test <file>`,
+ * whose own guard is Bun's 5 s default, which a row's issues and its child CLI exceed, so each row
+ * and hook names its own, as the other live files do. With no row-deadline preload a wait counts
+ * its deadline from its own start, so the race row makes its issues in a hook and starts its wait
+ * within a second of the row's start.
  */
 const ROW_GUARD_MS = 120_000;
 
