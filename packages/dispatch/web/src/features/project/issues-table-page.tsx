@@ -51,40 +51,68 @@ const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
  *  for. */
 const SEGMENT = `px-3 ${SEGMENT_TYPE}`;
 
-/** The padding and type of a segment that draws its count alone (`IssueTableStatus`'s
- *  `legend`): on a phone the padding its count needs, and from `md` up a named segment's. */
+/** The padding and type of a segment that draws its count alone, with the names in the legend
+ *  under the bar (`IssueTableStatus`): on a phone the padding its count needs, and from `md` up a
+ *  named segment's. */
 const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 /** How narrow a segment that draws its count alone may be: 24 px, WCAG 2.5.8's least target
  *  width, in place of the 44 px floor `styles.css` gives buttons below 1280 px where a pointer
- *  of the device is coarse. The eight segments of a priority's work fit its 316 px bar at
- *  390 px and none scrolls past its edge. Its height keeps that floor where it applies.
- *  Set as an inline style, since the floor stands in no cascade layer and outranks every
- *  utility class; from `md` up each count with its padding is wider anyway. */
+ *  of the device is coarse, so the nine statuses need 216 px of the bar for each to keep a
+ *  segment. Its height keeps that floor where it applies. Set as an inline style, since the floor
+ *  stands in no cascade layer and outranks every utility class; from `md` up each count with its
+ *  padding is wider anyway. */
 const COUNT_SEGMENT_MIN = 24;
 
+/** The status strip's box. It draws three lines, each of a height of its own that nothing the
+ *  strip counts changes, so the strip a table draws once every issue is in (`IssueTableStatus`)
+ *  and the one it draws while the rest of them loads (`IssueTableStatusWaiting`) are one height,
+ *  and the rows under the strip stay where they first stood when the counts land. */
+const STRIP_BOX = `rounded-xl border p-3 ${borderDefault}`;
+
+/** The Counts line: 28 px, a count's own line, and one line that never wraps; text wider than
+ *  it ends in an ellipsis, with the whole text in its title. */
+const STRIP_COUNTS = `mb-2 h-7 truncate text-sm leading-7 ${textSecondaryOnCanvas}`;
+
+/** A count on the Counts line, whose line box is no taller than its own glyphs, so the line keeps
+ *  the 28 px it sets for itself whatever the count. */
+const STRIP_COUNT = `text-lg leading-none tabular-nums ${textPrimaryOnCanvas}`;
+
+/** The status bar's line: one row of segments that never wraps, 44 px where a segment is - below
+ *  `md`, and below 1280 px where a pointer of the device is coarse (the floor of `styles.css`) -
+ *  and 28 px from `md` up elsewhere. */
+const STRIP_BAR = `h-11 rounded-md md:h-7 touch-floor:h-11 ${surfaceMutedBg}`;
+
+/** The legend's line, under the bar: one line of 16 px that never wraps, kept whether or not the
+ *  bar draws the names itself. */
+const STRIP_LEGEND = `mt-2 h-4 text-xs leading-4 ${textSecondaryOnCanvas}`;
+
+/** The test id both forms of the strip carry, so a test reads the one box in each. */
+export const STRIP_TEST_ID = "issues-table-status";
+
 /**
- * The table's counts and its status bar. Its groups, in this order, each on a line of its own:
- * Counts (in Legion's queue, running, epics), which wrap one count at a time, and Statuses (the
- * status bar). The bar has one button per status that has issues - at most the nine statuses,
- * never more - each as wide as its share of the issues. A box too narrow for them all wraps the
- * rest onto the next line, where they share that line the same way, so every status stays in
- * sight and nothing scrolls sideways.
+ * The table's counts and its status bar. Its groups, in this order, each on a line of its own and
+ * each of a fixed height (`STRIP_BOX`): Counts (in Legion's queue, running, epics), on one line
+ * that ends in an ellipsis where it is wider than the box; Statuses (the status bar); and Legend.
+ * The bar has one button per status that has issues - at most the nine statuses, never more -
+ * each as wide as its share of the issues, on one row that never wraps. Each segment draws its
+ * status's name and its count where the segments with their names fit the bar, and else its count
+ * alone, at least 24 px wide (`COUNT_SEGMENT_MIN`), with the names in the legend under the bar; a
+ * count or a name still wider than its segment ends in an ellipsis inside it. Every segment keeps
+ * its status's name and its count as its tooltip, and as its accessible name where it draws its
+ * count alone, so every status stays in sight and named and nothing scrolls sideways. The legend
+ * is one line too, whose names end in an ellipsis where the box is narrower than them all, and
+ * its line stands under the bar whether or not it is drawn, so the strip is one height whichever
+ * the bar draws and whatever it counts.
  */
 export function IssueTableStatus({
   table,
   items,
   epics,
-  legend = false,
 }: {
   table: Table<Item>;
   items: readonly Item[];
   epics: readonly IssueSummary[];
-  /** Whether the bar draws each segment's count alone where the segments with their names are
-   *  wider than it, and the names in a legend under it (`IssuesTable`'s `statusLegend`). Unset,
-   *  each segment draws its name and its count, and the bar wraps them onto further lines where
-   *  they are wider than it, as a project's does on a phone. */
-  legend?: boolean;
 }): ReactNode {
   const statusColumn = table.getColumn("status");
   const statusPicks = (statusColumn?.getFilterValue() as string[] | undefined) ?? [];
@@ -108,7 +136,7 @@ export function IssueTableStatus({
   useLayoutEffect(() => {
     const bar = barRef.current;
     const names = namesRef.current;
-    if (!legend || bar === null || names === null) return;
+    if (bar === null || names === null) return;
     const measure = () =>
       setNamesOverflow(names.getBoundingClientRect().width > bar.getBoundingClientRect().width);
     measure();
@@ -117,43 +145,40 @@ export function IssueTableStatus({
     sizes.observe(bar);
     sizes.observe(names);
     return () => sizes.disconnect();
-  }, [legend]);
-  const countsOnly = legend && namesOverflow;
+  }, []);
+  const epicWord = epics.length === 1 ? "epic" : "epics";
   return (
-    <div className={`rounded-xl border p-3 ${borderDefault}`}>
-      <div
-        className={`mb-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm ${textSecondaryOnCanvas}`}
+    <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
+      <p
+        className={STRIP_COUNTS}
+        title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
       >
-        <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{queuedCount}</b> in Legion's
-          queue
+        <span className="mr-5">
+          <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
+        </span>
+        <span className="mr-5">
+          <b className={STRIP_COUNT}>{runningCount}</b> running
         </span>
         <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{runningCount}</b> running
+          <b className={STRIP_COUNT}>{epics.length}</b> {epicWord}
         </span>
-        <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{epics.length}</b>{" "}
-          {epics.length === 1 ? "epic" : "epics"}
-        </span>
-      </div>
-      {legend ? (
-        // The copy the bar is measured against: the segments with their names, each at its
-        // natural width, in a strip that takes no height, is not drawn and clips them, so the
-        // page grows no wider. It stands before the bar, so nothing a reader reads under the bar
-        // holds it.
-        <div aria-hidden className="invisible h-0 overflow-hidden">
-          <div className="flex w-max" ref={namesRef}>
-            {shown.map((status) => (
-              <span className={SEGMENT} key={status}>
-                {statusLabel(status)} {statusCounts.get(status)}
-              </span>
-            ))}
-          </div>
+      </p>
+      {/* The copy the bar is measured against: the segments with their names, each at its
+          natural width, in a strip that takes no height, is not drawn and clips them, so the
+          page grows no wider. It stands before the bar, so nothing a reader reads under the bar
+          holds it. */}
+      <div aria-hidden className="invisible h-0 overflow-hidden">
+        <div className="flex w-max" ref={namesRef}>
+          {shown.map((status) => (
+            <span className={SEGMENT} key={status}>
+              {statusLabel(status)} {statusCounts.get(status)}
+            </span>
+          ))}
         </div>
-      ) : null}
+      </div>
       <fieldset
         aria-label="Issues by status"
-        className={`flex min-h-11 min-w-0 flex-wrap rounded-md border-0 p-0 md:min-h-7 ${surfaceMutedBg}`}
+        className={`flex min-w-0 border-0 p-0 ${STRIP_BAR}`}
         ref={barRef}
       >
         {shown.map((status) => {
@@ -162,8 +187,8 @@ export function IssueTableStatus({
           return (
             <button
               // A count alone is named by its status, as its segment is with the name drawn.
-              aria-label={countsOnly ? `${statusLabel(status)} ${count}` : undefined}
-              className={`min-h-11 shrink-0 py-2 text-left md:min-h-7 md:py-1 ${countsOnly ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
+              aria-label={namesOverflow ? `${statusLabel(status)} ${count}` : undefined}
+              className={`truncate text-left ${namesOverflow ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
               key={status}
               onClick={() =>
                 statusColumn?.setFilterValue(
@@ -172,13 +197,13 @@ export function IssueTableStatus({
               }
               title={`${statusLabel(status)}: ${count}`}
               // Each status takes width in proportion to its count, so the bar spans the box
-              // and reads as shares; a phone keeps 44 px targets and wraps a line instead,
-              // unless the table draws the counts alone with their names in a legend (`legend`),
-              // each segment as narrow as its count and 24 px (`COUNT_SEGMENT_MIN`).
-              style={{ flexGrow: count, minWidth: countsOnly ? COUNT_SEGMENT_MIN : undefined }}
+              // and reads as shares. Where the names do not fit, each segment draws its count
+              // alone and may be as narrow as 24 px (`COUNT_SEGMENT_MIN`), so every status keeps
+              // a segment on the bar's one row.
+              style={{ flexGrow: count, minWidth: namesOverflow ? COUNT_SEGMENT_MIN : undefined }}
               type="button"
             >
-              {countsOnly ? (
+              {namesOverflow ? (
                 count
               ) : (
                 <>
@@ -189,24 +214,59 @@ export function IssueTableStatus({
           );
         })}
       </fieldset>
-      {countsOnly ? (
-        // The names the segments no longer draw, in the bar's order, each beside a swatch of its
-        // status's colour, wrapping onto as many lines as the box needs. Each segment keeps its
-        // name as its accessible name and its tooltip, so the legend is for the eye alone.
-        <ul
-          aria-hidden
-          className={`mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs ${textSecondaryOnCanvas}`}
-        >
-          {shown.map((status) => (
-            <li className="flex items-center gap-1.5" key={status}>
-              <span
-                className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
-              />
-              {statusLabel(status)}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {/* The names the segments no longer draw, in the bar's order, each beside a swatch of its
+          status's colour, on the one line the strip keeps for them. Each segment keeps its name
+          as its accessible name and its tooltip, so the legend is for the eye alone. */}
+      <ul aria-hidden className={`flex gap-x-3 ${STRIP_LEGEND}`}>
+        {namesOverflow
+          ? shown.map((status) => (
+              <li className="flex min-w-0 items-center gap-1" key={status}>
+                <span
+                  className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
+                />
+                <span className="truncate">{statusLabel(status)}</span>
+              </li>
+            ))
+          : null}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The status strip while the rest of a table's issues loads (`IssuesTable`'s `loadingRest`): the
+ * box and the three lines `IssueTableStatus` draws once every issue is in, at its heights, so the
+ * rows under it stay where they first stood when the counts land. Nothing in it counts the rows
+ * that are in, since they are not every issue: the Counts line says how many of them are in, the
+ * bar's line is the bar's empty track, and the legend's line says what waits for the rest. After
+ * a whole read that failed, the alert above it says so, with Retry, and the Counts line says how
+ * many issues are in.
+ */
+export function IssueTableStatusWaiting({
+  failed,
+  rowsIn,
+  total,
+}: {
+  /** Whether the whole read failed, once the client's own retries of it are spent. */
+  failed: boolean;
+  /** How many of the listing's issues are in: the first page's. */
+  rowsIn: number;
+  /** How many issues the listing holds, as the first page counts them. */
+  total: number;
+}): ReactNode {
+  const counts = failed
+    ? `${rowsIn} of ${total} issues in.`
+    : `Loading the rest of the issues… ${rowsIn} of ${total} in.`;
+  const waits = "Filters and sorts wait for every issue.";
+  return (
+    <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
+      <p aria-live={failed ? undefined : "polite"} className={STRIP_COUNTS} title={counts}>
+        {counts}
+      </p>
+      <div aria-hidden className={STRIP_BAR} />
+      <p className={`truncate ${STRIP_LEGEND}`} title={waits}>
+        {waits}
+      </p>
     </div>
   );
 }
