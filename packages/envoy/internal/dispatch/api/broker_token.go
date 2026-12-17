@@ -448,8 +448,11 @@ type sessionRecords struct {
 // as the server's own record of a credential it verified, whatever the caller sees, on a read as
 // on a write. A token that names a service and no person - a machine's, a read entry's, an account
 // entry's naming no person, a job's - ties its session to nobody, and so does a results token
-// (Caller.ResultsOnly): its session is its workflow's (ci-results:<repository>/<workflow>), which
-// every run of the workflow shares, so no one person acts for it.
+// (Caller.ResultsOnly): its entry takes the runs of every ref its RefPattern matches, so the code
+// a run executes is whatever someone who pushed such a ref wrote, and the person the entry names
+// is not the one acting. A token of another entry that fixes one session for every token it mints
+// (a Kubernetes account's, a GitHub workflow's, a Google machine's) acts for the person it names,
+// and is tied.
 //
 // The tie is written where absent, once a session: this process writes it where the token names a
 // person other than the one it last tied the session to (sessionRecord), so a session's later
