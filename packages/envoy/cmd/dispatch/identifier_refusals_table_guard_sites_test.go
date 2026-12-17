@@ -1820,9 +1820,6 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	for value := range identifierRouteIdentifiers(req, actorRowLoadInventory()) {
 		facts.identifiers[value] = true
 	}
-	for value := range facts.slots {
-		facts.identifiers[value] = true
-	}
 	for _, value := range credential {
 		facts.input[value], facts.logins[value] = true, true
 	}
