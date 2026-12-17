@@ -600,10 +600,25 @@ const typeKeptInFirstBodyCell: WitnessStep = {
   writer: "B",
 };
 
+const cutA1InFirstBodyCell: WitnessStep = {
+  adds: [],
+  deletes: deleting(["A1"]),
+  does: "selects the text A1 within the first body cell, **A1**, and cuts it",
+  edit: { kind: "text-cut", text: "A1" },
+  producers: ["keyboard-cut"],
+  writer: "B",
+};
+
 /** The first body cell, `**A1**`, as the seed holds it; and with KEPT typed at its start, which
  *  takes the strong mark of the text it is typed before, so the cell reads `**KEPTA1**`. */
 const strongA1: readonly PlacedWord[] = [placed("A1", "strong")];
 const keptA1: readonly PlacedWord[] = [placed(KEPT, "strong"), ...strongA1];
+
+/** The promoted header cell once the other page cut `A1` beside the promotion: the promotion
+ *  rewrites `H1` into `**A1**` by a text diff that keeps the header's own `1`, marked strong as
+ *  `A1` is, and writes the `A` new, which the carry deletes (the spec's `d-boundary`, its seventh
+ *  case). */
+const keptHeaderOne: readonly PlacedWord[] = [placed("1", "strong")];
 
 /** The table once its header row is deleted, which promotes the first body row into the header:
  *  its first header cell, the one the placement names, holds `first`'s words, which read `text`,
@@ -861,8 +876,9 @@ function tableScenario(
 }
 
 /** The table variants: KEPT typed inside a strong run beside each header-row delete; the API as
- *  one of two header-row deletes; and a deliberate delete of the last body row, by a page and by
- *  the API, beside a page typing in the first body row. */
+ *  one of two header-row deletes; a deliberate delete of the last body row, by a page and by the
+ *  API, beside a page typing in the first body row; and the page's cut of A1, which holds beside
+ *  each header-row delete while the header's own 1 that the promotion keeps stays, as at main. */
 const tableScenarios: readonly Scenario[] = [
   tableScenario(
     "T-menu-delete-type-strong",
@@ -905,6 +921,20 @@ const tableScenarios: readonly Scenario[] = [
     [apiDeleteLastRow, typeKeptInFirstBodyCell],
     withoutLastRow(keptA1),
     { api: withoutLastRow(strongA1), B: typedBelowHeader }
+  ),
+  tableScenario(
+    "T-menu-delete-cut",
+    tableSeed,
+    [headerMenuDelete("A"), cutA1InFirstBodyCell],
+    promotedHeader(keptHeaderOne),
+    { A: promotedHeader(strongA1), B: belowHeader([], "") }
+  ),
+  tableScenario(
+    "T-api-delete-cut",
+    tableSeed,
+    [apiDeleteHeaderRow, cutA1InFirstBodyCell],
+    promotedHeader(keptHeaderOne),
+    { api: promotedHeader(strongA1), B: belowHeader([], "") }
   ),
 ];
 
@@ -1874,11 +1904,11 @@ function deliberateScenarios(
 /** The list variants: KEPT inside a strong run, and a checked and an unchecked task item, beside a
  *  Tab, a Shift-Tab and the API's retype and retype back that changes only the list's markers; the
  *  marker-only retype on the plain list; replaces that delete or rewrite the typed item; a word,
- *  the item or its box changed by the other page while a Tab or the API's move replaces the item;
- *  the typist's Undo and Redo of a carry; a deliberate delete undone, and redone, beside a Tab, a
- *  drag or a retype; the outliner's drag, Alt-Shift-Up and Alt-Shift-Down and the API's move of
- *  an item; the list-order plugin's retype; and a deliberate delete of the last item, by a page
- *  and by the API, beside a page typing in item 2. */
+ *  the item or its box changed by the other page while a Tab, the API's move or its retype and
+ *  retype back replaces the item; the typist's Undo and Redo of a carry; a deliberate delete
+ *  undone, and redone, beside a Tab, a drag or a retype; the outliner's drag, Alt-Shift-Up and
+ *  Alt-Shift-Down and the API's move of an item; the list-order plugin's retype; and a deliberate
+ *  delete of the last item, by a page and by the API, beside a page typing in item 2. */
 const listScenarios: readonly Scenario[] = [
   listScenario({
     alone: {
@@ -1962,6 +1992,7 @@ const listScenarios: readonly Scenario[] = [
   }),
   ...deliberateScenarios("K-tab", tabTarget, nestedList),
   ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown),
+  ...deliberateScenarios("K-markdown-markers", markersRetypeAndBack, bulletList),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
