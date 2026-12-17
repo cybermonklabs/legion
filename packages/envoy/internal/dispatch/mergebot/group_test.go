@@ -21,9 +21,6 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-// botRequired is the ruleset these tests are judged against: ci-ok, which main's ruleset requires
-// today, beside the checks the cutover adds, the bot's own among them, which no readiness read
-// before a group counts. The bot requires at a head exactly the ruleset's checks.
 var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", mergewindow.BotCheckRunName}
 
 // botPassAt is the time of the window pass these tests judge.

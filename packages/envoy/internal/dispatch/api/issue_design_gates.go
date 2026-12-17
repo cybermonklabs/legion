@@ -135,7 +135,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	publication := designGatePublication{
-		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, carried: openPresent,
+		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, openPresent: openPresent,
 	}
 
 	tx, err := s.begin(r.Context())
@@ -225,14 +225,11 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 	return gates, nil
 }
 
-// designGatePublication is what a write of an issue's design gates says beside the set. carried
-// tells a body that named open, null included, from one that did not, as a daemon of the release
-// before publishes.
 type designGatePublication struct {
-	by      model.Actor
-	daemon  bool
-	open    *bool
-	carried bool
+	by          model.Actor
+	daemon      bool
+	open        *bool
+	openPresent bool
 }
 
 // writeDesignGates stores gates, a set validDesignGates holds, as the issue's whole set: the
@@ -293,7 +290,7 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
 		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
 		returning published_at, open`
-		args = append(args, publication.open, publication.carried, by)
+		args = append(args, publication.open, publication.openPresent, by)
 	} else {
 		statement = upsert + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
 		values($1,clock_timestamp(),null,false,` + at(1) + `)

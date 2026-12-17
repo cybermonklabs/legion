@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The bot's own Intervals set each start grace: under FastIntervals a push run that no listing
-// shows 11 seconds after its send is a start that ended, as the deployment's is after 10 minutes.
-// A grace read from the package's constant waits the deployment's 10 minutes, so these fail.
-
-// A push whose run was never listed.
 func TestStagingUnlistedRunGraceIsTheBotsInterval(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -30,7 +25,6 @@ func TestStagingUnlistedRunGraceIsTheBotsInterval(t *testing.T) {
 	}
 }
 
-// A push whose bound run a later listing no longer shows.
 func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -51,8 +45,6 @@ func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 	}
 }
 
-// The tree check pushes its merge group's head again on its next branch after the bot's own
-// grace: under FastIntervals, 11 seconds without a run.
 func TestTreeCheckPushGraceIsTheBotsInterval(t *testing.T) {
 	h := newTreeHarness(t)
 	h.bot.Intervals = mergebot.FastIntervals()

@@ -93,8 +93,6 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	return notReady, len(notReady) == 0, true
 }
 
-// readinessFact is the fact that keeps a head out, as a departure names it: Ready's code, with the
-// check or the fact it names.
 func readinessFact(r Readiness) string {
 	switch {
 	case r.Check != "":

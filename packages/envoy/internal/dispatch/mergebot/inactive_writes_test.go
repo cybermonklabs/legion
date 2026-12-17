@@ -134,8 +134,6 @@ func controlModeRecorder(t *testing.T, g *recordingGitHub) {
 	}
 }
 
-// Off and print send nothing. The seeded staging's push is already sent and waits for its push
-// run, and the seeded runs_ci tree check would push its group's head: both stay dormant.
 func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {

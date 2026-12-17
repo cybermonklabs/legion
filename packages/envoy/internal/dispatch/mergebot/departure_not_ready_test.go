@@ -9,14 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// departure is one member's row of merge_bot_staging_left, and whether the bot told its issue.
 type departure struct {
 	issue, reason, test string
 	run                 int64
 	told                bool
 }
 
-// departures reads each member's departure from staging id, by number.
 func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 	t.Helper()
 	rows, err := r.p.Query(t.Context(), `select l.number,l.issue_key,l.reason,l.test,l.run,
@@ -41,9 +39,6 @@ func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 	return got
 }
 
-// R8: a member that is not ready when its staging's run ends leaves the group through not_ready,
-// and the bot writes on its issue the reason, the run and the fact that held it. The members that
-// stayed ready leave nothing: the bot rebuilds the group with them.
 func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 1)
 	r.step(t)
@@ -60,8 +55,6 @@ func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 	}
 }
 
-// R8: a landing that ends because one member is no longer ready, or changed, names that member's
-// departure on its issue; the other members return to the next group untold.
 func TestMergeBotTellsTheMemberWhoseChangeEndsALanding(t *testing.T) {
 	r, read, writes := newLandingRig(t)
 	linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)

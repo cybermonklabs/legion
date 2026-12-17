@@ -24,23 +24,19 @@ func windowHold(e mergewindow.Evaluation, number int, head string) (mergewindow.
 	return mergewindow.Admission{}, false
 }
 
-// liftsHold is whether order lifts admission's hold: the window holds the pull request at the
-// head the order covers.
 func liftsHold(e mergewindow.Evaluation, admission mergewindow.Admission, order PersonOrderPlacement) bool {
 	_, held := windowHold(e, admission.Number, admission.Head)
 	return admission.Kind == mergewindow.Held && order.Head == admission.Head && held
 }
 
-// heldAdmissions is e's admissions with the window's hold of each pull request an order covers
-// that the list leaves out, so the order can lift it.
 func heldAdmissions(e mergewindow.Evaluation, orders map[int]PersonOrderPlacement) []mergewindow.Admission {
-	admissions := e.Admissions
+	admissions := slices.Clip(e.Admissions)
 	for _, number := range slices.Sorted(maps.Keys(orders)) {
 		if slices.ContainsFunc(admissions, func(a mergewindow.Admission) bool { return a.Number == number }) {
 			continue
 		}
 		if hold, held := windowHold(e, number, orders[number].Head); held {
-			admissions = append(slices.Clip(admissions), hold)
+			admissions = append(admissions, hold)
 		}
 	}
 	return admissions
@@ -59,8 +55,6 @@ func liftedAdmissions(e mergewindow.Evaluation, admissions []mergewindow.Admissi
 	return lifted
 }
 
-// memberAdmission is the window's admission of pull request number at head, or the window's hold
-// of it there, which a person's order may lift (personOrderAdmission).
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
 	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
 		return e.Admissions[i], true

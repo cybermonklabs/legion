@@ -178,8 +178,6 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints the repository-scoped token a staging needs: Contents: write to push its
-// refs. The push starts the staging's CI, as ci.yaml runs on a push of the bot's branches.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
 }
@@ -207,8 +205,6 @@ type FlakyRecord interface {
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
-// LandWrites posts the tested-tree check; only land mode calls it. The check follows the run
-// GitHub's merge queue starts on the merge group, so it starts no CI of its own.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error

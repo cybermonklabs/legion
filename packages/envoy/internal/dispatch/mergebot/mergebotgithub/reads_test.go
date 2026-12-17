@@ -367,8 +367,6 @@ func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
 	}
 }
 
-// The staging reader drops the push run's own verdict, ci-ok, from the failed jobs (run 56), and
-// keeps a job of any other name (run 55's retired dispatch verdict).
 func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	for _, tc := range []struct {
 		run   int64

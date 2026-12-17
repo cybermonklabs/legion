@@ -31,8 +31,6 @@ type QueueJournalEntry struct {
 type QueueStore interface {
 	QueueActions(context.Context, string, uuid.UUID) ([]QueueAction, error)
 	IntendQueueAction(context.Context, string, uuid.UUID, int, string, string) (int64, error)
-	// IntendDrainDequeue records drain's removal of an entry a landing in flight entered, without
-	// failing the landing.
 	IntendDrainDequeue(ctx context.Context, repo string, staging uuid.UUID, number int, head string) (int64, error)
 	ConfirmQueueAction(context.Context, int64, string) error
 	ConfirmQueueActionAt(context.Context, int64, string, time.Time) error
@@ -44,15 +42,8 @@ type QueueStore interface {
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	// RecordLandingDeparture records the departure of the member whose own change ends a landing,
-	// once, for its issue's comment.
 	RecordLandingDeparture(context.Context, StagingLeft) error
-	// JournalledQueueEntries is the head of each of entries' pull requests the journal wrote, by
-	// number: an enqueue intent at that head GitHub did not refuse, of a staging still in flight,
-	// with no confirmed removal of it after.
 	JournalledQueueEntries(ctx context.Context, repo string, entries []QueueEntry) (map[int]string, error)
-	// IntendForeignDequeue journals the removal of an entry the journal did not write before it is
-	// sent, and answers the one unsettled intent of that entry, a new one or one a lost answer left.
 	IntendForeignDequeue(ctx context.Context, repo string, number int, head, issue string) (int64, error)
 	ConfirmForeignDequeue(ctx context.Context, id int64, response string) error
 	RefuseForeignDequeue(ctx context.Context, id int64, reason string) error
@@ -63,7 +54,6 @@ type QueueStore interface {
 type QueueReads interface {
 	QueueSnapshot(context.Context, string) ([]QueueEntry, error)
 	QueuePull(context.Context, string, int) (node, head, base string, closed, merged bool, err error)
-	// QueueHistory returns none, added, removed or ambiguous after the intent.
 	QueueHistory(context.Context, string, int, time.Time) (string, time.Time, error)
 	QueueRemovalObservation(context.Context, string, int, time.Time) (RemovalEvent, bool, error)
 	QueueRemovalHistory(context.Context, string, int, time.Time) (string, time.Time, error)

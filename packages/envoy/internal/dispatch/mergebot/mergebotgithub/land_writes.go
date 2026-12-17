@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandWrites supplies the tested-tree check's writes.
 type LandWrites struct {
 	client *githubapp.Client
 	pool   *store.Pool

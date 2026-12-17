@@ -157,7 +157,6 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree stri
 	return e.store.DropOutboxRows(ctx, tx, spent)
 }
 
-// publishEmptied publishes the new state of each issue whose gate rows were cleared.
 func (e *Engine) publishEmptied(ctx context.Context, tx pgx.Tx, emptied []string, now time.Time) error {
 	for _, issue := range emptied {
 		row, err := e.store.Issue(ctx, tx, issue)

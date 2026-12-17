@@ -47,8 +47,6 @@ func (s *Store) JournalledQueueEntries(ctx context.Context, repo string, entries
 	return journalled, rows.Err()
 }
 
-// IntendForeignDequeue journals the removal of an entry the journal did not write, and answers the
-// entry's one unsettled intent: a new one, or one a lost answer left.
 func (s *Store) IntendForeignDequeue(ctx context.Context, repo string, number int, head, issue string) (int64, error) {
 	if repo == "" || number <= 0 || head == "" {
 		return 0, errors.New("a queue removal needs a repository, pull request and head")
@@ -60,14 +58,12 @@ func (s *Store) IntendForeignDequeue(ctx context.Context, repo string, number in
 	return id, err
 }
 
-// ConfirmForeignDequeue records GitHub's answer, or the read that found the entry gone, once.
 func (s *Store) ConfirmForeignDequeue(ctx context.Context, id int64, response string) error {
 	_, err := s.pool.Exec(ctx, `update merge_bot_foreign_dequeues set confirmed_at=clock_timestamp(),response=$2::jsonb
 		where id=$1 and confirmed_at is null and failure=''`, id, response)
 	return err
 }
 
-// RefuseForeignDequeue records GitHub's refusal of a removal, which settles its intent unconfirmed.
 func (s *Store) RefuseForeignDequeue(ctx context.Context, id int64, reason string) error {
 	if reason == "" {
 		return errors.New("a refused queue removal needs a reason")
@@ -76,13 +72,10 @@ func (s *Store) RefuseForeignDequeue(ctx context.Context, id int64, reason strin
 	return err
 }
 
-// UnsettledForeignDequeues is each removal of repo journalled and neither confirmed nor refused.
 func (s *Store) UnsettledForeignDequeues(ctx context.Context, repo string) ([]mergebot.ForeignDequeue, error) {
 	return s.foreignDequeues(ctx, `where repo=$1 and confirmed_at is null and failure='' order by id`, repo)
 }
 
-// UntoldForeignDequeues is each confirmed removal of repo whose issue is not yet told, oldest
-// first, at most limit of them.
 func (s *Store) UntoldForeignDequeues(ctx context.Context, repo string, limit int) ([]mergebot.ForeignDequeue, error) {
 	return s.foreignDequeues(ctx, `where repo=$1 and confirmed_at is not null and told_at is null order by id limit $2`, repo, limit)
 }

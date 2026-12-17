@@ -29,8 +29,6 @@ func greenStagingJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 }
 
-// everyRun scripts jobs for every run the rig's pushes can start (100, 200, … 3000), for a test
-// that stages the same unit again and means the next staging's run, whatever its number.
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -47,8 +45,6 @@ func redStagingJobs() []mergebot.RunJob {
 	return jobs
 }
 
-// stagingReads stands in for GitHub's reads of a staging's push run. Each job carries the run's
-// head, as GitHub answers it, unless keepHeads leaves a job's scripted head as written.
 type stagingReads struct {
 	mu        sync.Mutex
 	builder   *stagingBuilder
@@ -73,7 +69,6 @@ func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergeb
 	return g.jobsOf(run), nil
 }
 
-// jobsOf is run's jobs as GitHub would list them, green by default; g.mu is held.
 func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	jobs, ok := g.jobs[run]
 	if !ok {

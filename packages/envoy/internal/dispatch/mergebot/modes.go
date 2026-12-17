@@ -58,8 +58,6 @@ func (m Modes) HeadChecksEnabled(repo string) bool {
 	return mode == ModeStage || mode == ModeDrain || mode == ModeLand
 }
 
-// finishesLanding is whether the bot in mode carries a landing through: land, and drain, which
-// finishes what land started.
 func finishesLanding(mode string) bool {
 	return mode == ModeLand || mode == ModeDrain
 }

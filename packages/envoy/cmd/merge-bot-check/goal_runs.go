@@ -18,8 +18,6 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 		if until.After(end) {
 			until = end
 		}
-		// The bot's CI is ci.yaml's push run on its own automation/merge-bot/ branches: a staging's
-		// and an untested final tree's. A push of any other branch is no bot run.
 		for _, event := range []string{"push", "merge_group"} {
 			rows, err := c.goalRunSlice(ctx, repo, event, start, until)
 			if err != nil {

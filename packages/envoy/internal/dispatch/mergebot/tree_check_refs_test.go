@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// failingRefDeletes is the staging worker with its branch deletes down.
 type failingRefDeletes struct{ *treeWrites }
 
 func (failingRefDeletes) DeleteStagingRefs(context.Context, conflicts.DeleteRefsRequest) error {

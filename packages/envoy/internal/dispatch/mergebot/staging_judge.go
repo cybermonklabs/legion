@@ -15,8 +15,6 @@ const (
 	RunRed        RunState = "red"
 )
 
-// StagingRunEvent is the event of a staging's CI run: ci.yaml runs on a push of the bot's
-// automation/merge-bot/ branches, as a merge group of the bot's.
 const StagingRunEvent = "push"
 
 // judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at

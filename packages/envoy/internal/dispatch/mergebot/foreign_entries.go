@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// ForeignDequeue is the bot's removal of one queue entry its journal did not write, as the journal
-// keeps it: the pull request and head, the issue the window read names for it, and GitHub's
-// answer. ConfirmedAt is zero until GitHub confirmed the removal or the entry was read gone.
 type ForeignDequeue struct {
 	ID          int64
 	Repo        string
@@ -23,8 +20,6 @@ type ForeignDequeue struct {
 	ConfirmedAt time.Time
 }
 
-// ForeignTeller tells a pull request's Dispatch issue that the bot removed its queue entry, and
-// why, once for each removal.
 type ForeignTeller interface {
 	TellForeignDequeue(ctx context.Context, d ForeignDequeue) (told bool, err error)
 }
@@ -33,11 +28,8 @@ type ForeignTeller interface {
 // since an entry can be entered between a removal and the read after it.
 const foreignRounds = 3
 
-// errForeignEntriesRemain is a queue still holding an entry the journal did not write after
-// foreignRounds removals: the caller enters nothing and reads again at the next step.
 var errForeignEntriesRemain = errors.New("the merge queue still holds an entry the merge bot's journal did not write")
 
-// queueSurfaces is the bot's queue journal, reads and writes, which land and drain mode use.
 func (b *Bot) queueSurfaces() (QueueStore, QueueReads, QueueWrites, error) {
 	store, ok := b.Stagings.(QueueStore)
 	if !ok || b.QueueLease == nil {
@@ -54,9 +46,6 @@ func (b *Bot) queueSurfaces() (QueueStore, QueueReads, QueueWrites, error) {
 	return store, reads, writes, nil
 }
 
-// sweepQueue reads repo's merge queue under the window's lease and removes each entry the bot's
-// journal did not write, whether or not a landing is in flight, then tells each removed entry's
-// issue. Land and drain call it at each staging step.
 func (b *Bot) sweepQueue(ctx context.Context, repo string) {
 	store, reads, writes, err := b.queueSurfaces()
 	if err != nil {
@@ -134,8 +123,6 @@ func settleForeignDequeues(ctx context.Context, store QueueStore, repo string, q
 	return nil
 }
 
-// dequeueForeign removes entry, which the journal did not write, from repo's queue, and answers
-// whether GitHub confirmed the removal.
 func (b *Bot) dequeueForeign(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, repo string, entry QueueEntry) (bool, error) {
 	issue := b.issueKeyOf(repo, entry.Number)
 	id, err := store.IntendForeignDequeue(ctx, repo, entry.Number, entry.Head, issue)
@@ -168,8 +155,6 @@ func (b *Bot) dequeueForeign(ctx context.Context, store QueueStore, reads QueueR
 	return true, nil
 }
 
-// issueKeyOf is the Dispatch issue the latest window read names for pull request number of repo,
-// empty where it names none.
 func (b *Bot) issueKeyOf(repo string, number int) string {
 	seen, found := b.latest[repo]
 	if !found {
@@ -181,7 +166,6 @@ func (b *Bot) issueKeyOf(repo string, number int) string {
 	return ""
 }
 
-// tellForeignDequeues tells the issue of each confirmed removal not yet told.
 func (b *Bot) tellForeignDequeues(ctx context.Context, store QueueStore, repo string) {
 	teller, ok := b.Teller.(ForeignTeller)
 	if !ok {

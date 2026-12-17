@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// orderCandidate is an order ask answered with choice at at by its proven person under the approve
-// scope, as the asks package judges an answer (asks.OrderAnswers; its own tests hold that judgement).
 func orderCandidate(id string, number string, choice string, at time.Time) mergebot.PersonOrderCandidate {
 	return mergebot.PersonOrderCandidate{
 		AskID: id, IssueKey: "TEST-1",
@@ -39,10 +37,6 @@ func TestPersonOrdersSelectNewestAndKeepWithdrawal(t *testing.T) {
 	}
 }
 
-// The newest answered order ask of a pull request whose first line parses decides it, valid or
-// not: an answer the person withdrew is never revived by a newer answer that cannot decide, such
-// as a "Keep the hold" re-answered by an agent without the approve scope or with text, or an
-// answer whose time cannot be read. Only a valid newest Next or At its rank lifts the hold.
 func TestPersonOrdersNewestAnswerDecidesAndFailsClosed(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	next := orderCandidate("next", "7", "Next, despite the hold", at)

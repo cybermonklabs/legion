@@ -20,7 +20,6 @@ func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Opti
 	return landClientForApp(t, "merge-bot-tests", handle, options...)
 }
 
-// landClientForApp is landClient with the App's slug under test, as /app answers it.
 func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

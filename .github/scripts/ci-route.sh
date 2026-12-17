@@ -53,7 +53,6 @@ WORK_JOBS=(test-arm64 test-x86_64 test-browser)
 # The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
-# The branches the merge bot pushes its stagings to; ci.yaml's push trigger names these alone.
 MERGE_BOT_PREFIX=refs/heads/automation/merge-bot/
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}

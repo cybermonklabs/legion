@@ -26,9 +26,6 @@ type PersonOrder struct {
 	AnswerEventID int64
 }
 
-// PersonOrderCandidate is one answered order ask as Dispatch's asks package reads it
-// (asks.OrderAnswers): the ask's words, the answer's choice, and Dispatch's own judgement of
-// whether the proven person the answer names gave it, under the approve scope.
 type PersonOrderCandidate struct {
 	AskID, IssueKey, Question string
 	Options                   []string
@@ -63,8 +60,6 @@ type PersonOrderJournal struct {
 	CoveredHead   string
 }
 
-// PersonOrderQuestionPrefix starts the question of every order ask; its reader passes it to
-// asks.OrderAnswers.
 const PersonOrderQuestionPrefix = "Merge bot order: "
 
 var personOrderLine = regexp.MustCompile(`^` + regexp.QuoteMeta(PersonOrderQuestionPrefix) + `cybermonklabs/legion#([0-9]+) at ([0-9a-fA-F]{40})$`)

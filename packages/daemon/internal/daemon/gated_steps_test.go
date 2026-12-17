@@ -177,7 +177,6 @@ func designGatesPublications(t *testing.T, pool *store.Pool) map[string]int64 {
 	return queued
 }
 
-// Boot publishes every unfinished issue, including one with no gate and one missing a required row.
 func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -14,7 +14,6 @@ func (g *unreadableCompletedJobs) RunJobs(context.Context, string, int64) ([]mer
 	return nil, errors.New("permanent attempt-jobs refusal")
 }
 
-// onceRunListing lists the push runs once, then answers an error.
 type onceRunListing struct {
 	mergebot.StagingReads
 	listed bool

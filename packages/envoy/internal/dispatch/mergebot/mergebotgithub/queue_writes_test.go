@@ -88,8 +88,6 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 	}
 }
 
-// noLimits is a shared limit store that holds no limit, so the client records what GitHub
-// answers and returns a rate-limited answer as *githubapp.RateLimitError beside its body.
 type noLimits struct{}
 
 func (noLimits) Wait(context.Context, string) (time.Duration, time.Time, error) {

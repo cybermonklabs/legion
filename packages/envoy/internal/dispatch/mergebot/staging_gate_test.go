@@ -17,8 +17,6 @@ type gateCase struct {
 	open                   *bool
 }
 
-// An absent or older daemon's publication, and an unknown verdict, are unreadable gate facts, which
-// hold the head as a closed gate does.
 var gateCases = []struct {
 	gateCase
 	ready bool
@@ -30,7 +28,6 @@ var gateCases = []struct {
 	{gateCase{"legacy", true, false, nil}, false},
 }
 
-// gatedLandingRig is a land-mode rig whose pull request number links issue GATE-1, published as gc says.
 func gatedLandingRig(t *testing.T, gc gateCase, number int) *stagingRig {
 	t.Helper()
 	r := newStagingRig(t)
@@ -40,8 +37,6 @@ func gatedLandingRig(t *testing.T, gc gateCase, number int) *stagingRig {
 	return r
 }
 
-// linkGate links pull request number of r's window read to issue GATE-1, whose design gate the
-// daemon published as gc says, and reads that issue's results as passing.
 func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	t.Helper()
 	for _, query := range []string{
@@ -65,9 +60,6 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	}
 }
 
-// publishOpenGate records issue key, of a project of its own, with the design gate its Legion
-// daemon published open, as a stage- or land-mode test whose pull request names that issue needs
-// while the ruleset does not require Legion verification.
 func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
@@ -85,8 +77,6 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 	}
 }
 
-// requireLegionVerification makes the base's ruleset require Legion verification, the check that
-// carries the design gate, and gives every head of r's window read a passing run of it.
 func requireLegionVerification(r *stagingRig) {
 	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
 	for i := range r.readiness.Snapshot.PullRequests {
@@ -210,7 +200,6 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
 	}
 }
 
-// recheckGroup runs the step's recheck of the latest evaluation, which records the group it builds.
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
 	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt

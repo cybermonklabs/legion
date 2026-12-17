@@ -211,11 +211,11 @@ func newWindow(s Snapshot) *window {
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
 	byHeadRef := layersByHeadRef(prs)
+	required := s.RequiredChecks
+	if s.BotHeadChecks {
+		required = RequiredHeadChecks(required)
+	}
 	for i, p := range prs {
-		required := s.RequiredChecks
-		if s.BotHeadChecks {
-			required = RequiredHeadChecks(required)
-		}
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
 			if name, failed := FirstUnsuccessfulCheck(p, required); failed {

@@ -99,7 +99,6 @@ var stagingSetupSteps = [...]string{
 	"Initialize containers",
 	"Stop containers",
 	"Complete job",
-	// Checkout and toolchains.
 	"Run actions/checkout",
 	"Run actions/setup-go",
 	"Run actions/setup-node",
@@ -108,7 +107,6 @@ var stagingSetupSteps = [...]string{
 	"Set up Bazel and bazel-diff",
 	"Set up Go for the graph checks",
 	"Set up Bazel for the graph checks",
-	// Caches, history and the earlier builds.
 	"Run actions/cache/restore",
 	"Make the module cache writable for the go-envoy-test restore",
 	"Make the module cache writable for the go-envoy-race restore",
@@ -117,10 +115,8 @@ var stagingSetupSteps = [...]string{
 	"Fetch main's history and the release tags, without their files",
 	"Resolve the earlier Dispatch builds",
 	"Keep the restored rollback build apart from the previous release",
-	// The run's own selection.
 	"Download this run's selection",
 	"Read what this leg's part needs",
-	// Tools.
 	"Run ./.github/actions/install-changie",
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
@@ -136,7 +132,6 @@ var stagingSetupSteps = [...]string{
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",
-	// Images, the runner's Docker and the job's service.
 	"Pull the test container images",
 	"Check the test Docker's contract",
 	"Read the service's settings back",
@@ -146,8 +141,6 @@ var stagingSetupSteps = [...]string{
 	"Stop when the queue no longer holds this run's group",
 	"Start no tests for a group the queue no longer holds",
 	"Withhold the verdict of a group the queue no longer holds",
-	// Uploads of evidence the steps before them wrote, which GitHub's artifact service fails, as it
-	// did answering HTML at FinalizeArtifact. The leg's upload finds no file only as a warning.
 	"Keep this leg's evidence",
 	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
 	"Warn that this leg's evidence was not kept",

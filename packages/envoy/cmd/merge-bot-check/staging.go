@@ -13,18 +13,12 @@ import (
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
-// The merge bot's staging push starts ci.yaml's push run on the staging's own branch, and ci-ok,
-// ci.yaml's verdict over every job the run's graph route started, decides it, as main's ruleset
-// decides a merge group (mergebot's judgeRun); the run's private-names decides nothing and pr-title
-// does not run there. So no list of other jobs is kept here.
 const (
 	stagingWorkflow = ".github/workflows/ci.yaml"
 	stagingEvent    = "push"
 	stagingVerdict  = "ci-ok"
 )
 
-// cacheArtifact names the artifact each test leg of ci.yaml uploads from its leg directory:
-// bazel-bep-<job>-<leg>.
 const cacheArtifact = "bazel-bep-"
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {

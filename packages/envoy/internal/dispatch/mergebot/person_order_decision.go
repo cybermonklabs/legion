@@ -46,7 +46,6 @@ type PersonOrderReader interface {
 	PersonOrderCandidates(context.Context) ([]PersonOrderCandidate, error)
 }
 
-// PersonOrderStore keeps the order journal; mergebotstore.Store implements it.
 type PersonOrderStore interface {
 	RecordPersonOrder(context.Context, PersonOrderJournal) error
 }

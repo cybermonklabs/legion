@@ -192,7 +192,6 @@ fi
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
-# The merge bot's staging push is a merge group of the bot's (ci-route.sh's group route).
 staging_push=false
 if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
   staging_push=true

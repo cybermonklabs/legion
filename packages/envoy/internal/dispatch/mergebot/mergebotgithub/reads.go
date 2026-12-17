@@ -54,8 +54,6 @@ func (r Reads) ForStaging(log *slog.Logger) Reads {
 	return r
 }
 
-// WithStagingPusher is the reads whose push runs are the ones pusher's App started: the client
-// whose Contents: write token pushes the staging commits, which need not be client.
 func (r Reads) WithStagingPusher(pusher *githubapp.Client) Reads {
 	r.pusher = pusher
 	return r

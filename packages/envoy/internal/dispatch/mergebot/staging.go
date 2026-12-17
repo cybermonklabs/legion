@@ -117,7 +117,6 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	}
 }
 
-// startStaging starts a staging of the last group, or none in drain, which begins nothing.
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
 	if b.Modes.Of(repo) == ModeDrain {
 		return false, nil
@@ -412,7 +411,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 	case cievidence.ClassPass:
 	default:
-		// Only a run GitHub ended in success lands, as its ci-ok says.
 		if state == RunGreen {
 			state = RunIncomplete
 		}

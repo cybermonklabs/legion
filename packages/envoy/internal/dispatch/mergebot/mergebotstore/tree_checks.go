@@ -195,8 +195,6 @@ func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int
 	return checks, now, err
 }
 
-// TreeChecksWithRefsToDelete is a bounded batch of repo's done or retired tree checks whose CI
-// branches are not yet deleted.
 func (s *Store) TreeChecksWithRefsToDelete(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, error) {
 	rows, err := s.pool.Query(ctx, `select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from merge_bot_tree_checks c
  where c.repo=$1 and c.ci_sends>0 and c.refs_deleted_at is null and (c.state='done' or not c.reconcile_active) order by c.id limit $2`, repo, limit, mergebot.OutcomeReach.Microseconds())
@@ -207,7 +205,6 @@ func (s *Store) TreeChecksWithRefsToDelete(ctx context.Context, repo string, lim
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.TreeCheck, error) { return scanTreeCheck(row, &now) })
 }
 
-// RecordTreeRefsDeleted records that check id's CI branches are deleted, once.
 func (s *Store) RecordTreeRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set refs_deleted_at=clock_timestamp() where repo=$1 and id=$2 and refs_deleted_at is null`, repo, id)
 	return err
@@ -260,7 +257,6 @@ func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (me
 	return reads[0], true, nil
 }
 
-// StagingPushes is the number of the last push of staging id of repo, 0 for none.
 func (s *Store) StagingPushes(ctx context.Context, repo string, id uuid.UUID) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `select coalesce(max(n),0) from merge_bot_staging_pushes where repo=$1 and staging=$2`, repo, id).Scan(&n)
@@ -433,8 +429,6 @@ func (s *Store) RecordTreeReconciled(ctx context.Context, repo string, id uuid.U
 	return err
 }
 
-// RevokeTreeCheck marks a revoked check done and failed, which takes it off the unfinished-check
-// queue; settled also takes it off reconciliation.
 func (s *Store) RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID, settled bool) error {
 	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set conclusion='failure', state='done', reconcile_active=reconcile_active and not $3 where repo=$1 and id=$2`, repo, id, settled)
 	return err

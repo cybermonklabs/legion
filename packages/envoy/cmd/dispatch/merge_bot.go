@@ -110,12 +110,7 @@ func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.
 	}
 	candidates := make([]mergebot.PersonOrderCandidate, len(answers))
 	for i, a := range answers {
-		candidates[i] = mergebot.PersonOrderCandidate{
-			AskID: a.AskID, IssueKey: a.IssueKey, Question: a.Question, Options: a.Options,
-			Answered: a.Answered, Selected: a.Selected, Text: a.Text, AnsweredAt: a.AnsweredAt,
-			AnswerEventID: a.AnswerEventID, ProvenPerson: a.ProvenPerson, ApproveScope: a.ApproveScope,
-			ReadError: a.ReadError,
-		}
+		candidates[i] = mergebot.PersonOrderCandidate(a)
 	}
 	return candidates, nil
 }

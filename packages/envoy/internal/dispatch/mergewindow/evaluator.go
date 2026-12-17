@@ -129,8 +129,7 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
-	OnPass func(ctx context.Context, repo string)
-	// leaseMu serializes this process's window and queue passes before they acquire the shared reservation.
+	OnPass  func(ctx context.Context, repo string)
 	leaseMu sync.Mutex
 
 	mu               sync.Mutex

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// IntendQueueAction records a write against a member of the passing in-flight staging.
 func (s *Store) IntendQueueAction(ctx context.Context, repo string, staging uuid.UUID, number int, head, action string) (int64, error) {
 	if repo == "" || staging == uuid.Nil || number <= 0 || head == "" || (action != "enqueue" && action != "dequeue") {
 		return 0, errors.New("invalid queue action")
@@ -59,7 +58,6 @@ func (s *Store) IntendDrainDequeue(ctx context.Context, repo string, staging uui
 	return id, err
 }
 
-// ConfirmQueueAction records GitHub's answer once and refuses a conflicting receipt.
 func (s *Store) ConfirmQueueAction(ctx context.Context, id int64, response string) error {
 	return s.ConfirmQueueActionAt(ctx, id, response, time.Time{})
 }
@@ -94,8 +92,6 @@ func (s *Store) RefuseQueueAction(ctx context.Context, id int64, reason string) 
 	return nil
 }
 
-// HeadChecksState reads both whether every member's head check is ready and whether any member's
-// check was retired before completion. A missing or still-active check is not retired.
 func (s *Store) HeadChecksState(ctx context.Context, repo string, staging uuid.UUID) (ready, retired bool, err error) {
 	err = s.pool.QueryRow(ctx, `select coalesce(bool_and(exists(
 		select 1 from merge_bot_tree_checks c where c.repo=s.repo and c.staging=s.id
@@ -179,7 +175,6 @@ func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUI
 	return tag.RowsAffected() == 1, err
 }
 
-// RecordQueueRemoval records only an observed non-manual removal of an entry this bot confirmed.
 func (s *Store) RecordQueueRemoval(ctx context.Context, repo string, number int, head, reason string, at time.Time) (bool, error) {
 	if repo == "" || number <= 0 || head == "" || reason == "" || strings.EqualFold(reason, "manual") || at.IsZero() {
 		return false, errors.New("automatic removal needs a repository, head, non-manual reason and event time")
@@ -199,9 +194,6 @@ func (s *Store) RecordQueueRemoval(ctx context.Context, repo string, number int,
 	return err == nil, err
 }
 
-// RecordObservedRemoval journals a removal the bot did not make of staging's confirmed entry of
-// number at head, a manual one included, as a removed row with GitHub's reason and event time and
-// the actor its timeline names: the rollback's dequeue of that entry was overtaken.
 func (s *Store) RecordObservedRemoval(ctx context.Context, repo string, staging uuid.UUID, number int, head, reason, actor string, at time.Time) (bool, error) {
 	if repo == "" || number <= 0 || head == "" || reason == "" || actor == "" || at.IsZero() {
 		return false, errors.New("an observed removal needs a repository, head, reason, actor and event time")
@@ -224,9 +216,6 @@ func (s *Store) RecordObservedRemoval(ctx context.Context, repo string, staging 
 	return err == nil, err
 }
 
-// DayQueueJournal reads intents and confirmations whose observation falls on the UTC day: the
-// landings' entries and removals, and each removal of an entry no enqueue of the journal wrote, a
-// dequeue whose reason is not_journalled.
 func (s *Store) DayQueueJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueJournalEntry, error) {
 	end := day.AddDate(0, 0, 1)
 	rows, err := s.pool.Query(ctx, `select number,head,action,reason,intended_at,confirmed_at from (

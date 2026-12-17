@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// orderStoreFailing fails the person-order read (readErr) or, after a read of one candidate that
-// is no order, the journal write that records it. With order it answers one valid Next of #1 at
-// another head than the member's and journals it. Any other store call panics: nothing else may
-// be asked.
 type orderStoreFailing struct {
 	BotStore
 	readErr bool
@@ -44,7 +40,6 @@ func (f *orderStoreFailing) RecordPersonOrder(context.Context, PersonOrderJourna
 	return errors.New("journal unwritable")
 }
 
-// windowInputOnly answers the window input the latest evaluation was judged on.
 type windowInputOnly struct {
 	StagingStore
 }
@@ -53,8 +48,6 @@ func (windowInputOnly) StagingWindowInput(context.Context, string) (string, erro
 	return "input", nil
 }
 
-// orderWaitBot is a land-mode bot of the repository whose orders it reads, with one staged member
-// that the window holds (held) or frees, and a store whose order read or journal write fails.
 func orderWaitBot(held, readErr bool) (*Bot, *orderStoreFailing, Staging) {
 	const repo = "cybermonklabs/legion"
 	orders := &orderStoreFailing{readErr: readErr}
@@ -70,9 +63,6 @@ func orderWaitBot(held, readErr bool) (*Bot, *orderStoreFailing, Staging) {
 	return b, orders, Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
 }
 
-// An order that cannot be read, or whose journal cannot be written, is no fact against a member
-// the window holds: the staging's conclusion and the landing's recheck wait for the next step
-// instead of ending the staging not_ready or failing the landing.
 func TestAnUnreadPersonOrderLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 	t.Parallel()
 	for _, readErr := range []bool{true, false} {
@@ -91,10 +81,6 @@ func TestAnUnreadPersonOrderLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 	}
 }
 
-// An order whose head proof cannot be read (the member's head is not the ordered head, and the
-// worker that proves its new commits only merge the base cannot answer) is no fact against the
-// member either: both rechecks wait for the next step rather than end the staging or fail the
-// landing.
 func TestAnUnreadOrderHeadProofLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 	t.Parallel()
 	b, orders, s := orderWaitBot(true, false)
@@ -107,8 +93,6 @@ func TestAnUnreadOrderHeadProofLeavesTheStagingAndTheLandingWaiting(t *testing.T
 	}
 }
 
-// An order lifts only the window's hold, so a member the window frees reads no order: an
-// unreadable order store changes nothing about it.
 func TestAMemberTheWindowFreesReadsNoPersonOrder(t *testing.T) {
 	t.Parallel()
 	b, orders, s := orderWaitBot(false, true)

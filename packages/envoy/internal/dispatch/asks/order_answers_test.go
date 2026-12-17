@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// OrderAnswers reads the answered questions its prefix names, with the ask.answered event that
-// recorded each stored answer (a restored event never counts), and leaves out an open ask and a
-// question that does not start with the prefix.
 func TestOrderAnswersReadAnsweredQuestionsAndTheirOriginalActor(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -92,9 +89,6 @@ func TestOrderAnswersReadAnsweredQuestionsAndTheirOriginalActor(t *testing.T) {
 	}
 }
 
-// Dispatch judges an order's answerer with the model's own rules: the proven person the answer
-// names (model.CanonicalLogin), and an act that is the answer's and holds approve
-// (model.ActorAct.Holds), under which a person at a browser holds every scope.
 func TestOrderAnswerJudgesItsPersonAndScopeByTheModel(t *testing.T) {
 	t.Parallel()
 	approve := `{"scopes":["approve"]}`

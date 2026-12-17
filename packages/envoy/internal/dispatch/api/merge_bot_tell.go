@@ -136,7 +136,6 @@ func (t *MergeBotTeller) TellForeignDequeue(ctx context.Context, d mergebot.Fore
 	return true, nil
 }
 
-// mergeBotForeignTellBody says that the bot removed a pull request's queue entry, and why.
 func mergeBotForeignTellBody(d mergebot.ForeignDequeue) string {
 	return fmt.Sprintf("#%d at %.12s was removed from GitHub's merge queue of %s by the merge bot.\n"+
 		"Reason: the merge bot is the only writer of this repository's merge queue, and its journal holds no entry of this pull request at this head.\n"+

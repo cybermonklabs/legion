@@ -8,14 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// heldAt is the window's hold of pull request number at its head, held by holder, as the window
-// records it: a verdict of the head (Evaluation.Heads), with no admission.
 func heldAt(number, holder int) mergewindow.HeadVerdict {
 	return mergewindow.HeadVerdict{Head: botHead(number), Conclusion: "failure",
 		PullRequests: []mergewindow.PullRequestVerdict{{Number: number, Kind: mergewindow.Held, Holders: []mergewindow.Holder{{Number: holder}}}}}
 }
 
-// withoutAdmission is in with number's admission removed, as the window lists no held head.
 func withoutAdmission(in mergebot.Input, number int) mergebot.Input {
 	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
 	return in
@@ -45,10 +42,6 @@ func TestPersonOrderGroupPlacement(t *testing.T) {
 	}
 }
 
-// The window records a hold only as the held head's verdict and lists no admission for it, so an
-// order lifts exactly that verdict: one at the head the order covers. A hold recorded at another
-// head of the pull request, or an order of another head, lifts nothing, and the held pull request
-// stays out of the group.
 func TestPersonOrderLiftsOnlyTheHoldTheWindowRecordsAtTheCoveredHead(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -84,9 +77,6 @@ func TestPersonOrderAtRankKeepsUnrelatedHigherRankAhead(t *testing.T) {
 	}
 }
 
-// "At its rank" places the lifted pull request where its own delivery rank puts it among the free
-// ones, also when its holder is not on the admission list (the window holds the holder too), so
-// it never sits behind lower-ranked pull requests or falls beyond the group's size for them.
 func TestPersonOrderAtRankRanksByItsOwnRankWhenItsHolderIsNotListed(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

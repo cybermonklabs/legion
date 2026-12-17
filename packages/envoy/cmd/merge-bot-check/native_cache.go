@@ -121,24 +121,17 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	return result, nil
 }
 
-// cacheIdentity binds a bazel-bep artifact to the run and head that uploaded it, as GitHub's
-// artifact listing names them (workflow_run).
 type cacheIdentity struct {
 	RunID   int64  `json:"run_id"`
 	HeadSHA string `json:"head_sha"`
 }
 
-// stagingCache is the native-cache evidence of one bazel-bep-<job>-<leg> artifact. EmptyPart marks
-// a leg whose selection held no test, which ran no Bazel command and so left no BEP.
 type stagingCache struct {
 	Identity    cacheIdentity     `json:"identity"`
 	EmptyPart   bool              `json:"empty_part,omitempty"`
 	Invocations []cacheInvocation `json:"invocations"`
 }
 
-// cacheEvidence reads one bazel-bep artifact as ci.yaml's test legs upload it (the leg directory
-// .github/scripts/ci-leg.sh writes): the ordinary run's BEP at ordinary/bep.json, or empty-part
-// for a leg whose selection held no test.
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
 	if a.Expired {

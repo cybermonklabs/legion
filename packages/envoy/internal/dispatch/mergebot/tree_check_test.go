@@ -43,7 +43,7 @@ type treeGitHub struct {
 	heads     map[int]string
 	closed    map[int]bool
 	runs      []mergebot.StagingRun
-	lastRef   string // the branch the bot pushed last
+	lastRef   string
 	jobs      []mergebot.RunJob
 	jobsByRun map[int64][]mergebot.RunJob
 }
@@ -132,7 +132,6 @@ func (w *treeWrites) CompleteCheck(_ context.Context, _ string, id int64, c, tit
 	return nil
 }
 
-// treeCIRefPattern is the bot's branch a tree check pushes its merge group's head to.
 var treeCIRefPattern = regexp.MustCompile(`^automation/merge-bot/[0-9a-f-]{36}/[1-9][0-9]*$`)
 
 // Stage is the staging worker's push of the merge group's head to the bot's branch, alone: GitHub
@@ -185,8 +184,6 @@ func (h *treeHarness) exec(q string, args ...any) {
 }
 func (h *treeHarness) step() { h.t.Helper(); h.bot.TreeStepForTest(h.t.Context(), treeRepo) }
 
-// settle ages every in-flight CI push past mergebot.StagingRunGrace, as the bot's clock reads it
-// once that grace has passed, so the next pass pushes again when no run started.
 func (h *treeHarness) settle() {
 	h.t.Helper()
 	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-make_interval(secs => $1) where state='ci_sending'`, mergebot.StagingRunGrace.Seconds())

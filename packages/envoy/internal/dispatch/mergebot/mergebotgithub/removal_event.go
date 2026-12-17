@@ -147,7 +147,6 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	return event, matches == 1, nil
 }
 
-// QueueRemovalObservation binds one removal after an intent without assuming a merge-group SHA.
 func (r Reads) QueueRemovalObservation(ctx context.Context, repo string, number int, since time.Time) (mergebot.RemovalEvent, bool, error) {
 	read := func(after *string) (*removalTimelinePage, error) {
 		var data struct {

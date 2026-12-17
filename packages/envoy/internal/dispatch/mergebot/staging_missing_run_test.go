@@ -9,14 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// deletedStagingRun answers no jobs for a push run GitHub deleted.
 type deletedStagingRun struct{ *stagingReads }
 
 func (deletedStagingRun) RunJobs(context.Context, string, int64) ([]mergebot.RunJob, error) {
 	return nil, errors.New("recorded run was deleted")
 }
 
-// unreadableRunListing answers listingErr for the push runs while it is set.
 type unreadableRunListing struct {
 	mergebot.StagingReads
 	listingErr error
@@ -29,8 +27,6 @@ func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event s
 	return d.StagingReads.EventRuns(ctx, repo, sha, event)
 }
 
-// A push run that GitHub deleted after the bot bound it, and that a listing no longer shows, is a
-// start that ended: past the grace it takes the start cancel bound, and the cooldown after it.
 func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)

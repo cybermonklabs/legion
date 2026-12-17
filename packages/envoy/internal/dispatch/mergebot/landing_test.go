@@ -193,8 +193,6 @@ func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGi
 	return r, read, writes
 }
 
-// wireLandingRig gives r's bot the queue reads, tree reads and queue writes a landing makes, over
-// r's group, with every member's head known and every queue write recorded.
 func wireLandingRig(r *stagingRig) (*landingGitHub, *landingWrites) {
 	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, removals: map[int]mergebot.RemovalEvent{}, mergeOnRemoval: map[int]bool{}}
 	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
@@ -226,8 +224,6 @@ func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {
 	}
 }
 
-// A changed or closed member must end a passed landing even if its head check has not been
-// posted: the tree step retires that check, so waiting for it would hold the staging forever.
 func TestLandingRetiresChangedMemberBeforeOrAfterHeadCheck(t *testing.T) {
 	for _, posted := range []bool{false, true} {
 		for _, change := range []string{"moved", "closed", "merged"} {
@@ -259,9 +255,6 @@ func TestLandingRetiresChangedMemberBeforeOrAfterHeadCheck(t *testing.T) {
 	}
 }
 
-// The tree step permanently retires an unposted check when its member moves or closes. If the
-// member returns to its tested head before landing reads it, the retired check cannot appear:
-// the landing must end rather than wait forever. An unchanged member is the control.
 func TestLandingRetiresReopenedOrRestoredHeadWithRetiredCheck(t *testing.T) {
 	for _, change := range []string{"reopened", "pushed-back", "unchanged", "posted-and-inactive"} {
 		t.Run(change, func(t *testing.T) {
@@ -404,8 +397,6 @@ func TestMergeBotLandingNeverQueuesOutsideLandMode(t *testing.T) {
 	}
 }
 
-// A passed land staging can have queue entries when its mode changes. Stage mode must remove
-// those entries through journalled dequeues and end the staging; print and off remain write-free.
 func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeStage, mergebot.ModePrint, mergebot.ModeOff} {
 		t.Run(mode, func(t *testing.T) {

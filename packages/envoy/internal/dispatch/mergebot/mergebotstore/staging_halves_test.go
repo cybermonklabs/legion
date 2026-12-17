@@ -26,7 +26,6 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	if ok, err := s.EndStaging(t.Context(), g.Repo, child.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	// A passed land staging stays in flight until its group lands; this child has landed.
 	if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=tested_at where id=$1`, child.ID); err != nil {
 		t.Fatal(err)
 	}

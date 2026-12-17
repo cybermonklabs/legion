@@ -22,7 +22,6 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}
 }
 
-// RecordGroupForTest records the group the latest evaluation builds, as each step's recheck does.
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
 	return b.recordGroup(ctx, repo, b.latest[repo])
@@ -152,8 +151,6 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
-// judgeRun reads ci.yaml's verdict on a merge-bot staging push run: its ci-ok at the staging head.
-// The run's private-names decides nothing, and the retired routes' gate names are no verdict.
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
 		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}

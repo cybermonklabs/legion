@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The bot requires at a head exactly the ruleset's checks, ci-ok first, without the window's and
-// its own: no repository adds a check of its own, and a stacked head is held to the same checks.
 func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

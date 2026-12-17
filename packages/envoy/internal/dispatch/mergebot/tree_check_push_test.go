@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// actorRunsGitHub is the tree harness's GitHub with its push-run listing read through the real
-// mergebotgithub reads, so the tree check reads runs through their App-actor filter.
 type actorRunsGitHub struct {
 	*treeGitHub
 	reads interface {

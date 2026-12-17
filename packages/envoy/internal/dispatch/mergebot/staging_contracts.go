@@ -14,9 +14,6 @@ type CauseReads interface {
 	Changes(context.Context, string, int, string) (MemberChange, error)
 }
 
-// StagingReads reads the members, CI run, attempt-one work and retry evidence of a staging. Its
-// run is the one ci.yaml's push trigger started on the staging's branch (EventRuns with
-// StagingRunEvent).
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
@@ -56,8 +53,6 @@ type StagingStore interface {
 	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
 }
 
-// TreeCheckReads reads a check's subject, root tree, posted checks, and the CI run GitHub's merge
-// queue started on the merge group.
 type TreeCheckReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
@@ -77,15 +72,10 @@ type TreeCheckStore interface {
 	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
 	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
 	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
-	// StagingPushes is the number of the last push of staging id of repo, 0 for none: its next
-	// staging ref is that number plus one.
 	StagingPushes(ctx context.Context, repo string, id uuid.UUID) (int, error)
-	// TreeChecksWithRefsToDelete is a bounded batch of done tree checks whose CI branches are not
-	// yet deleted; RecordTreeRefsDeleted records a deletion, once.
 	TreeChecksWithRefsToDelete(ctx context.Context, repo string, limit int) ([]TreeCheck, error)
 	RecordTreeRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
-	// RevokeTreeCheck finishes a revoked check; settled also ends its reconciliation.
 	RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID, settled bool) error
 }

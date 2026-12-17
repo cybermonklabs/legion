@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DiscardStaging revokes every check that drew authority from this staging.
 func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, reason string) (bool, error) {
 	if repo == "" || id == uuid.Nil || reason == "" {
 		return false, errors.New("discard needs a repository, staging and reason")

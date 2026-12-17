@@ -21,11 +21,8 @@ create table merge_bot_foreign_dequeues (
     comment_id text
 );
 
--- One unsettled intent for each entry: a later pass resends or settles it rather than journalling
--- a second.
 create unique index merge_bot_foreign_dequeues_unsettled on merge_bot_foreign_dequeues (repo, number, head)
     where confirmed_at is null and failure = '';
 
--- The teller's work: removals confirmed and not yet told.
 create index merge_bot_foreign_dequeues_untold on merge_bot_foreign_dequeues (repo, id)
     where confirmed_at is not null and told_at is null;

@@ -89,9 +89,6 @@ func TestRemovalTimelineReadFailureIsNotMissingEvidence(t *testing.T) {
 	}
 }
 
-// Both readers of a pull request's removal timeline, the exact-group one and the one after an
-// enqueue intent, walk it alike: they follow its pages to an event on the second, and refuse a
-// continuation cursor that is missing or repeated rather than answer that no event exists.
 func TestBothRemovalSelectorsWalkTheTimelineAlike(t *testing.T) {
 	event := fmt.Sprintf(`{"__typename":"RemovedFromMergeQueueEvent","id":"R1","createdAt":"2026-12-04T19:16:03Z","reason":"FAILED_CHECKS","beforeCommit":{"oid":%q}}`, group)
 	for _, tc := range []struct {

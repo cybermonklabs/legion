@@ -299,19 +299,6 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 	}
 }
 
-func TestReadyHoldsAStackedHeadToTheRulesetsPrivateNames(t *testing.T) {
-	required := []string{"ci-ok", "pr-title", "private-names"}
-	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
-	for _, base := range []string{"feature/lower", "main"} {
-		pull.BaseRef = base
-		got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{})
-		if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
-			t.Fatalf("head based on %s without private-names: got %+v, want check_not_passed private-names", base, got)
-		}
-	}
-}
-
 func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}

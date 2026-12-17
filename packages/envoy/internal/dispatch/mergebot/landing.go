@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// errLandingWaits marks a member recheck that read no fact against the member, so the landing
-// waits for the next step instead of failing.
 var errLandingWaits = errors.New("the landing waits for the next step")
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -56,8 +55,6 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 	if err != nil {
 		return err
 	}
-	// The bot is the queue's one writer: an entry its journal did not write leaves at this read, and
-	// the landing goes on with the queue as read after it.
 	if queue, err = b.removeForeignEntries(ctx, store, reads, writes, s.Repo, queue); err != nil {
 		return err
 	}
@@ -70,7 +67,6 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			confirmed++
 		}
 	}
-	// A completed group remains the only in-flight staging until its heads land.
 	if confirmed == len(s.Members) {
 		allMerged := true
 		for _, member := range s.Members {
@@ -276,7 +272,6 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return fmt.Errorf("member #%d has no current window admission", member.Number)
 	}
 	if alreadyQueued && admission.Kind == mergewindow.Queued {
-		// Queue membership was read and matched above; still recheck every other fact.
 		admission.Kind = mergewindow.Free
 		pr.Queued = false
 	}
@@ -322,16 +317,11 @@ func (b *Bot) failLanding(ctx context.Context, store QueueStore, reads QueueRead
 	return b.rollbackLanding(ctx, store, reads, writes, s, reason)
 }
 
-// failLandingFor fails s's landing for member's own change, and records member's departure as
-// not ready, with reason, so its issue is told (R8); the other members return to the next group
-// untold.
 func (b *Bot) failLandingFor(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, member Member, reason string) error {
 	_, run := stagingPushPosition(s.Pushes)
 	left := stagingLeft(s, member, LeftNotReady, run, reason)
-	if seen, found := b.latest[s.Repo]; found && left.IssueKey == "" {
-		if i := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number }); i >= 0 {
-			left.IssueKey = seen.snapshot.PullRequests[i].Rank.IssueKey
-		}
+	if left.IssueKey == "" {
+		left.IssueKey = b.issueKeyOf(s.Repo, member.Number)
 	}
 	if err := store.RecordLandingDeparture(ctx, left); err != nil {
 		return err
@@ -339,7 +329,6 @@ func (b *Bot) failLandingFor(ctx context.Context, store QueueStore, reads QueueR
 	return b.failLanding(ctx, store, reads, writes, s, reason)
 }
 
-// drainReason ends a drained landing whose entries all left the queue before every member merged.
 const drainReason = "drain: the merge bot enters nothing new, and its entries leave the queue from the tail"
 
 // drainLanding is drain's handling of s, a landing in flight (spec "The handover"): the bot enters
@@ -359,12 +348,14 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 		index := slices.IndexFunc(queue, func(e QueueEntry) bool { return e.Number == member.Number && e.Head == member.Head })
 		dequeue, attempted := queueAction(actions, member, "dequeue")
 		if index < 0 {
+			if _, journalled := queueAction(actions, member, "removed"); journalled {
+				continue
+			}
 			if attempted && dequeue.ConfirmedAt.IsZero() {
 				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
 					return err
 				}
 			} else if !attempted && !enqueue.ConfirmedAt.IsZero() {
-				// Someone else took the entry out: journal that removal, as the rollback does.
 				if _, err := observeQueueRemoval(ctx, store, reads, s, member, enqueue); err != nil {
 					return err
 				}
@@ -448,6 +439,9 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 		enqueue, exists := queueAction(actions, member, "enqueue")
 		dequeue, attempted := queueAction(actions, member, "dequeue")
 		if index < 0 {
+			if _, journalled := queueAction(actions, member, "removed"); journalled {
+				continue
+			}
 			if attempted && dequeue.ConfirmedAt.IsZero() {
 				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
 					return err
@@ -458,7 +452,6 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 					return err
 				}
 				if !observed {
-					// The queue no longer holds it, so rollback has nothing to remove.
 					b.log().Warn("dispatch: merge bot: confirmed queue entry left with no readable removal", "repo", s.Repo, "number", member.Number, "head", member.Head)
 				}
 			}
@@ -564,10 +557,7 @@ func (b *Bot) settleGoneDequeue(ctx context.Context, store QueueStore, reads Que
 	if !found {
 		return errors.New("cannot prove a pending dequeue completed")
 	}
-	actor := event.Actor
-	if actor == "" {
-		actor = "unknown"
-	}
+	actor := cmp.Or(event.Actor, "unknown")
 	recorded, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At)
 	if err != nil {
 		return err
@@ -597,10 +587,7 @@ func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads
 		return false, err
 	}
 	if strings.EqualFold(event.Reason, "manual") {
-		actor := event.Actor
-		if actor == "" {
-			actor = "unknown"
-		}
+		actor := cmp.Or(event.Actor, "unknown")
 		if _, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At); err != nil {
 			return false, err
 		}

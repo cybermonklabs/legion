@@ -59,7 +59,6 @@ const (
 	TreeHeadTested TreeCheckVerdict = "head_tested"
 )
 
-// TreeCheck persists a check-run post and any CI start it owes.
 type TreeCheck struct {
 	Repo                      string
 	ID                        uuid.UUID // UUIDv7: names the branches of its CI starts (treeCIRef); the check run carries only treeCheckExternalID
@@ -259,7 +258,6 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 				c.Verdict, c.Staging = TreeEarlierPart, prefix.ID
 			}
 			if c.Verdict == TreeRunsCI && hasExact {
-				// The tested group's staging names the refs its CI is pushed to (treeCIRef).
 				c.Staging = exact.ID
 			}
 			c.State = TreePostIntended
@@ -500,9 +498,6 @@ func (b *treePass) treeCIRef(ctx context.Context, c TreeCheck, n int) (string, e
 	return fmt.Sprintf("automation/merge-bot/%s/%d", c.Staging, pushed+n), nil
 }
 
-// pushTreeCI pushes the merge group's head to the branch of the check's latest CI start, through
-// the staging worker with Contents: write. GitHub starts ci.yaml's push run there; the bot starts
-// and cancels no run.
 func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
 	ref, err := b.treeCIRef(ctx, c, c.CISends)
 	if err != nil {
@@ -523,8 +518,6 @@ func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
 	return nil
 }
 
-// treeCIRun is the push run ci.yaml started at the group's head on the branch of the check's
-// latest CI start: the bound run, else the lowest one there.
 func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
 	branch, err := b.treeCIRef(ctx, c, c.CISends)
 	if err != nil {
@@ -543,7 +536,6 @@ func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck) (StagingRun, bool
 	return found, found.ID != 0, nil
 }
 
-// deleteTreeCIRefs deletes the branches the check's CI starts pushed, once its result is known.
 func (b *treePass) deleteTreeCIRefs(ctx context.Context, c TreeCheck) error {
 	if c.CISends == 0 {
 		return nil
@@ -598,8 +590,6 @@ func (b *treePass) deleteTreeCIRefsBestEffort(ctx context.Context, c TreeCheck) 
 	}
 }
 
-// sweepTreeCIRefs deletes the CI branches of finished or retired checks whose deletion a
-// staging-worker outage left pending.
 func (b *treePass) sweepTreeCIRefs(ctx context.Context, repo string) {
 	checks, err := b.TreeChecks.TreeChecksWithRefsToDelete(ctx, repo, 20)
 	if err != nil {

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// stagingPush is one push the staging worker sent: GitHub starts ci.yaml's push run on its branch.
 type stagingPush struct {
 	repo, ref, base string
 }
@@ -26,7 +25,6 @@ type stagingPushRuns struct {
 	foreign    bool
 }
 
-// foreignPushRun is a push run at the staging's commit on another bot branch.
 var foreignPushRun = mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: 50, Attempt: 1, Completed: true, Conclusion: "success"},
 	Branch: "automation/merge-bot/019404f0-0000-7000-8000-0000000000ff/1"}
 
@@ -36,14 +34,11 @@ func pushStagingRig(t *testing.T) (*stagingRig, *stagingPushRuns) {
 	return r, r.d
 }
 
-// restartStagingBot is a fresh process over the same records, worker and GitHub.
 func restartStagingBot(r *stagingRig) {
 	r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s,
 		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 }
 
-// pushJobs is a staging push run's verdict and public scan at the staging head, ci-ok with
-// conclusion.
 func pushJobs(conclusion string) []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
@@ -51,8 +46,6 @@ func pushJobs(conclusion string) []mergebot.RunJob {
 	}
 }
 
-// pushRedJobs is a failed staging push run of ci.yaml at the staging head: its ci-ok and a test
-// shard failed, the shard in the step that runs the selected groups.
 func pushRedJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
@@ -61,9 +54,6 @@ func pushRedJobs() []mergebot.RunJob {
 	}
 }
 
-// A failed staging push run is judged by its failed targets: the one member whose change reaches
-// the failed test leaves with that test named, and the rest go on without it. A bot that splits
-// every failed run in halves fails here.
 func TestStagingPushRunAMemberWhoseOwnTestFailedLeaves(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -79,8 +69,6 @@ func TestStagingPushRunAMemberWhoseOwnTestFailedLeaves(t *testing.T) {
 	}
 }
 
-// A failed staging push run whose failure is outside every member but beside a cancelled job runs
-// the same group again; it neither lands on nor splits a run that a cancellation left incomplete.
 func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -89,7 +77,6 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
 	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
-	// One step ends at its transition limit with the second push intended; the next sends it.
 	r.step(t)
 	r.step(t)
 	s := r.first(t)
@@ -99,8 +86,6 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	}
 }
 
-// The staging's run is the push run on its own branch: a run at the same commit on another bot
-// branch is never bound, even listed first with a lower id, and a restart binds no other run.
 func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -128,8 +113,6 @@ func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
 	}
 }
 
-// Only the push run's own ci-ok passes it: a missing one, the names of the retired dispatch route,
-// and an unfinished one do not, whatever another branch's run shows.
 func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -153,8 +136,6 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
-// A push run whose private-names failed while its ci-ok passed is one GitHub ended failed: the
-// staging is red, never passed, though judgeRun's ci-ok verdict alone would be green.
 func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -168,7 +149,6 @@ func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
 	if s.Verdict == mergebot.StagingPassed || s.Verdict == "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 		t.Fatalf("a run ended failed by its private-names was not red: %+v; %s", s, r.logs.String())
 	}
-	// The control: the same jobs in a run GitHub ended in success pass.
 	r2, d2 := pushStagingRig(t)
 	d2.ended = map[int64]string{100: "success"}
 	r2.g.jobs[100] = pushJobs("success")
@@ -268,8 +248,6 @@ func requirePushRunUnknownSplit(t *testing.T, r *stagingRig) {
 	}
 }
 
-// A setup-only failure of a staging push run runs the same commit again, under the cancel bound:
-// it says nothing about the members. A bot that splits a failed run in halves fails here.
 func TestStagingPushRunSetupFailureRunsAgain(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -286,8 +264,6 @@ func TestStagingPushRunSetupFailureRunsAgain(t *testing.T) {
 	}
 }
 
-// A failed staging push run whose failed-target evidence cannot be read waits for it: it neither
-// splits nor passes on a run it has not judged.
 func TestStagingPushRunWaitsForUnreadableFailedTargets(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// groupWriteStore answers one valid Next order for #1 at its head, keeps each order journal entry,
-// and fails the group write when fail is set.
 type groupWriteStore struct {
 	BotStore
 	fail    bool

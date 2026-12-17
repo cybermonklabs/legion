@@ -2,8 +2,6 @@ package mergebot
 
 import "time"
 
-// QueueEvent is one merge queue event of a pull request's timeline: an entry added or removed at
-// GitHub's event time, and whether the App that writes the bot's queue entries made it.
 type QueueEvent struct {
 	Added bool
 	At    time.Time

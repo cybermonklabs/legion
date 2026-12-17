@@ -21,7 +21,6 @@ func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string
 	return w.queueMutation(ctx, repo, node, head, intent, true)
 }
 
-// Dequeue removes a previously entered member; the caller records the intent first.
 func (w LandWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
 	return w.queueMutation(ctx, repo, node, head, intent, false)
 }

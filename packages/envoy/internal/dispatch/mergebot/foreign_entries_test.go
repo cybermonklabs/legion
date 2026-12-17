@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// foreignTeller is the rig's teller, which also records each foreign removal it is told of.
 type foreignTeller struct {
 	stagingTeller
 	mu   sync.Mutex
@@ -37,8 +36,6 @@ func (t *foreignTeller) toldOf(number int) []mergebot.ForeignDequeue {
 
 const foreignHead = "foreign-head-9"
 
-// enterForeign puts #9 at foreignHead in GitHub's queue, as an agent or a person who can merge
-// would, and names its issue FOREIGN-9 in the window's read.
 func enterForeign(r *stagingRig, read *landingGitHub) {
 	r.g.pull[9] = mergebot.PullRequestState{Head: foreignHead}
 	read.queue = append(read.queue, mergebot.QueueEntry{Number: 9, Head: foreignHead, Position: len(read.queue) + 1})
@@ -48,8 +45,6 @@ func enterForeign(r *stagingRig, read *landingGitHub) {
 	r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, pr)
 }
 
-// foreignJournal is the bot's journal of its removals of #9 at foreignHead: the issue each names
-// and whether GitHub confirmed it.
 func foreignJournal(t *testing.T, r *stagingRig) (issues []string, confirmed int) {
 	t.Helper()
 	rows, err := r.p.Query(t.Context(), `select issue_key, confirmed_at is not null from merge_bot_foreign_dequeues where repo=$1 and number=9 and head=$2`, stagingRepo, foreignHead)
@@ -213,7 +208,6 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterAManualRemoval(t *testing.T
 	}
 }
 
-// removedRows is the journal's removed rows of pull request number.
 func removedRows(t *testing.T, r *stagingRig, number int) int {
 	t.Helper()
 	var rows int
@@ -223,7 +217,6 @@ func removedRows(t *testing.T, r *stagingRig, number int) int {
 	return rows
 }
 
-// reenter puts member back into GitHub's queue alone, entered by hand at its tested head.
 func reenter(t *testing.T, read *landingGitHub, member mergebot.Member) {
 	t.Helper()
 	read.queue = []mergebot.QueueEntry{{Number: member.Number, Head: member.Head, Position: 1}}

@@ -1,9 +1,12 @@
 package mergebot_test
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -49,9 +52,6 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 	}
 }
 
-// A landing land started finishes after the repository moves to drain, and moving on to off
-// afterwards loses nothing: the staging ends landed, its queue entries confirmed, with no landing
-// failure.
 func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	r, read, _ := newLandingRig(t)
 	r.step(t)
@@ -77,8 +77,6 @@ func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	}
 }
 
-// drainingStaging is a landing rig whose staging started under start and is still running when the
-// repository moves to drain: its run reports ci-ok in progress until release lets it pass.
 func drainingStaging(t *testing.T, start string) (r *stagingRig, read *landingGitHub, release func()) {
 	t.Helper()
 	r = newStagingRig(t)
@@ -93,8 +91,6 @@ func drainingStaging(t *testing.T, start string) (r *stagingRig, read *landingGi
 	return r, read, func() { delete(r.g.jobs, 100) }
 }
 
-// passInDrain lets r's staging pass in drain and gives drain the steps a landing needs: the pass,
-// the head checks, and the landing step.
 func passInDrain(t *testing.T, r *stagingRig, release func()) mergebot.Staging {
 	t.Helper()
 	release()
@@ -227,6 +223,67 @@ func TestMergeBotDrainRemovesItsEntriesFromTheTail(t *testing.T) {
 			t.Fatalf("a landing whose head merged in drain stayed in flight: %+v", s)
 		}
 	})
+}
+
+// timelineRemovals answers QueueRemovalObservation as mergebotgithub.Reads does: every removal on
+// the pull request's timeline since the given time counts, and more than one is ambiguous.
+type timelineRemovals struct{ *landingGitHub }
+
+func (g *timelineRemovals) QueueRemovalObservation(_ context.Context, repo string, number int, since time.Time) (mergebot.RemovalEvent, bool, error) {
+	matches := 0
+	var event mergebot.RemovalEvent
+	for _, e := range g.timeline[number] {
+		if e.Added || e.At.Before(since) {
+			continue
+		}
+		matches++
+		event = mergebot.RemovalEvent{At: e.At, Reason: "MANUAL", Actor: "alice"}
+	}
+	if matches > 1 {
+		return mergebot.RemovalEvent{}, false, fmt.Errorf("multiple removals of %s#%d are ambiguous", repo, number)
+	}
+	return event, matches == 1, nil
+}
+
+// A person removes the landing's tail entry during the drain and enters it again at the same head;
+// the sweep removes the new entry as foreign, so GitHub's timeline then shows two removals. The
+// first is already journalled, and neither the drain nor a later rollback in stage mode reads it
+// again, so both still empty the queue and end the landing. A reader that shows the one journalled
+// removal is the control.
+func TestMergeBotDrainAndRollbackEndAfterARemovedEntryIsEnteredAgain(t *testing.T) {
+	for _, end := range []string{mergebot.ModeDrain, mergebot.ModeStage} {
+		for _, timeline := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/timeline_reader=%t", end, timeline), func(t *testing.T) {
+				r, read, writes := queueWholeGroup(t)
+				if timeline {
+					r.b.StagingGitHub = &timelineRemovals{read}
+				}
+				r.b.Modes[stagingRepo] = mergebot.ModeDrain
+				members := r.group.Members
+				subject := members[len(members)-1]
+				read.queue = read.queue[:len(read.queue)-1]
+				read.removals[subject.Number] = mergebot.RemovalEvent{Reason: "MANUAL", Actor: "alice", At: recordEvent(t, read, subject.Number, mergebot.QueueEvent{})}
+				r.step(t)
+				if removedRows(t, r, subject.Number) != 1 {
+					t.Fatalf("setup: removed rows of #%d = %d, want 1; logs: %s", subject.Number, removedRows(t, r, subject.Number), r.logs.String())
+				}
+				read.queue = append(read.queue, mergebot.QueueEntry{Number: subject.Number, Head: subject.Head, Position: len(read.queue) + 1})
+				recordEvent(t, read, subject.Number, mergebot.QueueEvent{Added: true})
+				r.step(t)
+				if writes.dequeues[subject.Number] != 1 {
+					t.Fatalf("setup: the sweep removed #%d %d times, want once as foreign; queue %+v", subject.Number, writes.dequeues[subject.Number], read.queue)
+				}
+				r.b.Modes[stagingRepo] = end
+				for range len(members) + 1 {
+					r.step(t)
+				}
+				if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+					t.Fatalf("%s after a same-head entry was removed as foreign: staging ended %t, queue %+v, dequeues %v; logs: %s",
+						end, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
+				}
+			})
+		}
+	}
 }
 
 // A staging whose start mode is unknown, a row from before the mode was recorded, does not land in

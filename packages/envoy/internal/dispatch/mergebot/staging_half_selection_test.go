@@ -47,7 +47,6 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 			t.Fatal(ok, err)
 		}
 		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
-			// A passed land staging stays in flight until its group lands; this fixture's has landed.
 			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=tested_at where repo=$1 and id=$2`, stagingRepo, s.ID); err != nil {
 				t.Fatal(err)
 			}
