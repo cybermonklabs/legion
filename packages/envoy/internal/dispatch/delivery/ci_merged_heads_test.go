@@ -215,8 +215,9 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 
 // TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing: the merge of a pull request whose final head
 // the bucket holds no record of keeps nothing and is acknowledged; so is one where NATS has no CI
-// bucket at all, which is no read that a redelivery mends. One whose record overflowed keeps
-// nothing, and the intake logs a WARN naming the head.
+// bucket at all, which is no read that a redelivery mends, and the intake logs a WARN naming the
+// bucket and the pull request. One whose record overflowed keeps nothing, and the intake logs a
+// WARN naming the head.
 func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("no CI bucket", func(t *testing.T) {
@@ -233,10 +234,18 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 		if kept := keptRuns(t, r.ctx, r.pool, head); len(kept) != 0 {
 			t.Fatalf("the merge of #103 with no CI bucket kept %v, want nothing", kept)
 		}
+		warned := false
 		for _, record := range logs() {
 			if record["msg"] == mergedHeadHandBackLine {
 				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
 			}
+			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == bus.CIStateBucket &&
+				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, bus.CIStateBucket, head, logs())
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {

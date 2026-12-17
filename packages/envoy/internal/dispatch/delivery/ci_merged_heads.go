@@ -23,6 +23,7 @@ const (
 const (
 	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
 	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
+	mergedHeadNoBucketLine = "dispatch delivery: NATS answers that it holds no CI bucket, so Dispatch keeps none of a merged pull request's final head's runs"
 )
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
