@@ -396,6 +396,16 @@ func detachAuthorized(ctx context.Context, q queryer, writer issueWriter, statem
 	return true, nil
 }
 
+// controllerHolds is detachAuthorized reading the binding by controllerP0Select, with a share lock
+// that holds the binding through the write that holds q when lock is set. Each statement is a
+// constant, which the keyed-write guard reads.
+func controllerHolds(ctx context.Context, q queryer, writer issueWriter, lock bool, projects ...string) (bool, error) {
+	if lock {
+		return detachAuthorized(ctx, q, writer, controllerP0Select+` for share`, projects...)
+	}
+	return detachAuthorized(ctx, q, writer, controllerP0Select, projects...)
+}
+
 // detachRefusal is the 403 DETACH_NOT_PERMITTED of the detach refused names, under a challenge for
 // person, the scope that would make the write.
 func detachRefusal(refused string) error {
@@ -410,11 +420,7 @@ func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, 
 	if !detachNeedsController(writer) {
 		return nil
 	}
-	statement := controllerP0Select
-	if lock {
-		statement += ` for share`
-	}
-	controller, err := detachAuthorized(ctx, q, writer, statement, childProject)
+	controller, err := controllerHolds(ctx, q, writer, lock, childProject)
 	if err != nil || controller {
 		return err
 	}

@@ -658,27 +658,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
-	if parentProvided && parent == nil && before.Parent != nil && detachNeedsController(call.writer) {
-		// The share lock keeps the controller's binding until this write commits.
-		authorized, err := detachAuthorized(ctx, tx, call.writer, controllerP0Select+` for share`, before.Project)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if !authorized {
-			return issueWriteResult{}, detachRefusal(fmt.Sprintf("%s stays under %s", key, *before.Parent))
-		}
-	}
-	if parentProvided && parent != nil && !stringPointersEqual(before.Parent, parent) {
-		if err := refuseReparentGiveAway(ctx, tx, call.writer, before.Project, key, before.Parent, *parent, true); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
+	var statusWritten *string
 	if input.Status != nil {
-		// The share locks keep the controller's binding and the architect's role row until this
-		// write commits.
-		if err := s.refuseStatusWriteWithoutRight(ctx, tx, call.writer, issueWriteStepOfPatch(before, &status, parentProvided, parent), true); err != nil {
-			return issueWriteResult{}, err
-		}
+		statusWritten = &status
+	}
+	// The read phase judges the writer's rights without locks, as decidePatchP0 judges P0; the write
+	// phase judges them again under share locks (refuseWriteWithoutRight below).
+	if err := s.refuseWriteWithoutRight(ctx, tx, call.writer, key, before, statusWritten, parentProvided, parent, nil, false); err != nil {
+		return issueWriteResult{}, err
 	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them
 	// (before), under the dependency locks and its owner lock. Every write of an issue's links
@@ -704,8 +691,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		// The share lock keeps the controller's binding until this write commits.
-		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before, labels, true); err != nil {
+		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before, labels, false); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -903,6 +889,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The write phase: the statements from here on run back to back.
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	var labelsWritten *[]string
+	if input.Labels != nil {
+		labelsWritten = &labels
+	}
+	if err := s.refuseWriteWithoutRight(ctx, tx, call.writer, key, before, statusWritten, parentProvided, parent, labelsWritten, true); err != nil {
 		return issueWriteResult{}, err
 	}
 	if changed {

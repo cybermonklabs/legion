@@ -74,11 +74,7 @@ func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, w
 	if hold, err := s.statusRightsHold(ctx, q, step.key, step.project, *parent); err != nil || !hold {
 		return err
 	}
-	statement := controllerP0Select
-	if lock {
-		statement += ` for share`
-	}
-	controller, err := detachAuthorized(ctx, q, writer, statement, step.project)
+	controller, err := controllerHolds(ctx, q, writer, lock, step.project)
 	if err != nil || controller {
 		return err
 	}
@@ -102,6 +98,38 @@ func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, w
 	return nil
 }
 
+// refuseWriteWithoutRight judges a PATCH's writer rights on the issue before as the write leaves
+// it: a detach, a re-parent, a status (status, nil for none) and the removal of the legion label
+// (labels, nil for none). lock holds the controller's binding and the architect's role row through
+// the write that holds tx. The read phase judges with lock off and the write phase again with it
+// on, so a binding that moves between the two, as recheckPatchP0 lets it, is read as it stands
+// when the write commits.
+func (s *server) refuseWriteWithoutRight(ctx context.Context, tx pgx.Tx, writer issueWriter, key string, before model.Issue, status *string, parentProvided bool, parent *string, labels *[]string, lock bool) error {
+	if parentProvided && parent == nil && before.Parent != nil && detachNeedsController(writer) {
+		authorized, err := controllerHolds(ctx, tx, writer, lock, before.Project)
+		if err != nil {
+			return err
+		}
+		if !authorized {
+			return detachRefusal(fmt.Sprintf("%s stays under %s", key, *before.Parent))
+		}
+	}
+	if parentProvided && parent != nil && !stringPointersEqual(before.Parent, parent) {
+		if err := refuseReparentGiveAway(ctx, tx, writer, before.Project, key, before.Parent, *parent, lock); err != nil {
+			return err
+		}
+	}
+	if status != nil {
+		if err := s.refuseStatusWriteWithoutRight(ctx, tx, writer, issueWriteStepOfPatch(before, status, parentProvided, parent), lock); err != nil {
+			return err
+		}
+	}
+	if labels != nil {
+		return refuseLegionLabelRemoval(ctx, tx, writer, before, *labels, lock)
+	}
+	return nil
+}
+
 // statusWriteRefusal is the 403 STATUS_WRITE_NOT_PERMITTED whose message begins with refused, under
 // a challenge for person, the scope that would make the write.
 func statusWriteRefusal(refused string) error {
@@ -110,24 +138,32 @@ func statusWriteRefusal(refused string) error {
 	return refusal
 }
 
-// refuseStatusWriteBeforeSettlement is refuseStatusWriteWithoutRight for a close, read on the pool
-// before the close settles the issue's documents, so a refused close settles nothing. parent and
+// refuseStatusWriteBeforeSettlement is refuseStatusWriteWithoutRight for a close, read before the
+// close settles the issue's documents, so a refused close settles nothing. parent and
 // parentProvided are the parent the close's body names. The check under the owner lock decides
-// each close this read lets through.
+// each close this read lets through. The read runs in a read-only transaction of its own: its walk
+// (legionManagedUnderSQL) is built, so the keyed-write guard cannot read it where it is sent;
+// Postgres refuses any write in this transaction instead, and a rolled-back transaction marks no
+// Idempotency-Key.
 func (s *server) refuseStatusWriteBeforeSettlement(ctx context.Context, writer issueWriter, key, status string, parentProvided bool, parent *string) error {
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
 	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	step := issueWriteStep{key: key, statusAfter: &status, reparent: parentProvided, parentAfter: parent}
-	err = pool.QueryRow(ctx, `select project_key, status, parent_key from issues where key = $1`, key).Scan(&step.project, &step.statusBefore, &step.parentBefore)
+	err = tx.QueryRow(ctx, `select project_key, status, parent_key from issues where key = $1`, key).Scan(&step.project, &step.statusBefore, &step.parentBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.refuseStatusWriteWithoutRight(ctx, pool, writer, step, false)
+	return s.refuseStatusWriteWithoutRight(ctx, tx, writer, step, false)
 }
 
 // statusRightsHold reports whether the rights on a child's status hold for key, a child of project
@@ -162,11 +198,7 @@ func refuseLegionLabelRemoval(ctx context.Context, q queryer, writer issueWriter
 	if held == "" || legionLabelOf(labels) != "" || !detachNeedsController(writer) {
 		return nil
 	}
-	statement := controllerP0Select
-	if lock {
-		statement += ` for share`
-	}
-	controller, err := detachAuthorized(ctx, q, writer, statement, issue.Project)
+	controller, err := controllerHolds(ctx, q, writer, lock, issue.Project)
 	if err != nil || controller {
 		return err
 	}
