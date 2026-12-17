@@ -1068,6 +1068,7 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
 	// parallel tests read.
 	requireRoleNamespaces(t)
+	requireLongNameRefusal(t)
 	useContainedDeleter(t)
 	dir := t.TempDir()
 	handle, err := openVolumeDir(dir)
@@ -1106,6 +1107,24 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the entry the deleter answered removed is still there: %v", err)
 	}
+}
+
+// requireLongNameRefusal ends t, by skipOutsideCI, where this kernel answers the unlink of a name
+// longer than NAME_MAX, made through a directory's descriptor as the deleter makes it, with
+// anything but ENAMETOOLONG. A build pod's gVisor answers ENOENT, which the deleter reads as an
+// entry already gone (treeRemoval.remove), so no refusal of such a name can be shown there.
+func requireLongNameRefusal(t *testing.T) {
+	t.Helper()
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	err = unix.Unlinkat(int(dir.Fd()), strings.Repeat("x", 256), 0)
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return
+	}
+	skipOutsideCI(t, "this kernel answers the unlink of a name longer than NAME_MAX with %v, not ENAMETOOLONG, so the deleter reads it as an entry already gone and no refusal of such a name can be shown; run it on a native Linux kernel", err)
 }
 
 // A request naming a descriptor below the first the trimmer passes is refused before anything is
