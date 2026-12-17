@@ -1315,11 +1315,12 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
-// beginMeaningScan opens a bounded meaning transaction for search and related-item checks.
-// present is true for a search of the present that runs a BM25 read before the meaning statement.
-func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, error) {
+// beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan,
+// with neither the BM25 read's plan settings nor searchCountWorkMem, since a check runs no BM25
+// read and holds no count. A search opens its own through beginMeaningRead.
+func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchRead(ctx, searchMeaningScan, bound, present)
+	return s.beginSearchRead(ctx, searchMeaningScan, bound, false)
 }
 
 // beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
@@ -1346,10 +1347,11 @@ func (s *server) beginMeaningRead(ctx context.Context, parameters searchParamete
 // names a project or several: its capped count (searchBM25Totals) fetches every project's rows
 // that hold a word of the query through the GIN index's bitmap and keeps its own project's, so a
 // lossy bitmap makes it test the words again on every row of each lossy block. A search of every
-// project keeps most of the rows its count fetches and stops at searchTotalCap after the first
-// blocks, lossy or not, so it keeps the default. Leaving the default there also leaves the meaning
-// arms' HNSW walks of an every-project search as they were (searchCountWorkMem says how work_mem
-// caps a walk).
+// project keeps the default. An unfiltered one by a viewer who sees most projects keeps most of
+// the rows its count fetches and stops at searchTotalCap after the first blocks, lossy or not; one
+// with an author, status, date or kind filter, or by a member who sees few projects, keeps few and
+// could gain, but stays at the default until a measurement of its meaning arms' HNSW walks, whose
+// cap work_mem also raises (searchCountWorkMem says how), shows that harmless.
 func (p searchParameters) countScan(scan []string) []string {
 	if p.versions != nil || (p.project == "" && p.projectScope() != searchSeveralProjects) {
 		return scan
@@ -1377,13 +1379,16 @@ func (p searchParameters) countScan(scan []string) []string {
 // corpus neither cap ended a walk (searchMeaningScan's hnsw.iterative_scan note: work_mem 256MB
 // moved nothing), and dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-sql compares
 // the pages and times of production's scoped meaning statements at 4 and 16 MB.
-// work_mem bounds each sort and bitmap of a statement, each hash at hash_mem_multiplier times it
-// (2 by default), and each HNSW scan, not the statement: production ran at most 13 meaning
-// searches at once (p99 5) between 2026-12-17 01:29Z and 14:18Z
-// (dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt), which at 16 MB for each of
-// the count's bitmap, the page's sorts and hashes, and each arm's HNSW scan is a few GB at most of
-// its 208 GB. A search at a cut counts with a statement of its own and a related-item check holds
-// no count, so neither sets it.
+// work_mem bounds each sort, bitmap and HNSW scan of a statement, and each hash at
+// hash_mem_multiplier times it (2 by default), not the statement. A meaning statement's plan holds
+// about 30 sorts and window aggregates and 15 hashes and memoizes, so its ceiling at 16 MB is
+// about 1 GB, and production ran at most 36 searches at once (13 of them meaning searches; p99 13
+// and 5) between 2026-12-17 01:29Z and 14:18Z
+// (dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt): about 36 GB of its 208 GB if
+// every node of every one filled. A node takes only what it needs: in production's plans they took
+// 25 to 64 kB each, so the growth that counts is the count's bitmap, about 7.5 MB at 118,177
+// pages, and any HNSW scan that reached 4 MB. A search at a cut counts with a statement of its own
+// and a related-item check holds no count, so neither sets it.
 const searchCountWorkMem = `set local work_mem = '16MB'`
 
 // searchScanSettings puts the timeout before the other transaction settings.
@@ -3247,7 +3252,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
 //
-// The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
+// The meaning statement runs with searchMeaningScan's settings (beginMeaningRead), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.

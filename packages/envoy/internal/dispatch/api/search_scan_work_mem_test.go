@@ -67,7 +67,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		{"keyword search at a cut", atCut, cutOfOneProject, keywordRead(server), pooled},
 		{"meaning search at a cut", atCut, cutOfOneProject, meaningRead(server), pooled},
 		{"related-item check", ctx, oneProject, func(ctx context.Context, _ searchParameters) (pgx.Tx, error) {
-			return server.beginMeaningScan(ctx, false)
+			return server.beginMeaningScan(ctx)
 		}, pooled},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
