@@ -117,19 +117,6 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-<<<<<<< HEAD
-# Rules 12 to 17 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
-# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
-# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
-# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
-# to none of them.
-#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
-#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
-#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
-#      changes job's ref step says whether the run is of main;
-#  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
-#      merge-group run, and a job named for a required check that carries one;
-=======
 # Rules 12 to 14, 18 and 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
 # in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
@@ -141,7 +128,6 @@
 #      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
 #      run, and such a job named other than merge_group_check_name gives, with another `if:` than
 #      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or needed by ci-ok;
->>>>>>> origin/main
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -150,21 +136,6 @@
 #      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
 #      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
 #      input's default or a call's inputs make them;
-<<<<<<< HEAD
-#  15. a workflow other than ci.yaml that runs on merge_group;
-#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
-#      old class list in the env, the report step last in every job but `changes` and the
-#      CI_OK_EXEMPT ones, and no report step and no `ci-ok-changes` in a call of a file
-#      UNREPORTED_CALLS names (ci-image-build.yaml), the required checks' names and `if:`s, the
-#      reconcile step's `if:`, `ref_is_main` and its ref step, ci-ok's `needs:`, and an
-#      `always()` call in the job-level `if:` of a job that can carry ci-ok, which is true on a
-#      cancelled run too (step conditions are not read);
-#  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
-#      the texts of the table BINARIES_FILLS, in its directory, on the same Go.
-#
-# A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 17 pass over a tree that holds one.
-=======
 #  15 to 17. not used;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS;
@@ -173,13 +144,12 @@
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults; rules 12 to 14, 18 and 19 pass over a tree that holds one.
->>>>>>> origin/main
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
-# actions' cache steps too. Any other file of those directories is passed over. Files are
-# discovered by listing the directories, not by asking git, so an unsnapshotted change cannot read
-# green locally.
+# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
+# directories is passed over. Files are discovered by listing the directories, not by asking git,
+# so an unsnapshotted change cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it as //.github/scripts:check_workflow_files and in .github/workflows/workflow-files.yaml.
@@ -188,11 +158,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-<<<<<<< HEAD
-# is bun_test_steps.py and rules 12 to 17 are ci_workflow_rules.py; rule 7 also reads the command
-=======
 # is bun_test_steps.py and rules 12 to 14, 18 and 19 are ci_workflow_rules.py; rule 7 also reads the command
->>>>>>> origin/main
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
@@ -244,7 +210,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 17's refusals are printed through it
+    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
     too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
@@ -921,11 +887,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-<<<<<<< HEAD
-# Rules 12 to 17, ci_workflow_rules.py's, over the tree at the working directory: each refusal
-=======
 # Rules 12 to 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
->>>>>>> origin/main
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -938,11 +900,7 @@ preloaded = (
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
     else None
 )
-<<<<<<< HEAD
-router_problems = ci_workflow_rules.check(
-=======
 rule_problems, rule_report = ci_workflow_rules.check(
->>>>>>> origin/main
     documents=preloaded,
     reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
     refused_workflows=refused_workflows,
@@ -984,17 +942,10 @@ print(
     f"rule 11 read none"
 )
 print(
-<<<<<<< HEAD
-    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
-    f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
-    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
-    f"texts; and no other workflow runs on a merge group"
-=======
     f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
     f"each check another workflow posts on a pull request, and restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores; "
     + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"
->>>>>>> origin/main
 )
 PY
