@@ -2230,7 +2230,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 		for _, image := range []map[string]any{row.before, row.after} {
 			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
 		}
-		if holds || identifierKeyOfRequest(row, facts) || identifierActedEvent(row, facts) {
+		if holds || identifierKeyOfRequest(row, facts) {
 			take(i)
 		}
 	}
