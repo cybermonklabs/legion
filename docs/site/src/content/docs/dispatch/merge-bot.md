@@ -407,16 +407,23 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks the exact required-check set in the repository ruleset, each check pinned
-  to the App that posts it, a bypass list that lets only the repository Admin role bypass, through
-  a pull request, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
+  to the App that posts it, a bypass list that holds only the repository Admin role in mode
+  `pull_request`, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
   protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
-  has no `merge_group` trigger.
+  has no `merge_group` trigger. In the ruleset's history, the cutover's write, the latest that made
+  `merge-bot` required, must leave the queue settings unchanged at 5 entries to build and 10 to
+  merge.
+- `queue-settings` checks, from the cutover on, that the ruleset's history raises
+  `max_entries_to_build` and then `max_entries_to_merge` to 50, one setting per write, the first
+  after the first watched group merged, each with an R1 reading on INFRA-6469 before and after it,
+  and that a setting whose after reading was worse is back at its earlier value. A reading is worse
+  when merges per hour fall, or the median from last enqueue to merge rises, by more than 10%.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `github-groups` changes a separately named scratch repository to test merge-group behavior.
   It refuses the production repository. Never use this check as a read-only production query.
