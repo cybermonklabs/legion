@@ -118,6 +118,7 @@ packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
 # Areas whose files no tool reads, whatever their kind.

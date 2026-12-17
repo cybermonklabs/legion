@@ -10,6 +10,6 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", File: true, Required: "when DISPATCH_CLICKHOUSE_URL is set and the schema user has a password",
 			Description: "The password of `DISPATCH_CLICKHOUSE_SCHEMA_USER`; `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE` names a file holding it instead."},
 		{Name: "DISPATCH_CLICKHOUSE_NATS_COLLECTION", Required: "when DISPATCH_CLICKHOUSE_URL is set",
-			Description: "The named collection in ClickHouse's server configuration that holds the NATS servers (`nats_url`, `nats_server_list`) and the credential (`nats_credential_file`) the event store's NATS tables read the bus with, a name of letters, digits and `_` that does not start with a digit. The migrations name it; they hold no server address and no credential."},
+			Description: "The named collection in ClickHouse's server configuration that holds the NATS servers (`nats_url` or `nats_server_list`) and the credential the event store's NATS tables read the bus with: `nats_username` and, in `nats_password`, the account issuer's signed user JWT, since the hub drops a credentials file's JWT. It is a name of letters, digits and `_` that does not start with a digit. The migrations name it; they hold no server address and no credential. To rotate the credential, rewrite the collection, run `SYSTEM RELOAD CONFIG`, then detach and attach `events.nats_notifications` and `events.nats_ci`, with their views detached first and attached last."},
 	},
 })

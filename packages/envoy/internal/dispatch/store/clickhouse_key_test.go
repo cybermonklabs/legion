@@ -24,7 +24,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the session that holds the key first: %v", err)
 	}
-	t.Cleanup(func() { holder.Close(context.WithoutCancel(ctx)) })
+	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(ctx)) })
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", ClickHouseMigrationLockKey); err != nil {
 		t.Fatalf("take the ClickHouse migration key on the test's own session: %v", err)
 	}

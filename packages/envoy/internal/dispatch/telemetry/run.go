@@ -23,7 +23,8 @@ type Config struct {
 	// Schema is the login the migrations run as.
 	Schema Login
 	// NATSCollection is the named collection in ClickHouse's server configuration that holds the
-	// NATS servers and the credential file the NATS tables read the bus with.
+	// NATS servers and the credential (nats_username, nats_password) the NATS tables read the bus
+	// with.
 	NATSCollection string
 }
 

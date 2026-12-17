@@ -78,7 +78,7 @@ func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("send a statement to clickhouse: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return "", fmt.Errorf("read clickhouse's answer: %w", err)
