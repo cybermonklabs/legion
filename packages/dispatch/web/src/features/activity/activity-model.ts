@@ -291,7 +291,7 @@ function describe(
       // state, so its receipt is read by the rule every surface reads an attempt by
       // (`attemptOutcome`) first, and never says the message was delivered.
       const outcome = attemptOutcome({
-        error: event.payload.error,
+        ...(event.payload.error === undefined ? {} : { error: event.payload.error }),
         heldReason: event.payload.held_reason,
         replyReason: event.payload.reply_reason,
         state: deliveryOutcomeState(event.payload.state),

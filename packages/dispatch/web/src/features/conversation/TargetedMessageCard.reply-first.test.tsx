@@ -26,7 +26,7 @@ function card(attempts: readonly TargetedMessageAttempt[]) {
   );
 }
 
-function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+function acceptedRow(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   return {
     ...messageDeliveryFields(),
     accepted_as: "user_turn",
@@ -40,9 +40,12 @@ function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
     reply_id: null,
     session_id: "planner",
     state: "sent",
-    withdrawn_at: "2026-10-12T01:00:06Z",
     ...overrides,
   };
+}
+
+function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+  return acceptedRow({ withdrawn_at: "2026-10-12T01:00:06Z", ...overrides });
 }
 
 // A row an older writer left can hold both the session's reply and a Stop's withdrawal. The
@@ -68,7 +71,7 @@ for (const receipt of ["pending", "legacy"] as const) {
         row({
           error,
           state: "failed",
-          write_receipt: receipt === "legacy" ? undefined : receipt,
+          ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
         }),
       ],
       "planner",
@@ -109,8 +112,7 @@ test("the card keeps withdrawal above Dispatch's own expiry", () => {
 });
 
 test("the delivery card shows held reasons beside the pending receipt and removes them on clear", () => {
-  const held = row({
-    withdrawn_at: undefined,
+  const held = acceptedRow({
     write_receipt: "pending",
     held_reason: "record_unsaved",
   });
@@ -133,10 +135,9 @@ test("the delivery card shows held reasons beside the pending receipt and remove
 
 for (const end of ["gone", "expired"] as const) {
   test(`a ${end} session's held card keeps its held explanation beside the late-resume warning without Retry`, () => {
-    const held = row({
-      withdrawn_at: undefined,
+    const held = acceptedRow({
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
-      write_receipt_expired_at: end === "expired" ? "2026-10-12T01:00:06Z" : undefined,
+      ...(end === "expired" ? { write_receipt_expired_at: "2026-10-12T01:00:06Z" } : {}),
       state: end === "expired" ? "failed" : "sent",
       error: end === "expired" ? "The session ended without confirming a transcript write." : null,
       held_reason: "record_unsaved",
@@ -160,9 +161,7 @@ for (const end of ["gone", "expired"] as const) {
 }
 
 test("a held attempt without receipt metadata explains the hold rather than claiming delivery", () => {
-  const held = row({
-    withdrawn_at: undefined,
-    write_receipt: undefined,
+  const held = acceptedRow({
     held_reason: "behind_undecided",
   });
   const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
@@ -186,9 +185,8 @@ const WAITING = "Waiting for the session to confirm a transcript write or store 
 // same pending attempt with no hold reads the waiting line.
 for (const receipt of ["pending", "legacy"] as const) {
   test(`a live ${receipt} attempt held as the undecided input reads its held line alone in place of the waiting line, with no Retry`, () => {
-    const held = row({
-      withdrawn_at: undefined,
-      write_receipt: receipt === "legacy" ? undefined : receipt,
+    const held = acceptedRow({
+      ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
       held_reason: "undecided_input",
     });
     const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
@@ -215,8 +213,7 @@ for (const receipt of ["pending", "legacy"] as const) {
 // alone, no held line and no Retry. Control: the same Send still held behind_undecided shows its
 // held line under the waiting line.
 test("an attempt awaiting its take reads the waiting line alone; behind the undecided input it adds its held line", () => {
-  const awaiting = row({
-    withdrawn_at: undefined,
+  const awaiting = acceptedRow({
     write_receipt: "pending",
     held_reason: "awaiting_take",
   });
@@ -246,12 +243,12 @@ test("an attempt awaiting its take reads the waiting line alone; behind the unde
 
 /** The card of an accepted Send whose attempt carries `overrides`, once its session is gone (left
  *  the live list, as a session that stopped, was suspended or is only unlisted does) or once
- *  Dispatch's gone deadline expired the attempt. */
-function endedCard(end: "gone" | "expired", overrides: Partial<MessageDelivery>) {
-  const attempt = row({
-    withdrawn_at: undefined,
-    write_receipt: end === "expired" ? "unconfirmed" : "pending",
-    write_receipt_expired_at: end === "expired" ? "2026-10-12T02:00:00Z" : undefined,
+ *  Dispatch's gone deadline expired the attempt; `receipt` is false for an attempt that carries no
+ *  write receipt. */
+function endedCard(end: "gone" | "expired", overrides: Partial<MessageDelivery>, receipt = true) {
+  const attempt = acceptedRow({
+    ...(receipt ? { write_receipt: end === "expired" ? "unconfirmed" : "pending" } : {}),
+    ...(end === "expired" ? { write_receipt_expired_at: "2026-10-12T02:00:00Z" } : {}),
     state: end === "expired" ? "failed" : "sent",
     error: end === "expired" ? "The session ended without confirming a transcript write." : null,
     ...overrides,
@@ -325,8 +322,7 @@ for (const end of ["gone", "expired"] as const) {
 /** An accepted attempt whose session's reply said whether it arrived cannot be told
  *  (`reply_reason`), as Dispatch keeps it: its state, receipt and hold as they stood. */
 function codedReply(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
-  return row({
-    withdrawn_at: undefined,
+  return acceptedRow({
     write_receipt: "pending",
     held_reason: "undecided_input",
     held_at: "2026-10-12T01:00:30Z",
@@ -360,8 +356,7 @@ test("a cannot-tell reply with no hold reads not yet known from its code alone; 
     expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    const failed = row({
-      withdrawn_at: undefined,
+    const failed = acceptedRow({
       write_receipt: "pending",
       state: "failed",
       error: NOT_YET_KNOWN,
@@ -378,12 +373,12 @@ test("a cannot-tell reply with no hold reads not yet known from its code alone; 
 // other mode stays offered, with no same-mode Retry and no "Failed:".
 for (const end of ["live", "gone"] as const) {
   test(`a ${end} session's cannot-tell reply to a never-accepted attempt heads its card, with no waiting line`, () => {
-    const unaccepted = codedReply({
+    const unaccepted = acceptedRow({
       accepted_as: null,
       accepted_at: null,
-      write_receipt: undefined,
       held_reason: null,
       held_at: null,
+      reply_reason: "transcript_unread",
     });
     const listed = end === "live" ? "planner" : "reviewer";
     const view = render(
@@ -409,9 +404,7 @@ for (const end of ["live", "gone"] as const) {
 for (const end of ["live", "gone"] as const) {
   for (const held of [false, true]) {
     test(`a ${end} session's cannot-tell reply to an older plugin's acceptance${held ? " held as the undecided input" : ""} reads not yet known, never Delivered`, () => {
-      const accepted = row({
-        withdrawn_at: undefined,
-        write_receipt: undefined,
+      const accepted = acceptedRow({
         ...(held
           ? { held_at: "2026-10-12T01:00:30Z", held_reason: "undecided_input" as const }
           : {}),
@@ -452,6 +445,7 @@ test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; 
     error:
       "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
   });
+  const { reply_reason: _replyReason, ...uncoded } = expired;
   const view = render(card(deliveryAttempts([expired], "planner", "session:planner", [])));
   try {
     expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
@@ -463,7 +457,7 @@ test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; 
     view.rerender(
       card(
         deliveryAttempts(
-          [{ ...expired, reply_reason: undefined, held_reason: null, held_at: null }],
+          [{ ...uncoded, held_reason: null, held_at: null }],
           "planner",
           "session:planner",
           []
@@ -543,7 +537,7 @@ for (const hold of [null, "awaiting_take"] as const) {
 }
 
 test("a gone session's Send of a plugin that records no handoff, queued and awaiting its take, reads the undecided input's held line", () => {
-  const view = render(endedCard("gone", { write_receipt: null, held_reason: "awaiting_take" }));
+  const view = render(endedCard("gone", { held_reason: "awaiting_take" }, false));
   try {
     expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
     expect(screen.queryByText(NOT_DELIVERED)).not.toBeInTheDocument();
@@ -586,10 +580,12 @@ for (const [name, taken, words] of [
     { reason: "turn_incomplete", tool_record: "named", tools: ["Bash"], turn_ended: true },
     "Taken by the session; its transcript record was not saved. It may have started these tools: Bash.",
   ],
-] as const) {
+] satisfies [string, NonNullable<MessageDelivery["taken"]>, string][]) {
   test(`a take with ${name} reads the session's report of it, with no Retry`, () => {
-    const taken_ = { write_receipt: "taken", taken, withdrawn_at: undefined } as const;
-    const view = render(card(deliveryAttempts([row(taken_)], "planner", "session:planner")));
+    const taken_ = { write_receipt: "taken", taken } as const;
+    const view = render(
+      card(deliveryAttempts([acceptedRow(taken_)], "planner", "session:planner"))
+    );
     try {
       expect(screen.getByText(words)).toBeInTheDocument();
       expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
