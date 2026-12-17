@@ -1,6 +1,8 @@
 package admit
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -62,17 +65,22 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	approveWith(old, accepting, 41)
 	// Entering acceptance does not launch the architect. Queue its resumed task as the old
 	// engine does when it resumes a phase worker, so this issue too has a start at the release.
+	// The start is made in a fact and settled as a fact's application settles it: the engine hands
+	// a promoted start to the workflow core, which makes it at the fact's settle (INFRA-3570 S2).
 	acceptingIssue := issue(t, pool, accepting)
-	inTx(t, pool, func(tx pgx.Tx) {
-		s, err := old.engine.PromotedScope(t.Context(), tx, acceptingIssue, claim.RoleArchitect)
+	if err := store.Transact(old.engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)
 		if err != nil {
-			t.Fatalf("scope the accepting start: %v", err)
+			return fmt.Errorf("scope the accepting start: %w", err)
 		}
-		held, err := old.engine.StartPromotedWorker(t.Context(), tx, s, claim.RoleArchitect, false, nil)
+		held, err := old.engine.StartPromotedWorker(ctx, tx, s, claim.RoleArchitect, false, nil)
 		if err != nil || held {
-			t.Fatalf("queue the accepting start: held %t, error %v", held, err)
+			return fmt.Errorf("queue the accepting start: held %t, error %v", held, err)
 		}
-	})
+		return old.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	approveWith(old, retro, 42)
 	signOffForKeptSlot(t, pool, old, retro)
 	approveWith(old, merging, 43)

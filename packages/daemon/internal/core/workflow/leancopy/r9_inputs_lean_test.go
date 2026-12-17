@@ -11,21 +11,17 @@ import (
 // r9WorkflowInputs are the inputs of R9's list that the workflow core takes, each as the generator's
 // fixed seeds must reach it (INFRA-6532 spec R9 and R10: "A generator makes sequences that reach
 // every input of R9"): Dispatch issue events and statuses, late (a lifecycle fact of a generation
-// that ended, the withdrawals backlog and project pause, a wait withdrawn because a plan change left
-// its agent unwanted or its task gone), GitHub merges late or never (a merged pull request, one
-// merged into another issue's base, one that comes after its task left implementing), a restart
-// (pod loss) while the core owes a task or holds a wait, and reports and results late or repeated (a
-// delivery of a task already delivered, a work point after its obligation closed). The hand cases
-// of TestAgentWaitAgreesWithLean compare the withdrawals no_longer_wanted and task_withdrawn once
-// each; no generated sequence, and so no fuzz input, reaches them.
+// that ended, a wait withdrawn because a plan change left its agent unwanted or its task gone),
+// GitHub merges late or never (a merged pull request, one merged into another issue's base, one that
+// comes after its task left implementing), a restart (pod loss) while the core owes a task or holds a
+// wait, and reports and results late or repeated (a delivery of a task already delivered, a work
+// point after its obligation closed). The hand cases of TestAgentWaitAgreesWithLean compare the
+// withdrawals no_longer_wanted and task_withdrawn once each; no generated sequence, and so no fuzz
+// input, reaches them.
 var r9WorkflowInputs = []string{
-	"agent waits withdrawn by backlog withdraws a wait",
-	"agent waits withdrawn by project pause withdraws a wait",
-	"agent waits withdrawn by run end withdraws a wait",
-	"agent waits withdrawn of an ended generation changes nothing",
 	"agent available of an ended generation changes nothing",
 	"settle withdraws an owed task as run end",
-	"moot backlog", "moot run_end", "moot no_longer_wanted", "moot task_withdrawn",
+	"moot run_end", "moot no_longer_wanted", "moot task_withdrawn",
 	"pull request event of a merged pull request",
 	"pull request event merged into another issue's base",
 	"pull request event after its task left implementing",
@@ -51,18 +47,6 @@ func r9Reach(seen map[string]bool, closed map[core.EffectID]bool, before workflo
 	}
 	waiting := slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool { return w.Episode != 0 })
 	switch e.Kind {
-	case workflow.EventAgentWaitsWithdrawn:
-		switch {
-		case e.AgentWithdrawal == core.Backlog && moots("start", core.Backlog):
-			seen["agent waits withdrawn by backlog withdraws a wait"] = true
-		case e.AgentWithdrawal == core.ProjectPause && moots("start", core.ProjectPause):
-			seen["agent waits withdrawn by project pause withdraws a wait"] = true
-		case e.AgentWithdrawal == core.RunEnd && moots("start", core.RunEnd):
-			seen["agent waits withdrawn by run end withdraws a wait"] = true
-		}
-		if waiting && e.AgentGeneration < before.Generation && len(effects) == 0 {
-			seen["agent waits withdrawn of an ended generation changes nothing"] = true
-		}
 	case workflow.EventAgentAvailable:
 		if waiting && e.AgentGeneration < before.Generation && len(effects) == 0 {
 			seen["agent available of an ended generation changes nothing"] = true

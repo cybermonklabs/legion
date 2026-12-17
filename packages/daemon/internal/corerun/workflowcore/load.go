@@ -102,7 +102,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Agent: string(step.Agent),
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
 			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
@@ -155,6 +155,21 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// occupantPlace is the place on its task's line, as the core numbers it, of step, a running step of
+// the issue: its own place (record.RunningStep.At), else the task's place where it names none of its
+// own, read as the engine's busy read read it; 0 where that line holds no such place.
+func occupantPlace(lines []line, step record.RunningStep) int64 {
+	l, ok := lineOfRun(lines, step.Task)
+	if !ok {
+		return 0
+	}
+	place := step.Place
+	if step.At != (record.TaskPlace{}) {
+		place = step.At
+	}
+	return l.place(place)
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of

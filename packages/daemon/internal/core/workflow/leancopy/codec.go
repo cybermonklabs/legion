@@ -1116,27 +1116,24 @@ func MarkRefusal(at int64, f workflow.Refusal) workflow.Refusal {
 		Words: leancodec.MarkString(at+3, f.Words)}
 }
 
-// The copy's AgentOccupant carries the place of the running step (S2, INFRA-6532: the busy read of a handed start
-// asks under which agent the task's own open run at that place works). The Go core's struct gains the field with
-// the Go half of that slice; until then this writes a zero in its place and reads it away, so the two sides stay
-// one wire and the comparison keeps answering for every rule the slice does not change.
+// PutAgentOccupant writes a as the copy's AgentOccupant: Task, Place, Agent, ClaimAgent and
+// ChildrenHeld.
 func PutAgentOccupant(w *leancodec.Writer, a workflow.AgentOccupant) {
 	w.String(a.Task)
-	w.Int64(0)
+	w.Int64(a.Place)
 	w.String(a.Agent)
 	w.String(a.ClaimAgent)
 	w.Bool(a.ChildrenHeld)
 }
 
 func GetAgentOccupant(r *leancodec.Reader) workflow.AgentOccupant {
-	task := r.String()
-	_ = r.Int64()
-	return workflow.AgentOccupant{Task: task, Agent: r.String(), ClaimAgent: r.String(), ChildrenHeld: r.Bool()}
+	return workflow.AgentOccupant{Task: r.String(), Place: r.Int64(), Agent: r.String(), ClaimAgent: r.String(), ChildrenHeld: r.Bool()}
 }
 
 func MarkAgentOccupant(p int64, a workflow.AgentOccupant) workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: leancodec.MarkString(p+1, a.Task), Agent: leancodec.MarkString(p+3, a.Agent),
-		ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent), ChildrenHeld: leancodec.MarkBool(p+5, a.ChildrenHeld)}
+	return workflow.AgentOccupant{Task: leancodec.MarkString(p+1, a.Task), Place: leancodec.MarkInt64(p+2, a.Place),
+		Agent: leancodec.MarkString(p+3, a.Agent), ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent),
+		ChildrenHeld: leancodec.MarkBool(p+5, a.ChildrenHeld)}
 }
 
 func PutAgentWaiter(w *leancodec.Writer, a workflow.AgentWaiter) {

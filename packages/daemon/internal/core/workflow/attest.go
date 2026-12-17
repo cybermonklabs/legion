@@ -730,8 +730,17 @@ func (st *stepping) mergeAttested(ti int) bool {
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
+// waitAttestation holds the task at index ti in its attestation wait: the wait withdraws the starts
+// still owed at the task's place and role (moot, entry superseded), as an entry does before it waits
+// for an agent, then forgets the task's occupant; the wait's release owes a fresh entry. A start left
+// owed would still be sent while no occupant holds its agent, so a second task could start on that
+// agent (INFRA-3570 S2; the copy's Faults/AttestWaitKeepsOwed).
 func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
+		st.mootOwed(func(o Owed) bool {
+			s, _ := stepAt(t, t.At)
+			return o.Task == t.ID && o.Place == t.At && o.Role == s.Role
+		}, core.EntrySuperseded)
 		st.forgetRunningAgent(t.ID)
 		t.Wait = WaitAttestation
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)

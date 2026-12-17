@@ -88,8 +88,10 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	// none (gateOpened, reviveArchitect), and the task-less starts admission brings back beside a
 	// phase worker are written in internal/admit, never here. The registration binds the spec step
 	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
-	// of that set as well (record.PublishChangedGates).
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "supervise", "notice"})
+	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
+	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
+	// own rows (INFRA-3570 S2).
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
 // A child entering an open gate is recorded by its own fact and starts planning when the waiting
@@ -122,8 +124,9 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	// The first supervise row is the child's own architect's start, before its planner's
 	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
-	// nobody (noticeFor).
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
+	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
+	// workflow core, which decides it at the fact's settle (INFRA-3570 S2).
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	var branchIssue string
 	var generation int
 	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {

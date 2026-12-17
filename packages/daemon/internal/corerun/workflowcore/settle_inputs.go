@@ -134,12 +134,16 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 			}
 		}
 		subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, t.ID, at, line.Role)
-		if i := slices.IndexFunc(obligations, func(o startObligation) bool {
+		i := slices.IndexFunc(obligations, func(o startObligation) bool {
 			return o.episode == step.AgentWaitEffect && o.subject == subject && o.generation == issue.Generation
-		}); step.AgentWaitEffect > 0 && i >= 0 {
-			w.Episode = core.EffectID(step.AgentWaitEffect)
-			obligations = slices.Delete(obligations, i, i+1)
+		})
+		if step.AgentWaitEffect <= 0 || i < 0 {
+			// A wait row whose mark names no open start obligation is none the core owns: the record
+			// writes and clears the two together (INFRA-3570 S2), so the loader invents no waiter.
+			continue
 		}
+		w.Episode = core.EffectID(step.AgentWaitEffect)
+		obligations = slices.Delete(obligations, i, i+1)
 		waiters = append(waiters, w)
 	}
 	for _, o := range obligations {

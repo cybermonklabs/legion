@@ -406,6 +406,10 @@ type OwedStart struct {
 	// stored open runs (queuedStartStandsSQL), not the issue's aggregate phase.
 	Claim  claim.Token
 	Stands bool
+	// OwedEffect is the workflow core's owed effect the row carries (SuperviseRequest.OwedEffect),
+	// 0 for none: a writer that finishes the row unrun tells the core (workflow's
+	// OwedStartFinished), which would otherwise owe the start for good.
+	OwedEffect int64
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
