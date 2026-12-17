@@ -287,6 +287,8 @@ var checkKinds = map[string]checkClass{
 	"merge_group_cancel_events.merge_group_cancel_events_check3":                      rowInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check4":                      rowInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check5":                      rowInvariant,
+	"merge_window_repositories.merge_window_repositories_max_entries_to_build_check": onlySQL("the reconcile writes a merge_queue setting below 1 as null (githubapp.queueSetting answers 0 for it), so no write it makes meets the check; mergebot.QueueSettings reads null as 0, not read"),
+	"merge_window_repositories.merge_window_repositories_max_entries_to_merge_check": onlySQL("the reconcile writes a merge_queue setting below 1 as null (githubapp.queueSetting answers 0 for it), so no write it makes meets the check; mergebot.QueueSettings reads null as 0, not read"),
 	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow assigns the conclusion as the string literals success and failure inline; no Go set or constants hold them"),
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,

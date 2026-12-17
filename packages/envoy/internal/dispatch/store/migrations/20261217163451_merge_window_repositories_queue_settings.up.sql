@@ -11,5 +11,5 @@
 -- neither reads nor writes them, and its reconcile's upsert leaves them as they are, so it rolls
 -- beside this one (cmd/dispatch/README.md, "Database migrations").
 alter table merge_window_repositories
-    add column max_entries_to_build integer check (max_entries_to_build > 0),
-    add column max_entries_to_merge integer check (max_entries_to_merge > 0);
+    add column max_entries_to_build bigint check (max_entries_to_build > 0),
+    add column max_entries_to_merge bigint check (max_entries_to_merge > 0);

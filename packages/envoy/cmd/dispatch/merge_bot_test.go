@@ -48,6 +48,13 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
 	}
+	// The window's complete read of acme/widgets found a merge_queue rule; the bot takes its room
+	// from that record (mergebotstore.QueueSettings), and builds no group while it reads none.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, max_entries_to_build, max_entries_to_merge)
+		values ('acme/widgets', 'main', $1, '{}', now(), 50, 50)`, strings.Repeat("b", 40)); err != nil {
+		t.Fatal(err)
+	}
 	for _, repo := range repos {
 		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("b", 40),
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
