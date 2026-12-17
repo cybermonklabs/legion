@@ -157,6 +157,7 @@ for (const engine of ENGINES) {
   test(`in ${engine}, an edit that finishes a composition is part of the composition's one undo step`, async () => {
     await withBox(engine, async (field, user) => {
       await user.keyboard("ab{ArrowLeft}{ArrowRight}");
+      // An input method's composition, which user-event has no form for.
       fireEvent.compositionStart(field);
       compose(field, 2, "cd");
       fireEvent.compositionEnd(field);
@@ -175,6 +176,7 @@ for (const engine of ENGINES) {
   test(`in ${engine}, a composition that an edit of its own takes back out leaves no undo step`, async () => {
     await withBox(engine, async (field, user) => {
       await user.keyboard("ab{ArrowLeft}{ArrowRight}");
+      // An input method's composition, which user-event has no form for.
       fireEvent.compositionStart(field);
       compose(field, 2, "cd");
       fireEvent.compositionEnd(field);

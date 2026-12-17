@@ -109,6 +109,7 @@ test("Undo of words typed after a list key leaves the key's edit, and the next U
 // the composition's one undo step: one Undo gives back the text and the caret before the words.
 test("one Undo takes back words composed at a line of two markers with list typing's rewrite of them", async () => {
   await withListBox("- Alpha\n- |- Bravo", async (field, user) => {
+    // An input method's composition, which user-event has no form for.
     fireEvent.compositionStart(field);
     const composing = { data: "Zed", inputType: "insertCompositionText", isComposing: true };
     fireEvent(
@@ -116,6 +117,7 @@ test("one Undo takes back words composed at a line of two markers with list typi
       new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...composing })
     );
     browserWrite(field, "- Alpha\n- Zed- Bravo", 13);
+    // The composition's own input, which user-event has no form for.
     fireEvent(field, new InputEvent("input", { bubbles: true, ...composing }));
     // happy-dom's CompositionEvent is a plain Event, so the words it carries are set on it.
     fireEvent(
