@@ -1313,7 +1313,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	registerController(t, pool)
 	records := claimStore(t, pool)
 
-	working := []supervise.ClaimState{supervise.StateLaunching, supervise.StateLaunching,
+	working := []supervise.ClaimState{supervise.StateLaunchUncertain, supervise.StateLaunching,
 		supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateWorking}
 	keys := make([]string, 0, len(working)+2)
 	for i, state := range working {
@@ -1329,7 +1329,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	seedQuietRoot(t, pool, stoppedClaims, "B", phase.Implementing)
 	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleArchitect, supervise.StateQueued)
 	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleImplementer, supervise.StateFailed)
-	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleTester, supervise.StateQueued)
+	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleTester, supervise.StateRetired)
 	keys = append(keys, stoppedClaims)
 
 	// A tree whose agents all sit idle, waiting to be prompted by nobody.

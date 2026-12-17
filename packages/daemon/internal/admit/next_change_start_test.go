@@ -209,7 +209,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
-		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateQueued, seededEntry-1)
+		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateRetired, seededEntry-1)
 		if row.marked {
 			markBranchStarted(t, pool, row.key, changeGeneration)
 		}
@@ -339,7 +339,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 	for _, row := range rows {
 		state := supervise.StateQueued
 		if row.retried {
-			state = supervise.StateQueued
+			state = supervise.StateRetired
 		}
 		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, state, seededEntry)
 		putWorkerTask(t, pool, token, changeGeneration, phase.Implementing, true)
@@ -458,7 +458,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 		{name: "the operator's retry met the open child", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			admission := quiet(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateQueued)
+			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateRetired)
 			markGivenEntry(t, pool, token, seededEntry-1)
 			seedMirrorChild(t, pool, child, "backlog", parent)
 			pwApplied(t, pool, admission, "api", "retry", intake.RestartPhase{Issue: parent, Role: role})

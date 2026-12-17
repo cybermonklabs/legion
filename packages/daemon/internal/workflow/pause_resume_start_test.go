@@ -56,7 +56,7 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				t.Fatalf("seed the implementer whose session the pause ended: %v", err)
 			}
 			if tc.backlogPaused {
-				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, entryIssue); err != nil {
+				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now() where key = $1`, entryIssue); err != nil {
 					t.Fatal(err)
 				}
 			}

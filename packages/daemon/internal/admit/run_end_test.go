@@ -84,7 +84,7 @@ func appliedFactKinds(t *testing.T) []string {
 	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BacklogReleased BacklogSaveFailed BacklogSaved BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
