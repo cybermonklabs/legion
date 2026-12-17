@@ -38,8 +38,8 @@ type guardLanding struct {
 // refusal's rewrite (refusalBatch): the rows it rewrites, and the bytes those rows hold, past its
 // first row, which a batch takes whatever its size.
 const (
-	guardMoveRows  = 256
-	guardMoveBytes = 256 << 10
+	guardMoveRows  = 1 << 30
+	guardMoveBytes = 1 << 40
 )
 
 // guardMoveMarkers is the most markers one listing reads (landedMarkersStatement), one past
