@@ -1,17 +1,21 @@
 kind: Fixed
 body: |-
-  The listener keeps every GitHub workflow run topic out of the interests of a session that holds
-  a Legion controller role (`legion-<project>-controller`, in either form of the role's name): a
-  workflow's own subject (`notifications.github.<owner>.<repo>.workflow.…`), its default-branch
-  subject (`….default_branch.workflow.…`), and a wildcard over runs alone. Such a topic leaves the
-  session's consumer filter and its stored row at its registration, the stored row's own included,
-  and the answer names each in a warning. A Legion daemon from before its alert route names the
-  project's watched workflows to its controller, and that release's controller plugin follows
-  each default-branch subject for the role; the controller's plugin now drops nothing the listener
-  delivers, so the listener is where those runs stop. A topic over more than runs, such as one over
-  a whole repository, is kept, and so is every workflow run topic of a session that holds no
-  controller role. A registration that carries such a topic while the listener's role claim view
-  cannot answer is refused 503, and the client registers again.
+  The listener keeps a workflow run's default-branch subject out of the interests of a session that
+  holds a Legion controller role (`legion-<project>-controller`, in either form of the role's
+  name): `notifications.github.<owner>.<repo>.default_branch.workflow.…`, and a wildcard over such
+  subjects alone. Such a topic leaves the session's consumer filter and its stored row at its
+  registration, the stored row's own included, the answer names it in a warning each time, and the
+  listener logs one WARN line for it per session. A Legion daemon from before its alert route names
+  the project's watched workflows to its controller, and that release's controller plugin follows
+  each one's default-branch subject for the role; the controller's plugin now drops nothing the
+  listener delivers, so the listener is where those runs stop. A registration does not say which
+  topics the session subscribed to itself, so a default-branch subject the controller subscribed to
+  itself is withheld too; the same run is published on its workflow's own subject
+  (`notifications.github.<owner>.<repo>.workflow.<file>.<action>`), which a controller follows, as
+  it follows every other topic it registers. A session that holds no controller role follows every
+  topic it registers. The role claim view is read only for a registration that names a
+  default-branch subject, and a view that cannot answer refuses nothing: the registration is stored
+  whole, and the session's next registration whose view answers withholds the subject.
 time: 2026-12-16T23:26:30Z
 custom:
     Issue: INFRA-6331
