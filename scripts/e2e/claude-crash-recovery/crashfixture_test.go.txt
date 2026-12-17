@@ -27,8 +27,9 @@ import (
 // Config's test seams to a control socket the fixture drives: journalFile, which fails or holds the
 // journal's syncs and keeps a copy of each image a sync committed, and pipeRead, which holds the
 // bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe; and it
-// wraps the journal's store (crashSink), which holds the writer after a take's append. It logs each
-// seam's act to seams.jsonl in its directory, and decides nothing of recovery itself.
+// wraps the journal's store (crashSink), which holds the writer after a take's append or leaves a
+// lost-row repair's record unanswered. It logs each seam's act to seams.jsonl in its directory, and
+// decides nothing of recovery itself.
 type crashFixture struct {
 	dir            string
 	mu             sync.Mutex
@@ -40,6 +41,12 @@ type crashFixture struct {
 	// answered is closed by release_response, which lets a held sync of a model answer's record go
 	// on to commit.
 	answered chan struct{}
+	// storeDown is set once fail_repair_store has let the store keep a repair's record and answered
+	// it with an error; the store refuses every append after it.
+	storeDown bool
+	// takeSynced is set once a sync that carries a take commits while fail_evidence_after_take or
+	// hold_evidence_after_take is set; those faults hit only the evidence syncs after it.
+	takeSynced bool
 }
 
 func (c *crashFixture) event(kind string, fields map[string]any) {
@@ -55,11 +62,12 @@ func (c *crashFixture) event(kind string, fields map[string]any) {
 }
 
 // control serves one request of the fixture: arm_pipe holds the reader before its next syscall for
-// good; fail_evidence, hold_evidence, hold_take and hold_response set the journal fault, and
-// release_response lets the sync hold_response held commit; hold_after_take holds the journal's
-// writer once the store has appended a batch that carries a take; probe_pipe answers how many bytes
-// wait in Claude Code's stdout pipe, and snapshot_pipe also copies them with tee(2), which leaves
-// them in the pipe, once the armed reader waits.
+// good; fail_evidence, hold_evidence, fail_evidence_after_take, hold_evidence_after_take, hold_take
+// and hold_response set the journal fault, and release_response lets the sync hold_response held
+// commit; hold_after_take holds the journal's writer once the store has appended a batch that
+// carries a take; probe_pipe answers how many bytes wait in Claude Code's stdout pipe, and
+// snapshot_pipe also copies them with tee(2), which leaves them in the pipe, once the armed reader
+// waits.
 func (c *crashFixture) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct {
@@ -78,9 +86,9 @@ func (c *crashFixture) control(conn net.Conn) {
 			c.armed, c.entered, c.release = true, false, make(chan struct{})
 		}
 		c.mu.Unlock()
-	case "fail_evidence", "hold_evidence", "hold_take", "hold_after_take":
+	case "fail_evidence", "hold_evidence", "fail_evidence_after_take", "hold_evidence_after_take", "hold_take", "hold_after_take":
 		c.mu.Lock()
-		c.fault = req.Op
+		c.fault, c.takeSynced = req.Op, false
 		c.mu.Unlock()
 	case "hold_response":
 		c.mu.Lock()
@@ -204,11 +212,12 @@ func crashEvidence(kind JournalKind) bool {
 	return false
 }
 
-// Sync fails or holds an append that carries evidence while the fault says so, holds for good an
-// append that carries a take while hold_take is set, holds an append that carries a model answer's
-// record until release_response while hold_response is set, and otherwise syncs and copies the file
-// whole to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or a kill under fault
-// keeps.
+// Sync fails or holds an append that carries evidence while the fault says so, and with
+// fail_evidence_after_take or hold_evidence_after_take only once a sync that carried a take has
+// committed; holds for good an append that carries a take while hold_take is set or a lost-row
+// repair's record while hold_repair is set, holds an append that carries a model answer's record
+// until release_response while hold_response is set, and otherwise syncs and copies the file whole
+// to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or a kill under fault keeps.
 func (f *crashFile) Sync() error {
 	info, err := f.Stat()
 	if err != nil {
@@ -221,7 +230,7 @@ func (f *crashFile) Sync() error {
 		}
 	}
 	var added []JournalRecord
-	hasEvidence, hasAnswer, hasTake := false, false, false
+	hasEvidence, hasAnswer, hasTake, hasRepair := false, false, false, false
 	for _, line := range bytes.Split(data[min(f.synced, int64(len(data))):], []byte("\n")) {
 		var record JournalRecord
 		if json.Unmarshal(line, &record) == nil {
@@ -229,15 +238,16 @@ func (f *crashFile) Sync() error {
 			hasEvidence = hasEvidence || crashEvidence(record.Kind)
 			hasAnswer = hasAnswer || record.Kind == JournalResponse && !record.Auxiliary
 			hasTake = hasTake || record.Kind == JournalTake
+			hasRepair = hasRepair || record.Kind == JournalRepairDone
 		}
 	}
 	c := f.owner
 	c.mu.Lock()
-	fault, answered := c.fault, c.answered
+	fault, answered, afterTake := c.fault, c.answered, c.takeSynced
 	c.mu.Unlock()
 	phase := "append"
 	if f.rewrite {
-		phase, hasEvidence, hasAnswer, hasTake = "rewrite", false, false, false
+		phase, hasEvidence, hasAnswer, hasTake, hasRepair = "rewrite", false, false, false, false
 	}
 	stat := info.Sys().(*syscall.Stat_t)
 	fields := map[string]any{
@@ -248,11 +258,12 @@ func (f *crashFile) Sync() error {
 		"bytes": len(data),
 		"added": added,
 	}
-	if hasEvidence && fault == "fail_evidence" {
+	if hasEvidence && (fault == "fail_evidence" || fault == "fail_evidence_after_take" && afterTake) {
 		c.event("sync_failed", fields)
 		return errors.New("the crash fixture fails this sync")
 	}
-	if hasEvidence && fault == "hold_evidence" || hasTake && fault == "hold_take" {
+	if hasEvidence && (fault == "hold_evidence" || fault == "hold_evidence_after_take" && afterTake) ||
+		hasTake && fault == "hold_take" || hasRepair && fault == "hold_repair" {
 		path := filepath.Join(c.dir, "uncommitted.jsonl")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			return err
@@ -273,6 +284,11 @@ func (f *crashFile) Sync() error {
 		return err
 	}
 	f.synced, f.rewrite = info.Size(), false
+	if hasTake && (fault == "fail_evidence_after_take" || fault == "hold_evidence_after_take") {
+		c.mu.Lock()
+		c.takeSynced = true
+		c.mu.Unlock()
+	}
 	fields["image"] = image
 	c.event("sync_committed", fields)
 	return nil
@@ -299,29 +315,43 @@ func crashWriteImage(path string, data []byte) error {
 // crashSink is the journal's store as the helper sees it: once an append that carries a take
 // returns while hold_after_take is set, it holds the journal's writer for good, so the record is in
 // the file and the store and the bridge never answers on it. A release bridge answers within the
-// same writer pass, so no outside act places a kill between the two.
+// same writer pass, so no outside act places a kill between the two. With fail_repair_store, the
+// store keeps the append that carries a lost-row repair's record and answers it with an error, as
+// a commit whose answer is lost, and refuses every append after it, as a store that went down.
 type crashSink struct {
 	JournalSink
 	owner *crashFixture
 }
 
 func (s *crashSink) Append(ctx context.Context, batch []byte) error {
-	if err := s.JournalSink.Append(ctx, batch); err != nil {
-		return err
-	}
 	var added []JournalRecord
-	hasTake := false
+	hasTake, hasRepair := false, false
 	for _, line := range bytes.Split(batch, []byte("\n")) {
 		var record JournalRecord
 		if json.Unmarshal(line, &record) == nil {
 			added = append(added, record)
 			hasTake = hasTake || record.Kind == JournalTake
+			hasRepair = hasRepair || record.Kind == JournalRepairDone
 		}
 	}
 	c := s.owner
 	c.mu.Lock()
-	fault := c.fault
+	fault, down := c.fault, c.storeDown
 	c.mu.Unlock()
+	if down {
+		c.event("append_refused", map[string]any{"added": added})
+		return errors.New("the crash fixture's store is down")
+	}
+	if err := s.JournalSink.Append(ctx, batch); err != nil {
+		return err
+	}
+	if hasRepair && fault == "fail_repair_store" {
+		c.mu.Lock()
+		c.storeDown = true
+		c.mu.Unlock()
+		c.event("append_unanswered", map[string]any{"added": added})
+		return errors.New("the crash fixture's store kept this append and went down before it answered")
+	}
 	if hasTake && fault == "hold_after_take" {
 		c.event("append_held", map[string]any{"added": added})
 		select {}
@@ -332,7 +362,9 @@ func (s *crashSink) Append(ctx context.Context, batch []byte) error {
 // TestCrashFixtureBridge runs the bridge as `legion claude-bridge` does, over the claude command
 // line CF_ARGV names, with the seams above; the fixture starts this test binary as its bridge and
 // kills it with SIGKILL. CF_MANAGED_DIR, where set, is where the bridge reads managed settings,
-// since the account that runs the fixture cannot write /etc/claude-code. Run by hand, it skips.
+// since the account that runs the fixture cannot write /etc/claude-code. CF_FAULT, where set, is the
+// journal fault from the start: the start's own repair runs before the control socket can be
+// dialled. Run by hand, it skips.
 func TestCrashFixtureBridge(t *testing.T) {
 	if os.Getenv("CF_ROLE") != "bridge" {
 		t.Skip("runs only as the crash fixture's bridge process")
@@ -354,7 +386,7 @@ func TestCrashFixtureBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	c := &crashFixture{dir: dir, log: log}
+	c := &crashFixture{dir: dir, log: log, fault: os.Getenv("CF_FAULT")}
 	// The journal's store in the session table, opened from the environment as `legion
 	// claude-bridge` opens it (keepJournalInSessionTable), so a record is durable only once that row
 	// holds it too, and the launcher's restore brings it back.

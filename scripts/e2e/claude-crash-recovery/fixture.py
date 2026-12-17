@@ -7,6 +7,7 @@ Code did; it decides no recovery itself. scripts/e2e/docs/claude-crash-recovery.
 row and control claims."""
 import argparse
 import base64
+import codecs
 import ctypes
 import datetime
 import errno
@@ -47,7 +48,9 @@ EVIDENCE = ('take', 'output', 'failed_write', 'observed_row')
 TAKE_UNRECORDED = 'take_unrecorded'
 # The syscalls a traced generation's strace records, of the paths it names alone (-P): the opens,
 # writes and reads of the session's transcript and of whatever its path points at while the rig
-# fails Claude Code's appends to it (lose_writes).
+# fails Claude Code's appends to it (lose_writes). A generation traced 'stdio' also records them on
+# descriptors 0 and 1 (--trace-fds, which strace joins to -P as either-or): Claude Code's reads of
+# the lines the bridge writes it and its stdout lines, with the time of each.
 TRACED_CALLS = 'openat,open,creat,write,writev,pwrite64,pwritev,pwritev2,read,readv,pread64,preadv,preadv2'
 WRITE_CALLS = ('write', 'writev', 'pwrite64', 'pwritev', 'pwritev2')
 READ_CALLS = ('read', 'readv', 'pread64', 'preadv', 'preadv2')
@@ -347,7 +350,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if main and c.slow and c.slow[0] in last and not tool_result:
             c.event('provider_slow', number=number, seconds=c.slow[1])
             time.sleep(c.slow[1])
-        blocks = [{'type': 'text', 'text': 'CRASH_FIXTURE_ACK'}]
+        # With answer_words each main answer's text names its request, so a later model request
+        # shows which answer it carries and how often.
+        blocks = [{'type': 'text', 'text': f'CF_ANSWER_{number}' if main and c.answer_words else 'CRASH_FIXTURE_ACK'}]
         reason = 'end_turn'
         kind = 'text' if main else ('title' if b'"output_config"' in raw else 'side')
         tools = [t.get('name') for t in body.get('tools') or []]
@@ -367,16 +372,22 @@ class Provider(http.server.BaseHTTPRequestHandler):
                                  'subagent_type': 'general-purpose'}}]
             reason, kind = 'tool_use', 'spawn'
         elif main and c.background and 'CF_START_BG' in last and not tool_result:
+            # With second_bg the turn starts a second background task that ends seconds after the
+            # first, while the turn Claude Code runs for the first one is in its tool call.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 3; printf CF_BG_DONE',
                                  'description': 'Trigger a native self-started background turn',
                                  'run_in_background': True}}]
+            if c.second_bg:
+                blocks.append({'type': 'tool_use', 'id': 'toolu_' + str(number) + '_second', 'name': 'Bash',
+                               'input': {'command': 'sleep 8; printf CF_BG_SECOND_DONE', 'description': 'A second background task',
+                                         'run_in_background': True}})
             reason, kind = 'tool_use', 'background'
         elif fold:
             # Each of the first fold_tool answers of the native's own background turn keeps that
             # turn in a tool call, so a frame written meanwhile can only be folded into it.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
-                       'input': {'command': 'sleep 1; printf CF_FOLD_STEP',
+                       'input': {'command': f'sleep {c.fold_sleep}; printf CF_FOLD_STEP',
                                  'description': 'Keep self-started turn open for native queued_command fold'}}]
             reason, kind = 'tool_use', 'fold_tool'
         elif held_turn:
@@ -392,7 +403,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': command, 'description': 'Append the crash fixture effect witness'}}]
             reason, kind = 'tool_use', 'effect'
-        mid = 'msg_fixture_' + str(number)
+        # A main answer to a turn of the words unnamed names no message id, so Claude Code's line of
+        # it names none either.
+        mid = '' if main and c.unnamed and c.unnamed in last and not tool_result else 'msg_fixture_' + str(number)
         model = body.get('model', 'claude-sonnet-4-5')
         start = dict(id=mid, type='message', role='assistant', model=model, content=[],
                      stop_reason=None, stop_sequence=None, usage=dict(input_tokens=100, output_tokens=0))
@@ -413,7 +426,25 @@ class Provider(http.server.BaseHTTPRequestHandler):
         c.event('provider_response_begin', number=number, bytes=len(answer), sha256=sha(answer),
                 response_b64=base64.b64encode(answer).decode(), response_kind=kind, message_id=mid)
         try:
-            self.reply(answer, 'text/event-stream' if body.get('stream') else 'application/json')
+            stalled = c.stall and main and body.get('stream') and c.stall[0] in last and not tool_result
+            if stalled:
+                # The answer's headers and its first events (c.stall[2], message_start alone where
+                # unset) reach Claude Code, then the rest waits: the capture has recorded a model
+                # answer after the hand-over.
+                count = c.stall[2] if len(c.stall) > 2 else 1
+                first = b''.join(chunk + b'\n\n' for chunk in answer.split(b'\n\n')[:count])
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Content-Length', str(len(answer)))
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                c.event('provider_stalled', number=number, events=count)
+                c.stall[1].wait(120)
+                self.wfile.write(answer[len(first):])
+                self.wfile.flush()
+            else:
+                self.reply(answer, 'text/event-stream' if body.get('stream') else 'application/json')
             c.event('provider_response_sent', number=number)
         except (BrokenPipeError, ConnectionResetError):
             c.event('provider_response_disconnected', number=number)
@@ -478,6 +509,15 @@ class Case:
         self.slow = None
         # Holds the model request of the turn Claude Code runs for its own finished background task.
         self.own_gate = None
+        self.answer_words = False
+        self.unnamed = None
+        # stall is (words, event): a main answer to a turn of those words sends its message_start and
+        # waits for event.
+        self.stall = None
+        # second_bg starts a second background task beside the first; fold_sleep is how long each
+        # fold_tool call runs.
+        self.second_bg = False
+        self.fold_sleep = 1
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -672,12 +712,14 @@ class Case:
         generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
                                    else 'no claude-envoy server under the native in 60 s')
 
-    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None, trace=False):
+    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None, trace=False, held=None):
         """Starts a generation: in a fresh workspace, or with relaunch in the kept one, after the
         launcher's restore. With envoy it returns once the claude-envoy server runs under Claude Code;
         a row that stops the native at once starts it without. mode names the bridge, where it is not
         the row's: seam for the test binary with the helper. With trace the bridge runs under strace -f,
-        which records Claude Code's calls on the transcript's path and on what lose_writes points it at."""
+        which records Claude Code's calls on the transcript's path and on what lose_writes points it at.
+        held names a seam event of the helper that holds the start before Claude Code starts: the start
+        returns that event once the helper logs it, and kill_held ends the generation."""
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
@@ -733,8 +775,11 @@ class Case:
             setup(self.args.strace, 'a traced generation needs --strace')
             self.trace_file = self.d / f'g{self.gen}.strace'
             paths = [transcript_at(self), Path('/dev/full'), shm_copy(self)]
-            command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '65536', '--seccomp-bpf', '-o', str(self.trace_file),
-                       '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
+            # A batch Claude Code writes can pass 64 KiB (its api-request-shape row holds the system
+            # prompt), and the rows after that row are the failed write's witness of the turn.
+            command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '4194304', '--seccomp-bpf', '-o', str(self.trace_file),
+                       '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + \
+                (['--trace-fds=0,1'] if trace == 'stdio' else []) + ['--'] + command
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
         self.p = subprocess.Popen(command, env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
@@ -743,6 +788,14 @@ class Case:
         self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest, traced=trace)
         if self.gen_mode == 'seam':
             wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
+        if held:
+            event = wait_for(lambda: next((e for e in records(self.g / 'seams.jsonl') if e.get('event') == held), None),
+                             f'the start held at {held}', 60)
+            self.result['generations'].append(dict(generation=self.gen, mode=self.gen_mode, binary=control or 'bridge.test', binary_sha256=digest,
+                                                   bridge=bridge, native=None, held=event, envoy=None,
+                                                   launcher_restore=dict(resumed=not seed, workspace='kept' if relaunch else 'fresh',
+                                                                         files=restored, after_restore=acts)))
+            return event
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
 
         def native():
@@ -1023,6 +1076,24 @@ class Case:
         setup(not foreign, 'the bridge handed over a frame the fixture did not send: ' + json.dumps(foreign))
         return durable
 
+    def kill_held(self):
+        """Kills a generation start(held=…) holds before Claude Code starts, the keeper with it, at
+        once, as a kill during the start's repair; answers the journal's row then."""
+        self.keeper.kill()
+        self.keeper.wait(timeout=10)
+        os.killpg(self.p.pid, signal.SIGKILL)
+        self.p.wait(timeout=10)
+        self.event('held_start_killed', returncode=self.p.returncode)
+        self.outfile.close()
+        self.errfile.close()
+        self.p = None
+        durable = self.row(self.journal) or b''
+        physical = self.journal.read_bytes() if self.journal.exists() else b''
+        self.result['generations'][-1]['journal_restore'] = dict(physical_sha256=sha(physical), physical_bytes=len(physical),
+                                                                 store_sha256=sha(durable), store_bytes=len(durable))
+        shutil.copytree(self.g, self.d / f'g{self.gen}.seams', ignore=lambda _, names: [n for n in names if n.endswith('.sock')])
+        return durable
+
     def prepare(self, trace=False):
         self.start(seed=True, trace=trace)
         prime = dict(id='prime', uuid=str(uuid.uuid4()), content='CRASH_FIXTURE_BASELINE')
@@ -1117,6 +1188,8 @@ class Case:
             self.response_gate.set()
         if self.own_gate is not None:
             self.own_gate.set()
+        if self.stall is not None:
+            self.stall[1].set()
         self.tool_gate.set()
         self.server.shutdown()
         shutil.rmtree(self.tmp)
@@ -3847,6 +3920,926 @@ def lost_write_probe(c):
     require(taken(later) and same_process(c.native), "Claude Code did not go on after the lost write: " + repr(later))
 
 
+# The rows of a Legion-owned recovery record: each loses a write of Claude Code's while it lives
+# (lose_writes, in a traced generation of the released bridge), lets the session go on, restarts it
+# as a new pod would (a kill, then the launcher's restore from the session table), and judges the
+# repair that start makes through each consumer the rig reaches. A variant repeats the recovery
+# after a kill during the repair (interrupted) or after the session table kept the repair's record
+# and answered it with an error (unanswered); each runs that start on the helper with the seam
+# OWNED_SEAMS names.
+OWNED_SEAMS = {
+    'interrupted': ('hold_repair', "a start writes the repair's record within microseconds of its rows, before Claude Code starts, so "
+                    'no outside kill lands between the rows and the record'),
+    'unanswered': ('fail_repair_store', "no outside act makes the session table keep the repair's record and answer it with an error"),
+}
+# The consumers the rig cannot reach, and what each needs.
+OWNED_UNREACHED = {
+    'live view and its reload': "Dispatch's served live view and a browser; the rig runs no Dispatch. The view reads the agent stream the "
+                                "claude-envoy server publishes from the transcript (claude-transcript.ts, which reads legion.repair and "
+                                'legion.display_id); its unit carrier there is no real consumer',
+    'earlier history': "the same served view's history read, from the same reader",
+    "Dispatch's transcript read": "a served Dispatch that asks the session's claude-envoy server for its transcript",
+}
+
+
+def strace_buffer(args):
+    """The bytes of the buffer an strace write call shows (-s bounds them), and whether strace cut
+    it short."""
+    found = re.match(r'\d+<(?:[^<>]|<[^<>]*>)*>, "(.*)"(\.\.\.)?, \d+$', args, re.S)
+    if not found:
+        return b'', True
+    return codecs.escape_decode(found.group(1).encode())[0], bool(found.group(2))
+
+
+def failed_rows(c, lost):
+    """The rows of each failed write Claude Code's own threads made while lose_writes held the
+    path, once each, in order: its own record of each row, with the parent and branch it gave it,
+    an independent source of what the repair writes back."""
+    tasks, target = set(lost['tasks']), re.escape(lost['target'])
+    rows, seen = [], set()
+    for call in strace_calls(c.trace_file):
+        if not (lost['began'] <= call['time'] <= lost['ended'] and call['tid'] in tasks and call['name'] in WRITE_CALLS
+                and re.match(r'\d+<' + target + r'[<>]', call['args']) and call['result'].startswith('-1 ')):
+            continue
+        data, cut = strace_buffer(call['args'])
+        lines = data.split(b'\n')
+        for i, line in enumerate(lines):
+            if cut and i == len(lines) - 1:
+                break
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            key = row.get('uuid') or json.dumps(row, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    return rows
+
+
+def turn_ends(c, words, seconds=90):
+    """Waits for the turn of a frame of words: its model request, a closing text answer after it,
+    the bridge's word that no turn runs, and Claude Code's flush of the turn's last rows; answers
+    the turn's first model request's number."""
+    first = wait_for(lambda: next((r['number'] for r in c.requests if words in json.dumps(r['body'])), None),
+                     "the turn's model request", 60)
+    wait_for(lambda: any(x['number'] >= first and x['kind'] == 'text' for x in c.responses), "the turn's closing answer", seconds)
+    wait_for(c.idle, 'the end of the turn', seconds)
+    time.sleep(3)
+    return first
+
+
+def frame_of(words):
+    """A person's Send of words, marked for receipts."""
+    attempt = str(uuid.uuid4())
+    return dict(id='delivery-' + attempt, uuid=attempt, message=str(uuid.uuid4()), content=words, take_receipts=True)
+
+
+def lost_turn_start(c):
+    """A person's Send that starts a turn whose answer calls a tool: the Send's row, the call, the
+    tool's result and the closing answer, which names a message id, go in the lost write."""
+    c.tool = True
+    c.new_attempt()
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+def lost_unnamed(c):
+    """A person's Send whose closing answer names no message id, as Claude Code shows an answer the
+    provider gave none: the Send's row and that answer go in the lost write."""
+    c.new_attempt()
+    c.unnamed = c.token
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.unnamed = None
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+def lost_fold(c, count=1, mixed=False):
+    """Person's Sends folded into the turn Claude Code runs for its own finished background task: a
+    Send A with a slow answer lets the task end during A's turn, the targets go to the bridge
+    during A, and the bridge hands them over at A's result, where they wait in Claude Code's queue
+    behind its own turn; that turn answers first with a tool call, so at the tool's result Claude
+    Code folds each queued target in as a queued_command attachment. Claude Code's notice of the
+    task, the call, the tool's result, each fold and the closing answer go in the lost write."""
+    c.new_attempt()
+    frames = [c.frame] + [frame_of('CF_FOLD_' + uuid.uuid4().hex) for _ in range(count - 1)]
+    wire = behind_own_turn(c)
+    wires = [wire] + [c.send(f) for f in frames[1:]]
+    time.sleep(1)
+    handed = [f['uuid'] for f in frames if any(r.get('kind') == 'handover' and r.get('uuid') == f['uuid'] for r in records(c.journal))]
+    c.fact(fold_setup=dict(queued=enqueued(c), handed=handed))
+    setup(len(handed) == count, f'{len(handed)} of {count} Sends were handed over before the turn they could fold into began: the released '
+          'bridge hands one queued frame at a turn\'s end and none while a turn runs (bridge.go startQueued, b.turn == "")')
+    c.fold_tool = 1
+    lost = lose_writes(c, 'shm')
+    try:
+        release_provider(c)
+        answers = [c.answer(w, 60) for w in wires]
+        turn_ends(c, frames[0]['content'])
+    finally:
+        kept_writes(c, lost)
+        c.fold_tool = 0
+    if mixed:
+        folds = [r for r in failed_rows(c, lost) if (r.get('attachment') or {}).get('type') == 'queued_command']
+        c.fact(mixed_folds=[dict(uuid=r.get('uuid'), source=r['attachment'].get('source_uuid'), mode=r['attachment'].get('commandMode'))
+                            for r in folds])
+        setup(len(folds) >= 2, f'{len(folds)} queued_command folds reached the lost write: the second task\'s notice did not fold beside the Send')
+    return dict(frames=frames, lost=lost, answers=answers)
+
+
+def lost_mixed_folds(c):
+    """Several folds lost in one write: the Send folded at the tool's result of Claude Code's own
+    turn, and, at that same result, the notice of a second background task that ended while the tool
+    ran, Claude Code's own input, folded beside it (the released bridge hands one Send per turn end,
+    so two Sends cannot both wait in Claude Code's queue for one turn)."""
+    c.second_bg, c.fold_sleep = True, 8
+    try:
+        return lost_fold(c, 1, mixed=True)
+    finally:
+        c.second_bg, c.fold_sleep = False, 1
+
+
+def lost_killed_turn(c):
+    """A turn a kill cut during its tool call, then, after the restart, the next Send: the rows
+    Claude Code writes as it resumes, which close the cut call, and the next Send's rows go in one
+    lost write."""
+    killed = frame_of('CF_KILLED_' + uuid.uuid4().hex)
+    c.long_tool = (killed['content'], 100)
+    c.answer(c.send(killed))
+    wait_for(lambda: any(x['kind'] == 'long_tool' for x in c.responses), "the killed turn's tool call", 60)
+    time.sleep(3)
+    c.crash()
+    c.long_tool = None
+    c.start(trace=True)
+    c.fact(killed=killed)
+    c.new_attempt()
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+def lost_task_notice(c):
+    """Claude Code's own turn for a background task that ended, a turn with no hand-over: its notice
+    and its answer go in the lost write."""
+    c.background = True
+    starter = frame_of('CF_START_BG ' + uuid.uuid4().hex)
+    setup(taken(c.answer(c.send(starter))), 'background starter not taken')
+    c.own_gate = threading.Event()
+    wait_for(c.idle, 'background starter turn end')
+    c.background = False
+    wait_for(lambda: any(e.get('event') == 'provider_own_turn_waiting' for e in records(c.d / 'timeline.jsonl')[-400:]),
+             "Claude Code's own turn for its task asks its model", 60)
+    lost = lose_writes(c, 'shm')
+    try:
+        release_provider(c)
+        turn_ends(c, 'task-notification')
+    finally:
+        kept_writes(c, lost)
+    return dict(frames=[], lost=lost, answers=[], words='task-notification')
+
+
+def lost_plugin_prompt(c):
+    """An agent's message sent to the session through the Envoy listener, which the claude-envoy
+    server writes into the session: in a terminal session the plugin's mod submits it as a prompt
+    without asUser, a turn with no hand-over. Its rows go in the lost write."""
+    words = 'CF_CARD_' + uuid.uuid4().hex
+    lost = lose_writes(c, 'shm')
+    try:
+        body = json.dumps(dict(target_session=c.sid, message=words, source='agent', idempotency_key=words)).encode()
+        request = urllib.request.Request(c.args.envoy_url + '/v1/messages/send', data=body, method='POST', headers={
+            'Authorization': 'Bearer ' + c.args.envoy_token_file.read_text().strip(), 'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                sent = dict(status=reply.status, body=reply.read().decode()[:500])
+        except urllib.error.HTTPError as error:
+            raise SetupError(f'the listener refused the send: {error.code} {error.read().decode(errors="replace")[:500]}')
+        c.fact(card=dict(words=words, sent=sent))
+        turn_ends(c, words)
+    finally:
+        kept_writes(c, lost)
+    handed = [r for r in records(c.journal) if r.get('kind') == 'handover' and words in (r.get('line') or '')]
+    setup(not handed, "in a Legion launch the claude-envoy server writes an agent's message into the bridge's inbox "
+          '(envoy-channel-server.ts, notifier = inbox ?? claude.show), so the bridge hands it over and records it, and no plugin '
+          f'prompt without asUser runs: handover {handed[0].get("uuid") if handed else None}')
+    return dict(frames=[], lost=lost, answers=[], words=words)
+
+
+OWNED_FIXTURES = {
+    'turn-start': lost_turn_start,
+    'unnamed-answer': lost_unnamed,
+    'fold': lost_fold,
+    'folds': lost_mixed_folds,
+    'killed-turn': lost_killed_turn,
+}
+# The fixtures of a turn with no hand-over, which the head does not record (decision 12(a)).
+UNRECORDED_FIXTURES = {
+    'task-notice': lost_task_notice,
+    'plugin-prompt': lost_plugin_prompt,
+}
+
+
+def conversation(body):
+    """The model request's conversation as (role, block type, words) per block: a text block's
+    text, a tool call's id, a tool result's call id."""
+    out = []
+    for message in body.get('messages', []):
+        content = message.get('content')
+        for block in [dict(type='text', text=content)] if isinstance(content, str) else content or []:
+            kind = block.get('type')
+            words = block.get('text') if kind == 'text' else block.get('id') if kind == 'tool_use' else block.get('tool_use_id')
+            out.append((message.get('role'), kind, words or ''))
+    return out
+
+
+def results_of(row):
+    content = (row.get('message') or {}).get('content')
+    return [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(content, list) else []
+
+
+def row_kind(row, targets):
+    """How a row of the lost write comes back, if the repair brings it: 'fold', a queued_command
+    attachment of a target, under a uuid of Legion's own; 'cut', the result Claude Code writes for a
+    call a kill cut, under a uuid of Legion's own; 'row', a conversation row under its own uuid; or
+    None, a row Claude Code never shows on its stdout."""
+    attachment = row.get('attachment') or {}
+    if row.get('type') == 'attachment' and attachment.get('type') == 'queued_command' and attachment.get('source_uuid') in targets:
+        return 'fold'
+    if row.get('isSidechain') or row.get('isMeta') or row.get('type') not in ('user', 'assistant'):
+        return None
+    # An answer Claude Code makes up itself as it resumes a cut turn, which it never shows.
+    if row.get('type') == 'assistant' and (row.get('message') or {}).get('model') == '<synthetic>':
+        return None
+    results = results_of(row)
+    if results and all('[Tool call interrupted' in json.dumps(b.get('content')) for b in results):
+        return 'cut'
+    return 'row'
+
+
+def found_rows(rows, want, targets):
+    """The rows of the transcript that bring want back."""
+    kind = row_kind(want, targets)
+    if kind == 'fold':
+        source = want['attachment']['source_uuid']
+        return [r for r in rows if r.get('type') == 'attachment' and (r.get('attachment') or {}).get('type') == 'queued_command'
+                and (r.get('attachment') or {}).get('source_uuid') == source]
+    if kind == 'cut':
+        calls = {b.get('tool_use_id') for b in results_of(want)}
+        return [r for r in rows if r.get('uuid') and r.get('type') == 'user' and
+                (r['uuid'] == want['uuid'] or any(b.get('tool_use_id') in calls for b in results_of(r)))]
+    return [r for r in rows if r.get('uuid') == want['uuid']]
+
+
+def store_records(c):
+    return [json.loads(line) for line in (c.row(c.journal) or b'').splitlines() if line.strip()]
+
+
+def owned_live(c, frames, answers):
+    """The live session after the lost write: a later Send goes on, its row reaches the transcript
+    on a parent the transcript lacks, its model request carries the lost turn from Claude Code's
+    memory, and the lost Send gets no settled line, its row in no synced transcript. Answers the
+    later Send and its model request's conversation, Claude Code's own rendering of the lost turn."""
+    later = frame_of('CF_LATER_' + uuid.uuid4().hex)
+    receipts = Wire(c.inbox, dict(kind='receipts', id='fixture-live'))
+    c.wires.append(receipts)
+    answer = c.answer(c.send(later))
+    number = turn_ends(c, later['content'])
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
+    lines = []
+    while True:
+        try:
+            lines.append(receipts.read(3))
+        except (socket.timeout, OSError, AssertionError):
+            break
+    rows = [row for _, row in c.native_rows()]
+    later_row = next((r for r in rows if r.get('uuid') == later['uuid']), None)
+    c.fact(live_session=dict(
+        later=later, later_answer=answer, lost_sends_in_later_request={f['uuid']: sum(f['content'] in b[2] for b in blocks) for f in frames},
+        lost_send_answers=answers, receipt_lines=lines, later_row_parent=later_row and later_row.get('parentUuid'),
+        later_row_parent_in_transcript=bool(later_row) and any(r.get('uuid') == later_row.get('parentUuid') for r in rows),
+        gated='live-session part: no repair while Claude Code lives (decision 10(a)); fails until the root accepts the R2 reduction'))
+    setup(later_row, "the later Send's row did not reach the transcript")
+    return later, blocks
+
+
+def owned_repaired(c, frames, wanted, later, failed):
+    """The claim of the transcript once a start repaired the lost write: each lost row back once,
+    labelled as Legion's, a conversation row under the uuid and with the content Claude Code's own
+    failed write gave it, an answer with Claude Code's message id where its line named one and a
+    display identity and no made-up id where it named none, a fold with its prompt and source;
+    every lost conversation row and the later Send's row on the chain a resume follows, in order."""
+    targets = {f['uuid'] for f in frames}
+    rows = [row for _, row in c.native_rows()]
+    problems, written = [], {}
+    for want in wanted:
+        got = found_rows(rows, want, targets)
+        key = want.get('uuid')
+        written[key] = got
+        if len(got) != 1:
+            problems.append(f"lost {row_kind(want, targets)} row {key} ({want['type']}) is in the transcript {len(got)} times")
+            continue
+        row, label = got[0], got[0].get('legion') or {}
+        if label.get('repair') != 'lost_row':
+            problems.append(f"row {key} is not labelled as Legion's lost row: {label}")
+        if row_kind(want, targets) == 'fold':
+            if (row.get('attachment') or {}).get('prompt') != want['attachment'].get('prompt'):
+                problems.append(f"fold {key} holds {json.dumps((row.get('attachment') or {}).get('prompt'))[:200]}, Claude Code wrote "
+                                f"{json.dumps(want['attachment'].get('prompt'))[:200]}")
+            continue
+        message, native = row.get('message') or {}, want.get('message') or {}
+        if row_kind(want, targets) == 'row' and message.get('content') != native.get('content'):
+            problems.append(f"row {key} holds {json.dumps(message.get('content'))[:300]}, Claude Code wrote {json.dumps(native.get('content'))[:300]}")
+        if want['type'] == 'assistant' and native.get('id') and message.get('id') != native.get('id'):
+            problems.append(f"answer {key} names message id {message.get('id')!r}, Claude Code's line named {native.get('id')!r}")
+        if want['type'] == 'assistant' and not native.get('id') and (message.get('id') or not label.get('display_id')):
+            problems.append(f"answer {key} with no message id has id {message.get('id')!r} and display identity {label.get('display_id')!r}")
+    # Branch: a repaired conversation row whose own parent, as Claude Code's failed write gave it, is
+    # a row of the transcript rests on that row, the actual parent, not on one taken from the order
+    # Claude Code showed rows in.
+    present = {r.get('uuid') for r in rows}
+    branch = []
+    for want in wanted:
+        got = written.get(want.get('uuid')) or []
+        if row_kind(want, targets) == 'row' and len(got) == 1 and want.get('parentUuid') in present and got[0].get('parentUuid') != want['parentUuid']:
+            branch.append(f"row {want['uuid']} ({want['type']}) rests on {got[0].get('parentUuid')}, Claude Code gave it parent {want['parentUuid']}, "
+                          'which the transcript holds')
+    # Continuity: from the later Send's row back by parent, as a resume links the conversation,
+    # every lost conversation row comes in order. A parent no row holds ends the chain there; a
+    # loader that carries on past it by file order is no proof.
+    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
+    chain, at = [], by_uuid.get(later['uuid'])
+    while at is not None and at['uuid'] not in chain:
+        chain.append(at['uuid'])
+        at = by_uuid.get(at.get('parentUuid'))
+    chain.reverse()
+    broken = by_uuid[chain[0]].get('parentUuid') if chain else None
+    order, continuity = [], []
+    for want in wanted:
+        got = written.get(want.get('uuid')) or []
+        if row_kind(want, targets) == 'fold' or len(got) != 1:
+            continue
+        if got[0]['uuid'] in chain:
+            order.append(chain.index(got[0]['uuid']))
+        else:
+            missing = next((r for r in failed if r.get('uuid') == broken), {})
+            continuity.append(f"lost row {got[0]['uuid']} ({want['type']}) is not on the chain back from the later Send's row, which ends at "
+                            f"{chain[0] if chain else None} resting on {broken}, a row no source keeps: Claude Code's {missing.get('type')} row"
+                            + (f" ({missing.get('subtype')})" if missing.get('subtype') else '')
+                            + (f" ({(missing.get('attachment') or {}).get('type')})" if missing.get('attachment') else ''))
+    if order != sorted(order):
+        continuity.append("the lost rows are out of their order on the chain back from the later Send's row")
+    return dict(repair_log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l or 'no source keeps' in l],
+                rows=[dict(uuid=w.get('uuid'), type=w['type'], kind=row_kind(w, targets), native_parent=w.get('parentUuid'),
+                           written=[dict(uuid=r.get('uuid'), parent=r.get('parentUuid'), label=r.get('legion')) for r in written.get(w.get('uuid')) or []])
+                      for w in wanted],
+                chain_head=chain[:3], chain_rests_on=broken, problems=problems, continuity=continuity, branch=branch)
+
+
+def owned_resume(c, frames, wanted, later, live, label):
+    """Native resume and its next model request: a probe Send's request carries the lost turn as
+    Claude Code carried it in its own memory before the restart (live, the later Send's request):
+    each block that names a lost Send, each lost answer's text, call and result, once each, in that
+    order, the later Send after them, and nothing more: no words around a lost Send, no interrupt or
+    task-stopped notice the live session did not carry, and no tool call twice."""
+    probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
+    answer = c.answer(c.send(probe))
+    number = turn_ends(c, probe['content'])
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
+    if ('user', 'text', probe['content']) in blocks:
+        blocks = blocks[:blocks.index(('user', 'text', probe['content']))]
+    live_cut = live.index(('user', 'text', later['content'])) if ('user', 'text', later['content']) in live else len(live)
+    targets = {f['uuid'] for f in frames}
+    expected = []
+    for want in wanted:
+        if want['type'] == 'assistant':
+            expected += [b for b in conversation(dict(messages=[want['message']])) if b[1] in ('text', 'tool_use')]
+        elif row_kind(want, targets) in ('row', 'cut'):
+            expected += [b for b in conversation(dict(messages=[want['message']])) if b[1] == 'tool_result']
+    for frame in frames:
+        expected += [b for b in live[:live_cut] if b[0] == 'user' and frame['content'] in b[2]]
+    problems, order = [], []
+    for block in expected:
+        at = [i for i, b in enumerate(blocks) if b == block]
+        if len(at) != 1:
+            problems.append(f'{block[0]} {block[1]} {block[2][:80]!r} is in the next model request {len(at)} times')
+        else:
+            order.append(at[0])
+    for frame in frames:
+        extra = [b for b in blocks if frame['content'] in b[2] and b not in expected]
+        if extra:
+            problems.append(f"the lost Send {frame['uuid']} reaches the model in a block the live session did not carry: {extra[0][2][:200]!r}")
+    later_at = [i for i, b in enumerate(blocks) if b == ('user', 'text', later['content'])]
+    if len(later_at) != 1 or (order and later_at[0] < max(order)):
+        problems.append(f"the later Send is in the next model request at {later_at}, the lost turn's blocks at {order}")
+    live_words = {b[2] for b in live}
+    for _, kind, words in blocks:
+        if kind == 'text' and ('interrupted' in words.lower() or 'task stopped' in words.lower()) and words not in live_words:
+            problems.append(f'the next model request holds a notice the live session did not: {words[:200]!r}')
+    calls = [b[2] for b in blocks if b[1] == 'tool_use']
+    if len(calls) != len(set(calls)):
+        problems.append(f'a tool call reaches the model twice: {calls}')
+    c.fact(**{label: dict(probe=probe, answer=answer, request=number, expected=len(expected), problems=problems)})
+    return problems
+
+
+def unshown_lost(c, failed, frames, label):
+    """The rows of the failed write that Claude Code never shows on its stdout and that no source
+    the repair reads keeps, each as the person meets its loss: recorded for parent review, never as
+    an accepted loss."""
+    targets = {f['uuid'] for f in frames}
+    present = {r.get('uuid') for _, r in c.native_rows()}
+    lost = []
+    for row in failed:
+        if row_kind(row, targets) is not None or not row.get('uuid') or row['uuid'] in present:
+            continue
+        attachment = row.get('attachment') or {}
+        lost.append(dict(uuid=row['uuid'], type=row.get('type'), subtype=row.get('subtype'), attachment=attachment.get('type'),
+                         hook=attachment.get('hookName') or attachment.get('hookEvent'), meta=row.get('isMeta'),
+                         producer=f"Claude Code's {row.get('type')} row" + (f" ({attachment.get('type')})" if attachment else '') +
+                         (f" ({row.get('subtype')})" if row.get('subtype') else ''),
+                         text=json.dumps(attachment or row.get('content') or row.get('message'))[:300]))
+    c.fact(**{label: dict(rows=lost, sources_inspected=["Claude Code's failed writes (strace)", "Claude Code's stdout as the journal's "
+                                                         'observed rows keep it', 'the restored and repaired transcript', "the provider's requests"],
+                          person_sees="the resumed session lacks each row: a hook's added context, a reminder or a system line the live "
+                                      'session had', review='unresolved for parent review')})
+    if lost:
+        c.result['unresolved_for_parent_review'] = lost
+    return lost
+
+
+def settled_once(c, frames, label):
+    """Each lost Send gets one settled line and, once acknowledged, none again."""
+    wanted = {f['uuid'] for f in frames}
+    got, problems = {}, []
+    wire = Wire(c.inbox, dict(kind='receipts', id=label))
+    try:
+        end = time.monotonic() + 60
+        while time.monotonic() < end and len(got) < len(wanted):
+            try:
+                line = wire.read(max(1, end - time.monotonic()))
+            except (socket.timeout, OSError):
+                break
+            c.event('receipt', line=line)
+            if line.get('kind') == 'settled' and line.get('uuid') in wanted:
+                got[line['uuid']] = got.get(line['uuid'], 0) + 1
+                wire.send(dict(kind='ack', id=line['id'], uuid=line['uuid'], of='settled'))
+        time.sleep(1)
+    finally:
+        wire.close()
+    for attempt in sorted(wanted):
+        if got.get(attempt) != 1:
+            problems.append(f'the lost Send {attempt} got {got.get(attempt, 0)} settled lines')
+    again = Wire(c.inbox, dict(kind='receipts', id=label + '-again'))
+    try:
+        try:
+            extra = again.read(2)
+        except (socket.timeout, OSError):
+            extra = None
+        if extra and extra.get('uuid') in wanted:
+            problems.append('a settled line came again after its ack: ' + repr(extra))
+    finally:
+        again.close()
+    c.fact(**{label: dict(settled=got, problems=problems)})
+    return problems
+
+
+def owned_restart(c, variant, control=None):
+    """The restart that repairs: a fresh workspace from the session table; for a variant, first the
+    start its seam cuts, then a start on the released bridge that finishes the repair. control, where
+    set, is the bridge of the start that finishes it."""
+    if variant is not None:
+        seam, why = OWNED_SEAMS[variant]
+        held = 'sync_held' if variant == 'interrupted' else None
+        # Once the session table keeps the repair's record unanswered it refuses every append, the
+        # capture's start among them, so that start's Claude Code calls its model directly.
+        c.capture = variant != 'unanswered'
+        c.start(mode='seam', env={'CF_FAULT': seam}, held=held)
+        c.capture = True
+        c.seam(seam)
+        c.result.setdefault('seam_generations', []).append(dict(generation=c.gen, seam=seam, why_no_release_path=why))
+        if held:
+            events = [e for e in records(c.g / 'seams.jsonl') if e.get('event') == held]
+            setup(any(r.get('kind') == 'repair_done' for r in events[-1].get('added') or []), "the start was not held at its repair's record")
+            c.fact(interrupted_start=dict(held=events[-1], log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l]))
+            c.kill_held()
+        else:
+            wait_for(lambda: 'is not durable, so the next start records it' in c.stderr(), "the start's word that its repair's record is not durable", 60)
+            unanswered = [e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'append_unanswered']
+            setup(unanswered, "the session table did not keep the repair's record unanswered")
+            c.fact(unanswered_start=dict(appended=unanswered[-1], store_holds_repair_done=any(r.get('kind') == 'repair_done' for r in store_records(c)),
+                                         log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l]))
+            c.crash(stored=False)
+    c.start(control=control)
+
+
+def owned_lost_write(c, turn):
+    """The lost write's record: Claude Code's own failed rows, the rows the repair must bring back,
+    and what the session table holds of the turn."""
+    frames, lost = turn['frames'], turn['lost']
+    seen = witnessed(c, lost, turn.get('words') or frames[0]['content'])
+    setup(seen['native_failed'], "Claude Code's own write of the turn did not fail: " +
+          json.dumps(dict(failed=len(seen['failed']), opens=len(seen['opens_reaching_target']))))
+    failed = failed_rows(c, lost)
+    targets = {f['uuid'] for f in frames}
+    wanted = [r for r in failed if row_kind(r, targets) is not None]
+    durable = store_records(c)
+    c.fact(lost_write=dict(method=lost['method'], target=lost['target'], native_failed=seen['native_failed'],
+                           failed_rows=[dict(uuid=r.get('uuid'), type=r.get('type'), kind=row_kind(r, targets), parent=r.get('parentUuid'),
+                                             branch=r.get('gitBranch'), message_id=(r.get('message') or {}).get('id'), origin=r.get('origin'),
+                                             attachment=(r.get('attachment') or {}).get('type')) for r in failed]),
+           delivered=[dict(frame=f, handover=[r for r in durable if r.get('kind') == 'handover' and r.get('uuid') == f['uuid']],
+                           take=[r for r in durable if r.get('kind') == 'take' and r.get('uuid') == f['uuid']]) for f in frames],
+           recovery_record=[dict(seq=r.get('seq'), row_uuid=r.get('row_uuid'), row=r.get('row'), shown=r.get('shown'))
+                            for r in durable if r.get('kind') == 'observed_row'],
+           sources=["the failed writes strace saw: Claude Code's own rows, their parents and branch", "the provider's answers and message ids",
+                    'the frames the fixture sent', "the journal's observed rows in the session table: the Legion-owned record"])
+    setup(wanted, 'no conversation row of the turn is in a failed write')
+    return failed, wanted, durable
+
+
+def owned(c, fixture, variant=None, control=None, claim=None, act=None):
+    """R, the named test `a Legion-owned recovery record preserves a lost write through every
+    consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
+    restart, the repair at that start, then each consumer: native resume and its next model request,
+    the launcher's save and restore, and another recovery after a later restart. With control, the
+    start that repairs runs that control's bridge, and claim names the claim it must break. act, where
+    set, is a keeper the later restart's restore stands for: 'old-transcript', one that restores the
+    transcript from before the repair and drops the journal's row; 'no-tool-result', one whose
+    transcript lacks the repaired tool result."""
+    c.answer_words = True
+    c.result['unreached_consumers'] = OWNED_UNREACHED
+    c.prepare(trace=True)
+    turn = OWNED_FIXTURES[fixture](c)
+    frames = turn['frames']
+    targets = {f['uuid'] for f in frames}
+    failed, wanted, durable = owned_lost_write(c, turn)
+    setup(not any(r.get('uuid') in targets and r.get('type') == 'user' for _, r in c.native_rows()), 'a row of a lost Send reached the transcript')
+    setup(any(r.get('kind') == 'observed_row' for r in durable), 'the session table holds no observed row of the lost turn')
+    later, live = owned_live(c, frames, turn['answers'])
+    c.crash()
+    before_repair = c.row(c.transcript) or b''
+    owned_restart(c, variant, control)
+    claims = {}
+    repair = owned_repaired(c, frames, wanted, later, failed)
+    c.fact(repair=repair)
+    claims['repair'] = repair['problems']
+    claims['continuity'] = repair['continuity']
+    claims['branch'] = repair['branch']
+    unshown_lost(c, failed, frames, 'unshown_rows')
+    claims['settled'] = settled_once(c, frames, 'repaired_settled')
+    claims['resume'] = owned_resume(c, frames, wanted, later, live, 'resume')
+    c.crash()
+    saved = [json.loads(line) for line in (c.row(c.transcript) or b'').splitlines() if line.strip()]
+    held = all(len(found_rows(saved, w, targets)) == 1 for w in wanted)
+    c.fact(launcher_save=dict(rows=len(saved), holds_each_lost_row_once=held))
+    claims['save'] = [] if held else ["the launcher's save of the transcript does not hold each repaired row once"]
+    if act == 'old-transcript':
+        c.transcript_row, c.journal_row = before_repair, b''
+    elif act == 'no-tool-result':
+        c.transcript_row = b''.join(line for line in (c.row(c.transcript) or b'').splitlines(keepends=True)
+                                    if not (line.strip() and results_of(json.loads(line)) and json.loads(line).get('legion')))
+    c.start()
+    log = c.stderr()
+    later_problems = []
+    if 'lost rows into' in log:
+        later_problems.append('a later start wrote lost rows again: ' + next(l for l in log.splitlines() if 'lost rows into' in l))
+    if any(r.get('uuid') in targets for _, r in c.committed('handover')):
+        later_problems.append('a later start handed a lost Send over again')
+    later_repair = owned_repaired(c, frames, wanted, later, failed)
+    c.fact(later_recovery=later_repair)
+    claims['later'] = later_problems + later_repair['problems'] + owned_resume(c, frames, wanted, later, live, 'later_resume')
+    claims['later_continuity'] = later_repair['continuity']
+    c.fact(claims=claims)
+    problems = claims[claim] if claim else [p for ps in claims.values() for p in ps]
+    require(not problems, 'the repaired lost write fails its consumers: ' + ' | '.join(problems))
+
+
+def owned_unrecorded(c, fixture):
+    """A turn with no hand-over whose write Claude Code lost: the head records none of its rows, so
+    the restart brings none back. Decision 12(a) leaves such a turn outside the merge set; the row
+    fails, naming what the session lost."""
+    c.answer_words = True
+    c.prepare(trace=True)
+    turn = UNRECORDED_FIXTURES[fixture](c)
+    failed, wanted, durable = owned_lost_write(c, turn)
+    recorded = [r for r in durable if r.get('kind') == 'observed_row' and any(r.get('row_uuid') == w.get('uuid') for w in wanted)]
+    c.crash()
+    c.start()
+    rows = [r for _, r in c.native_rows()]
+    missing = [w for w in wanted if len(found_rows(rows, w, set())) != 1]
+    probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
+    c.answer(c.send(probe))
+    number = turn_ends(c, probe['content'])
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
+    lost_words = [b[2] for w in missing for b in conversation(dict(messages=[w['message']])) if b[1] == 'text']
+    unshown_lost(c, failed, [], 'unshown_rows')
+    c.fact(unrecorded=dict(observed_rows_recorded=len(recorded), restart_log=[l for l in c.stderr().splitlines() if 'lost row' in l],
+                           missing=[dict(uuid=w.get('uuid'), type=w['type'], origin=w.get('origin'),
+                                         words=[b[2][:200] for b in conversation(dict(messages=[w['message']])) if b[1] == 'text'])
+                                    for w in missing],
+                           missing_from_next_request=[x[:200] for x in lost_words if not any(x == b[2] for b in blocks)],
+                           gated='outside the merge set under decision 12(a)'))
+    require(not missing, 'outside the merge set under decision 12(a): the restart brought back none of the lost turn with no hand-over; '
+            'the session lost ' + '; '.join(f"{w['type']} {w.get('uuid')}" for w in missing))
+
+
+# The words of decision 1(a)'s report of a take a restart found with its turn incomplete, as
+# Dispatch shows them on a Send's card, its live row and its inbox thread.
+STOPPED_TURN_TEXT = ("Taken by the session; the session stopped before this turn finished. The session may have started tools that "
+                     "Legion could not record. The restarted session's history does not hold this message.")
+UNSAVED_TURN_TEXT = ("Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted "
+                     "session's history does not hold this message.")
+
+
+def taken_text(c, report):
+    """The words Dispatch shows of a take's report: takenText of packages/dispatch/web, run under
+    bun on the report the bridge gave. Dispatch's card, row and thread are not served here."""
+    root = Path(__file__).resolve().parents[3]
+    script = ('import {takenText} from ' + json.dumps(str(root / 'packages/dispatch/web/src/features/conversation/delivery.ts')) +
+              '; console.log(takenText(JSON.parse(process.env.CF_REPORT)))')
+    done = subprocess.run([str(c.args.bun), '-e', script], env=dict(os.environ, CF_REPORT=json.dumps(report)), cwd=root,
+                          capture_output=True, text=True, timeout=60)
+    setup(done.returncode == 0, 'takenText did not run: ' + done.stderr[-500:])
+    return done.stdout.strip()
+
+
+def taken_claim(c, expected, tools):
+    """The claim of a restart that takes the Send with its turn incomplete: the restart says so, no
+    hand-over, an offer of the Send again answered with the report of that take, whose words are
+    expected, never that it recorded no tool use, and the tool requests it recorded are tools."""
+    line = first_restart_line(c, 'the restart decision')
+    offer = c.answer(c.send())
+    report = offer.get('taken') or {}
+    text = taken_text(c, report) if report else None
+    c.fact(taken_claim=dict(restart=line, offer=offer, report=report, text=text, handovers=len(c.appended_handovers())))
+    require('with its turn incomplete' in line, 'the restart did not take the Send with its turn incomplete: ' + line)
+    require(not c.appended_handovers(), 'the restart handed the Send over again')
+    require(report.get('reason') == 'turn_incomplete' and (report.get('tools') or []) == tools,
+            f'the offer again carried no report of a take with its turn incomplete naming {tools}: {offer}')
+    require(text == expected and 'It recorded no tool use.' not in text, f'the report reads {text!r}, want {expected!r}')
+
+
+def send_timing(c, input_uuid, words):
+    """When, by wall time, Claude Code read the line of input input_uuid from stdin, showed each
+    stdout line naming it (its echo, a command_lifecycle state, another) and wrote each transcript
+    row naming it, as a generation traced 'stdio' records them; beside them the first model request
+    whose user texts hold words, the provider's events of that answer, and the journal's hand-over
+    and take of the input and the capture's response and output records after that hand-over."""
+    marks = []
+    for call in strace_calls(c.trace_file):
+        args = call['args']
+        if input_uuid not in args:
+            continue
+        # Beside descriptors 0 and 1, strace records only the paths start names with -P: the
+        # transcript and what lose_writes points it at.
+        fd = args.split('<', 1)[0]
+        mark = dict(time=call['time'], tid=call['tid'], call=call['name'], result=call['result'][:60])
+        if call['name'] in READ_CALLS and fd == '0':
+            marks.append(dict(mark, what='stdin read'))
+        elif call['name'] in WRITE_CALLS and fd != '0':
+            for line in args.replace('\\"', '"').split('\\n'):
+                if input_uuid not in line:
+                    continue
+                kind = 'transcript write' if fd != '1' else 'stdout echo' if '"isReplay":true' in line else \
+                    'stdout lifecycle' if 'command_lifecycle' in line else 'stdout other'
+                state = re.search(r'"state":"(\w+)"', line)
+                marks.append(dict(mark, what=kind + (' ' + state.group(1) if state and fd == '1' else ''), line=line[:200]))
+    numbers = sorted(r['number'] for r in c.requests if r['generation'] == c.gen and any(words in t for t in user_texts(r['body'])))
+    request = None
+    for event in records(c.d / 'timeline.jsonl'):
+        if numbers and event.get('number') == numbers[0] and event.get('generation') == c.gen and event.get('event', '').startswith('provider_'):
+            marks.append(dict(time=event['wall_ns'] / 1e9, what=event['event'] + f" {numbers[0]}"))
+            if event['event'] == 'provider_request':
+                request = event['wall_ns'] / 1e9
+    rows = records(c.journal)
+    handover = next((r for r in rows if r.get('kind') == 'handover' and r.get('uuid') == input_uuid), None)
+    for r in rows:
+        if handover and (r.get('uuid') == input_uuid or r['seq'] > handover['seq'] and r.get('kind') in ('response', 'output')):
+            marks.append(dict(time=instant(r['at']), what=f"journal {r['kind']} seq {r['seq']}", request=r.get('request'),
+                              evidence=r.get('evidence'), final=r.get('final'), auxiliary=r.get('auxiliary')))
+    marks.sort(key=lambda m: m['time'])
+    for mark in marks:
+        mark['from_request'] = round(mark['time'] - request, 6) if request else None
+    return dict(input=input_uuid, request=request, marks=marks)
+
+
+# How soon after a stalled Send's model request its take may come from its row: Claude Code writes
+# the row up to 64 ms after that request, so the read the request starts can miss it, and the next
+# read comes one 1 s read gap later, before the take's record is synced.
+TAKE_FROM_ROW_BOUND = 1.5
+
+
+def stalled_take(c, events):
+    """stalled-take-start and stalled-take-delta: a person's Send whose model answer reaches Claude
+    Code as far as its first events (message_start alone, or through the first block's delta) and
+    then stalls for good. Claude Code has written the Send's row by then and shows no line of it on
+    stdout until the first block ends. The journal takes the Send within TAKE_FROM_ROW_BOUND of the
+    model request, while the answer still stalls, and the Send is answered taken; once the answer
+    goes on, the transcript holds one row of it. A bridge that takes a started Send only at its echo
+    fails the claim: its take comes once the answer goes on."""
+    c.prepare(trace='stdio')
+    c.new_attempt()
+    c.stall = (c.token, threading.Event(), events)
+    wire = c.send()
+    take_of = lambda: next((r for r in records(c.journal) if r.get('kind') == 'take' and r.get('uuid') == c.uuid), None)
+    try:
+        wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
+        wait_for(c.own, "the Send's row in the transcript while its answer stalls", 10)
+        try:
+            take = wait_for(take_of, "the Send's take while its answer stalls", 10)
+            stalled = True
+        except TimeoutError:
+            stalled = False
+            c.stall[1].set()
+            take = wait_for(take_of, "the Send's take once its answer went on", 30)
+    finally:
+        c.stall[1].set()
+        c.stall = None
+    timing = send_timing(c, c.uuid, c.token)
+    after = round(instant(take['at']) - timing['request'], 3)
+    answer = c.answer(wire, 30)
+    turn_ends(c, c.token)
+    rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') == c.uuid]
+    c.fact(send_timing=timing, stalled_take=dict(events=events, take=take, seconds_after_request=after, while_stalled=stalled,
+                                                 answer=answer, rows=len(rows)))
+    require(stalled and after <= TAKE_FROM_ROW_BOUND,
+            f"the journal took the Send {after} s after its model request, from its {take.get('evidence')}"
+            f"{'' if stalled else ', once its answer went on'}; want within {TAKE_FROM_ROW_BOUND} s, while the answer stalls")
+    require(taken(answer), 'the Send was not answered taken: ' + repr(answer))
+    require(len(rows) == 1, f"the transcript holds {len(rows)} rows of the Send")
+
+
+def taken_incomplete_cut(c, window, control=None):
+    """A person's Send whose turn calls Bash, the tool's result held so the turn never ends, and whose
+    take's sync commits before the journal fault: window 'failed' fails every later sync that carries
+    a record of what Claude Code did with it (fail_evidence_after_take), 'held' holds the first of
+    them in flight (hold_evidence_after_take), while the capture's records of the model's answers are
+    synced. The kill follows the tool effect and that sync's fault; the restart gets the journal the
+    store held and the transcript from before the Send."""
+    c.new_attempt()
+    c.tool = True
+    c.hold_tool_result = True
+    try:
+        c.control(('fail' if window == 'failed' else 'hold') + '_evidence_after_take')
+        wire = c.send()
+        seams = lambda: records(c.g / 'seams.jsonl')
+        took = wait_for(lambda: next((e for e in seams() if e.get('event') == 'sync_committed' and
+                                      any(x.get('kind') == 'take' and x.get('uuid') == c.uuid for x in e.get('added') or [])), None),
+                        "the take's committed sync", 60)
+        shared = [x for x in took['added'] if x.get('kind') in EVIDENCE and x.get('kind') != 'take' and names_target(c, x)]
+        setup(not shared, "the take's sync also committed the turn's later records: " + json.dumps(shared))
+        wait_for(lambda: c.effects() == 1, 'the Bash effect outside the transcript', 60)
+        fault = 'sync_failed' if window == 'failed' else 'sync_held'
+        hit = wait_for(lambda: next((e for e in seams() if e.get('event') == fault and
+                                     any(x.get('kind') == 'output' and names_target(c, x) for x in e.get('added') or [])), None),
+                       f"the output record's {fault}", 60)
+        try:
+            live = c.answer(wire, 5)
+        except (socket.timeout, OSError):
+            live = None
+        take = next(x for x in took['added'] if x.get('kind') == 'take' and x.get('uuid') == c.uuid)
+        durable = c.crash()
+        coverage_preconditions(c, durable, take=take.get('evidence'))
+        c.fact(**{f'cut_{window}' + ('_control' if control else ''): dict(
+            take=take, fault=dict(event=fault, kinds=[x.get('kind') for x in hit['added']]), live_answer=live, effects=c.effects())})
+    finally:
+        c.tool = c.hold_tool_result = False
+    c.restore_projects(c.baseline)
+    c.start(control=control)
+    taken_claim(c, STOPPED_TURN_TEXT, [])
+    require(c.effects() == 1, f'the Bash effect ran {c.effects()} times')
+
+
+def taken_incomplete(c, window):
+    """taken-incomplete-failed and taken-incomplete-held: a take the journal holds, a model answer
+    the capture forwarded after the hand-over, and no output, observed row or row of the turn: the
+    restart replays nothing, runs no tool again, and takes the Send with its turn incomplete, and
+    Dispatch reads that the session stopped before the turn finished, that it may have started tools
+    Legion could not record, and that the restarted history lacks the Send. Control
+    turn-ended-always: a report that says the turn reached its own result."""
+    c.prepare()
+    taken_incomplete_cut(c, window)
+    refuted(c, 'turn-ended-always', 'a report of a take with its turn incomplete says the turn ended only where the journal holds '
+            "the turn's own result", 'Taken by the session; the session stopped before this turn finished',
+            lambda: taken_incomplete_cut(c, window, 'turn-ended-always'))
+
+
+def taken_unsaved_cut(c, control=None):
+    """A person's Send whose turn calls Bash and reaches its own result while every write of the turn
+    to the transcript fails (lose_writes), then a kill and a restart."""
+    c.new_attempt()
+    c.tool = True
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    c.fact(unsaved_cut=dict(answer=answer, own_row=c.own(), takes=[r for r in records(c.journal) if r.get('kind') == 'take' and r.get('uuid') == c.uuid],
+                            sealed=[r for r in records(c.journal) if r.get('kind') == 'sealed' and any(a.get('uuid') == c.uuid for a in r.get('handovers') or [])]))
+    setup(not c.own(), "the Send's row reached the transcript")
+    c.crash()
+    c.start(control=control)
+    line = first_restart_line(c, 'the restart decision')
+    rows = [r for _, r in c.native_rows() if r.get('uuid') == c.uuid]
+    c.fact(unsaved_claim=dict(restart=line, rows=[dict(parent=r.get('parentUuid'), label=r.get('legion')) for r in rows],
+                              handovers=len(c.appended_handovers()), repair=[l for l in c.stderr().splitlines() if 'lost row' in l]))
+    require(len(rows) == 1 and (rows[0].get('legion') or {}).get('repair') == 'lost_row', f"the Send's row is not written back once: {rows}")
+    require('the restored transcript holds it' in line and 'with its turn incomplete' not in line,
+            'the restart did not take the Send from the row the start wrote back: ' + line)
+    require(not c.appended_handovers(), 'the restart handed the Send over again')
+
+
+def taken_unsaved(c):
+    """taken-unsaved: the Send's turn shows a tool call and reaches its own result, which proves the
+    take, and every transcript write of the turn fails. The start that follows the kill writes the
+    turn back from the journal's observed rows (lostrows.go), so the restart takes the Send from
+    that row, once, and hands nothing over. Control held-take-incomplete: a restart that takes a
+    taken Send with its turn incomplete even where the restored transcript holds its row."""
+    c.prepare(trace=True)
+    taken_unsaved_cut(c)
+    refuted(c, 'held-take-incomplete', 'a restart takes a taken attempt whole where the restored transcript holds its row',
+            'the restart takes the Send from the row the start wrote back', lambda: taken_unsaved_cut(c, 'held-take-incomplete'))
+
+
+def lose_repair_write(c):
+    """Fails the next start's own append of the lost rows: after the launcher's restore and before the
+    bridge starts, the restored transcript's path points at its copy on the filled /dev/shm
+    (lose_writes), so the repair's write fails with ENOSPC, as on a full disk, while a read of the
+    path reads the restored rows. Answers lose_writes' record once the start placed it."""
+    lost = {}
+
+    def place():
+        lost.update(lose_writes(c, 'shm'))
+        return dict(repair_write_fault=lost['target'])
+    c.after_restore.append(place)
+    return lost
+
+
+def taken_unsaved_owed_cut(c, control=None):
+    """taken-unsaved's cut, then a restart whose own repair of the turn's lost rows fails to write, so
+    the repair stays owed and recovery meets the turn's output record, which names Bash, durable
+    with no row of the turn in the transcript."""
+    c.new_attempt()
+    c.tool = True
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    outputs = [r for r in records(c.journal) if r.get('kind') == 'output' and names_target(c, r)]
+    setup(not c.own(), "the Send's row reached the transcript")
+    setup(any('Bash' in (r.get('tool_names') or []) for r in outputs), 'no output record of the turn names Bash: ' + json.dumps(outputs))
+    c.crash()
+    fault = lose_repair_write(c)
+    try:
+        c.start(control=control)
+        repair = [l for l in c.stderr().splitlines() if 'lost row' in l]
+        c.fact(**{'owed_cut' + ('_control' if control else ''): dict(answer=answer, outputs=outputs, repair=repair, fault=dict(fault))})
+        require(any('the repair stays owed' in l and 'no space left on device' in l for l in repair),
+                "the start's repair of the lost rows did not fail its write and stay owed: " + json.dumps(repair))
+        taken_claim(c, UNSAVED_TURN_TEXT, ['Bash'])
+        require(not c.own(), "the Send's row is in the transcript")
+        require(c.effects() == 1, f'the Bash effect ran {c.effects()} times')
+    finally:
+        if fault:
+            kept_writes(c, fault)
+
+
+def taken_unsaved_owed(c):
+    """taken-unsaved-owed: the turn shows a Bash call and reaches its own result, every transcript
+    write of the turn fails, and at the restart the repair's own write of the lost rows fails too,
+    so the repair stays owed. The restart replays nothing and takes the Send with its turn
+    incomplete, and Dispatch reads that its transcript record was not saved, that it may have
+    started Bash, and that the restarted history lacks the Send. A journal sync fault cannot build
+    this cut: the turn's observed rows ride in the batch of its output record (outputwire.go), so a
+    fault that loses the rows loses the record that names Bash. Control turn-ended-never: a report
+    that says the session stopped before the turn finished though the journal holds its own
+    result."""
+    c.prepare()
+    taken_unsaved_owed_cut(c)
+    refuted(c, 'turn-ended-never', "a report of a take with its turn incomplete says the turn ended where the journal holds the turn's "
+            'own result', 'Taken by the session; its transcript record was not saved. It may have started these tools: Bash.',
+            lambda: taken_unsaved_owed_cut(c, 'turn-ended-never'))
+
+
 
 # Claude Code 2.1.310 and 2.1.311 put the text of a frame they fold into a running turn after these
 # words, in a tool result or a text block of that turn.
@@ -4581,10 +5574,40 @@ ROWS = {
     'settle-result-before-final': settle_result_before_final,
     'settle-final-no-result': settle_final_no_result,
     'lost-write-probe': lost_write_probe,
+    'stalled-take-start': lambda c: stalled_take(c, 1),
+    'stalled-take-delta': lambda c: stalled_take(c, 3),
+    'taken-incomplete-failed': lambda c: taken_incomplete(c, 'failed'),
+    'taken-incomplete-held': lambda c: taken_incomplete(c, 'held'),
+    'taken-unsaved': taken_unsaved,
+    'taken-unsaved-owed': taken_unsaved_owed,
 }
+for _fixture in OWNED_FIXTURES:
+    for _variant in (None, 'interrupted', 'unanswered'):
+        ROWS['owned-' + _fixture + ('-' + _variant if _variant else '')] = lambda c, f=_fixture, v=_variant: owned(c, f, v)
+for _fixture in UNRECORDED_FIXTURES:
+    ROWS['owned-' + _fixture] = lambda c, f=_fixture: owned_unrecorded(c, f)
+# R's controls: (fixture, variant, control bridge, keeper act, the claim the control must break, the
+# rule it removes). A control's row passes once its control breaks that claim.
+OWNED_CONTROLS = {
+    'owned-turn-start-ctl-parents-from-order': ('turn-start', None, 'parents-from-order', None, 'branch',
+                                                "a record that takes a lost row's parent from the row Claude Code showed before it"),
+    'owned-turn-start-ctl-new-active-leaf': ('turn-start', None, 'repair-as-new-leaf', None, 'resume',
+                                             "a repair appended as a new active leaf, after the transcript's last row"),
+    'owned-unnamed-answer-ctl-false-native-id': ('unnamed-answer', None, 'false-native-id', None, 'repair',
+                                                 'a repair that gives an answer with no message id a made-up one'),
+    'owned-turn-start-interrupted-ctl-duplicate-retry': ('turn-start', 'interrupted', 'duplicate-on-retry', None, 'repair',
+                                                         'a repair that writes every recorded row again without reading the transcript for it'),
+    'owned-turn-start-ctl-keeper-old-transcript': ('turn-start', None, None, 'old-transcript', 'later',
+                                                   'a keeper that restores the transcript from before the repair and drops the Legion record'),
+    'owned-turn-start-ctl-no-tool-result': ('turn-start', None, None, 'no-tool-result', 'later',
+                                            'a transcript that lacks the repaired tool result while the Send keeps its row'),
+}
+for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS.items():
+    ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claim, r=_rule: refuted(
+        c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
-# lose_writes fails.
-TRACED_ROWS = {'lost-write-probe'}
+# lose_writes fails, or of when Claude Code read and wrote a Send (send_timing).
+TRACED_ROWS = {'lost-write-probe', 'taken-unsaved', 'stalled-take-start', 'stalled-take-delta'} | {name for name in ROWS if name.startswith('owned-')}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
@@ -4631,6 +5654,9 @@ CONTROLS = {
     'settle-result-before-final': ('result-never-takes',),
     'settle-final-no-result': ('final-waits-for-result',),
 }
+CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
+CONTROLS.update({name: ('turn-ended-always',) for name in ROWS if name.startswith('taken-incomplete')})
+CONTROLS.update({'taken-unsaved': ('held-take-incomplete',), 'taken-unsaved-owed': ('turn-ended-never',)})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
@@ -4668,6 +5694,14 @@ SEAM_ROWS = {
                                'of them at the kill; ' + HELD_READER),
     'taken-before-answer': ('hold_after_take', "the bridge answers a take in the journal writer's pass that appended its record, "
                             'so no outside act places a kill after the store holds the take and before the answer'),
+    'taken-incomplete-failed': ('fail_evidence_after_take', "the take's sync commits and every later sync of the turn's records "
+                                "fails while the capture's records are synced: Claude Code shows its echo and its first answer line back "
+                                'to back, so no outside kill falls between the take and the output record, and no outside act fails one '
+                                "sync of the journal's file and not another"),
+    'taken-incomplete-held': ('hold_evidence_after_take', "the take's sync commits and the next sync of the turn's records is in "
+                              'flight at the kill: Claude Code shows its echo and its first answer line back to back, so no outside kill '
+                              "falls between the take and the output record, and a release bridge's sync ends long before any outside "
+                              'kill can be placed in it'),
 }
 
 

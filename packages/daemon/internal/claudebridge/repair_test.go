@@ -663,6 +663,29 @@ func unansweredRig(t *testing.T, prepare func(cfg Config, config string) Journal
 	return r
 }
 
+// unansweredBound bounds each wait of a case of the unanswered repair, as within does, far past the
+// milliseconds the bridge takes, so a case fails on its own claim and the next is judged on its own.
+const unansweredBound = 5 * time.Second
+
+// startedWithin is startedOn, waiting up to unansweredBound for Claude Code to start.
+func startedWithin(t *testing.T, r *rig) []string {
+	t.Helper()
+	within(t, r, "Claude Code to start", func() bool { return strings.Contains(r.recorded(), "\ninbox /") })
+	return startedOn(r)
+}
+
+// endWithin ends r's bridge, waiting up to unansweredBound for it.
+func endWithin(t *testing.T, r *rig) {
+	t.Helper()
+	r.stopped()
+	select {
+	case code := <-r.done:
+		r.done <- code
+	case <-time.After(unansweredBound):
+		t.Errorf("the bridge did not end within %s; it logged:\n%s", unansweredBound, r.log)
+	}
+}
+
 func kindCount(records []JournalRecord, kind JournalKind) int {
 	n := 0
 	for _, r := range records {
@@ -748,13 +771,16 @@ func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWriti
 					})
 					t.Cleanup(func() {
 						release()
-						first.end()
+						endWithin(t, first)
 					})
 					if answer.answer == "none" {
-						testwait.Receive(t, "the store to hold the repair's record unanswered", sink.entered)
+						testwait.ReceiveWithin(t, unansweredBound, "the store's hold of the repair's record",
+							"the start appends the repair's record once a read holds its rows", sink.entered)
 					} else {
-						first.logged("is not durable, so the next start records it")
-						startedOn(first)
+						within(t, first, "the start's word that the repair's record is not durable", func() bool {
+							return strings.Contains(first.log.String(), "is not durable, so the next start records it")
+						})
+						startedWithin(t, first)
 					}
 					journal, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(first.record), sessionID))
 					if err != nil {
@@ -780,7 +806,7 @@ func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWriti
 						t.Fatalf("the store holds %d records the repair writes from, want all %d while the repair is not durable", n, repair.recoveries)
 					}
 					if answer.answer != "none" {
-						first.end()
+						endWithin(t, first)
 					}
 
 					seedJournal, seedTranscript := stored, string(transcript)
@@ -809,15 +835,17 @@ func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWriti
 						store = storeHolding(t, moved(stored))
 						return store
 					})
-					if got := startedOn(second); !slices.Equal(got, repair.started) {
+					if got := startedWithin(t, second); !slices.Equal(got, repair.started) {
 						t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, repair.started, second.log)
 					}
 					repair.repaired(t, rigTranscript(second), second.log.String())
 					if wrote := strings.Contains(second.log.String(), repair.wrote); wrote != next.before {
 						t.Fatalf("the next start wrote rows %t, want %t: the transcript it started from held them %t; the bridge logged:\n%s", wrote, next.before, !next.before, second.log)
 					}
-					second.logged("the restart takes attempt " + dispatchUUID)
-					second.waitFor("the store to hold the repair's record", func() bool { return kindCount(store.stored(t), repair.kind) > 0 })
+					within(t, second, "the restart's take of the Send", func() bool {
+						return strings.Contains(second.log.String(), "the restart takes attempt "+dispatchUUID)
+					})
+					within(t, second, "the store to hold the repair's record", func() bool { return kindCount(store.stored(t), repair.kind) > 0 })
 					if owing, _ := openRepairs(journalEntriesOf(store.stored(t))); len(owing) != 0 {
 						t.Fatalf("the store holds a repair still owed for rows %v", owing)
 					}
