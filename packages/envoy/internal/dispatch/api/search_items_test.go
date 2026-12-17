@@ -401,22 +401,23 @@ func (r *wokenLoopRun) restAfter(t *testing.T, passes int64, what string) {
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on its wake of the database's listener hub, with its
-// gap and its retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives
-// its wake (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A
-// comment written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a
-// rest, and the comment's row is in search_items as the live tables give it, which only that pass
-// can have written.
+// loop runs as RunSearchItemsWorker runs it, on the wake it takes of the database's listener hub
+// (searchItemsWake), with its gap and its retries on the real clock. Its boot pass, and the one
+// pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in a rest, a wait
+// that holds no timer. A comment written on SRCH-1, which appends no event, then wakes it: the
+// pass after it ends in a rest, and the comment's row is in search_items as the live tables give
+// it, which only that pass can have written.
 //
-// Negative controls: with the queue's trigger notifying another channel than dispatch_events no
-// pass comes after the comment, and a worker that drains every second arms a timer after its
+// Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
+// with the worker woken on another channel than the one the trigger notifies (searchItemsWake), no
+// pass comes after the comment; and a worker that drains every second arms a timer after its
 // second pass.
 func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return searchItemsWorker(database, database.Pool.Wake(EventsChannel), clock.Real())
+		return searchItemsWorker(database, searchItemsWake(database), clock.Real())
 	})
 	run.restAfter(t, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 
@@ -435,12 +436,13 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 // through the dispatch_events notification its queue row's statement sends: the decided-wording
 // restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
 // update statement sends it, and a batch of the document_search fill (store.FillDocumentSearch),
-// run as the boot runs it. The worker's loop runs as RunSearchItemsWorker runs it, on its wake of
-// the database's listener hub, with its gap and its retries on the real clock, and rests after
-// its boot pass and the pass the hub's LISTEN owes it. Each write is then followed by one pass
-// that ends in a rest, after which the written item's row in search_items is what the live tables
-// give it, which only that pass can have written: before it the ask's row held its other wording
-// and the document, whose document_search row the fill had not written, had none.
+// run as the boot runs it. The worker's loop runs as RunSearchItemsWorker runs it, on the wake it
+// takes of the database's listener hub (searchItemsWake), with its gap and its retries on the real
+// clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
+// followed by one pass that ends in a rest, after which the written item's row in search_items is
+// what the live tables give it, which only that pass can have written: before it the ask's row
+// held its other wording and the document, whose document_search row the fill had not written,
+// had none.
 //
 // Negative control: a queue trigger that notifies nothing, so that only a commit that appends an
 // event sends dispatch_events, leaves the worker at rest after the restore's commit.
@@ -457,7 +459,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		searchItemsSQL(`update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false`))
 	searchItemsCommit(t, database, "seed an ask, and a document whose document_search row the fill has still to write", seed)
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return searchItemsWorker(database, database.Pool.Wake(EventsChannel), clock.Real())
+		return searchItemsWorker(database, searchItemsWake(database), clock.Real())
 	})
 	run.restAfter(t, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 	const where = `where kind = $1 and id = $2`

@@ -45,7 +45,15 @@ const (
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
 // loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
-	duty.RunWoken(ctx, searchItemsWorker(database, database.Pool.Wake(EventsChannel), clock.Real()))
+	duty.RunWoken(ctx, searchItemsWorker(database, searchItemsWake(database), clock.Real()))
+}
+
+// searchItemsWake is the worker's wake: the listener hub's wake on EventsChannel, the channel the
+// queue's statement trigger notifies (migration 20261217042201_search_items_queue_notify).
+// RunSearchItemsWorker and the tests that run its loop on the hub take it here, so a test of the
+// wake reads the channel the worker listens on.
+func searchItemsWake(database *store.Store) <-chan struct{} {
+	return database.Pool.Wake(EventsChannel)
 }
 
 // searchItemsWorker is RunSearchItemsWorker's loop on wake, with its gap and its retries on c, so
