@@ -112,7 +112,7 @@ var stagingSetupSteps = [...]string{
 	"Make the module cache writable for the go-envoy-race restore",
 	"Make the module cache writable for the go-envoy-infra restore",
 	"Point the darwin vet at its build cache",
-	"Fetch main's history and the release tags, without their files",
+	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
 	"Keep the restored rollback build apart from the previous release",
 	"Download this run's selection",

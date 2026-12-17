@@ -787,6 +787,15 @@ check "a tag another run pushed for another commit: the clone made no tag of its
   "$(is "$(git -C "$work/t2/a" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
 check "tag pushes nothing: origin holds only the tags the other clone pushed" \
   "$(is "$(git -C "$work/t2/origin.git" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
+# A clone that fetched only its own history, as release-envoy-listener.yaml's release jobs do,
+# keeps the remote's refspec of every branch: tag fetches the tags alone, so a branch the clone
+# never fetched stays unfetched while a newly pushed tag arrives.
+git -C "$work/t2/b" push -q origin HEAD:refs/heads/side
+git -C "$work/t2/b" tag pkg-v1.4.0
+git -C "$work/t2/b" push -q origin pkg-v1.4.0
+tag_run "$work/t2/a" 1.4.0 pkg-v1.4.0
+check "tag fetches the tags and no branch: the new tag arrives, refused as another commit's, and origin/side is not fetched" \
+  "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
@@ -3183,7 +3192,11 @@ if command -v changie >/dev/null; then
   notes_run "$c2" 1.10.0 packages/rel rel-v
   check "fold-notes: the next release holds its own entry alone, the bump-shaped tag below it bounding the rest" \
     "$(is "$rc|$out|$(contains "$err" "from 1 fragments\$")|$(contains "$notes" '^- the second entry$')|$(contains "$notes" 'the first entry')" "0|notes=true|true|true|false")"
+  rm -rf "$ft/a/.git/objects/info/commit-graph" "$ft/a/.git/objects/info/commit-graphs"
   notes_run "$c3" 1.11.0 packages/rel rel-v
+  bloom=$(cd "$ft/a" && GIT_TRACE2_PERF=1 git --literal-pathspecs log -1 --format=%H HEAD -- packages/rel/.changie.yaml 2>&1 >/dev/null | grep -c '"definitely_not"' || true)
+  check "fold-notes writes HEAD's commit graph with changed-path filters, which a path-limited log then reads" \
+    "$(is "$rc|$([ -e "$ft/a/.git/objects/info/commit-graph" ] && echo graph)|$bloom" "0|graph|1")"
   check "fold-notes: a release with no tag of its own yet holds the entries added since the newest release" \
     "$(is "$rc|$(contains "$notes" '^- the third entry$')|$(contains "$notes" 'the second entry')" "0|true|false")"
   check "fold-notes: rel-v1.11.0-rc.1, a name under the prefix that is no release, bounded nothing" \
