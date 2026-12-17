@@ -231,12 +231,8 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[string]any) (err error) {
 	name := qualified(s.name)
 	partial := s.name + "_h2"
-	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
-		return err
-	}
 	// A build memory of 1 MB holds no graph, so the partial graph's rebuild inserts on disk and runs
-	// well past one 12 s watch interval of the booted server's build, which waits for it; at 64 MB it
-	// ended in less than that on a builds Job's server.
+	// well past one 12 s watch interval of the booted server's build, which waits for it.
 	p, err := h.start("g-search", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "1MB"})
 	if err != nil {
 		return err
@@ -244,6 +240,11 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	defer stopped(&err, p)
 	if _, err = h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name,
 		field("index", qualified(partial))); err != nil {
+		return err
+	}
+	// The search index goes once the rebuild runs, so the booted server is the one that builds it:
+	// a server builds every missing search index at its boot, the arm's own server too.
+	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
 		return err
 	}
 	started := time.Now()
