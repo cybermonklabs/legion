@@ -292,11 +292,6 @@ class Provider(http.server.BaseHTTPRequestHandler):
                        'input': {'description': 'Crash fixture child', 'prompt': 'CF_CHILD_WORK. Reply CF_CHILD_DONE.',
                                  'subagent_type': 'general-purpose'}}]
             reason, kind = 'tool_use', 'spawn'
-        elif main and c.slow and c.slow in last and not tool_result:
-            # A step of a few seconds keeps the turn running while a later frame is written to it.
-            blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
-                       'input': {'command': 'sleep 3; printf CF_SLOW_STEP', 'description': 'Keep the turn in a tool call'}}]
-            reason, kind = 'tool_use', 'slow'
         elif main and c.background and 'CF_START_BG' in last and not tool_result:
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 3; printf CF_BG_DONE',
@@ -386,7 +381,6 @@ class Case:
         self.fold_tool = False
         self.bg_hold = False
         self.spawn = None
-        self.slow = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -1689,7 +1683,10 @@ def surviving_descendant(c):
         c.last_answer = c.answer(c.send())
         require('takes attempt' in restart and 'the restored transcript holds it or a turn it began' in restart,
                 'the restart did not take the attempt from its descendant: ' + restart)
-        require(taken(c.last_answer), 'the redelivery was not answered taken: ' + repr(c.last_answer))
+        # A take that rests on a descendant has no row a sync could cover, so its line is answered
+        # transcript_unread, naming the take, rather than taken.
+        require(taken(c.last_answer) or c.last_answer.get('code') == 'transcript_unread' and 'took this Send' in c.last_answer.get('error', ''),
+                'the redelivery was not answered as taken: ' + repr(c.last_answer))
         require(not c.appended_handovers() and not c.own(), 'the restart handed the frame over again')
         return restart
     c.journal.write_bytes(kept)
@@ -1729,7 +1726,7 @@ def surviving_subagent(c):
     shutil.rmtree(cut / 'projects')
     shutil.copytree(c.baseline / 'projects', cut / 'projects')
     for sessions in (at_kill / 'projects').glob(f'*/{c.sid}'):
-        shutil.copytree(sessions, cut / 'projects' / sessions.parent.name / c.sid)
+        shutil.copytree(sessions, cut / 'projects' / sessions.parent.name / c.sid, dirs_exist_ok=True)
     setup(not c.own(cut) and not c.fold_of(cut) and sidechain_rows(c, cut), 'the cut holds the Send or lost the subagent file')
     kept = without_answers(durable, h)
 
@@ -2180,30 +2177,37 @@ if {token!r} in prompt and os.path.exists({once!r}):
 
 
 def refused_fold(c):
-    """refused-fold: a frame D2 written into another Send's (P1's) running turn, which a
-    UserPromptSubmit hook of the person's own settings refuses once; P1's output follows D2's
-    handover and nothing descends from D2. D2 is never taken from P1's output; the drop answers it
-    not taken, and after a kill and a restart its next line is handed over once and runs once."""
+    """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
+    after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
+    hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
+    nothing descends from D2. With the transcript as Claude Code left it, the restart does not take
+    D2 from P1's output: it answers undecided and hands nothing over."""
     runs, once = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once'
     (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once)))
     dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}]}]}})
-    c.slow = 'CF_P1_SLOW'
     c.prepare()
-    p1 = dict(id='p1-' + str(uuid.uuid4()), uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content='CF_P1_SLOW P1', take_receipts=True)
-    p1_wire = c.send(p1)
-    wait_for(lambda: any(e['kind'] == 'slow' for e in c.responses), "P1's turn enters its tool call")
+    c.background = True
+    bg = dict(id='bg-start', uuid=str(uuid.uuid4()), content='CF_START_BG')
+    setup(taken(c.answer(c.send(bg))), 'background starter not taken')
+    wait_for(c.idle, 'background starter turn end')
+    c.background = False
+    before = len(c.requests)
+    c.response_gate = threading.Event()
+    c.fold_tool = True
+    c.control('arm_pipe')
+    own = wait_for(lambda: next((r for r in c.requests[before:] if r['body'].get('tools')), None), "Claude Code's own turn P1 asks its model")
     once.touch()
-    d2_wire = c.send()
-    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover")
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
     h = c.appended_handovers()[0]
-    d2_answer = c.answer(d2_wire, timeout=55)
-    setup(not once.exists(), 'the hook did not refuse D2')
-    p1_answer = c.answer(p1_wire)
-    wait_for(c.idle, "P1's turn ends")
-    drops = [row for _, row in c.native_rows() if row.get('type') == 'queue-operation' and row.get('commandUuid') == c.uuid]
-    p1_after = [row for _, row in c.native_rows() if row.get('type') == 'assistant' and row.get('timestamp')
-                and instant(row['timestamp']) > instant(h['at'])]
-    parents = {r['uuid']: r.get('parentUuid') for _, r in c.native_rows() if r.get('uuid')}
+    c.response_gate.set()
+    wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
+    result = wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None), "P1's result unread in the stdout pipe", 60)
+    durable = c.crash()
+    coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-at-kill')
+    rows = [row for _, row in c.native_rows(authentic)]
+    parents = {r['uuid']: r.get('parentUuid') for r in rows if r.get('uuid')}
 
     def chain(at):
         seen = []
@@ -2211,28 +2215,35 @@ def refused_fold(c):
             seen.append(at)
             at = parents.get(at)
         return seen
-    setup(p1_after, "no output of P1's turn follows D2's handover")
-    require(not taken(d2_answer), 'D2 was answered taken: ' + repr(d2_answer))
-    require(not c.committed('take', uuid=c.uuid) and not c.committed('decided', uuid=c.uuid, outcome='taken'), 'the bridge recorded a take of D2')
-    require(not c.own() and not c.fold_of() and not any(row.get('parentUuid') == c.uuid for _, row in c.native_rows()), 'a row descends from D2')
-    require(all(p1['uuid'] in chain(row['uuid']) and c.uuid not in chain(row['uuid']) for row in p1_after), "P1's output does not descend from P1 alone")
-    not_taken = c.committed('decided', uuid=c.uuid, outcome='not_taken')
-    durable = c.crash()
-    at_kill = c.snapshots('at-kill')
-    c.fact(d2_answer=d2_answer, p1_answer=p1_answer, drops=drops, p1_rows_after_handover=len(p1_after),
-           not_taken=[r for _, r in not_taken], output_naming_d2=[r for r in (json.loads(l) for l in durable.splitlines())
-                                                                  if r.get('kind') == 'output' and names_target(c, r)])
-    c.restore_projects(at_kill)
+    drops = [r for r in rows if r.get('type') == 'queue-operation' and r.get('commandUuid') == c.uuid]
+    after = [r for r in rows if r.get('type') == 'assistant' and r.get('timestamp') and instant(r['timestamp']) > instant(h['at'])]
+    setup(after, "no output of P1 follows D2's handover")
+    setup(not c.own(authentic) and not c.fold_of(authentic) and not any(r.get('parentUuid') == c.uuid for r in rows),
+          'a row of D2 or descending from it survived')
+    setup(all(c.uuid not in chain(r['uuid']) for r in after), "P1's output descends from D2")
+    c.restore_projects(authentic)
+
+    def not_taken_from_output():
+        c.assert_pending()
+        restart = c.restart_lines()
+        require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
+        return restart
     c.start()
-    restart = c.restart_lines()
-    answer = c.answer(c.send())
-    handed = wait_for(c.appended_handovers, "D2's next line handed over", 20)
-    wait_for(c.own, "D2's own row")
-    wait_for(c.idle, "D2's turn ends")
-    require(len(c.appended_handovers()) == 1, f'D2 was handed over {len(c.appended_handovers())} times after the restart')
-    require(len(c.own_rows()) == 1, f'D2 holds {len(c.own_rows())} own rows')
-    require(taken(answer), "D2's next line was not answered taken: " + repr(answer))
-    c.fact(restart_log=restart, next_answer=answer, next_handover_seq=handed[0]['seq'], hook_runs=records(runs))
+    restart = not_taken_from_output()
+    c.fact(p1_request=own['number'], p1_result=dict(subtype=result.get('subtype'), uuids=result.get('user_message_uuids')),
+           drop_rows=drops, p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
+           hook_runs=records(runs), restart_log=restart[0], absent_context_answer=c.last_answer)
+    c.crash()
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(authentic)
+    c.start(control='output-takes')
+    c.last_answer = None
+    refuted(c, 'output-takes', "a restart takes an attempt the journal holds output or a model response after",
+            "a frame another turn's output follows, refused by a hook, is not taken from that output", not_taken_from_output,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
+                         decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
+    require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))
 
 
 ROWS = {
@@ -2284,6 +2295,7 @@ CONTROLS = {
     'auxiliary-me': ('auxiliary-counted',),
     'auxiliary-oauth': ('auxiliary-counted',),
     'auxiliary-rewrite': ('first-response-kept',),
+    'refused-fold': ('output-takes',),
 }
 
 
