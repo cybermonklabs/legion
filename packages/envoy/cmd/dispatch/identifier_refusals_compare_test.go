@@ -16311,7 +16311,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	if len(cfg.PartialCompletions) > 0 {
 		for _, side := range []map[string][]map[string]any{leftCalls, rightCalls} {
 			if calls, ok := side["github"]; ok {
-				side["github"] = identifierGroupPartialCompletions(calls, cfg.PartialCompletions)
+				side["github"] = calls
 			}
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:github-calls", Kind: "concurrent-set", Source: identifierPartialCompletionsSource})
