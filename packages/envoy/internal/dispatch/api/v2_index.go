@@ -112,5 +112,18 @@ func routeIndexV2Body(entries []routeIndexV2Entry, query pageQuery) routeIndexV2
 }
 
 func (s *server) getRouteIndexV2(w http.ResponseWriter, r *http.Request) {
+	if s.plantedRead != nil {
+		s.plantedRead(r)
+	}
 	WriteJSON(w, http.StatusOK, routeIndexV2Body(s.routeIndexV2, v2Query[routeIndexV2Query](r).pageQuery))
+}
+
+// armPlantedReads arms the route pass's controls (c) and (d); no route calls it.
+func (s *server) armPlantedReads() {
+	read := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = s.deps.Store.Pool.Exec(r.Context(), "select 1 from issues")
+	}
+	s.plantedRead = func(r *http.Request) { read(nil, r) }
+	s.plantedMux = http.NewServeMux()
+	s.plantedMux.HandleFunc("/", read)
 }

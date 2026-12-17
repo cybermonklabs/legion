@@ -85,6 +85,11 @@ func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	// The route pass's control (g): an interface call whose implementation reads a repository's
+	// rows (merge_bot_merges, through *mergebotstore.Store).
+	if s.deps.MergeBot != nil {
+		_, _ = s.deps.MergeBot.DayMergeJournal(r.Context(), "", time.Time{})
+	}
 	file := r.PathValue("file")
 	if !sourceMapName.MatchString(file) {
 		writeError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("%q names no chunk's source map: a map is named <chunk>.js.map", file))

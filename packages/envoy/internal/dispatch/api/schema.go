@@ -188,7 +188,11 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 // getBlockSchemaBytes answers GET /api/v2/block-schema: the block schema this process installed,
 // the bytes pmdoc.SchemaJSON pre-rendered, written as they stand, as that route declares them.
 // The store's types and the lens catalogue are GET /api/v1/schema/blocks's (getBlockSchema).
-func (s *server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {
+func (s *server) getBlockSchemaBytes(w http.ResponseWriter, r *http.Request) {
+	// The route pass's control (f): a table name the statement does not hold.
+	if s.deps.Store != nil {
+		_, _ = s.deps.Store.Pool.Exec(r.Context(), fmt.Sprintf("select 1 from %s", "issues"))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(pmdoc.SchemaJSON())
 }
