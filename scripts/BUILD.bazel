@@ -331,6 +331,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
         "//packages/dispatch:typecheck_web_files",
     ],
     directory = "packages/dispatch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
@@ -363,6 +364,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
         "//packages/dispatch:typecheck_web_files",
     ],
     directory = "packages/dispatch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
@@ -390,6 +392,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case1-pre
         "//packages/dispatch:typecheck_web_files",
     ],
     directory = "packages/dispatch",
+    tools = ["patch"],
 )
 
 bun_script_test(
@@ -413,6 +416,7 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case3-sto
         "//packages/dispatch:typecheck_web_files",
     ],
     directory = "packages/dispatch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls has one
