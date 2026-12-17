@@ -639,11 +639,12 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
   }));
   // A switch once the session is back, and its control, a handler that never sees the switch's
-  // token. Both redial at once, at 2 s and at 6 s. The switching session draws the lowest waits, so
-  // it is back at 14 s, and its next is due 10 s after; the control draws the lowest for three
-  // waits, the first at its dial before the outage, and then the highest, so it is back at 22 s,
-  // and its next is 20 s on, about 12 s after its switch gives up at 8 s, which no slow trade or
-  // poll can close.
+  // token. Each draws its lowest waits until it is back, counting the draw at its dial before the
+  // outage: each redials at the drop, at 2 s and at 6 s, and is back at 14 s. The switching
+  // session's next is due 10 s later, at 24 s, after its switch gives up at 22 s, so only a handler
+  // that dials the switch's token at once presents it before the switch ends. The control draws
+  // its highest from there, so its next is 20 s on, about 12 s after its switch gives up, which no
+  // slow trade or poll can close.
   const switching = await dial("redial-switch", (options, credential) => ({
     ...options,
     reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
@@ -656,12 +657,12 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   };
   const switchingBlind = await dial("redial-switch-blind", (options) => ({
     ...options,
-    // The lowest draw for its first three waits, then the highest.
+    // The lowest draw for its first four draws, then the highest.
     reconnectDelayHandler: brokerRedialDelays(
       blind,
       (() => {
         let draws = 0;
-        return () => (++draws <= 3 ? 0 : 1 - 1e-12);
+        return () => (++draws <= 4 ? 0 : 1 - 1e-12);
       })(),
       clock
     ),
