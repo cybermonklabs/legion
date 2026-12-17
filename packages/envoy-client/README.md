@@ -2141,8 +2141,9 @@ credential above. Each reads Dispatch from the environment alone and no envoy.js
 (`unhostedDispatch`), and acts as the session `DISPATCH_SESSION_ID` names, which its trade names
 too; its writes name that session and no host. `dispatch artifact` and `dispatch doc-edit` write,
 and Dispatch refuses a write whose actor names another session than the credential proves
-(`ACTOR_SESSION_MISMATCH`), so with no `DISPATCH_SESSION_ID` each exits 2 before anything is sent,
-its dry run too: `dispatch <command> was not called: DISPATCH_SESSION_ID is not set. …`. Each
+(`ACTOR_SESSION_MISMATCH`), so where `DISPATCH_SESSION_ID` is unset, or blank as Go's `TrimSpace`
+reads it, each exits 2 before anything is sent, its dry run too:
+`dispatch <command> was not called: DISPATCH_SESSION_ID names no session. …`. Each
 runs every check of its own as it does under a host: `dispatch artifact` refuses an upload under a
 name its owner holds, and `dispatch whoami` refuses a call that names no session. With no Dispatch
 or no credential set, each exits 2 with `dispatch <command> was not called: no Dispatch is set; …`,

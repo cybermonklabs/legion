@@ -14,7 +14,7 @@
 // with no host, naming the credential it lacks, not the host.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   stubDeviceLoginBroker,
@@ -44,7 +44,7 @@ const NO_CREDENTIAL_REFUSAL =
 /** What a write with no host refuses with, after `dispatch <command> was not called: `, where
  *  DISPATCH_SESSION_ID names no session for it to act as. */
 const NO_SESSION_REFUSAL =
-  "DISPATCH_SESSION_ID is not set. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.";
+  "DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.";
 
 /** The string member `name` of the JSON object `body` holds, which a write the stand-in answers
  *  carries. */
@@ -413,6 +413,33 @@ describe("with no host, on a device sign-in", () => {
     }
   });
 
+  // A file its owner may not read refuses the dry run's step before anything is asked, so the
+  // step refuses alike with a credential and without one. Root reads any file, so the row skips
+  // there.
+  test.skipIf(process.getuid?.() === 0)(
+    "dispatch artifact --dry-run's own refusal keeps its ledger line only where no credential is set",
+    async () => {
+      const file = join(tempDir(), "locked.md");
+      writeFileSync(file, "# Locked\n");
+      chmodSync(file, 0o000);
+      const argv = ["artifact", "--issue", "DSP-1", "--name", "locked.md", "--path", file];
+      const credentialed = await run([...argv, "--dry-run"]);
+      const uncredentialed = await run([...argv, "--dry-run"], {
+        AGENT_SECRETS_URL: undefined,
+        AGENT_SECRETS_MACHINE_IDENTITY: undefined,
+      });
+      for (const ran of [credentialed, uncredentialed]) {
+        expect(ran.code, ran.stdout).toBe(1);
+        expect(ran.stdout).toContain("EACCES");
+        expect(ran.sent).toEqual([]);
+      }
+      // A refusal made once a credential is resolved goes to no ledger, as the call's does; one
+      // made where none is set goes to the ledger, as every refusal before a credential does.
+      expect(credentialed.stateKept).toBe(false);
+      expect(uncredentialed.stateKept).toBe(true);
+    }
+  );
+
   test.each([
     { name: "artifact", argv: UPLOAD_ARGV },
     { name: "doc-edit", argv: EDIT_ARGV },
@@ -420,11 +447,14 @@ describe("with no host, on a device sign-in", () => {
     "dispatch $name refuses to write with no session named, and sends nothing",
     async ({ name, argv }) => {
       for (const call of [argv, [...argv, "--dry-run"]]) {
-        const ran = await run(call, { DISPATCH_SESSION_ID: undefined });
-        expect(ran.code, ran.stdout).toBe(2);
-        expect(ran.stdout).toBe(`dispatch ${name} was not called: ${NO_SESSION_REFUSAL}\n`);
-        expect(ran.sent).toEqual([]);
-        expect(ran.trades).toEqual([]);
+        // A session id Go's TrimSpace blanks names no session, as Dispatch reads it.
+        for (const session of [undefined, "   "]) {
+          const ran = await run(call, { DISPATCH_SESSION_ID: session });
+          expect(ran.code, ran.stdout).toBe(2);
+          expect(ran.stdout).toBe(`dispatch ${name} was not called: ${NO_SESSION_REFUSAL}\n`);
+          expect(ran.sent).toEqual([]);
+          expect(ran.trades).toEqual([]);
+        }
       }
     }
   );

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   commandHelp,
   commandName,
@@ -691,10 +692,15 @@ export async function runDispatchCli(
   const { host, sessionId, dir } = session;
   // With no host a write names the session DISPATCH_SESSION_ID names as its actor, and Dispatch
   // refuses an actor that names another session than the one the credential proves, so a write
-  // with no session named is refused here, its dry run too, before anything is sent.
-  if (hostless && command?.hostless === "named session" && sessionId === undefined) {
+  // with no session named is refused here, its dry run too, before anything is sent. An id Go's
+  // TrimSpace blanks names none: the actor would read `unknown` (`toolActor`).
+  if (
+    hostless &&
+    command?.hostless === "named session" &&
+    (sessionId === undefined || goTrimSpace(sessionId) === "")
+  ) {
     return refuse(
-      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID is not set. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.`,
+      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.`,
       USAGE,
       parsed.tool
     );
