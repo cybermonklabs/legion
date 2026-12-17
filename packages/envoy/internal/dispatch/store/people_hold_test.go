@@ -775,14 +775,14 @@ func TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord(t *testing.T) {
 		t.Fatalf("BootPeople = %#v, want %#v", got, want)
 	}
 
-	forgot, err := people.ForgetHostedDomains(ctx)
+	forgot, err := ForgetHostedDomains(ctx, database.Pool)
 	if err != nil || forgot != 6 {
 		t.Fatalf("ForgetHostedDomains = %d, %v; want the six rows that record a domain", forgot, err)
 	}
 	if got, err := people.BootPeople(ctx); err != nil || len(got.FullMemberDomains) != 0 {
 		t.Fatalf("BootPeople after the domains are forgotten = %#v, %v; want no domain", got, err)
 	}
-	if forgot, err := people.ForgetHostedDomains(ctx); err != nil || forgot != 0 {
+	if forgot, err := ForgetHostedDomains(ctx, database.Pool); err != nil || forgot != 0 {
 		t.Fatalf("a second ForgetHostedDomains = %d, %v; want 0", forgot, err)
 	}
 }

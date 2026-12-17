@@ -530,9 +530,11 @@ func (s *PgPeopleStore) ForgetSignedOut(ctx context.Context, email string, signe
 }
 
 // ForgetHostedDomains clears every recorded hosted domain, for an intended change of the
-// Workspace's domain, and answers how many rows recorded one.
-func (s *PgPeopleStore) ForgetHostedDomains(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `update people set hosted_domain = null where hosted_domain is not null`)
+// Workspace's domain, and answers how many rows recorded one. It takes the pool, not a
+// PgPeopleStore, because it opens no refresh token: `envoy-dispatch forget-hosted-domains` runs it
+// with no signing key, which a PgPeopleStore cannot be built without.
+func ForgetHostedDomains(ctx context.Context, pool *Pool) (int64, error) {
+	tag, err := pool.Exec(ctx, `update people set hosted_domain = null where hosted_domain is not null`)
 	if err != nil {
 		return 0, fmt.Errorf("forget the recorded hosted domains: %w", err)
 	}

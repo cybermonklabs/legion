@@ -69,7 +69,7 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 				requireDomainSignInStarts(t, process, issuer)
 				return
 			}
-			refusal := processBootRefusal(t, process)
+			refusal := processBootRefusal(t, process, "dispatch: resolve boot config")
 			for _, words := range row.refusal {
 				if !strings.Contains(refusal, words) {
 					t.Errorf("the boot refusal does not say %q:\n%s", words, refusal)
@@ -85,9 +85,9 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 }
 
 // processBootRefusal waits for process to exit before it serves, and answers the error its boot
-// logged (`dispatch: resolve boot config`). It fails the test when the process serves first,
-// exits 0, or logs no boot refusal.
-func processBootRefusal(t *testing.T, process *dispatchProcess) string {
+// logged under message. It fails the test when the process serves first, exits 0, or logs no
+// such refusal.
+func processBootRefusal(t *testing.T, process *dispatchProcess, message string) string {
 	t.Helper()
 	exited := testwait.Until(t, "Dispatch to exit before it serves", func() (withOutput[bool], bool) {
 		select {
@@ -103,7 +103,7 @@ func processBootRefusal(t *testing.T, process *dispatchProcess) string {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Fatalf("Dispatch exited 0, want a boot refusal:\n%s", process.Output.String())
 	}
-	lines := process.logLines(`msg="dispatch: resolve boot config"`)
+	lines := process.logLines(`msg="` + message + `"`)
 	if len(lines) != 1 {
 		t.Fatalf("Dispatch logged %d boot refusals, want one:\n%s", len(lines), process.Output.String())
 	}

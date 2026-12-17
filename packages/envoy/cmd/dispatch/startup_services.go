@@ -43,6 +43,11 @@ func (startup *startupState) prepareServices() {
 		os.Exit(1)
 	}
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
+	// After the retirement, so a row whose plain-text token it revoked holds no token to count.
+	if err := checkSignInDomain(ctx, people, boot.SignInDomain); err != nil {
+		slog.Error("dispatch: check DISPATCH_SIGNIN_DOMAIN against the people rows", "error", err)
+		os.Exit(1)
+	}
 	sessions := store.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
