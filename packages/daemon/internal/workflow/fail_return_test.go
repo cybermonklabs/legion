@@ -148,11 +148,13 @@ func TestTheTaskOfARerunCarriesItsRunAndTheLimit(t *testing.T) {
 // relaunch on another role profile, which ends the step's run and starts it again under the same
 // claim and entry (splitAtProfile). In `critic implementer` (the critic a role of the deployment),
 // on an issue at generation 2 whose step 1 ran at generation 1, with the gate's first run of the
-// critic split once, the critic's first fail is told run 2, and its second fail run 3.
+// critic split once and the run of its first rerun split once, the critic's first fail is told run
+// 2, and its second fail run 3.
 //
-// The fault it catches is the run counted by the place's starts across every generation and split
-// (its control: the run taken as the failed run's count of starts and one, under which the first
-// fail is told run 4).
+// The faults it catches are the run counted by the place's starts across every generation and
+// split (its control: the run taken as the failed run's count of starts and one, under which the
+// first fail is told run 4), and a split rerun counted twice (its control: each row of the place
+// counted, not each claim and entry, under which the second fail is told run 4).
 func TestARerunCountsOnlyTheStepsOwnRunsOfThisGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -185,20 +187,27 @@ func TestARerunCountsOnlyTheStepsOwnRunsOfThisGeneration(t *testing.T) {
 		_, _, err = records.EndRun(t.Context(), tx, earlier.Ref, "")
 		return err
 	})
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		runs, err := records.OpenRuns(t.Context(), tx, []string{root.Key})
-		if err != nil || len(runs) != 1 || runs[0].Claim != critic || runs[0].Ref.Generation() != root.Generation {
-			t.Fatalf("the open runs of %s after the gate = %+v, %v; want the critic's one run at generation %d", root.Key, runs, err, root.Generation)
-		}
-		if _, _, err := records.EndRun(t.Context(), tx, runs[0].Ref, ""); err != nil {
+	// splitOpenRun ends the critic's one open run and starts it again under its claim and entry, as
+	// splitAtProfile does at a relaunch on another role profile.
+	splitOpenRun := func() {
+		t.Helper()
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			runs, err := records.OpenRuns(t.Context(), tx, []string{root.Key})
+			if err != nil || len(runs) != 1 || runs[0].Claim != critic || runs[0].Ref.Generation() != root.Generation {
+				t.Fatalf("the open runs of %s = %+v, %v; want the critic's one run at generation %d", root.Key, runs, err, root.Generation)
+			}
+			if _, _, err := records.EndRun(t.Context(), tx, runs[0].Ref, ""); err != nil {
+				return err
+			}
+			_, err = restart(tx, runs[0].Ref.Task(), runs[0].Entry)
 			return err
-		}
-		_, err = restart(tx, runs[0].Ref.Task(), runs[0].Entry)
-		return err
-	})
+		})
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
+	// Before each fail, the run it fails is split: the gate's first run, then the first rerun's.
 	for _, want := range []string{"This is run 2 of step 1.", "This is run 3 of step 1."} {
+		splitOpenRun()
 		taskMovesRaw(t, pool, engine, root.Key, "a", TriggerStepFailed, "the change does not hold")
 		starts := roleStartsOf(t, pool, root.Key, "critic")
 		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, want) {
