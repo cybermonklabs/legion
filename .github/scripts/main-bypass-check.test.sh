@@ -4,7 +4,7 @@
 # so only a recognized marker can suppress the dispatch. Non-trailers must still start it.
 #
 # Run from anywhere: .github/scripts/main-bypass-check.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:main_bypass_check_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -17,10 +17,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 bypassed=3f8a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a
+# The tree the head names, which no run names, and the commit main pointed at before the push.
+untested_tree=7e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d
+untested_base=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
 
 run_bypass() {
+  jq -nc --arg sha "$1" --arg tree "$untested_tree" '[{sha: $sha, tree: $tree}]' > "$work/head-history.json"
+  printf '[]\n' > "$work/tree-runs.json"
   set +e
-  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS='[]' CI_OK='[]' timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
+  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS='[]' CI_OK='[]' HEAD_TREE=$untested_tree \
+    TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=$untested_base HEAD_HISTORY_FILE="$work/head-history.json" \
+    timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   set -e
   err=$(cat "$work/err")
 }

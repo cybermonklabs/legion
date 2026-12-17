@@ -311,12 +311,11 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // for bringing back the refusal of a replacement that names no token (unguarded_replacements.go).
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
-//
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
-	logged := captureLog(t)
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, logger: logger})
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -639,7 +640,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 		{name: "behind a topic send that was held back itself", route: new("session:S"), copyTopic: contracts.LegacyAgentSubject("S"), earlier: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -735,7 +736,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	session := contracts.LegacyAgentSubject("S")
 	for _, earlier := range []int{1, 2} {
 		t.Run(fmt.Sprintf("%d earlier events", earlier), func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", new("session:S"))

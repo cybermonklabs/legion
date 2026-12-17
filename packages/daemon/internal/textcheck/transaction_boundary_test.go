@@ -34,13 +34,13 @@ var transactionOpeners = []string{"BeginFunc", "BeginTxFunc"}
 
 // connectionTakers are the methods that open a transaction or take a connection (R2), database/sql's
 // included.
-var connectionTakers = []string{"Begin", "BeginTx", "Acquire", "AcquireFunc", "Conn"}
+var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "AcquireFunc", "Conn"}
 
 // statementRunners are the methods that run a statement (R3), a read included, database/sql's
 // included.
 var statementRunners = []string{"Exec", "ExecParams", "ExecPrepared", "ExecBatch", "SendBatch", "CopyFrom", "CopyTo",
 	"Prepare", "Deallocate", "DeallocateAll", "Query", "QueryRow", "QueryFunc",
-	"ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
+	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
 
 // allowance is one function's calls the guard admits, by rule, with their exact count.
 type allowance struct {
@@ -52,18 +52,20 @@ type allowance struct {
 // second such call, a missing one, and a call in a function of the same name in another package
 // all fail the guard.
 var allowances = []allowance{
-	// The boundary's own begin.
-	{"internal/store", "TransactWith", "R2", 1},
-	// The guarded pool's BeginTx, which TransactWith opens through: the two steps of pgxpool's own
-	// BeginTx on pgx's pool, the take of a connection from the queue and the begin on it, so that
-	// a bounded transaction (store.BoundAfterAcquire) waits in the queue under its acquire bound
-	// and sends its BEGIN under its write bound.
-	{"internal/store", "(*Pool).BeginTx", "R2", 2},
-	// The connection a migration runs on and resets before it goes back.
+	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
+	// the transitional session forms; its text methods send their callers' statements.
+	{"internal/platform/pg", "TransactRaw", "R2", 1},
+	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
+	{"internal/platform/pg", "(*Pool).acquire", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).QueryRowText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryRowText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	{"internal/store", "(*Pool).acquire", "R2", 1},
-	// The guarded pool's forwarders of their caller's SQL to pgx's pool. No production code calls
-	// them, since the guard reports every caller; tests call them to seed and read rows, and the
-	// guard loads no test file.
+	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
@@ -73,10 +75,16 @@ var allowances = []allowance{
 	{"internal/store", "(*Store).apply", "R1", 1},
 	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
 	{"internal/store", "releaseMigrationConn", "R3", 2},
-	// The merge read's slot: a session advisory lock, which lives on its connection outside any
-	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
+	// The session-lock operations send through a pinned connection or a transaction.
+	{"internal/platform/pg", "TryLock", "R3", 1},
+	{"internal/platform/pg", "Unlock", "R3", 1},
 	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
 	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
+	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
+	// only outside a transaction, on the build's own connection. Its other statements run in
+	// read-only TransactWiths on that connection.
+	{"internal/store", "concurrently", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
@@ -172,14 +180,20 @@ func (g *boundaryGuard) run() ([]string, error) {
 			path := relativePath(g.dir, pkg.Fset.Position(file.Pos()).Filename)
 			for _, decl := range file.Decls {
 				function := declName(decl)
+				direct := directCallNames(decl)
 				ast.Inspect(decl, func(node ast.Node) bool {
 					var rule string
 					var at token.Pos
 					switch node := node.(type) {
 					case *ast.Ident:
 						rule, at = openerRule(pkg.TypesInfo, node), node.Pos()
+						if rule == "" && !direct[node] && sessionLockName(pkg.TypesInfo, node) {
+							rule = "R3"
+						}
 					case *ast.SelectorExpr:
 						rule, at = checkedRule(pkg.TypesInfo, node, tx), node.Pos()
+					case *ast.CallExpr:
+						rule, at = sessionLockRule(pkg.TypesInfo, node, tx), node.Pos()
 					}
 					if rule == "" {
 						return true
@@ -265,7 +279,7 @@ func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) 
 // whose context argument the body's bodyContexts does not admit. A function literal nested in the
 // body runs before the commit — a deferred literal, a literal called at once, a callback a
 // synchronous call runs — so its calls are checked with the body's contexts. Two are skipped: a
-// literal that is itself a body, which is checked as one, and a hook given to store.OnCommit,
+// literal that is itself a body, which is checked as one, and a hook given to pg.OnCommit,
 // which runs once the commit is over.
 func bodyMixes(info *types.Info, signature *ast.FuncType, body *ast.BlockStmt) []token.Pos {
 	var found []token.Pos
@@ -292,8 +306,8 @@ func bodyMixes(info *types.Info, signature *ast.FuncType, body *ast.BlockStmt) [
 	return found
 }
 
-// onCommit is store.OnCommit's full name: the hook given to it runs once the commit is over.
-const onCommit = modulePath + "/internal/store.OnCommit"
+// onCommit is the hook registration function, whose hook runs after the commit.
+const onCommit = modulePath + "/internal/platform/pg.OnCommit"
 
 // calledFunction is the full name of the function or method call names, "" for a call of a
 // function value.
@@ -366,14 +380,17 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact.
-// Each takes a context first and answers, as its first result, that context with its hooks added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
+// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
+// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
+// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
+// context with its hooks or its value added, so the context it answers is still in the body's
+// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
+// here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
 	modulePath + "/internal/intake.beforeNextFact",
+	modulePath + "/internal/intake.withRecording",
 }
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own
@@ -539,6 +556,51 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interfa
 		return "R3"
 	}
 	return ""
+}
+
+// directCallNames distinguishes a direct function call, whose arguments are
+// checked, from taking the lock function as a value, whose eventual receiver is unknown.
+func directCallNames(decl ast.Decl) map[*ast.Ident]bool {
+	direct := make(map[*ast.Ident]bool)
+	ast.Inspect(decl, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			direct[fun] = true
+		case *ast.SelectorExpr:
+			direct[fun.Sel] = true
+		}
+		return true
+	})
+	return direct
+}
+
+func sessionLockName(info *types.Info, ident *ast.Ident) bool {
+	function, ok := info.Uses[ident].(*types.Func)
+	if !ok {
+		return false
+	}
+	name := function.FullName()
+	return name == modulePath+"/internal/platform/pg.TryLock" || name == modulePath+"/internal/platform/pg.Unlock"
+}
+
+// sessionLockRule treats a registry session-lock call as a send on its connection argument.
+func sessionLockRule(info *types.Info, call *ast.CallExpr, tx *types.Interface) string {
+	name := calledFunction(info, call)
+	if name != modulePath+"/internal/platform/pg.TryLock" && name != modulePath+"/internal/platform/pg.Unlock" {
+		return ""
+	}
+	if len(call.Args) < 2 {
+		return "R3"
+	}
+	receiver := info.TypeOf(call.Args[1])
+	if receiver != nil && (types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx)) {
+		return ""
+	}
+	return "R3"
 }
 
 // declName is a declaration's name as the guard reports it: a function's name, a method's

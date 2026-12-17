@@ -9,7 +9,7 @@
 # with the new gh, together.
 #
 # Run from anywhere: .github/scripts/check-gh-version.sh
-# CI runs it in ci.yaml's lint job.
+# CI runs it as //.github/scripts:check_gh_version, in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

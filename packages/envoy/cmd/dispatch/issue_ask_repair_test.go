@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // seedClosedBootRepair leaves the older-release condition shared by the boot repair tests.
@@ -70,7 +71,7 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
@@ -102,7 +103,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	const address = "person-7@example.com"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	var document string
@@ -348,7 +349,7 @@ func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec st
 // stay withdrawn.
 func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, actor model.Actor) {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the reopen of %s: %v", issue, err)

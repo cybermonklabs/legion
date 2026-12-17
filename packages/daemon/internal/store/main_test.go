@@ -32,7 +32,9 @@ var (
 	migratedStoreMigrations int
 )
 
-// TestMain sets the package's default parallelism and owns its migrated fixture's cleanup.
+// TestMain sets the package's default parallelism and owns its migrated fixture's cleanup. The
+// fixture is the head's schema: every migration, then the indexes of claims the daemon builds once
+// it serves (Store.BuildClaimIndexes).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
@@ -45,7 +47,9 @@ func TestMain(m *testing.M) {
 			return fmt.Errorf("open the template database: %w", err)
 		}
 		defer store.Close()
-		_, err = store.Migrate(ctx)
-		return err
+		if _, err := store.Migrate(ctx); err != nil {
+			return err
+		}
+		return store.BuildClaimIndexes(ctx)
 	}, m.Run))
 }

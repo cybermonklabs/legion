@@ -156,6 +156,7 @@ const validCalls = {
   dispatch_deploy: { repo: "acme/widgets", program: "renderer", commit: "a".repeat(40) },
   dispatch_deploys: { repo: "acme/widgets", program: "renderer" },
   dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
+  dispatch_merge_bot_staging: specFor("dispatch_merge_bot_staging").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
   dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
@@ -305,6 +306,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_deploy",
       "dispatch_deploys",
       "dispatch_merge_bot_shadow",
+      "dispatch_merge_bot_staging",
       "dispatch_results",
       "dispatch_artifact",
       "dispatch_artifact_delete",
@@ -1841,7 +1843,7 @@ describe("dispatchToolSpecs", () => {
 
   // INFRA-4071 R15, review 6011588028: the name is read once, from its end, and its last part is
   // an extension only when an extension can hold it. `notes.md/` has none, so its path decides,
-  // for the type the command sends and for AskGate alike; a tail longer than 32 is no type. The
+  // for the type the command sends; a tail longer than 32 is no type. The
   // name is trimmed as Dispatch trims it, with Go's strings.TrimSpace (goTrimSpace): U+0085 is
   // cut, so `cases.txt` then U+0085 is a .txt name, and U+FEFF is kept, so it is part of the last
   // part, which an extension cannot hold.
@@ -1871,8 +1873,8 @@ describe("dispatchToolSpecs", () => {
     expect(rows.map(([name]) => [name, uploadExtensionOf(name)])).toEqual(rows);
   });
 
-  // A name is the writer's own argument, and AskGate's gate reads it on the session's own thread
-  // (uploadIsDocument), so reading it takes time in step with its length. At 30d7caaa the
+  // A name is the writer's own argument, and the `dispatch` command reads it before it sends
+  // the upload (uploadIsDocument), so reading it takes time in step with its length. At 30d7caaa the
   // trailing-digit pattern was not anchored at its start (CodeQL js/polynomial-redos), and a name
   // of 256,000 ".0" parts took 11 s, against 2 ms at e5e5e945. A long tail of digit parts is
   // still cut whole.
@@ -2291,7 +2293,7 @@ const generatedTools = dispatchToolSpecs
     readFileSync(
       resolve(
         import.meta.dir,
-        `../../envoy/internal/contracts/dispatch_tool_${spec.name}_generated.go`
+        `../../envoy/internal/dispatch/toolspec/dispatch_tool_${spec.name}_generated.go`
       ),
       "utf8"
     )

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -535,9 +536,7 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 }
 
 // decisionBlockInsert is a row of testdata/decision-block-inserts.json: markdown an edit inserts,
-// and the ids of the ask blocks the server adds for it, in document order. pi-envoy's AskGate
-// counts a write's new asks with the same table (packages/pi-envoy/extensions/askgate/new-asks.ts),
-// so its reading of inserted markdown is held to the server's.
+// and the ids of the ask blocks the server adds for it, in document order.
 type decisionBlockInsert struct {
 	Name     string   `json:"name"`
 	Markdown string   `json:"markdown"`
@@ -961,15 +960,14 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 // A session's write whose advice query cannot finish still commits, without its advice. The
 // query queues on a lock that is released at cleanup or at the shared wait's give-up.
 // The server must log that the savepoint's 500 ms statement_timeout ended the query first.
-//
-//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
-	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database := newFailingAdviceHandlerLoggingTo(t, "session_writes_since_human", 0, logger)
 	createAdviceProject(t, handler, "FAIL")
 	spec := "# Failure isolation\n"
 	issue := createAdviceIssue(t, handler, "FAIL", "Advice failure", &spec)
 
-	logs := captureLogs(t)
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "must still commit", "actor": adviceSessionActor("session-failure"),
 	})
@@ -1035,8 +1033,15 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 // related-item check's allowance, including an allowance already spent on entry.
 func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.Duration) (http.Handler, *store.Store) {
 	t.Helper()
+	return newFailingAdviceHandlerLoggingTo(t, query, suggestionTimeout, nil)
+}
+
+// newFailingAdviceHandlerLoggingTo is newFailingAdviceHandler on a server that writes its lines to
+// logger (testServerOptions.logger; nil is the default logger).
+func newFailingAdviceHandlerLoggingTo(t *testing.T, query string, suggestionTimeout time.Duration, logger *slog.Logger) (http.Handler, *store.Store) {
+	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: pastTheRun,
+		clock: clocktest.Held(), settle: pastTheRun, logger: logger,
 	})
 	served.suggestionTimeout = suggestionTimeout
 

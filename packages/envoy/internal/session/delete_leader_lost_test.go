@@ -17,7 +17,8 @@ import (
 // leaderReadLostBound is the bound the rows below hold each delete to, internal/bus's
 // lostReadBound: well above the reconnect each row cuts the connection into (nats.go dials the same
 // server again after its ReconnectWait, 1 s), which the row requires to take at most a quarter of
-// it, so a delete that fails before half of it failed at the reconnect and not at its bound.
+// it, so a delete that fails before half of it failed at the drop, or at the latest at the
+// reconnect, and not at its bound.
 const leaderReadLostBound = 8 * time.Second
 
 // relayedDeletes dials a client through a relay that drops the sends of subject once armed, opens
@@ -45,7 +46,7 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 // send is out: the order of a request whose bytes reached the socket and died with it. It
 // requires conn to reconnect within a quarter of the bound from call's start, and call to answer
 // bus.ErrRequestLostWithConnection before half of it: a call that fails that soon failed at the
-// reconnect, and one that waited for its bound fails the row.
+// drop, or at the latest at the reconnect, and one that waited for its bound fails the row.
 func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	relay.Arm(1)
@@ -91,7 +92,7 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 
 // A delete of a session's entry (SessionRegistry.Delete, DELETE /v1/sessions/<session_id>) whose
 // leader read reached the socket and died with it fails with bus.ErrRequestLostWithConnection at
-// the reconnect, rather than waiting out its bound for an answer nothing will send: nats.go fails
+// the drop, rather than waiting out its bound for an answer nothing will send: nats.go fails
 // no request its connection drops. The read is bus.KeyValue.DeleteAtRead's, a stream message get,
 // `$JS.API.STREAM.MSG.GET.KV_<session bucket>`, on the registry's handle, which is opened on the
 // connection of the client that dialled through the relay; the relay drops that request, and the
@@ -101,7 +102,7 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 // and the row fails.
 //
 //nolint:paralleltest // the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
-func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const sessionID = "ses_delete_leader_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine"})
@@ -118,7 +119,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 
 // A conditional delete of a session's entry (SessionRegistry.DeleteIf, the stop that names a
 // client instance or a moment) whose first read of the entry (readForStop) reached the socket and
-// died with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather than waiting
+// died with it fails with bus.ErrRequestLostWithConnection at the drop, rather than waiting
 // out its bound. The entry the stop reads is there and is the stopping instance's, so that read is
 // bus.KeyValue.ReadStored's direct get alone,
 // `$JS.API.DIRECT.GET.KV_<session bucket>.$KV.<session bucket>.<session id>`, which the relay
@@ -128,7 +129,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 // the row fails.
 //
 //nolint:paralleltest // the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
-func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const (
 		sessionID = "ses_delete_if_first_read_lost"
 		instance  = "instance-stopping"
@@ -150,7 +151,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 
 // A conditional delete whose read of the entry from the bucket stream's leader (readForStop with
 // fromLeader, GetFromLeader) reached the socket and died with it fails with
-// bus.ErrRequestLostWithConnection at the reconnect, rather than waiting out its bound. The stored
+// bus.ErrRequestLostWithConnection at the drop, rather than waiting out its bound. The stored
 // entry is another client instance's, so the stop's first read, a direct get, answers a keep, and
 // the stop reads the entry again from the leader before it answers that keep: a stream message
 // get, `$JS.API.STREAM.MSG.GET.KV_<session bucket>`, which the relay drops before the cut. That
@@ -162,7 +163,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 // the row fails.
 //
 //nolint:paralleltest // the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
-func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const sessionID = "ses_delete_if_leader_read_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "instance-live"})
@@ -180,7 +181,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 
 // A conditional delete whose fenced delete lost its compare-and-swap, and whose read of the entry
 // from the bucket stream's leader after that loss (bus.KeyValue.DeleteAt's ReadFromLeader) reached
-// the socket and died with it, fails with bus.ErrRequestLostWithConnection at the reconnect,
+// the socket and died with it, fails with bus.ErrRequestLostWithConnection at the drop,
 // rather than waiting out its bound. That read is the fenced delete's, inside the bus.BoundedOn
 // wait DeleteIf makes for kv.DeleteAt, the second of the stop after the one its read of the entry
 // answered in. The entry is the stopping instance's, so the stop's first read, a direct get,
@@ -195,7 +196,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 // the row fails.
 //
 //nolint:paralleltest // the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
-func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const (
 		sessionID = "ses_delete_if_fenced_read_lost"
 		instance  = "instance-stopping"

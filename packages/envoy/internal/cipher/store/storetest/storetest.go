@@ -71,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
@@ -155,7 +156,16 @@ const lockDatabase = "postgres"
 // Only then does it rename the build to the template's name.
 func template(t testing.TB, raw string) string {
 	t.Helper()
-	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) { return makeTemplate(raw) }))
+	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) {
+		// The template's timing line, once per server URL of the binary (testservicetiming.Template):
+		// the seconds this process took to find or build it.
+		began := time.Now()
+		name, err := makeTemplate(raw)
+		if err != nil {
+			return "", err
+		}
+		return name, testservicetiming.Template(time.Since(began), testdb.Endpoint(raw))
+	}))
 	name, err := entry.(func() (string, error))()
 	if err != nil {
 		t.Fatalf("broker test template database: %v", err)

@@ -49,7 +49,7 @@ real_timeout=$(type -P timeout) ||
     exit 1; }
 
 # The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which ci.yaml's test job runs this file, carries strace:
+# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
 # that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
 # newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
 real_strace=$(type -P strace) ||
@@ -198,8 +198,7 @@ page() {
 
 # happy_page: one attempt's jobs, shared by the retry and immediate-answer drives.
 happy_page() {
-  page "10|dispatch-browser / binaries|success" \
-    "11|dispatch-browser / shard-share (1)|success" \
+  page "11|dispatch-browser / shard-share (1)|success" \
     "12|dispatch-browser / shard-share (2)|failure" \
     "13|dispatch-browser / alone-share (webkit-alone)|success" \
     "14|dispatch-browser / multiprocess|skipped" \
@@ -207,7 +206,7 @@ happy_page() {
     "16|lint|success" \
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
-    "21|dispatch-browser / dashboard|failure" \
+    "22|dispatch-browser / verified-github|failure" \
     "19|dispatch-browser-pr / shard-share (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }

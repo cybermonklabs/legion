@@ -32,9 +32,7 @@ import (
 // run as this process's own user, and in the Job of the live check the deployment's own pane user
 // through the operator's sudo rule, where the end op is the one signal the daemon's user has on
 // that user's processes. The helpers run on the product's bounds of their own, so their
-// environment carries no deadline of this test binary's (testDeadlineEnviron).
-//
-//nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).
+// environment carries no deadline of this test binary's (legionCopyEnviron).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	account, sudo, legion := paneUserForTheSwitch(t)
 	// One directory for the rows' files, which the helper must be able to walk into: testtmp.Dir

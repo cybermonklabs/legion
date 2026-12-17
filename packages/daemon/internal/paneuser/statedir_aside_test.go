@@ -46,6 +46,7 @@ var asideName = regexp.MustCompile(`\.pane-[0-9]{8}T[0-9]{6}Z$`)
 // what TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo asks of either answer, and an
 // operator finds the pane's own symlink under the aside name.
 func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T) {
+	t.Parallel()
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {
 			// The pane user's group is this process's own: a process may give a path only to a
@@ -107,6 +108,7 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 // itself is stood in by an account whose uid is not this process's: with the uid moved, the
 // directory this test makes is a directory of an owner that is not the daemon, which is what a
 // pane's own directory is to the boot.
+//nolint:paralleltest // it sets daemonUID, a variable of the whole test binary.
 func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {

@@ -15,7 +15,8 @@
 # only non-zero exits are findings (1) and a list or a search that cannot be read (2).
 #
 # Run from anywhere: .github/scripts/check-kept-for-one-release.sh
-# CI runs it over the repository in ci.yaml's lint job, beside check-plugin-names.sh.
+# CI runs it over the repository as //.github/scripts:check_kept_for_one_release, beside
+# //.github/scripts:check_plugin_names, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

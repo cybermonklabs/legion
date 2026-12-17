@@ -37,7 +37,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		callout: bazelBinary(t, "calloutd", *calloutPath),
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
-	version.want(t, 0, "nats-server: v2.15.3")
+	version.want(t, 0, "nats-server: v2.15.4")
 	// The operator-made case and its control exist only where calloutd takes
 	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
 	// takes that flag, and the change that brings the flag adds both.

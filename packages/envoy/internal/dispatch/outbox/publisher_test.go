@@ -2405,6 +2405,9 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const outboxTestParallelism = 8
 
+// TestMain sets the package's default -parallel (outboxTestParallelism), and has a past-time
+// answer that names what it may not leave out fail its test (api.PanicOnMisnamedAbsentForTest),
+// as in every test binary that links internal/dispatch/api.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {

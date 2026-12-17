@@ -135,12 +135,12 @@
 # digest of that release's archive, and it moves with the pin.
 ARG BUN_VERSION=1.4.4
 ARG MISE_VERSION=v2026.8.12
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only; `install-jj`'s
-# mise step reads this pair from here too). Take the hash from the output of
-# `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a forged line added
-# outside its signed block does not stop `gpg --verify` from reporting a good signature, but
-# `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash only once that
-# command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
+# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only). Take the hash
+# from the output of `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a
+# forged line added outside its signed block does not stop `gpg --verify` from reporting a good
+# signature, but `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash
+# only once that command reports a good signature from release key
+# 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
@@ -186,7 +186,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261212-072304 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261215-204018 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -198,7 +198,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=9cdff773930a040180504985595fe1e27c2cf15148ccb0dca45e6b6e0b720ff8
+ARG OMP_SHA256=97dff383d2077d6435cf0907c4c75deaeff750cb209dbc7f801d37c5f67d21d3
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -233,7 +233,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v47
+ARG LEAK_CHECK_TAG=leak-check-v49
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -368,9 +368,9 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
 # at any time. A commit that moves one of the three lines without the other two fails the tar
 # stage's `sha256sum --check --strict`.
-ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
+ARG TAR_VERSION=1.35+dfsg-4ubuntu0.5
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
-ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4
 # UBUNTU_SNAPSHOT is a Snapshot ID of Ubuntu's snapshot service (https://snapshot.ubuntu.com): a
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
@@ -384,20 +384,20 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
 # `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
 # pasted over.
-ARG UBUNTU_SNAPSHOT=20261203T000000Z
+ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
-# linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
-# musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
-# and prints both versions. The SHA-256 of musl-<MUSL_VERSION>.tar.gz from
-# https://musl.libc.org/releases/ is taken only after its detached signature,
-# musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
+# linked statically into tar and for jj's musl build. The version is the upstream part of the
+# musl-dev version in the tar-build image the tar stage starts from. If that image carries another
+# upstream version, the stage fails and prints both versions. The SHA-256 of
+# musl-<MUSL_VERSION>.tar.gz from https://musl.libc.org/releases/ is taken only after its
+# detached signature, musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
 # commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
 # Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
 # first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
-# checks the archive against MUSL_SHA256 whichever host served it.
+# moves on, while the branch's own folder keeps the version the tar-build image installed. The
+# stage checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -532,6 +532,8 @@ COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 # pi_legion_build does, and reads no history, which this context has not got (.dockerignore
 # leaves out .git).
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+# Build the ignored OpenAPI artifacts from the committed schema entries in this image.
+RUN bun packages/contracts/scripts/gen-api.ts
 
 # Each plugin ships from this checkout with the steps release.yaml's pi_envoy_build and
 # pi_legion_build jobs run before `bun pm pack`: the release version set (PI_ENVOY_VERSION and
@@ -592,9 +594,8 @@ RUN set -eu; \
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
 # anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# CLI. The image carries this mise for the scripts a role runs (the runtime stage says which), and the
+# build runs nothing of it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION
@@ -1192,16 +1193,18 @@ RUN git init \
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
 # trixie-slim holds no tar catalogue either), and name lookups through an NSS module other than
 # files (the image's nsswitch.conf names files alone for passwd and group). ACLs and xattrs stay.
-# As root, the stage installs Alpine's toolchain. The packages carry no version pin, as the go-base
-# stage's git carries none (DL3018): Alpine's repository serves only its branch's current version,
-# the base image's digest is the pin, and the next RUN prints `apk info -v`, the versions this build
-# ran with. lzip and zstd are there so that the suite's compress tests of those two programs run,
-# and acl and attr (setfacl, setfattr) so that its ACL and user-xattr tests do. The same RUN makes
-# the user 1000, who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules
-# says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
-# the two libraries the binary links statically, each named with the version apk prints, for the
-# notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
-# release of that version, since Alpine's musl ships none.
+# The stage starts from the tar-build image (.github/tar-build/tar-build.Dockerfile, a `built:` row
+# of .github/ci-images.yaml), which holds Alpine's toolchain, so this stage installs no package.
+# The packages carry no version pin, as the go-base stage's git carries none (DL3018): Alpine's
+# repository serves only its branch's current version, the tar-build image's digest is the pin,
+# and the second RUN prints `apk info -v`, the versions this build ran with. lzip and zstd are
+# there so that the suite's compress tests of those two programs run, and acl and attr (setfacl,
+# setfattr) so that its ACL and user-xattr tests do. As root, the first RUN makes the user 1000,
+# who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules says, and
+# /out, which that user owns. The second RUN writes to /out/licenses the licence texts of the two
+# libraries the binary links statically, each named with the version apk prints, for the notices
+# stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own release
+# of that version, since Alpine's musl ships none.
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
 # TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
 # one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
@@ -1242,15 +1245,10 @@ RUN git init \
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
-# ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
-# hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache \
-      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
-      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
-      lzip patch xz zstd \
-    && adduser -D -u 1000 builder \
+# ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
+# built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
+RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256
@@ -1454,7 +1452,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # Playwright bump needs a library this list lacks.
 # postgresql-client-18 (psql): `bun run e2e`, the Dispatch browser suite this deployment's
 # instructions require before a reader-facing Dispatch change merges, reaches psql through
-# packages/dispatch/e2e/psql.ts, which seed.ts calls for every spec's database reset; and the local
+# packages/dispatch/e2e/psql.ts, which reset.ts calls for every spec's database reset; and the local
 # stack `bun run dispatch:local` (packages/dispatch/e2e/local-instance.ts) refuses to start without
 # psql on PATH — so a role whose image lacks psql cannot run the suite its own change owes. The
 # Debian psql is a Perl wrapper around the versioned client; perl-base is already in the image, so
@@ -1538,8 +1536,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # replacement. trixie's package is tmux 3.5a-3 (read 2026-11-18); the toolchain step prints its
 # version.
 # gcc and libc6-dev: the C compiler and the libc headers and startup files Go's cgo builds with. Go
-# refuses -race without cgo, so these are what lets a role run the race detector — the
-# `go test -race …` of CI's envoy-go-race lane — as `CGO_ENABLED=1 go test -race …`, with no CC or
+# refuses -race without cgo, so these are what lets a role run the race detector — what CI runs for
+# the Go test targets marked `race = "on"` — as `CGO_ENABLED=1 go test -race …`, with no CC or
 # linker override; gcc joins go in the toolchain row. libc6-dev is named rather than left to gcc
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line
@@ -1996,8 +1994,8 @@ FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # initdb copies this sample into each cluster, including the browser harness's own cluster
 # (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage. The sample
-# turns pg_textsearch's segment compression off for the reason
-# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile gives: 1.5.1 cannot read a compressed
+# turns pg_textsearch's segment compression off for the reason the header of
+# .github/scripts/postgres-service-settings.sh gives: 1.5.1 cannot read a compressed
 # posting block near a segment's end.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -354,13 +351,11 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // can come back once no client sends one without a token. A replacement
 // naming the live token is checked and taken and is not counted, and a first upload replaces
 // nothing and is not counted either.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	if sample := unguardedReplacementSample(t, registry); sample != "" {

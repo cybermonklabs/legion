@@ -251,8 +251,8 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
 }
 
-//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := dialShutdownAgentStream(t, url)
 	release, finish := heldUntilReleased(t)
@@ -261,12 +261,12 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		Source: agentstream.NewNATS(conn), release: release,
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
+	logged, logger := serverLog()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
 	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 
-	logged := captureLog(t)
 	rig.stop()
 	ids, continued := make(chan uint64, 1), make(chan bool, 1)
 	go func() {

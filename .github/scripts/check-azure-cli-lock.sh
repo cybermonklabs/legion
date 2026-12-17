@@ -20,7 +20,7 @@
 # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.sh
-# CI runs it in ci.yaml's lint job.
+# CI runs it as //.github/scripts:check_azure_cli_lock, in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

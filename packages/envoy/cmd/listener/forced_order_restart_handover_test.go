@@ -59,7 +59,11 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	// (testnats.URL gives a test one account however often it asks), so its session cache reads the
 	// registration the first one wrote and its relay pulls the same session consumer. It holds no
 	// durable binding until the row hands it over. Its relay runs on the first one's fake clock,
-	// which nothing moves, so neither relay pauses or retries on its own.
+	// which nothing moves, so neither relay pauses or retries on its own: when the next owner's
+	// restart ends the first listener's pull (409 Consumer Deleted), that relay waits out its retry
+	// backoff on the fake clock until it loses the binding. The wake of the registration
+	// holdFramesAtOneInstant makes, which the loop may send after that relay's restart started its
+	// pull, does not end that wait: the restart read that registration (relayRun.waitRetry).
 	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
 		[]bus.ConnectOption{bus.WithName(nextOwnerConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
 	next.relays.clock = fake

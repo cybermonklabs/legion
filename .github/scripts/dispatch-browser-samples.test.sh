@@ -3,7 +3,7 @@
 # own /proc, and the report reads those samples.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-samples.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway

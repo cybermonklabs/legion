@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 //nolint:paralleltest // workflowConfig sets process-wide executable paths.
@@ -50,7 +50,7 @@ func TestRankReaders(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			ln, err := testnats.ListenLoopback()
+			ln, err := testport.ListenLoopback()
 			if err != nil {
 				t.Fatal(err)
 			}

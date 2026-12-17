@@ -8,7 +8,8 @@
 # Biome panics on a file symlink that points outside the project (biomejs/biome#12984).
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the test target //.github/scripts:check_biome_tree_test, in a leg of a test job of
+# ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

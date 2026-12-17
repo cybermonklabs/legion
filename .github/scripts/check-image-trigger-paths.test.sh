@@ -6,7 +6,7 @@
 # it. A stand-in bazel answers image-target queries, so these cases need no build or network.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -17,11 +17,6 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
 
 fixture() {
   local root="$work/$1"
@@ -74,12 +69,15 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  # The stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the image
-  # targets (one label a line), and `data`, the source files of their data.
-  mkdir -p "$root/.standin"
+  # The stand-in bazel answers the check's queries from files under $STANDIN: `rules.jsonl`, the
+  # image targets as streamed_jsonproto prints them (or the word fail), and `data/<label>`, the
+  # source files of a target's data, the label's / and : as _; it keeps each query in `queries`.
+  mkdir -p "$root/.standin/data" "$root/image"
+  printf 'FROM debian:trixie-slim\nCOPY tool.sh /tool.sh\n' > "$root/image/Dockerfile"
+  echo 'echo tool' > "$root/image/tool.sh"
   cat > "$root/bazel-standin" <<'SH'
 #!/usr/bin/env bash
-# A stand-in bazel: `bazel query --output=label --query_file=<file>`, answered from $STANDIN.
+# A stand-in bazel: `bazel query --output=<output> --query_file=<file>`, answered from $STANDIN.
 set -euo pipefail
 expression=""
 for arg in "$@"; do
@@ -87,18 +85,33 @@ for arg in "$@"; do
     --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
   esac
 done
+printf '%s\n' "$expression" >> "$STANDIN/queries"
 case $expression in
   attr\(args,*)
-    cat "$STANDIN/targets" ;;
-  *'deps(labels(data,'*) cat "$STANDIN/data" ;;
+    if [ "$(cat "$STANDIN/rules.jsonl")" = fail ]; then
+      echo "ERROR: the stand-in's query of the targets fails" >&2
+      exit 7
+    fi
+    cat "$STANDIN/rules.jsonl" ;;
+  *'deps(labels(data, '*)
+    label=${expression#*labels(data, }
+    label=${label%%[ )]*}
+    cat "$STANDIN/data/${label//[\/:]/_}" ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
   chmod +x "$root/bazel-standin"
-  echo '//:image' > "$root/.standin/targets"
-  printf '%s\n' //:package.json //:packages/app/package.json //:packages/app/src/index.ts \
-    //:packages/app/src/deep/nested.ts //:docker/Dockerfile //:.dockerignore > "$root/.standin/data"
+  image_rule //image:image image/Dockerfile image > "$root/.standin/rules.jsonl"
+  printf '%s\n' //image:Dockerfile //image:tool.sh > "$root/.standin/data/__image_image"
   echo "$root"
+}
+
+# image_rule <label> <Dockerfile> <context> [<directory>]: the line streamed_jsonproto prints for
+# an image target, a step_test of `docker buildx build --file <Dockerfile> <context>` run in
+# <directory> (the root by default), each word of the command quoted as the macro quotes it.
+image_rule() {
+  printf '{"type":"RULE","rule":{"name":"%s","attribute":[{"name":"args","stringListValue":["--in","%s","--","'"'"'docker'"'"'","'"'"'buildx'"'"'","'"'"'build'"'"'","'"'"'--file'"'"'","'"'"'%s'"'"'","'"'"'%s'"'"'"]}]}}\n' \
+    "$1" "${4:-.}" "$2" "$3"
 }
 
 run_check() {
@@ -107,6 +120,12 @@ run_check() {
   out=$(BAZEL="$root/bazel-standin" STANDIN="$root/.standin" "$root/.github/scripts/check-image-trigger-paths.sh" 2>&1)
   status=$?
   set -e
+}
+
+drop_path() {
+  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
+  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$file"
 }
 
 # call_modes <root> <docker job if line>:
@@ -162,34 +181,41 @@ jobs:
 YAML
 }
 
+# gate_probe <root> <docker job header> [<job before it>]: replaces the first two lines of
+# image.yaml's docker job with <docker job header>, and puts <job before it> ahead of that job.
 gate_probe() {
-  local root=$1 header=$2 extra=$3
-  python3 - "$root" "$header" "$extra" <<'PY'
+  python3 - "$1/.github/workflows/image.yaml" "$2" "${3:-}" <<'PY'
 import sys
-root, header, extra = sys.argv[1], sys.argv[2], sys.argv[3]
-path = f"{root}/.github/workflows/image.yaml"
+path, header, extra = sys.argv[1:4]
 text = open(path).read()
 head, marker, tail = text.partition("jobs:\n")
-changes = (
-    "  changes:\n"
-    "    runs-on: ubuntu-24.04\n"
-    "    outputs:\n"
-    "      img: ${{ steps.filter.outputs.img }}\n"
-    "      other: ${{ steps.filter.outputs.other }}\n"
-    "    steps:\n"
-    "      - id: filter\n"
-    "        run: bazel run //tools/bazelci/cmd/bazel-shards -- plan\n"
-)
-tail = tail.replace("  docker:\n    runs-on: ubuntu-24.04\n", header)
-open(path, "w").write(head + marker + changes + extra + "\n" + tail)
+plain = "  docker:\n    runs-on: ubuntu-24.04\n"
+assert plain in tail, "the fixture's docker job is not the plain shape"
+tail = tail.replace(plain, header, 1)
+open(path, "w").write(head + marker + (extra + "\n" if extra else "") + tail)
 PY
 }
+# gatekeeper: a job that runs only on a dispatch, so a build that inherits its gate owes push
+# nothing, and the output says so.
 gatekeeper="  gatekeeper:
-    needs: changes
-    if: needs.changes.outputs.other == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - run: echo gate"
+# result_gate <fixture> <docker job's if:>: the docker job needs the gatekeeper under that if:. The
+# push trigger leaves .dockerignore out, so a build the gatekeeper's gate reaches owes push nothing
+# and passes, and one it does not reach fails on that file.
+result_gate() {
+  root=$(fixture "$1")
+  gate_probe "$root" "  docker:
+    needs: gatekeeper
+    if: $2
+    runs-on: ubuntu-24.04
+" "$gatekeeper"
+  drop_path "$root" .dockerignore
+  run_check "$root"
+}
+inherited="image.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run"
 
 echo "case: an instruction word ends at any white space, and a continued line is one instruction, as BuildKit reads them"
 # BuildKit's splitCommand splits an instruction at the first run of [\t\v\f\r ] after its word, so a
@@ -198,12 +224,12 @@ root=$(fixture tab-copy)
 printf 'COPY\tpackages/other /other\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a COPY with a tab after its word fails" "$(is "$status" 1)"
-check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 root=$(fixture tab-mount)
 printf 'RUN\t--mount=type=bind,source=packages/other,target=/o cat /o/readme.md\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a RUN with a tab before its mount fails" "$(is "$status" 1)"
-check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 # BuildKit ends a line at a line feed alone (bufio.ScanLines), so a vertical tab, a form feed or a
 # lone carriage return after COPY is white space inside the instruction, not the end of its line.
 for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
@@ -213,13 +239,13 @@ for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
   printf "COPY${space#*:}packages/other /other\n" >> "$root/docker/Dockerfile"
   run_check "$root"
   check "a COPY with a $name after its word fails" "$(is "$status" 1)"
-  check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+  check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 done
 root=$(fixture continued)
 printf 'COPY \\\n    packages/other /other\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a COPY continued on the next line fails" "$(is "$status" 1)"
-check "  and names its source at the line it starts on" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names its source at the line it starts on" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 
 echo "case: a workflow_call input is read case-insensitively, as GitHub compares"
 root=$(fixture call-mode-case)
@@ -228,23 +254,11 @@ run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
 echo "case: a result comparison is compared case-insensitively, as GitHub does"
-root=$(fixture gate-result-capital-success)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result == 'Success' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result == 'Success' is read like 'success'" "$(contains "$out" 'jobs.gatekeeper.if (jobs.changes filter other)')"
+result_gate gate-result-capital-success "always() && needs.gatekeeper.result == 'Success'"
+check "result == 'Success' is read like 'success'" "$(contains "$out" "$inherited")"
 
-root=$(fixture gate-result-capital-skipped)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result != 'FAILURE' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result != 'FAILURE' still admits skipped" "$(is "$status" 0)"
+result_gate gate-result-capital-skipped "always() && needs.gatekeeper.result != 'FAILURE'"
+check "result != 'FAILURE' still admits skipped" "$(is "$status" 1)"
 check "  so the named job's gate is not pulled in" "$(is "$(contains "$out" 'jobs.gatekeeper.if')" false)"
 
 summary "check-image-trigger-paths.sh's BuildKit and GitHub syntax"

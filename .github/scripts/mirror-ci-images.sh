@@ -60,9 +60,10 @@
 # installs it) under a login that may write the package.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in ci.yaml's ci-images job, before the package mode of
-# .github/scripts/check-ci-images.sh reads the package in that same job. That job is the one
-# copy path.
+# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, on each push to main
+# and on a dispatch of any branch: that job is the one copy path. The package mode of
+# .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
+# reads the package after it.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

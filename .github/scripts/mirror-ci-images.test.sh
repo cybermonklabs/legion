@@ -20,7 +20,7 @@
 # the symlink puts at the fixture root.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -13,8 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,13 +24,11 @@ import (
 // (mentionOrderRetry), so the fourth park, 350 ms after the three were queued, finds them past the
 // 200 ms threshold, and five more parks find them past it again. Each park logs its WARNs before
 // its timer is armed, so the timer of the park after them says they have run.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	lifetime, stop := context.WithCancel(context.Background())
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, logger,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 		func(_ context.Context, queued []mentionClaim) ([]mentionClaim, error) { return queued, nil },
 		rereadNone,
@@ -90,15 +85,13 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 // comment, s1, event 42 and the wait the sender's fake moved through since the two were queued.
 // The test fires the park on the fake and moves it past the threshold while the retry is held in
 // flight.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	lifetime, stop := context.WithCancel(context.Background())
 	retrying, release := make(chan struct{}), make(chan struct{})
 	var tries atomic.Int32
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, logger,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" {
 				if tries.Add(1) == 1 {
@@ -196,13 +189,14 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 // WARN it logs as it goes, what its lane waits behind (reportLate) - or, when the lane has no wait
 // recorded, what the send itself last waited behind: here s1 and event 42, where a read of the
 // lane alone would log an empty session and event 0. It has waited a minute on the sender's clock.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	fake := fakeMentionClock()
-	sender := &mentionSender{heldWarnAfter: time.Millisecond, clock: fake, waits: map[laneKey]heldWait{}, mu: new(sync.Mutex)}
+	sender := &mentionSender{
+		logs: logger, heldWarnAfter: time.Millisecond, clock: fake,
+		waits: map[laneKey]heldWait{}, mu: new(sync.Mutex),
+	}
 	item := mentionSend{
 		comment: model.Comment{ID: "late", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 		heldFor: mentionCopyRecipient{session: "s1"}, heldBy: model.MentionCopyHolder{EventID: 42}, heldSince: fake.Now().Add(-time.Minute),
@@ -229,7 +223,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	entered, proceed, abort := make(chan string, 8), make(chan struct{}), make(chan struct{})
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, nil,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			now := active.Add(1)
 			defer active.Add(-1)
@@ -313,7 +307,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
 	var tries atomic.Int32
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, nil,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" && tries.Add(1) <= 3 {
 				item.heldFor, item.heldBy = mentionCopyRecipient{session: "s1"}, model.MentionCopyHolder{EventID: 7}
@@ -376,9 +370,8 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 // makes no try and parks as a send that waited does, but it waited behind no earlier event: it is
 // no held copy, so the held gauges count nothing of it and no WARN names an earlier event of its
 // owner, which would be event 0. The control row's read answers, and the send is tried.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		readFail bool
@@ -387,11 +380,10 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 		{name: "the claim read fails", readFail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+			logs, logger := serverLog()
 			lifetime, stop := context.WithCancel(context.Background())
 			tried := make(chan mentionKey, 4)
-			sender := newMentionSenderOnHeld(lifetime,
+			sender := newMentionSenderOnHeld(lifetime, logger,
 				func(_ context.Context, item mentionSend) (mentionSend, bool) {
 					tried <- item.key()
 					return mentionSend{}, false
@@ -467,9 +459,8 @@ const heldWaitBehindEvent42 = 1200 * time.Millisecond
 // the send that joined unstamped (park), so each WARN as they go names event 42 and the wait the
 // test moved the sender's fake on since that park, heldWaitBehindEvent42 at slog's rounding: never
 // the age of a send stamped at no time, nor a wait measured backwards.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		readFail bool
@@ -484,15 +475,14 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 		{name: "a second send joins the lane the failed read parked, and the head then waits behind event 42", readFail: true, second: true, headWaits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+			logs, logger := serverLog()
 			lifetime, stop := context.WithCancel(context.Background())
 			tried := make(chan mentionKey, 16)
 			var fails, headTries atomic.Int32
 			if tc.readFail {
 				fails.Store(1)
 			}
-			sender := newMentionSenderOnHeld(lifetime,
+			sender := newMentionSenderOnHeld(lifetime, logger,
 				func(_ context.Context, item mentionSend) (mentionSend, bool) {
 					tried <- item.key()
 					if tc.headWaits && item.comment.ID == "a-first" && headTries.Add(1) == 1 {

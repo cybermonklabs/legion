@@ -540,9 +540,8 @@ func TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite(t *testing.T) {
 // and otherwise the token, by its owner, with the credential beside it either way. The decision
 // Dispatch relays names the token's owner as the approver, which the broker takes on Dispatch's
 // word (credential_requests.go).
-//
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		session string
@@ -557,9 +556,10 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			broker := newFakeBrokerRig(t)
-			handler := newCredentialTestHandler(t, broker.server.URL)
+			logged, logger := serverLog()
+			handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, logger: logger})
 			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
-			logged := captureLog(t)
+			before := len(accessLines(t, logged))
 
 			target := "/api/v1/credential-requests/rec1/approve"
 			if test.session != "" {
@@ -572,7 +572,7 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 			if want := `{"approver":"alice","code":"123456"}`; broker.lastBody != want {
 				t.Fatalf("the approve sent the secrets broker %s, want %s: the token's owner is the approver", broker.lastBody, want)
 			}
-			lines := accessLines(t, logged)
+			lines := accessLines(t, logged)[before:]
 			if len(lines) != 1 {
 				t.Fatalf("the approve wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}

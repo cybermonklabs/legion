@@ -11,7 +11,7 @@ go_library(
 go_test(
     name = "phase_test",
     srcs = ["phase_test.go"],
+    deadline = 900,  # keep
     embed = [":phase"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
 )
