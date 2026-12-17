@@ -7,6 +7,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -54,6 +55,28 @@ func TestMergeBotChainDepthsRender(t *testing.T) {
 			} else {
 				require.Equal(t, row.want, env["DISPATCH_MERGE_BOT_CHAIN_DEPTHS"])
 			}
+		})
+	}
+}
+
+func TestMergeBotChainDepthsRefusalsNameTheInput(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		depths map[string]int
+	}{
+		{"unknown repository", map[string]int{"owner-c/repo-c": 2}},
+		{"repeated repository ignoring case", map[string]int{"owner-a/repo-a": 2, "Owner-A/Repo-A": 3}},
+		{"zero", map[string]int{"owner-a/repo-a": 0}},
+		{"above PostgreSQL integer maximum", map[string]int{"owner-a/repo-a": 2147483648}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.MergeWindowImage = dispatchMergeWindowImage
+			args.MergeWindowRepos = []string{"owner-a/repo-a"}
+			args.MergeBotChainDepths = row.depths
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "mergeBotChainDepths")
 		})
 	}
 }
