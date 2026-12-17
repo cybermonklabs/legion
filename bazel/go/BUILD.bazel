@@ -1,5 +1,4 @@
 load("//bazel/sh:defs.bzl", "harness_test")
-load(":build_cache.bzl", "go_build_cache")
 load(":sdk_command.bzl", "go_sdk_command")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -9,25 +8,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The declared go's shared build cache (build_cache.bzl): the packages outside this repository's
-# modules, standard or of another module, that the daemon's, Envoy's and the tools' Go files import,
-# which the go tool links into each test's GOCACHE (bazel/tools/with-tools.sh). Envoy's infra module
-# is left out: its Pulumi SDKs compile to GBs (ec2.a alone is 721 MB), which the cache would hold and
-# no test that runs the declared go builds.
-go_build_cache(
-    name = "build_cache",
-    srcs = [
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//tools:tree",
-    ],
-    go_work = "//:go_work",
-    modules = [
-        "packages/daemon",
-        "packages/envoy",
-        "tools",
-    ],
-    proxy = "@go_module_proxy//:proxy",
+# The C compiler's identity (build_cache.bzl): the script @go_build_cache runs when Bazel fetches
+# it, and its build_cache action runs again.
+# keep
+exports_files(
+    ["cc-id.sh"],
     visibility = ["//visibility:public"],
 )
 

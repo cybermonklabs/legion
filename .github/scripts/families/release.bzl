@@ -160,9 +160,10 @@ def release_targets():
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the
-    # declared go's go list (the go tool: the SDK go.work selects, with caches of this test's own)
-    # over scratch modules of its own, which require no module, so it runs in the sandbox, and
-    # Bazel reuses its result until an input changes.
+    # declared go's go list (the go tool: the SDK go.work selects, with caches of this test's own,
+    # its build cache starting from the shared one, @go_build_cache) over scratch modules of its
+    # own, which require no module, so it runs in the sandbox, and Bazel reuses its result until an
+    # input changes.
     tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
@@ -179,7 +180,8 @@ def release_targets():
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
     # harness. Its build cases run the declared go's go build for linux/amd64 and darwin/arm64 over
-    # a scratch module of its own, with a build cache of this test's own, in the sandbox, as
+    # a scratch module of its own, with a build cache of this test's own that starts from the shared
+    # one (@go_build_cache, built for the target platform alone), in the sandbox, as
     # check_legion_release_paths_test above.
     tool_harness_test(
         name = "release_build_legion_test",

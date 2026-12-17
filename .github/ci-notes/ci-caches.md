@@ -94,10 +94,11 @@ A job restores a family only where its own host go reads one: a run step's go bu
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
 the external tests that run it in the checkout do. Bazel compiles a
 job's own Go tests with its own Go SDK and reads no family, and a test that runs the declared Go
-SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none either: its GOCACHE and GOMODCACHE are
-its own, under `$TEST_TMPDIR`, as for the daemon module's api_census_test,
-supervise_table_pins_test and textcheck_go_list_test and the forced-order targets. The
-test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
+SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none either: its GOCACHE is its own, under
+`$TEST_TMPDIR`, starting with links to the shared build cache Bazel builds (`@go_build_cache`,
+bazel/go/build_cache.bzl), and its GOMODCACHE is its own, as for the daemon module's
+api_census_test, supervise_table_pins_test and textcheck_go_list_test and the forced-order
+targets. The test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
 daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
 harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
 on PATH.
@@ -175,8 +176,9 @@ objects Bazel's own caches hold. The test binaries are compiled and never run (`
 container images and a Postgres service, and the build cache this entry holds is what a compile
 leaves.
 
-It built more for readers that run the declared Go SDK now (`tools = ["go"]`), whose build and
-module caches are under the test's own `$TEST_TMPDIR`, so they read no family:
+It built more for readers that run the declared Go SDK now (`tools = ["go"]`), whose build cache
+starts from the shared one Bazel builds (`@go_build_cache`) and whose module cache is the test's
+own, so they read no family:
 
 - the vet behind the e2e tag, on both runners, for `//packages/daemon:go_vet_e2e`, a test-arm64
   test; with it gone the fill has no arm64 reader, so it runs no arm64 leg and the test-arm64 legs
@@ -236,8 +238,9 @@ Its race builds had two readers, and both read none now: session_stale_bound_ten
 part of session_test's Bazel-built race binary, and the forced-order targets, which ran
 `go test -tags odatrace -race` with the runner's go on the packages they name to forced-order.sh
 (internal/bus, consumernames, cmd/listener, internal/dispatch/legion and internal/topology), run
-the declared Go SDK (`tools = ["go"]`), whose build and module caches are under each test's own
-`$TEST_TMPDIR` ([the forced-order notes](forced-order.md#what-a-forced-order-target-reads)). The
+the declared Go SDK (`tools = ["go"]`), whose build cache starts from the shared one Bazel builds
+(`@go_build_cache`), which holds no race build, and whose module cache is each test's own
+([the forced-order notes](forced-order.md#what-a-forced-order-target-reads)). The
 family keeps its name; the fill builds the sizing program alone.
 
 The entry's size, measured when the fill built a broader package list than its readers name:
@@ -292,7 +295,7 @@ The test legs read this fill's package objects and modules through the targets t
 In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
 The test variants this `go test` compiles have one reader, the `go-checks` job of ci-results.yaml, which runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
-A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`), gofmt targets and pack_envoy_binaries are such targets, so the fill builds none of them.
+A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own, its build cache starting from the shared one Bazel builds (`@go_build_cache`, bazel/go/build_cache.bzl): the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`), gofmt targets and pack_envoy_binaries are such targets, so the fill builds none of them.
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).

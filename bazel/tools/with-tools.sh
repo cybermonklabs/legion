@@ -43,56 +43,42 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
   # asks for another toolchain, reach nothing. GOWORK is reset to finding the go.work above the
   # working directory, which a test may still name itself. The GOCACHE starts with the entries of
   # the shared build cache (LEGION_GO_CACHE, bazel/go/build_cache.bzl), the packages outside this
-  # repository's modules compiled with the modules in the one GOMODCACHE its action names too,
-  # /tmp/legion-go-modcache: go keys a module's package by its directory, and the sandbox's own /tmp
-  # gives every run that path, so a build here reuses them. Each entry is a link to the runfile, in
-  # directories of the test's own where go writes its new entries: a copy of the tree added 18 to 48
-  # s to each test that runs this go, and timed two out. go reads through the links, keeps an output
-  # it finds there with the content it would write, and ignores its failure to touch a read-only
-  # entry's mtime; trim.txt says it trimmed now, so it removes no link as unused.
+  # repository's modules compiled with their modules in /tmp/legion-go-modcache: go keys a module's
+  # package by its directory, so a build here reuses them where its GOMODCACHE is that path too.
+  # That path is the test's own only where its /tmp is, as under linux-sandbox, which mounts an
+  # empty directory of its own there: where /tmp is neither empty nor that mount, or the path is
+  # there already, the modules go under TEST_TMPDIR, and the tree serves the standard library
+  # alone. Each entry is a link to the runfile, in directories of the test's own where go writes
+  # its new entries: a copy of the tree added 18 to 48 s to each test that runs this go, and timed
+  # two out. go reads through the links, keeps an output it finds there with the content it would
+  # write, and ignores its failure to touch a read-only entry's mtime; trim.txt says it trimmed
+  # now, so it removes no link as unused.
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  modcache=$tmp/modcache
+  if [ ! -e /tmp/legion-go-modcache ] && {
+    [ -z "$(ls -A /tmp 2>/dev/null)" ] ||
+      awk '$5 == "/tmp" && $4 ~ /\/_hermetic_tmp$/ {found = 1} END {exit !found}' /proc/self/mountinfo 2>/dev/null
+  }; then
+    modcache=/tmp/legion-go-modcache
+  fi
   export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
-    GOMODCACHE=/tmp/legion-go-modcache GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+    GOMODCACHE="$modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOPATH" "$GOCACHE"
   cache=$(cd "${LEGION_GO_CACHE:?the go tool names its build cache in LEGION_GO_CACHE}" && pwd -P)
   cp -Rs "$cache/." "$GOCACHE/"
   date +%s >"$GOCACHE/trim.txt"
 fi
 
-# copy_tree <from> <to> [<path>]: copies <from>'s entries into <to> as real files (links
-# dereferenced), but <path>, relative to <from>, which it leaves out.
-copy_tree() {
-  local from=$1 to=$2 skip=${3:-} entry name
-  mkdir -p "$to"
-  if [ -z "$skip" ]; then
-    cp -RL "$from/." "$to/"
-    return
-  fi
-  for entry in "$from"/* "$from"/.[!.]* "$from"/..?*; do
-    [ -e "$entry" ] || continue
-    name=${entry##*/}
-    if [ "$name" = "${skip%%/*}" ]; then
-      [ "$name" = "$skip" ] || copy_tree "$entry" "$to/$name" "${skip#*/}"
-    else
-      cp -RL "$entry" "$to/"
-    fi
-  done
-}
-
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   # The source_tree tool: the files this target declares, copied out of the runfiles' main tree as
   # real files (links dereferenced, as bazel/sh/harness.sh copies a harness's tree), the tree a go
   # command builds, lists or vets in place of the live checkout. testcheckout.Find and
   # bazel/sh/checkout.sh read LEGION_TEST_CHECKOUT; a copy of the test binary the test starts
-  # inherits it. A file the target does not declare is not in the tree, nor is the go tool's
-  # shared build cache, a tool file of the main tree whose copy added 18 to 150 s to such a test.
+  # inherits it. A file the target does not declare is not in the tree.
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
-  skip=
-  if [ -n "${LEGION_GO_CACHE:-}" ]; then
-    skip=${LEGION_GO_CACHE#"$runfiles/_main/"}
-  fi
-  copy_tree "$runfiles/_main" "$tree" "$skip"
+  mkdir -p "$tree"
+  cp -RL "$runfiles/_main/." "$tree/"
   export LEGION_TEST_CHECKOUT=$tree
   if [ "$LEGION_SOURCE_TREE" = git ]; then
     # The source_tree_git tool: the same tree as a git repository of one commit, made with a fixed

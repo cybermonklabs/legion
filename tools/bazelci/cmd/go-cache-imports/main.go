@@ -1,7 +1,7 @@
-// Command go-cache-imports prints the packages //bazel/go:build_cache compiles into the declared go's
-// shared build cache: sorted, one a line, the import paths that the Go files under the given
-// directories import, test files included, which are not in a module go.work uses. Standard library
-// packages are among them; cgo's "C" is not.
+// Command go-cache-imports prints the packages @go_build_cache//:build_cache compiles into the
+// declared go's shared build cache: sorted, one a line, the import paths that the Go files under
+// the given directories import, test files included, which are not in a module go.work uses.
+// Standard library packages are among them; cgo's "C" is not.
 //
 //	go-cache-imports <go.work> <dir>...
 //

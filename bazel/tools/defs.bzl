@@ -31,11 +31,12 @@ from a workflow step. The go tool also holds //:go_work, the workspace and modul
 reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, GOCACHE and GOPATH
-under the test's own $TEST_TMPDIR, and GOMODCACHE at /tmp/legion-go-modcache in the sandbox's own
-/tmp, so no module, toolchain or build-cache byte comes from the runner. It holds
-//bazel/go:build_cache too, the packages outside this repository's modules that its Go files
-import, compiled once by Bazel with that same GOMODCACHE (bazel/go/build_cache.bzl), which
-with-tools.sh links into that GOCACHE (LEGION_GO_CACHE).
+under the test's own $TEST_TMPDIR, and GOMODCACHE at /tmp/legion-go-modcache where the test's /tmp
+is its own, as linux-sandbox gives it, else under $TEST_TMPDIR, so no module, toolchain or
+build-cache byte comes from the runner. It holds @go_build_cache//:build_cache too, the packages
+outside this repository's modules that its Go files import, compiled once by Bazel with that same
+GOMODCACHE (bazel/go/build_cache.bzl), which with-tools.sh links into that GOCACHE
+(LEGION_GO_CACHE), and the C compiler identity it is keyed on (LEGION_GO_CC_ID).
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
@@ -71,7 +72,8 @@ TOOLS = {
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {
-            "LEGION_GO_CACHE": "//bazel/go:build_cache",
+            "LEGION_GO_CACHE": "@go_build_cache//:build_cache",
+            "LEGION_GO_CC_ID": "@go_build_cache//:cc_id.txt",
             "LEGION_GO_PROXY": "@go_module_proxy//:proxy",
         },
         data = ["//:go_work"],

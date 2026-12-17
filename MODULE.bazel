@@ -545,6 +545,31 @@ go_module_proxy_repository(
     raised = ["github.com/nats-io/nats-server/v2@v2.15.3"],
 )
 
+# The declared go's shared build cache (bazel/go/build_cache.bzl): the packages outside this
+# repository's modules, standard or of another module, that the daemon's, Envoy's and the tools' Go
+# files import, compiled once into a GOCACHE tree that the go tool links into each test's GOCACHE
+# (bazel/tools/with-tools.sh), keyed on the C compiler on PATH as well. A repository of its own, so
+# the tree is outside the main repository's runfiles, which test wrappers copy. Envoy's infra module
+# is left out: its Pulumi SDKs compile to GBs (ec2.a alone is 721 MB), which the cache would hold and
+# no test that runs the declared go builds.
+go_build_cache_repository = use_repo_rule("//bazel/go:build_cache.bzl", "go_build_cache_repository")
+
+go_build_cache_repository(
+    name = "go_build_cache",
+    srcs = [
+        "@@//packages/daemon:tree",
+        "@@//packages/envoy:tree",
+        "@@//tools:tree",
+    ],
+    go_work = "@@//:go_work",
+    modules = [
+        "packages/daemon",
+        "packages/envoy",
+        "tools",
+    ],
+    proxy = "@go_module_proxy//:proxy",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
