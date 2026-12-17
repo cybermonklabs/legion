@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import {
+  CHECK_STATES_UNSETTLED,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_TTL_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -314,6 +315,49 @@ test("a resent DELETE answered 404 NOT_FOUND lands, and one answered no route is
     byTheBuild: { attempts: 2, refused: false, same: true },
     byTheClient: { attempts: 2, ended: unkeyedStoppedError().message, refused: false },
   });
+});
+
+// A test handoff whose wait for its check states ran out is answered `503 CHECK_STATES_UNSETTLED`,
+// which Dispatch stores under the key as its verdict and would replay to a repeat: the write ends
+// on it at its first attempt, with that refusal. Any other `503` is an outage, which the write
+// asks again after under its key.
+test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
+  const unsettled = new ApiError(503, {
+    code: CHECK_STATES_UNSETTLED,
+    error: "the check states are not all published yet",
+  });
+  let attempts = 0;
+  const refusal = await writeUnderKey(
+    () => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(unsettled) : Promise.resolve({ key: "CORE-1" });
+    },
+    keyMinted(Date.now()),
+    { carried: null }
+  ).catch((error: unknown) => error);
+  expect(attempts).toBe(1);
+  expect(refusal).toBe(unsettled);
+
+  jest.useFakeTimers();
+  try {
+    let busy = 0;
+    const ended = writeUnderKey(
+      () => {
+        busy += 1;
+        return busy === 1
+          ? Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }))
+          : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    );
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    expect(await ended).toEqual({ key: "CORE-1" });
+    expect(busy).toBe(2);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 /** A save of a comment's body, held to the ETag its editor read, as `commentBodyRequest` builds

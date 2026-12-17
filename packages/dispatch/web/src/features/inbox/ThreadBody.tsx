@@ -69,6 +69,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -161,6 +162,7 @@ function ThreadTurnView({
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
           source={textSourceOf(turn.kind, turn.id, turn.issue)}

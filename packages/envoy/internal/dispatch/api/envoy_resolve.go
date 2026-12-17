@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -210,9 +212,13 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 // what the listener calls it, and why it cannot receive this mode. redirect is set only on a
 // target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect) -
 // a stopped agent's session, or a role kept for its holder, which then names no session.
+// unheldRole is the role token of a Legion role no session holds whose project states no
+// answering (unheldRoleTarget), beside the listener's answer, which the target keeps as its
+// resolve error.
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
+	unheldRole                     string
 }
 
 // handoffRedirect is a route's target where the listener's read refused the route and said a
@@ -252,9 +258,17 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 // publish reached, if any - the role's stopped agent whose daemon it handed the message to, or a
 // live holder that took the role meanwhile - which the attempt then records. The listener's
 // no-holder answer stays beside the target, for a delivery no keep may take (publishForRole).
+//
+// A Legion role token whose project states no answering also names that role beside the answer
+// (deliveryTarget.unheldRole), so a comment's mention of a role of its own issue is published for
+// the role's first holder (keptForIssueRole); the answer itself, which every other delivery
+// records, is the listener's.
 func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
 	if !dispatchenvoy.RoleAnswers(err) {
+		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
+			answer.unheldRole = roleToken
+		}
 		return answer
 	}
 	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
@@ -660,7 +674,7 @@ func settleDeliveryAttempt[T any](
 // the resolution, renews or re-checks this sender's claim, or gives that claim back. Nothing else
 // would finish that attempt: the delivery sweep owes only a pending one, so an attempt the session
 // answered meanwhile would keep its reply and never carry its receipt. So finish runs again on
-// detachedFrom and a hold mark of its own (store.ForConcurrentWorker, since the caller goes on
+// detachedFrom and a hold mark of its own (poolguard.ForConcurrentWorker, since the caller goes on
 // reading), whose waits are on its own context alone: the same settle (completeMessageDelivery,
 // completeCommentDelivery), or, for any other step, the give-back of this sender's claim
 // (giveBackMessageDelivery, which deliverMessageResuming also runs after its queued publish's exit
@@ -691,7 +705,7 @@ func (s *server) finishCutSettle(ctx context.Context, err error, finish func(con
 	if _, caller := store.CallerWriteDeadline(ctx); !caller || !s.cutByABound(ctx, err) {
 		return
 	}
-	finishing := store.ForConcurrentWorker(detachedFrom(ctx))
+	finishing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	s.detached.Go(func() {
 		if err := finish(finishing); err != nil {
 			slog.Error("dispatch: finish the settle of a delivery attempt a bound of the server's ended",

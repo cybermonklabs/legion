@@ -161,7 +161,7 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
     cd -- "$root" &&
       build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.1
+      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.4
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi

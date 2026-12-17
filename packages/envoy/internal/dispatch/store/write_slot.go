@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // WriteLimiter bounds how many of a server's callers may hold a connection of this pool for their
@@ -42,8 +44,8 @@ type writeLimiterKey struct{}
 //     read-only transaction is one of them: a slot it waited for behind the writes would answer a
 //     read 503 under exactly the write load the limit exists to bear.
 //   - A request holds one slot at a time. The slot follows the request's hold mark, as its one
-//     connection does (ErrNestedAcquire): the mark records the slot while it is held
-//     (holding.slot), and a begin or an acquire under a mark that holds one takes none. A begin
+//     connection does (poolguard.ErrNestedAcquire): the mark records the slot while it is held
+//     (poolguard.MarkWriteSlot), and a begin or an acquire under a mark that holds one takes none. A begin
 //     inside an open transaction is refused by the guard before it reaches the door, so a request
 //     that opens two transactions in turn holds one slot at a time, and none waits for a second
 //     slot while it holds one.
@@ -72,35 +74,29 @@ func withoutWriteLimiter(ctx context.Context) context.Context {
 	return context.WithValue(ctx, writeLimiterKey{}, WriteLimiter(nil))
 }
 
-// owedWriteSlot is the limiter a begin or an acquire on ctx takes a slot of, with the request's
-// hold mark that records it, nil where ctx carries none; and a nil limiter where it takes none: ctx
-// carries no limiter, or its request holds a slot already.
-func owedWriteSlot(ctx context.Context) (WriteLimiter, *holding) {
+// owedWriteSlot is the limiter a begin or an acquire on ctx takes a slot of, and nil where it
+// takes none: ctx carries no limiter, or its request's hold mark records a slot it holds already
+// (poolguard.HoldsWriteSlot).
+func owedWriteSlot(ctx context.Context) WriteLimiter {
 	l := writeLimiterOf(ctx)
-	if l == nil {
-		return nil, nil
+	if l == nil || poolguard.HoldsWriteSlot(ctx) {
+		return nil
 	}
-	state, _ := ctx.Value(holdingKey{}).(*holding)
-	if state != nil && state.slot.Load() {
-		return nil, nil
-	}
-	return l, state
+	return l
 }
 
-// takeWriteSlot holds a slot of l for ctx's request and answers what gives it back, once. state,
-// the request's hold mark, records the slot until then; a context with no mark records nothing, and
-// each begin on it takes a slot of its own, as it takes a connection of its own unguarded.
-func takeWriteSlot(ctx context.Context, l WriteLimiter, state *holding) (func(), error) {
+// takeWriteSlot holds a slot of l for ctx's request and answers what gives it back, once. The
+// request's hold mark records the slot until then (poolguard.MarkWriteSlot); a context with no
+// mark records nothing, and each begin on it takes a slot of its own, as it takes a connection of
+// its own unguarded.
+func takeWriteSlot(ctx context.Context, l WriteLimiter) (func(), error) {
 	give, err := l.Take(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if state == nil {
-		return sync.OnceFunc(give), nil
-	}
-	state.slot.Store(true)
+	unmark := poolguard.MarkWriteSlot(ctx)
 	return sync.OnceFunc(func() {
-		state.slot.Store(false)
+		unmark()
 		give()
 	}), nil
 }

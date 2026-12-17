@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A keyed write - every write the `dispatch` command sends - runs its handler on a context the
@@ -46,7 +47,7 @@ func TestAKeyedWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *
 		if route.Method+" "+route.Pattern == editRoute {
 			inner := served.keyedWrites(route, route.Handler)
 			keyed.HandleFunc(editRoute, compressAnswers(func(w http.ResponseWriter, r *http.Request) {
-				marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), docs.WriteRequestBound-left)
+				marked := docs.CallerRequestSinceForTest(poolguard.WithTransactionTracking(r.Context()), docs.WriteRequestBound-left)
 				inner(w, r.WithContext(marked))
 			}))
 		}

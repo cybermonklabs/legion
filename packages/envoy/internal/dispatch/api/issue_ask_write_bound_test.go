@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The two transactions of the server's own that write an issue's asks and documents each end the
@@ -45,7 +46,7 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 	closer := repairActor("session-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	holder, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
@@ -192,7 +193,7 @@ func TestACloseSweepUnderAKeyedRequestWaitsForAnOwnerLockPastTheCallersBound(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			work := row.seed(t)
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			holder, err := work.database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
@@ -204,7 +205,7 @@ func TestACloseSweepUnderAKeyedRequestWaitsForAnOwnerLockPastTheCallersBound(t *
 
 			request, endRequest := context.WithCancel(context.Background())
 			defer endRequest()
-			caller := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound+time.Second)
+			caller := docs.CallerRequestSinceForTest(poolguard.WithTransactionTracking(request), docs.WriteRequestBound+time.Second)
 			if !docs.WriteRequestBoundPassed(caller) {
 				t.Fatal("the caller's request has not spent its write-request bound, so the work below tests nothing")
 			}

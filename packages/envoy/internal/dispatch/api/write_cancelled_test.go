@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // acquireWatch counts the acquires of a pool that have begun and not yet ended
@@ -132,7 +133,7 @@ func serveRouteAlone(t *testing.T, served *server, route string, mount func(apiR
 func markedSince(ago time.Duration) func(http.HandlerFunc) http.HandlerFunc {
 	return func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), ago)
+			marked := docs.CallerRequestSinceForTest(poolguard.WithTransactionTracking(r.Context()), ago)
 			compressAnswers(handler)(w, r.WithContext(marked))
 		}
 	}
@@ -361,7 +362,7 @@ func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testi
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	marking := time.Now()
-	marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound-left)
+	marked := docs.CallerRequestSinceForTest(poolguard.WithTransactionTracking(request), docs.WriteRequestBound-left)
 	edit := editRequest(t, artifactID).WithContext(marked)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

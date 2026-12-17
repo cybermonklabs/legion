@@ -456,8 +456,9 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
  * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict -
  * the connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`),
  * a 2xx was not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told
- * to `unauthorized`), or Dispatch answered a 5xx but `503 BODY_TOO_SLOW`, a 408, a 429 or
- * `409 KEY_IN_FLIGHT` (`pageRetriesUnderKey`, `retryAfter`) - is made again after 1 s, 2 s,
+ * to `unauthorized`), or Dispatch answered a 5xx but `503 BODY_TOO_SLOW` or
+ * `503 CHECK_STATES_UNSETTLED`, a 408, a 429 or `409 KEY_IN_FLIGHT` (`pageRetriesUnderKey`,
+ * `retryAfter`) - is made again after 1 s, 2 s,
  * 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A `401` is a lapse only
  * while the page's sign-in check does not contradict it: a second `401` in a row, each after the
  * check said the person is still signed in, is Dispatch's verdict and refuses the write (the first
@@ -471,7 +472,8 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
  * or a replay that did not keep the first answer - and for a `DELETE` an earlier attempt of which
  * may have landed and which Dispatch now answers `404` (the thing is gone either way), but for a
  * `404` that names no route, which no handler gave (`isNoRoute`). Rejects
- * with anything else at once: a 4xx or a `503 BODY_TOO_SLOW`, its refusal; an error of the page's
+ * with anything else at once: a 4xx, a `503 BODY_TOO_SLOW` or a `503 CHECK_STATES_UNSETTLED`, its
+ * refusal; an error of the page's
  * own. Every attempt must make the same request, the one the write was `planned` as if it was:
  * its method, its path and its precondition (`WriteRequest.ifMatch`), so a callback that makes
  * the attempt cannot move it (`OneRequestPerWriteError`). A write an earlier attempt of which may
