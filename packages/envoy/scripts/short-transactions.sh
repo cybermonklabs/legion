@@ -3116,12 +3116,15 @@ st_meaning_cases() {
 
 # st_meaning_only: a meaning-only diagnostic after its first boot (drive --meaning-only), inside
 # st_drive, whose locals it reads: the smoke stage of the meaning cases, with no window.
-# The server boots again as the measured boot does (measured.log). The two converted writers no
-# meaning case stages, the window write and the task-progress publish, are staged by the lock-wait
-# phase's own drives of them (st_meaning_only_sites, lock-waits.json, under meaning_only_sites_s),
-# so the liveness record covers every writer; then the meaning cases and their writer drives run
-# against the server alone, with no load or sampler, under their bound (short-transactions.ts
-# post-window-bounds). Then the server stops, the write capture comes off, the logs are kept,
+# The server boots again as the measured boot does (measured.log), and the drive waits for the
+# block-index tick to drain the window backlog the boot left (short-transactions.ts window-backlog,
+# window-backlog.json), since the window write's site waits for its comment's windows behind it.
+# The two converted writers no meaning case stages, the window write and the task-progress
+# publish, are staged by the lock-wait phase's own drives of them (st_meaning_only_sites,
+# lock-waits.json, under meaning_only_sites_s), so the liveness record covers every writer; then
+# the meaning cases and their writer drives run against the server alone, with no load or sampler,
+# under their bound (short-transactions.ts post-window-bounds). Then the server stops, the write
+# capture comes off, the logs are kept,
 # run.json records the boots and the cases' span, and the cases' summary (short-transactions.ts
 # meaning-summary, meaning-summary.json), which counts for no check, decides the exit: 0 on a
 # pass, 1 on a fail.
@@ -3140,6 +3143,10 @@ st_meaning_only() {
   st_evidence_boot
   post_window_start_us="$(st_now_us)"
   st_write_boot_script "$st_work/second-boot.sh"
+  st_log "the meaning-only run waits for the boot's block-index window backlog (logs/window-backlog.log, window-backlog.json)"
+  ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN \
+    --out "$st_out/window-backlog.json" >"$st_out/logs/window-backlog.log" 2>&1 ||
+    st_log "the window backlog's reads ended in an error (logs/window-backlog.log)"
   st_log "the meaning-only lock-wait sites: $st_meaning_only_sites (logs/lock-waits.log, lock-waits.json), within $sites_s s"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \

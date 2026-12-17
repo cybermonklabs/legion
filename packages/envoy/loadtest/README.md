@@ -5521,7 +5521,13 @@ builds it for every diagnostic (`build-stub-loadgen`). A drive without `--diagno
 `drive --lock-waits none --diagnostic --meaning-only` is the meaning cases' smoke stage, counted
 for no check. It runs the drive's setup and first boot as a diagnostic does (the project-key fill's
 drive, the fills, the preflight and the write capture), then runs no window: no cold phase, load or
-sampler. The server boots again as the measured boot does (`logs/measured.log`); the two converted
+sampler. The server boots again as the measured boot does (`logs/measured.log`), and the drive
+waits for the block-index tick to drain the window backlog the boot left (`short-transactions.ts
+window-backlog`, `window-backlog.json`): its window arm walks the owners owed windows in id order,
+200 a tick, so the window write's site would wait for its own comment's windows a whole walk of
+that backlog, past its reach. The wait ends once the arm owes no more than one tick's 200, or once
+what it owes has not fallen for 900 s, the census reach, which the record names a stall; the
+backlog bounds it, and no transaction stays open for it. Then the two converted
 writers no meaning case stages, the window write and the task-progress publish, are staged by the
 lock-wait phase's own drives of them (`lock-waits --diagnostic true --witness-sites
 meaning-owner-window-write,meaning-task-progress-try`, `MEANING_ONLY_SITES`, `lock-waits.json`,
@@ -5778,15 +5784,25 @@ timeout, bound and rows), refused at a NOWAIT lock
 (`site=attach`), failed otherwise, or attached (the INFO line's rows and duration). Then the
 writer drives stage each queue and
 coverage writer on an owner of its own, each holder armed before its writer's pass: the claim (a
-due row with a blank text and a vector, its owner's key held), the owed write (an issue owed a
+due row with a blank text and a vector, its owner's key held), the commit (a row holding a vector
+made pending at a new hash, its owner's key held, which the queue's commit tries,
+`embedqueue/queue.go:1514`), the owed write (an issue owed a
 text its row does not hold: the queue's owed claim clears an owed text the row already holds,
-`embedqueue/queue.go:1017-1021`, so the stage settles the row at another hash first), coverage
+`embedqueue/queue.go:1143-1153`, so the stage settles the row at another hash first), coverage
 (one row's vector given another identity, its owner's key held across one natural recheck, then
-the next recheck awaited, no restart), the renewal (a claimed batch held 150 s in a token-budget
-wait, its row held FOR SHARE through one renewal and released before the next), the retry and the
-owed retry (the target given a unique text the drive writes, a row's text or an issue's title, and
-the stub's throttle control, `loadtest/stubembed.go -throttle-control`, armed for that text's
-SHA-256 before the claim, so the claimed call alone meets it; its row held FOR SHARE or its owner's
+the next recheck awaited, no restart), the attach (a project made through the server under the
+attach key, then `meaning_vectors_default` held ACCESS SHARE, which the attach's ACCESS
+EXCLUSIVE NOWAIT refuses and logs, and the key let go: the key alone refuses silently), the
+renewal (a claimed batch held 150 s in a token-budget wait, the claims table, `embeddings_claims`,
+held SHARE through one renewal and released before the next: the renewal and the retry take each
+claim `FOR UPDATE SKIP LOCKED`, so a held claim row is skipped with no line, and the table's own
+lock, as a migration altering it would hold it, is the one refusal they log, `site=renewal` and
+`site=retry`), the retry and the
+owed retry (the target given a unique text the drive writes, a row's text or an issue's title, the
+title in a statement of its own before the row is settled at another hash, since the title's
+trigger makes the row pending at the new text's hash at its statement's end, and the
+stub's throttle control, `loadtest/stubembed.go -throttle-control`, armed for that text's
+SHA-256 before the claim, so the claimed call alone meets it; the claims table held or its owner's
 key held through the refused retry, a refusal counting only where the stub's log names that very
 arm consumed by the id the stub answered for it, and the same text armed again, under a new id,
 for its next call; an arm the drive did not see consumed is cancelled by its id, `DELETE /throttle`,
@@ -5809,9 +5825,9 @@ Each owed period's debt is captured at its first refusal as its own writer's tok
 (`debtTokenRead`; a staged single-row drive's token holds its held row alone), each capture, a
 read that found no debt included, kept with the time its read ended, and judged by that
 writer's own transition (`debtWrittenRead`): commit and claim, each captured row settled at its
-generation (pending_since) or a later one, the claim's with no vector; retry, its attempt count
-and due time advanced at the same content hash; renew, its due time advanced while it still owes
-that hash; owed, its owed generation (owed_at) gone, an unchanged text's clear included;
+generation (pending_since) or a later one, the claim's with no vector; retry, its claim's retry
+count advanced at the same content hash; renewal, its claim by the same claimer held later at
+that hash while the row still owes it; owed, its owed generation (owed_at) gone, an unchanged text's clear included;
 owed-retry, that generation gone and retry state written for it; coverage, the other identity's
 vector gone; window-write, `windows_owed_at` cleared or set again, its state row found by the
 owner's own grammar (a document's uuid, an item's `comment/`, `message/` or `ask/` uuid);
@@ -5822,7 +5838,7 @@ so a null field (a row still unlabelled, a null `embedded_hash`) is no success. 
 within its writer's own bound (`WRITER_BOUNDS`, in the record: its scheduling interval's longest
 jittered wait and one pass, from the server's code with file:line: the claim 10 s,
 project-key-fill 6 s, window-write 35 s, task-progress 64 s, the fill 69.5 s, repair and attach
-70 and 65 s, renew 65 s, commit, owed, owed-retry and retry 200 s, coverage 780 s, whose 120 s pass
+70 and 65 s, renewal 65 s, commit, owed, owed-retry and retry 200 s, coverage 780 s, whose 120 s pass
 is an assumption the record names, no pass having been timed: a longer one makes its period late),
 timed from its first refusal, or from the drive's release where a staged hold kept the writer out
 past it (the refusal stays the witness that the writer was reached). One written later, or not at
