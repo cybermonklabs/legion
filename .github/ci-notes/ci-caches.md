@@ -86,8 +86,6 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-envoy-test: ci.yaml's test-x86_64 legs, for targets that run host Go, and its test-arm64 leg
   whose part holds readme_guard; and the browser multiprocess job, which builds the previous
   release's Dispatch server with cgo enabled.
-- go-envoy-race: ci.yaml's arm64 test legs, for the connection sizing program
-  (#the-go-envoy-race-family).
 - go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
   module's host-Go provider build (host_pulumilive_test).
 
@@ -105,9 +103,9 @@ targets hold no go_test, and those whose harness names go put a stand-in go on P
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
-objects. So a family is filled on the architectures its readers run on: go-envoy-race on
-ubuntu-24.04-arm alone, go-daemon and go-envoy-infra on ubuntu-24.04 alone, and go-envoy and
-go-envoy-test on each runner of their fill job's matrix. A leg builds what that runner's readers
+objects. So a family is filled on the architectures its readers run on: go-daemon and
+go-envoy-infra on ubuntu-24.04 alone, and go-envoy and go-envoy-test on each runner of their fill
+job's matrix. A leg builds what that runner's readers
 build: go-daemon builds the daemon module's test binaries (#what-the-go-daemon-fill-builds);
 go-envoy-test's arm64 leg builds only its one reader's command and no test binary
 (#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader);
@@ -116,8 +114,8 @@ and go-envoy-infra builds the release's vet and test binaries
 (bazel/go/defs.bzl, go_vet_darwin) read no family: they run the declared Go SDK in the sandbox with
 a build cache of their own.
 
-One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy,
-go-envoy-test and go-envoy-race; the infra module's for go-envoy-infra.
+One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy
+and go-envoy-test; the infra module's for go-envoy-infra.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -223,34 +221,9 @@ legs builds the listener and the Dispatch server with the host go, and the brows
 that restore this family build commands of the same module. In one job with the envoy fill, this
 restore unpacked over that fill's build and needed the module cache made writable first.
 
-## The go-envoy-race family
+## Why it is safe to restore an older Go entry
 
-go-envoy-race holds the plain build of the connection sizing program
-(`go run ./internal/dispatch/store/cmd/connections`).
-The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for `.github/scripts/pg-connection-ceiling.sh`'s `go run` of
-the sizing program. Bazel's own caches hold the objects of the targets Bazel builds.
-
-Its race builds had two readers, and both read none now: session_stale_bound_ten_runs_test is a
-part of session_test's Bazel-built race binary, and the forced-order targets, which ran
-`go test -tags odatrace -race` with the runner's go on the packages they name to forced-order.sh
-(internal/bus, consumernames, cmd/listener, internal/dispatch/legion and internal/topology), run
-the declared Go SDK (`tools = ["go"]`), whose build and module caches are under each test's own
-`$TEST_TMPDIR` ([the forced-order notes](forced-order.md#what-a-forced-order-target-reads)). The
-family keeps its name; the fill builds the sizing program alone.
-
-The entry's size, measured when the fill built a broader package list than its readers name:
-1.52 GB of build cache and 1.03 GB of module cache on disk, 327 MB and, without the module zips
-the fill deletes, 129 MB compressed
-(probe run 45779631560, job 139771656168): about 0.46 GB saved, one entry, kept alone by
-refill-superseded.
-The repository held 18.6 GB in 369 entries on 2026-11-26 at 08:20Z, above the 10 GB GitHub's
-default allows, and the limit set for it is not readable with a workflow's token
-(actions/cache/storage-limit answers 403). Over its limit GitHub evicts the least recently used
-entries first; on that day those were BuildKit blobs last read on 2026-11-25 at 21:10Z, not an
-entry of a Go family, each of which is read on every run that restores it.
-
-Why it is safe to restore an older entry. Go keys every object of its build cache on its inputs:
+Go keys every object of its build cache on its inputs:
 the source of the package and of everything it imports, the flags, the toolchain. An entry filled
 on an older commit gives a reader the objects of every package that did not change since and
 nothing else; a package that changed, or that imports one that did, compiles again, and the test
@@ -260,13 +233,7 @@ what was wrong with the entries of 2026-11-18 was that nothing refilled them, no
 be read. After a Go version change the fill finds no entry of the new Go (its restore-keys carry
 the version) and compiles everything; the readers' restore-keys carry no version, so they restore
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
-compile everything too, as every run did before this family.
-
-What the fill builds. The sizing program (`.github/scripts/go-envoy-race-fill-build.sh`).
-
-Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, when the fill
-also built race test binaries: after the fill, the sizing program's `go run` wrote no new build
-cache output, where on an empty cache it wrote 371 files.
+compile everything too, as every run did before these families.
 
 ## Why the go-envoy-test fill starts each test binary
 
@@ -378,7 +345,7 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they held: packages/envoy/scripts/forced-order.sh,
-which the forced-order targets ran over go-daemon and go-envoy-race before they ran the declared Go
+which the forced-order targets ran over the restored Go caches before they ran the declared Go
 SDK, whose module cache is each test's own and comes from the declared module proxy. The script
 took nats-server's tree from `go mod download -json`, which fetches the zip whenever the cache
 holds none (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it
@@ -386,7 +353,7 @@ would have fetched that zip on every run. The script reads the tree's directory 
 `go list -m -json`, which fetches nothing, and keeps `go mod download` for a version no cache holds
 (its -server 2.10.29 runs). So every fill that saves a module cache deletes its
 zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
-for go-daemon, go-envoy, go-envoy-test and go-envoy-race, and its zips command alone for
+for go-daemon, go-envoy and go-envoy-test, and its zips command alone for
 go-envoy-infra, which builds from nothing and runs no begin.
 A job that does need a zip downloads it again, as it downloads a module the entry never held.
 
@@ -463,7 +430,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-envoy, go-envoy-test and go-envoy-race that the fills replaced are
+The entries of go-daemon, go-envoy and go-envoy-test that the fills replaced are
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
