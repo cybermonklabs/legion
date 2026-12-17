@@ -1506,8 +1506,9 @@ func (e *Engine) eachWaitingRoot(ctx context.Context, tx pgx.Tx, gates []record.
 // registration as it is. A read of a root of another generation, or of a step that no longer waits
 // on that request at that version under that same registration, changes nothing: a read applied
 // first opened or ended it, an act of the root's own document, an event of the ancestor's issue or
-// the daemon's own move of the ancestor ended it, or a registration since replaced it. That fence
-// is the one the leave's drop and the seed's executor ask before the read (PendingBasisSeedWaits).
+// the daemon's own move of the ancestor ended it, or a registration since replaced it. The leave's
+// drop and the seed's executor ask the same fence of a seed that waits to run
+// (PendingBasisSeedWaits).
 func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.PendingBasisRead) (intake.Result, error) {
 	seed := record.PendingBasisSeed{Step: fact.Step, ArtifactID: fact.ArtifactID, BasisArtifactID: fact.BasisArtifactID, BasisVersion: fact.BasisVersion,
 		Ask: fact.Ask, Generation: fact.Generation, RegisteredAt: fact.RegisteredAt}
