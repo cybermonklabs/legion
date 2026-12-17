@@ -150,7 +150,7 @@ func (p *PgVersioned) moveLandedBatch(ctx context.Context, conn *pgxpool.Conn, r
 	if holds, err := move.holderHolds(ctx, conn, room); err != nil || !holds {
 		return false, err
 	}
-	markers, err := listLandedMarkers(ctx, conn, room, move.ranges, move.after, 1<<62, guardMoveMarkers)
+	markers, err := listLandedMarkers(ctx, conn, room, move.ranges, move.after, 1<<62, 0)
 	if err != nil || len(markers) == 0 {
 		return false, err
 	}
@@ -256,7 +256,7 @@ func landedBatch(ctx context.Context, q store.Queryer, room string, move *guardM
 			}
 			return whole, nil
 		}
-		if rows > 0 && (rows == guardMoveRows || size+markers[start].size > guardMoveBytes) {
+		if rows > 0 && false {
 			break
 		}
 		rows, size, taken, start = rows+1, size+markers[start].size, end, end

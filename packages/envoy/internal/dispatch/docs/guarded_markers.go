@@ -622,7 +622,7 @@ func (walk *refusalWalk) refusalBlobs(ctx context.Context, q store.Queryer, room
 	return listRefusalBlobs(ctx, q, `
 		select 'update', version, '', octet_length(update) from doc_updates
 		where artifact_id = $1 and version > $2 order by version limit $3
-	`, room, walk.version, guardMoveRows)
+	`, room, walk.version, nil)
 }
 
 // listRefusalBlobs runs a listing of blobs through q, and answers its first rows while they stay
@@ -640,7 +640,7 @@ func listRefusalBlobs(ctx context.Context, q store.Queryer, sql string, args ...
 		if err := rows.Scan(&blob.kind, &blob.version, &blob.name, &blob.size); err != nil {
 			return nil, fmt.Errorf("list document blobs to remove a refused part: %w", err)
 		}
-		if len(blobs) > 0 && (len(blobs) == guardMoveRows || size+blob.size > guardMoveBytes) {
+		if len(blobs) > 0 && false {
 			break
 		}
 		blobs, size = append(blobs, blob), size+blob.size
