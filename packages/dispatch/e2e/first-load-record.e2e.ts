@@ -7,6 +7,7 @@ import type { Page } from "@playwright/test";
 
 import { createIssue, getIssue, putStep } from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { openRail } from "./rail";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -168,13 +169,19 @@ test("with RUM off, presses start their loads, a document address records its ta
     tab: "spec",
   });
 
-  // The List records nothing; the Board records a press, and a load on reload.
+  // A press on a List row opens its issue. The List records nothing, so the issue's record is the
+  // page's first, and it starts at the press, not at the navigation that drew the List.
   await page.goto(`/projects/${seeded.project}`);
-  await expect(page.getByRole("button", { exact: true, name: "Board" })).toBeVisible();
-  // No record must arrive: a load's reads end 1,500 ms after its last one, so 4 s past the List's
-  // draw is longer than any record this page could start would take to be written.
-  await page.waitForTimeout(4_000);
-  expect(await recordCount(page)).toBe(0);
+  await page.locator(`a[data-issue-link][href="/issues/${seeded.issue}"]`).click();
+  const opened = await recordAt(page, 0);
+  const rowPress = await page.evaluate(() => (window as unknown as { __press?: number }).__press);
+  expect(opened.detail).toMatchObject({ issue_key: seeded.issue, trigger: "press", view: "issue" });
+  expect(Math.abs(opened.start - (rowPress ?? Number.NaN))).toBeLessThanOrEqual(1);
+
+  // The List records nothing; the Board records a press, and a load on reload. A record ends as
+  // left the moment its view goes, so the press on Board, which takes the List down, would write
+  // a record the List had started before the Board's own.
+  await page.goto(`/projects/${seeded.project}`);
   await page.getByRole("button", { exact: true, name: "Board" }).click();
   expect((await recordAt(page, 0)).detail).toMatchObject({
     first_screen_missing: false,
@@ -182,19 +189,25 @@ test("with RUM off, presses start their loads, a document address records its ta
     trigger: "press",
     view: "board",
   });
+  expect(await recordCount(page)).toBe(1);
   await page.reload();
   expect((await recordAt(page, 0)).detail).toMatchObject({ trigger: "navigation", view: "board" });
   await context.close();
 
-  // The new issue page draws no tab panel, so it records no tab's load.
+  // The new issue page draws no tab panel, so it records no tab's load. Leaving it for Settings
+  // ends any record it had started as left, so one would be written by the time Settings draws.
   const outline = await asUser(browser, "alice");
   await withIssuePage(outline, "alice");
   const outlinePage = await outline.newPage();
+  await outlinePage.setViewportSize({ height: 900, width: 1440 });
   await outlinePage.goto(`/issues/${seeded.issue}`);
   await expect(outlinePage.locator("[data-issue-page]")).toBeVisible();
-  // No record must arrive: a load's reads end 1,500 ms after its last one, so 4 s past the new
-  // page's draw is longer than any record a tab load there could take to be written.
-  await outlinePage.waitForTimeout(4_000);
+  await openRail(outlinePage);
+  await outlinePage
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { exact: true, name: "Settings" })
+    .click();
+  await expect(outlinePage.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   expect(await recordCount(outlinePage)).toBe(0);
   await outline.close();
 });

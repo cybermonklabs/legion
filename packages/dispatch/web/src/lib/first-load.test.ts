@@ -17,6 +17,7 @@ import {
   FIRST_LOAD_CAP_MS,
   firstLoadTrigger,
   observeFirstLoadPresses,
+  resetFirstLoads,
   startFirstLoad,
 } from "./first-load";
 import { beginRead, endRead, noteLiveFrame } from "./read-observation";
@@ -408,10 +409,10 @@ test("a Board record names its project and counts its reads of a whole project's
   }
 });
 
-test("a List visit starts no record and no Board first screen", async () => {
-  const user = userEvent.setup();
-  answerRequests(http.get("/api/v1/issues", () => Response.json([])));
-  const spies = [
+/** Answers the reads the project page makes for an empty project CORE, and answers what puts
+ *  them back. */
+function projectPageReads() {
+  return [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "listProjects").mockResolvedValue([
       {
@@ -428,7 +429,14 @@ test("a List visit starts no record and no Board first screen", async () => {
     spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 0 }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];
+}
+
+test("a List visit starts no record and no Board first screen", async () => {
+  const user = userEvent.setup();
+  answerRequests(http.get("/api/v1/issues", () => Response.json([])));
+  const spies = projectPageReads();
   const started = spyOn(firstLoad, "startFirstLoad");
+  const trigger = spyOn(firstLoad, "firstLoadTrigger");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     createElement(
@@ -448,7 +456,8 @@ test("a List visit starts no record and no Board first screen", async () => {
     expect(started).not.toHaveBeenCalled();
     expect(document.querySelector(boardFirstScreen)).toBeNull();
 
-    // The Board's own mount starts its record, and draws its first screen's mark.
+    // The Board's own mount starts its record, and draws its first screen's mark. The press that
+    // opened it moved the view and not the address, so the Board reads a press on its own address.
     await user.click(screen.getByRole("button", { name: "Board" }));
     await waitFor(() =>
       expect(started).toHaveBeenCalledWith(
@@ -456,10 +465,42 @@ test("a List visit starts no record and no Board first screen", async () => {
         expect.anything()
       )
     );
+    expect(trigger).toHaveBeenLastCalledWith("/projects/CORE/issues", true);
     await waitFor(() => expect(document.querySelector(boardFirstScreen)).not.toBeNull());
   } finally {
     view.unmount();
     started.mockRestore();
+    trigger.mockRestore();
+    for (const spy of spies) spy.mockRestore();
+    window.localStorage.removeItem("dispatch.project.issue-view:alice");
+  }
+});
+
+// A Board the page opened on was opened by no press on its own address: a click made there while
+// the page booted is not where its load starts (`IssueBoard`'s `openedFromList`).
+test("a Board the page opens on reads no press on its own address", async () => {
+  answerRequests(http.get("/api/v1/issues", () => Response.json([])));
+  const spies = projectPageReads();
+  window.localStorage.setItem("dispatch.project.issue-view:alice", "board");
+  const trigger = spyOn(firstLoad, "firstLoadTrigger");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/projects/CORE/issues"] },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(KeymapProvider, null, createElement(ProjectPage))
+      )
+    )
+  );
+  try {
+    await waitFor(() => expect(trigger).toHaveBeenCalled());
+    expect(trigger.mock.calls).toEqual([["/projects/CORE/issues", false]]);
+  } finally {
+    view.unmount();
+    trigger.mockRestore();
     for (const spy of spies) spy.mockRestore();
     window.localStorage.removeItem("dispatch.project.issue-view:alice");
   }
@@ -477,9 +518,12 @@ function press(at: number, trusted = true) {
 // `DISPATCH_RUM_*`) never runs `observeBrowserTimings`, and its tab presses still start loads.
 test("a trusted press that moved the view starts its load whether or not RUM is configured", () => {
   observeFirstLoadPresses();
+  const was = `${location.pathname}${location.search}${location.hash}`;
+  window.history.replaceState(null, "", "/issues/CORE-1/spec");
   const now = spyOn(performance, "now").mockReturnValue(1_000);
   try {
-    // A click during the page's boot: the page's first load starts at its navigation all the same.
+    // A click during the page's boot, on its own address: the page's first load starts at its
+    // navigation all the same.
     press(500);
     expect(firstLoadTrigger("/issues/CORE-1/spec")).toEqual({ kind: "navigation" });
     // A trusted click after it, on that address, moves the view to another: its load starts there.
@@ -493,6 +537,35 @@ test("a trusted press that moved the view starts its load whether or not RUM is 
     expect(firstLoadTrigger("/issues/CORE-1/steps")).toEqual({ kind: "push", timeStamp: 10_200 });
   } finally {
     now.mockRestore();
+    window.history.replaceState(null, "", was);
+  }
+});
+
+// The List, the Inbox and every view but an issue's tabs and the Board record nothing, so the
+// page's first record can follow a press made on one of them: that load starts at the press.
+test("a press on a view that records nothing starts the load it opens, on another address or on the List's own", () => {
+  observeFirstLoadPresses();
+  const was = `${location.pathname}${location.search}${location.hash}`;
+  window.history.replaceState(null, "", "/projects/CORE/issues");
+  const now = spyOn(performance, "now").mockReturnValue(4_000);
+  try {
+    // A press on one of the List's rows opens an issue.
+    press(3_210);
+    expect(firstLoadTrigger("/issues/CORE-1/spec")).toEqual({ kind: "press", timeStamp: 3_210 });
+    resetFirstLoads();
+    // A press on the List's Board button opens the Board on the same address.
+    press(3_500);
+    expect(firstLoadTrigger("/projects/CORE/issues", true)).toEqual({
+      kind: "press",
+      timeStamp: 3_500,
+    });
+    resetFirstLoads();
+    // A Board the page opened on starts at the navigation, whatever was pressed on its address.
+    press(3_600);
+    expect(firstLoadTrigger("/projects/CORE/issues")).toEqual({ kind: "navigation" });
+  } finally {
+    now.mockRestore();
+    window.history.replaceState(null, "", was);
   }
 });
 

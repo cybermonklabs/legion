@@ -61,11 +61,13 @@ export function observeFirstLoadPresses(): void {
 
 /**
  * Where the first load of the view at `path` starts, by the rule the page's visit timings follow
- * (`visitStart` in `lib/browser-timings.ts`): the page's first load from the navigation, whatever
- * was pressed during its boot; a load a press moved to, from that press; any other, from now. A
- * press moved the view when it came after the page's previous load started and was made on
- * another address, or, with `pressOnSamePath`, on any address (the Board, which a press opens
- * without moving the address).
+ * (`visitStart` in `lib/browser-timings.ts`): a load a press moved to, from that press; the page's
+ * first load otherwise from the navigation, whatever was pressed on its own address during its
+ * boot; any other, from now. A press moved the view when it came after the page's previous load
+ * started (any press, before the page's first: a view that records nothing, such as the List or
+ * the Inbox, may have drawn before it) and was made on another address, or, with
+ * `pressOnSamePath`, on any address (the Board, which a press opens from the List without moving
+ * the address).
  */
 export function firstLoadTrigger(path: string, pressOnSamePath = false): FirstLoadTrigger {
   const now = performance.now();
@@ -75,10 +77,12 @@ export function firstLoadTrigger(path: string, pressOnSamePath = false): FirstLo
   }
   const press = latestPress;
   const trigger: FirstLoadTrigger =
-    previous === undefined
-      ? { kind: "navigation" }
-      : press !== undefined && press.at > previous.at && (pressOnSamePath || press.path !== path)
-        ? { kind: "press", timeStamp: press.at }
+    press !== undefined &&
+    (previous === undefined || press.at > previous.at) &&
+    (pressOnSamePath || press.path !== path)
+      ? { kind: "press", timeStamp: press.at }
+      : previous === undefined
+        ? { kind: "navigation" }
         : { kind: "push", timeStamp: now };
   lastStart = { at: now, path, trigger };
   return trigger;

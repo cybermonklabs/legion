@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -63,6 +63,13 @@ export function ProjectPage(): ReactNode {
     (stored) => (stored === "board" ? "board" : "list"),
     (view) => view
   );
+  // Whether the reader picked the view on this page: a Board picked from the List starts its
+  // first load at that press, which moved the view and not the address (`IssueBoard`).
+  const [viewPicked, setViewPicked] = useState(false);
+  const pickView = (view: IssueView) => {
+    setViewPicked(true);
+    setIssueView(view);
+  };
   const [showEdges, setShowEdges] = useUserPreference(
     "project.board-edges",
     (stored) => stored === "shown",
@@ -97,7 +104,7 @@ export function ProjectPage(): ReactNode {
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
-      run: () => setIssueView(issueView === "list" ? "board" : "list"),
+      run: () => pickView(issueView === "list" ? "board" : "list"),
       when: () => route?.kind === "issues",
     },
   ]);
@@ -233,7 +240,7 @@ export function ProjectPage(): ReactNode {
                     issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
                   } ${textSecondaryOnCanvas}`}
                   key={view}
-                  onClick={() => setIssueView(view)}
+                  onClick={() => pickView(view)}
                   type="button"
                 >
                   {view === "list" ? "List" : "Board"}
@@ -297,6 +304,7 @@ export function ProjectPage(): ReactNode {
             <IssueBoard
               key={route.project}
               lanes={lanes}
+              openedFromList={viewPicked}
               project={route.project}
               showEdges={showEdges}
             />
