@@ -7,9 +7,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The checks that read the files of the tree and nothing else, with the runner's python3 and the
-# declared PyYAML (bazel/tools/defs.bzl's pyyaml tool): each key is the target, and its value is the
-# script it runs (a file of this package) and its arguments.
+# Checks that read only the files of the tree.
 _TREE_CHECKS = {
     # "Check every Bun install reads .bun-version"
     "check_bun_version": ["check-bun-version.sh"],
@@ -42,9 +40,8 @@ _TREE_CHECKS = {
     "check_release_credentials": ["check-release-credentials.sh"],
 }
 
-# The checks that ask git about the checkout as well as reading its files (`git ls-files`, HEAD's
-# tree), with the runner's python3, git and PyYAML: as above, with an argument @<path> standing for
-# the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
+# Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
+# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
 _CHECKOUT_CHECKS = {
     # "Check no current file names the pre-split Oh My Pi plugin"
     "check_plugin_names": ["check-plugin-names.sh"],
@@ -243,17 +240,11 @@ def tree_checks_targets():
         ],
     )
 
-    # The tree's lint checks, and the private-name check, each a target that runs its script's own
-    # command on the same inputs. None carries a class tag, so each runs in test-arm64. A check that
-    # reads the whole tree runs with the whole tree in its data (//:tree), so a change to any file
-    # reaches it: one that walks the tree runs in a copy of it (harness.sh), in the sandbox, and one
-    # that asks git about the checkout (every tracked file, git's index, HEAD's tree, or the history
-    # between the change's base and its head) runs its script from the checkout's root
-    # (checkout = True), outside the sandbox. The two checks that ask Bazel about the tree (the image
-    # trigger check and the test inventory) are no target, since a Bazel test cannot run Bazel: they
-    # are steps of ci.yaml's targets job. The Gazelle diff is //:gazelle_test, the gofmt check is one
-    # target a Go module (gofmt-check.sh says which), and the names census and the editor import
-    # check are targets of //packages/dispatch.
+    # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
+    # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
+    # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
+    # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
+    # the names census and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
@@ -300,15 +291,16 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
-    # bun.lock pins, from the install the Bun runner puts in the target's copy of the tree.
-    bun_script_test(
+    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
+    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
+    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
+    # packages/claude-envoy and packages/test-fixtures with the root configuration.
+    harness_test(
         name = "check_biome_tree",
-        command = [
-            "bash",
-            ".github/scripts/check-biome-tree.sh",
-        ],
+        src = "check-biome-tree.sh",
+        checkout = True,
         data = ["//:tree"],
-        directory = "",
+        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
