@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -32,8 +33,12 @@ func queuedAndRead(pr PullRequest) bool {
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
 // with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
-// including merges that resolved conflicts. The pull request is ready since the earliest of
-// those standing approvals that a record dates (Approval.At).
+// including merges that resolved conflicts. The base's review rules (PullRequest.ReviewRules)
+// decide how many such approvals, by distinct reviewers, it needs, one at least, and each set of
+// owners of its change (PullRequest.CodeOwners) needs one by a member (reviewApproval). The pull
+// request is ready since the last of those needs came to hold, by the standing approvals that a
+// record dates (Approval.At). A parameter of the base's pull_request rules that Ready does not
+// enforce, in either mode, answers Unread (unenforcedRule).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
 // (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
@@ -42,8 +47,9 @@ func queuedAndRead(pr PullRequest) bool {
 // check's writer posts the check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every name of required but CheckRunName, BotCheckRunName and,
-// in check mode, the approval check must have passed there (requiredChecksRefusal). A pull request
+// older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
+// BotCheckRunName and, in check mode, the approval check must have passed there
+// (requiredChecksRefusal). A pull request
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
 // queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
@@ -81,6 +87,9 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
+	if r := unenforcedRule(pr, approval.CheckMode(rules)); r.Unread != "" {
+		return r
+	}
 	var approved Readiness
 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
 	if approval.CheckMode(rules) {
@@ -100,16 +109,23 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	return approved
 }
 
-// reviewApproval is review mode's approval of pr, ready with its basis and since: the basis names
-// Head where an approval at Head stands, else the commit of the first standing approval and that
-// it carries across merges of the base (BaseRef, "the base" where it is not known), so a line says
-// why an approval of an earlier head counts.
+// reviewApproval is review mode's approval of pr under its base's review rules: at least the
+// approvals they require (ReviewRules.Approvals), and one at least, by distinct reviewers, and for
+// each set of owners of its change (PullRequest.CodeOwners) an approval by one of its members,
+// each with a ready Proof. It is ready with its basis and since: the basis names Head where an
+// approval at Head stands, else the commit of the first standing approval and that it carries
+// across merges of the base (BaseRef, "the base" where it is not known), so a line says why an
+// approval of an earlier head counts; since is when the last of those needs came to hold
+// (approvalsSince). Code owners that were not read answer Unread, and so does a set of owners no
+// approval meets where an approval by a member has a proof not read, or where an owner is an
+// email, which no read resolves to a login.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
 		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number), Fact: UnreadReviews}
 	}
+	short := pr.Head[:min(7, len(pr.Head))]
 	var approved, reason, unread string
-	var since time.Time
+	var proven []Approval
 	for _, a := range pr.Approvals {
 		if !a.Proof.Ready {
 			if a.Proof.Unread != "" {
@@ -120,24 +136,95 @@ func reviewApproval(pr PullRequest) Readiness {
 			}
 			continue
 		}
+		proven = append(proven, a)
 		if approved == "" || a.Commit == pr.Head {
 			approved = a.Commit
 		}
-		if !a.At.IsZero() && (since.IsZero() || a.At.Before(since)) {
-			since = a.At
-		}
 	}
-	if approved == "" {
-		if unread != "" {
+	need := max(1, pr.ReviewRules.Approvals)
+	stand, since := approvalsSince(proven, need, func(string) bool { return true })
+	if stand < need {
+		switch {
+		case unread != "":
 			return Readiness{Unread: unread, Fact: UnreadCarry}
+		case need > 1:
+			reason = fmt.Sprintf("%d of the %d approvals its base's rules require stand at %s", stand, need, short)
 		}
 		return Readiness{Reason: reason}
+	}
+	if slices.Contains(pr.Unread, UnreadCodeOwners) {
+		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
+	}
+	for _, set := range pr.CodeOwners {
+		member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
+		if met, at := approvalsSince(proven, 1, member); met == 1 {
+			if at.After(since) {
+				since = at
+			}
+			continue
+		}
+		if i := slices.IndexFunc(pr.Approvals, func(a Approval) bool { return a.Proof.Unread != "" && member(a.Reviewer) }); i >= 0 {
+			return Readiness{Unread: pr.Approvals[i].Proof.Unread, Fact: UnreadCarry}
+		}
+		if slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }) {
+			return Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
+		}
+		return Readiness{Reason: fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)}
 	}
 	basis := "approved at " + approved[:min(7, len(approved))]
 	if approved != pr.Head {
 		basis += ", carried across merges of " + cmp.Or(pr.BaseRef, "the base")
 	}
 	return Readiness{Ready: true, Basis: basis, Since: since}
+}
+
+// approvalsSince counts the distinct reviewers of approvals, each lower-cased, that counts takes,
+// up to need, and answers when need of them stood: the time a record dates (Approval.At) the
+// need-th earliest of their earliest dated approvals, zero where fewer than need are dated.
+func approvalsSince(approvals []Approval, need int, counts func(reviewer string) bool) (int, time.Time) {
+	earliest := map[string]time.Time{}
+	for _, a := range approvals {
+		reviewer := strings.ToLower(a.Reviewer)
+		if !counts(reviewer) {
+			continue
+		}
+		if at, seen := earliest[reviewer]; !seen || !a.At.IsZero() && (at.IsZero() || a.At.Before(at)) {
+			earliest[reviewer] = a.At
+		}
+	}
+	var dated []time.Time
+	for _, at := range earliest {
+		if !at.IsZero() {
+			dated = append(dated, at)
+		}
+	}
+	slices.SortFunc(dated, time.Time.Compare)
+	var since time.Time
+	if len(dated) >= need {
+		since = dated[need-1]
+	}
+	return min(len(earliest), need), since
+}
+
+// unenforcedRule is pr's readiness where its base's pull_request rules turn on a parameter that
+// Ready does not enforce in the repository's mode, checkMode, naming the parameter, and the zero
+// Readiness otherwise: require_last_push_approval and required_review_thread_resolution in either
+// mode, and in check mode, where Ready reads no review, any approval the rules require.
+func unenforcedRule(pr PullRequest, checkMode bool) Readiness {
+	rules, rule := pr.ReviewRules, ""
+	switch {
+	case rules.LastPushApproval:
+		rule = RuleLastPushApproval
+	case rules.ThreadResolution:
+		rule = RuleThreadResolution
+	case checkMode && rules.Approvals > 0:
+		rule = RuleApprovals
+	case checkMode && rules.CodeOwners:
+		rule = RuleCodeOwners
+	default:
+		return Readiness{}
+	}
+	return Readiness{Unread: fmt.Sprintf("the rule %s of #%d's base", rule, pr.Number), Fact: rule}
 }
 
 // checkApproval is check mode's approval of pr, ready since its run completed: the run of approval
@@ -168,7 +255,8 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
 // check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. The window's and bot's own check runs never hold readiness.
+// holds nothing, also while it runs. The window's check, by either name, and the bot's check
+// never hold readiness.
 // Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
 // checkApproval reads that check by its App, while the CI record keys runs by name alone.
 // It answers two empty strings when each required check passed.
@@ -176,7 +264,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 	for _, name := range required {
 		var stands string
 		switch {
-		case name == CheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
+		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
