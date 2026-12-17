@@ -51,8 +51,10 @@ import { expect, type Page, type TestInfo, test } from "./test";
  * Three rows are controls. One holds every read that can carry the words back by the bar and 5 s
  * more, and passes only when the press shows its words and misses that bar, so the file passes
  * only where the bar can fail. One draws words into a hidden element and shows them later, and
- * passes only when the measure counts them from the frame that shows them. One shows nothing, and
- * passes only when the press ends as a failed one that timed out.
+ * passes only when the measure counts them from the frame that shows them. One runs the
+ * live-session row with a first Rewrite whose stand-in answer stalls past its limit, and passes
+ * only when that press is recorded as timed out and the row measures the next one; it needs the
+ * stand-in, so it is skipped with a model group of the caller's own.
  */
 
 // No row is tried again: a slow press measured again until it is fast is not what a person saw.
@@ -151,35 +153,91 @@ async function standInGaps(press: Press, prompt: string): Promise<Measured["stan
   };
 }
 
-/** Presses `r` on the card in hand, and measures the press. */
-async function pressRewrite(page: Page, hand: Hand): Promise<Press> {
+/** Presses `r` on the card in hand, and measures the press, which ends at `limitMs`. */
+async function pressRewrite(page: Page, hand: Hand, limitMs: number): Promise<Press> {
   await hand.grab();
   await armPress(page, hand.card, REWRITE_WATCH);
   await page.keyboard.press("r");
-  return pressEnded(page, PRESS_LIMIT_MS);
+  return pressEnded(page, limitMs);
+}
+
+/** How one Rewrite is pressed: `beforePress` runs once the card is drawn, right before the press;
+ *  the stand-in answers after `delayMs` (`STAND_IN_DELAY_MS` unless given), and the press ends at
+ *  `limitMs` (`PRESS_LIMIT_MS` unless given). */
+interface RewritePress {
+  readonly beforePress?: () => void;
+  readonly delayMs?: number;
+  readonly limitMs?: number;
 }
 
 /** A fresh ask's Rewrite on the reading pane, measured, with the stand-in's rewrite scripted where
- *  the stand-in answers; `beforePress` runs once the card is drawn, right before the press. */
+ *  the stand-in answers. */
 async function measureRewrite(
   page: Page,
   seeded: Seeded,
-  beforePress: () => void = () => {}
+  {
+    beforePress = () => {},
+    delayMs = STAND_IN_DELAY_MS,
+    limitMs = PRESS_LIMIT_MS,
+  }: RewritePress = {}
 ): Promise<Measured> {
   if (!OWN_MODEL) {
-    await setModelRules([
-      rewriteRule(await keptRewrite(seeded.askId), { delayMs: STAND_IN_DELAY_MS }),
-    ]);
+    await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs })]);
     await forgetModelRequests();
   }
   const hand = await openSurface(page, "reading pane", seeded);
   beforePress();
-  const press = await pressRewrite(page, hand);
+  const press = await pressRewrite(page, hand, limitMs);
   return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, REWRITE_PROMPT) };
 }
 
-/** A row's presses as the page drew them, and the bars they missed. */
+/**
+ * One Rewrite of a fresh ask whose asking session is live, which answers its side question once
+ * the card shows the rewrite, measured; with the stand-in, the answer's refine is awaited too, so
+ * the next press counts its calls from its own. A press that showed no rewrite gets no refine: its
+ * side question, where one went out, is left unanswered, and the row goes on to its next press.
+ * `answered` holds the side questions the row's presses have taken up.
+ */
+async function pressRewriteLive(
+  page: Page,
+  answered: Set<string>,
+  how: RewritePress = {}
+): Promise<Measured> {
+  const measured = await measureRewrite(page, await seedRecord(), how);
+  const unanswered = async () =>
+    (await framesTo(TESTER.session_id))
+      .filter((frame) => frame.actor.kind === "system" && !answered.has(frame.id))
+      .map((frame) => frame.id);
+  if (measured.press.outcome !== "shown") {
+    for (const id of await unanswered()) answered.add(id);
+    return measured;
+  }
+  let question: string | undefined;
+  await expect
+    .poll(async () => {
+      question = (await unanswered()).at(-1);
+      return question;
+    })
+    .toBeDefined();
+  if (question === undefined) throw new Error("the asking session got no side question");
+  answered.add(question);
+  await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
+  if (!OWN_MODEL) {
+    await expect
+      .poll(
+        async () =>
+          (await modelRequests()).filter(
+            (request) => request.text.includes(SIDE_ANSWER) && request.answeredAt !== undefined
+          ).length
+      )
+      .toBe(1);
+  }
+  return measured;
+}
+
+/** A row's presses as the page drew them, how many failed, and the bars they missed. */
 interface Judged {
+  readonly presses: readonly Press[];
   readonly failed: number;
   readonly misses: readonly Miss[];
 }
@@ -203,7 +261,13 @@ async function measureRow(
   for (let index = 0; index < count; index++) measured.push(await once());
   const figures = figuresOf(measured.map((entry) => entry.press));
   await reportFigures(testInfo, label, figures);
-  if (OWN_MODEL) return { failed: figures.failed, misses: barsMissed(figures, BARS[aid]) };
+  if (OWN_MODEL) {
+    return {
+      failed: figures.failed,
+      misses: barsMissed(figures, BARS[aid]),
+      presses: figures.presses,
+    };
+  }
   const gaps = measured.map((entry) => entry.standIn);
   console.log(
     `${label}: the stand-in's call after the press, and the words after its reply, ms: ${gaps
@@ -216,7 +280,7 @@ async function measureRow(
       { bar: STAND_IN_GAP_MS, check: DRAWN, ms: gap?.drawnMs },
     ].filter((miss) => miss.ms === undefined || miss.ms > miss.bar)
   );
-  return { failed: figures.failed, misses };
+  return { failed: figures.failed, misses, presses: figures.presses };
 }
 
 const CALLED = "the stand-in's call after the press";
@@ -237,7 +301,7 @@ test("the control: words held back past the bar fail it", async ({ page }, testI
     (path) => /^\/api\/v[12]\/(asks\/|inbox)/.test(path)
   );
   const judged = await measureRow(testInfo, "control", "rewrite", 1, async () =>
-    measureRewrite(page, await seedRecord(), held.start)
+    measureRewrite(page, await seedRecord(), { beforePress: held.start })
   );
   // The press showed its words, and missed the bar that the held reads must make it miss.
   expect(judged.failed, "a press failed").toBe(0);
@@ -273,25 +337,31 @@ test("the control: words drawn hidden count from the frame that shows them", asy
   expect(press.wholeMs).toBeGreaterThanOrEqual(400);
 });
 
-// SLOW(>=2s): the press is given 2 s to show anything, and shows nothing.
-test("the control: a press that shows nothing within its limit ends as a failed press that timed out", async ({
+// SLOW(>=2s): the first Rewrite's stand-in answer stalls 12 s, past the press's 2 s limit.
+test("the control: a Rewrite that shows nothing within its limit is recorded as timed out, and the live-session row goes on", async ({
   page,
-}) => {
-  await page.setContent(
-    "<main><p data-words>Before</p><p data-whole hidden>Whole</p><p data-failed hidden></p></main>"
+}, testInfo) => {
+  test.skip(
+    OWN_MODEL,
+    "the stand-in's stalled answer is what keeps the press from showing anything"
   );
-  await armPress(page, undefined, {
-    failed: { selector: "[data-failed]" },
-    whole: "[data-whole]",
-    words: "[data-words]",
-  });
-  await page.keyboard.press("d");
-  // A Define whose model call stalls past the row's limit draws nothing, as this page does.
-  expect(await pressEnded(page, 2_000)).toEqual({
-    failedMs: 2_000,
-    outcome: "failed",
-    timedOut: true,
-  });
+  await seedProject();
+  await setLiveSessions([TESTER]);
+  const answered = new Set<string>();
+  const hows: RewritePress[] = [{ delayMs: 12_000, limitMs: 2_000 }, {}];
+  let index = 0;
+  const judged = await measureRow(
+    testInfo,
+    "control, timed out",
+    "rewrite",
+    hows.length,
+    async () => pressRewriteLive(page, answered, hows[index++])
+  );
+  // The row printed both presses: the stalled one timed out, and the next one was measured.
+  expect(judged.presses).toMatchObject([
+    { failedMs: 2_000, outcome: "failed", timedOut: true },
+    { outcome: "shown" },
+  ]);
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites, each of a fresh ask whose asking session answers its side
@@ -302,41 +372,11 @@ test("Rewrite with a live asking session shows its rewrite at the model's speed"
   await seedProject();
   await setLiveSessions([TESTER]);
   const answered = new Set<string>();
-  const judged = await measureRow(
-    testInfo,
-    "rewrite, live session",
-    "rewrite",
-    PRESSES,
-    async () => {
-      const measured = await measureRewrite(page, await seedRecord());
-      // The asking session answers late, once the card shows the rewrite.
-      let question: string | undefined;
-      await expect
-        .poll(async () => {
-          question = (await framesTo(TESTER.session_id)).find(
-            (frame) => frame.actor.kind === "system" && !answered.has(frame.id)
-          )?.id;
-          return question;
-        })
-        .toBeDefined();
-      if (question === undefined) throw new Error("the asking session got no side question");
-      answered.add(question);
-      await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
-      if (!OWN_MODEL) {
-        // The answer's refine calls the stand-in too; the next press counts its calls from its own.
-        await expect
-          .poll(
-            async () =>
-              (await modelRequests()).filter(
-                (request) => request.text.includes(SIDE_ANSWER) && request.answeredAt !== undefined
-              ).length
-          )
-          .toBe(1);
-      }
-      return measured;
-    }
+  expectMet(
+    await measureRow(testInfo, "rewrite, live session", "rewrite", PRESSES, async () =>
+      pressRewriteLive(page, answered)
+    )
   );
-  expectMet(judged);
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites, each of a fresh ask whose asking session Envoy reads as
