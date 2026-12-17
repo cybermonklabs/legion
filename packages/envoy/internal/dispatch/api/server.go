@@ -875,6 +875,7 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		RunDashboardBuildWatch:    s.runDashboardBuildWatch,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -922,6 +923,11 @@ type Background struct {
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
 	// store.GitHubAuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
+	// RunDashboardBuildWatch tells this process's open pages of another build which one build the
+	// fleet serves, and closes their sockets once it retires, on each signal of wake and at the
+	// retirement, until ctx ends (runDashboardBuildWatch). cmd/dispatch gives it the shared
+	// listener's wake on DashboardBuildsChannel.
+	RunDashboardBuildWatch func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
@@ -1443,6 +1449,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// limited-token gate, so a refusal by either carries the header too. The answer's other Vary,
 	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
 	handler = varyOnDisplayTrees(handler)
+	// Outside every layer above, so a request of a page whose build is retired is answered 410
+	// BUILD_RETIRED before anything reads, gates or writes it, and claims no Idempotency-Key: the
+	// reloaded page's send under the same key is made. It is inside the drain, so the answer waits
+	// for the body as every early answer does.
+	handler = s.refuseRetiredPage(handler)
 	if route.Method != http.MethodGet {
 		// Every layer above may answer before the body is read; the answer waits for the body.
 		//

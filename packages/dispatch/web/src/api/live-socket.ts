@@ -10,8 +10,10 @@
 // and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
 // page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
-// the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
-// a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
+// the page's build, since a browser sets no header on a websocket. Once every live process serves
+// one build that is not the page's, Dispatch says so (`update_available`) and the page tells the
+// shell; once that build has served alone for ten minutes, Dispatch closes the socket of the page's
+// retired build with 4002: the page stops reconnecting and asks the shell for a reload.
 
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
@@ -27,7 +29,7 @@ import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
 import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
-import { requireBuildReload } from "./event-compatibility";
+import { requireBuildReload, requireNewerBuild } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import type {
@@ -589,6 +591,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return onEnded(frame);
       case "error":
         return onError(frame);
+      case "update_available":
+        // Every live process serves one build, and Dispatch names it: unless it is this page's
+        // own, the shell offers Reload and the next navigation loads that build in full.
+        if (frame.live !== runningBuild()) requireNewerBuild();
+        return;
       default:
         console.error("live socket: a frame of an unknown type", frame satisfies never);
     }

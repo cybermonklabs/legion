@@ -99,6 +99,9 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The build watch's wake (api.RunDashboardBuildWatch): the registry notifies it when a process
+	// of a dashboard build leaves, which is when the fleet can come to serve one build.
+	dashboardBuildsWake := listenerHub.Wake(api.DashboardBuildsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -121,5 +124,6 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		dashboardBuilds:      dashboardBuildsWake,
 	}
 }

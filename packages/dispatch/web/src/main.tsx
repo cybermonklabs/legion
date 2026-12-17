@@ -5,7 +5,6 @@ import "./zod-jitless";
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
 
 import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
@@ -15,6 +14,7 @@ import {
   DeploymentResilience,
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
+import { DeploymentRouter } from "./features/shell/DeploymentRouter";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
@@ -45,14 +45,14 @@ if (rumConfig !== undefined) {
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <DeploymentRouter>
         <DeploymentResilience />
         <ErrorBoundary region="Dispatch">
           <KeepNewIssuePage>
             <App />
           </KeepNewIssuePage>
         </ErrorBoundary>
-      </BrowserRouter>
+      </DeploymentRouter>
     </QueryClientProvider>
   </StrictMode>
 );

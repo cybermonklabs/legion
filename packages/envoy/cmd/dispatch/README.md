@@ -2261,6 +2261,11 @@ the first one checks its keys again before it counts as live once more, and besi
 
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
+A page of the earlier build is supported only while the release rolls and until the page reloads.
+Once every live process serves one build, Dispatch tells each open page of another build so on its live socket (`update_available`), and the page loads the new build in full at its next navigation.
+Ten minutes after the fleet last served another build (`buildRetiredAfter`, `internal/dispatch/api/dashboard_builds.go`), Dispatch retires the page's build: it closes the page's live socket with 4002 and answers each of the page's requests `410 BUILD_RETIRED`.
+The page then keeps its writes and reloads: a page in the background at once, and a page the reader is looking at when the reader next moves to another page or presses a control that asks Dispatch, offering Reload until then; a page that holds typed text or a write still out only offers Reload.
+No release has to keep a page of an earlier build working after that.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the Database migrations section below marks as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;

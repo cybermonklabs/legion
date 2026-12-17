@@ -29,6 +29,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_ASKS_HEADER,
+  DISPATCH_BUILD_RETIRED,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
@@ -49,6 +50,7 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { runningBuild } from "./build";
+import { requireBuildReload } from "./event-compatibility";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -450,6 +452,14 @@ export function isRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
+/** Whether `error` is Dispatch's `410 BUILD_RETIRED`: the page's build is retired, and Dispatch
+ *  answers every request of the page so, before anything runs or claims a key. The request is
+ *  never sent again (`isRetryableQueryError`); the shell keeps the page's writes and reloads, or
+ *  offers Reload (`requireBuildReload`, which `answered` calls). */
+export function isBuildRetired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === DISPATCH_BUILD_RETIRED;
+}
+
 /** Whether `error` is the sign-in check's `503 EVENT_HEAD_UNAVAILABLE`: Dispatch has no event id
  *  it can vouch for as final yet, which a process just restarted while an event write from before
  *  it is still open answers until that write ends. The page asks again until it answers
@@ -718,6 +728,7 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a deleted document (410), a
+// retired page build (410 BUILD_RETIRED, which every request of the page is answered alike), a
 // stored document outside Proof's schema, a stored history that cannot load, a reference closure
 // or a search cut at its bound, an issue tree too large to walk, or a GitHub read of a repository
 // without the App installed is definitive or too costly to send again at once; any other failure
@@ -731,6 +742,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
     !isArtifactDeleted(error) &&
+    !isBuildRetired(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -1417,7 +1429,13 @@ export class DispatchApiClient {
       arrived?.();
       const response =
         arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        // The page's build is retired: every request of the page is answered so, so the shell is
+        // told, and offers Reload or reloads a page nobody is looking at (`DeploymentResilience`).
+        if (isBuildRetired(refusal)) requireBuildReload();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {

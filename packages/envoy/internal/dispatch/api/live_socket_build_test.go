@@ -162,11 +162,10 @@ func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 // Every other served socket is served as before: the live build's own, one that names a value no
 // build's entry chunk spells (Vite's dev server names its build id) or one longer than any entry
 // chunk, a bearer that names none, and any page while two builds are live (a rolling update or a
-// rollback), while the one live build first
-// started less than an hour ago, or within an hour of the fleet last serving another build: the
-// end of a rollout that kept two builds live past an hour, a rollback to a build that first
-// started days ago, and the undo of a rollout stopped halfway, whose process left by deregistering
-// or by dying.
+// rollback), while the one live build first started less than buildRetiredAfter ago, or within
+// buildRetiredAfter of the fleet last serving another build: the end of a rollout that kept two
+// builds live past buildRetiredAfter, a rollback to a build that first started days ago, and the
+// undo of a rollout stopped halfway, whose process left by deregistering or by dying.
 func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -184,9 +183,9 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			oneSettledBuild(t, database)
 			registerProcess(t, database, "build-old", 0)
 		}},
-		{"a live build that first started ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+		{"a live build that first started half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
-			firstStartedAgo(t, database, "build-new", 10*time.Minute)
+			firstStartedAgo(t, database, "build-new", buildRetiredAfter/2)
 		}},
 		{"no live process", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			publishBuild(t, database, "build-new", "/assets/index-new.js")
@@ -194,19 +193,19 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			firstStartedAgo(t, database, "build-new", 2*time.Hour)
 			served(t, database, "build-old", 3*time.Hour, 2*time.Hour)
 		}},
-		{"a rollout that kept two builds live past an hour, the earlier build's last process gone ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+		{"a rollout that kept two builds live past the bound, the earlier build's last process gone half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
-			served(t, database, "build-old", 3*time.Hour, 10*time.Minute)
+			served(t, database, "build-old", 3*time.Hour, buildRetiredAfter/2)
 		}},
-		{"a rollback to a build that first started days ago, the newer build's last process gone ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+		{"a rollback to a build that first started days ago, the newer build's last process gone half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			firstStartedAgo(t, database, "build-new", 72*time.Hour)
-			served(t, database, "build-old", 2*time.Hour, 10*time.Minute)
+			served(t, database, "build-old", 2*time.Hour, buildRetiredAfter/2)
 		}},
-		{"another build started ten minutes ago and not yet registered", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+		{"another build started half the bound ago and not yet registered", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			publishBuild(t, database, "build-next", "/assets/index-next.js")
-			served(t, database, "build-next", 10*time.Minute, 72*time.Hour)
+			served(t, database, "build-next", buildRetiredAfter/2, 72*time.Hour)
 		}},
 		{"a rollout stopped halfway, its process deregistered just now", "/assets/index-next.js", asUser("alice"),
 			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
@@ -215,10 +214,10 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 					t.Fatalf("deregister build-next's process: %v", err)
 				}
 			})},
-		{"a rollout stopped halfway, its process gone without deregistering ten minutes ago", "/assets/index-next.js", asUser("alice"),
+		{"a rollout stopped halfway, its process gone without deregistering half the bound ago", "/assets/index-next.js", asUser("alice"),
 			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
 				if _, err := database.Pool.Exec(context.Background(),
-					`update server_processes set heartbeat_at = now() - interval '10 minutes' where instance = $1::uuid`, instance); err != nil {
+					`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`, instance, (buildRetiredAfter / 2).Seconds()); err != nil {
 					t.Fatalf("lapse build-next's process: %v", err)
 				}
 			})},
@@ -230,9 +229,16 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, row.build), row.header).
 				servedBy(rig.database).read()
 			// A served socket answers a frame it cannot read with an error frame and stays open; a
-			// closed one ends before any frame.
+			// closed one ends before any frame. A page of another build that is not retired is told
+			// of the one live build first, where there is one.
 			client.sendText(t, []byte(`{"type":"unsubscribe"}`))
-			client.refusal(t, "", "INVALID_FRAME")
+			frame := client.next(t, "the refusal of the probe")
+			if _, told := frame.(LiveUpdateAvailable); told {
+				frame = client.next(t, "the refusal of the probe, after update_available")
+			}
+			if refusal, ok := frame.(LiveError); !ok || refusal.Code != "INVALID_FRAME" {
+				t.Fatalf("frame = %+v, want the probe's INVALID_FRAME", frame)
+			}
 			if !client.open() {
 				t.Fatal("the socket ended, want it served")
 			}

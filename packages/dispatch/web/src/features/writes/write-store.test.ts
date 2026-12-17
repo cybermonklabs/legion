@@ -21,6 +21,7 @@ import {
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import { subscribeReload } from "../../api/event-compatibility";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -32,7 +33,7 @@ import {
   WriteBoundError,
   WriteDiscardedError,
 } from "./keyed-write";
-import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
+import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
 import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
 /** A page's query client, signed in: the store stamps every write with this login at its press
@@ -3350,6 +3351,116 @@ test("a kept refusal its kind reads as one only of an older build's request is t
       });
     } finally {
       send.mockRestore();
+      for (const tab of tabs) tab.close();
+    }
+  });
+});
+
+// A write a retired page sent is refused `410 BUILD_RETIRED` before anything runs or claims its
+// key, so the refusal is no verdict on it whatever its kind: the page reloads, and the take-up of
+// the reloaded page makes the write again on its own while its last press is within
+// `KEPT_SEND_RESUME_MS`, under its key, and past that brings it back as a write a reload interrupted.
+// Another 410 (a deleted document's) is the route's verdict and stands as it was kept.
+test("a kept 410 BUILD_RETIRED is taken up as still out, and as interrupted past the window", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const refusedWith = (code: string): KeptState => ({
+      refusal: { code, kind: "api", message: "refused", status: 410 },
+      status: "refused",
+    });
+    const tabs: KeptTab[] = [];
+    try {
+      const taken: Record<string, unknown> = {};
+      for (const [key, code, longAgo] of [
+        ["retired-within-the-window", "BUILD_RETIRED", false],
+        ["retired-past-the-window", "BUILD_RETIRED", true],
+        ["deleted", "ARTIFACT_DELETED", false],
+      ] as const) {
+        const tab = keptTab();
+        tabs.push(tab);
+        keptEntry(tab, key, refusedWith(code), put, {
+          detail: { olderBuildShowsIt: false },
+          kind: olderBuildWrite.name,
+        });
+        if (longAgo) pressedLongAgo(tab, key);
+        const atTakeUp = send.mock.calls.length;
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        const write = row(writes);
+        const refusal = write?.status === "refused" ? write.refusal : undefined;
+        taken[key] = {
+          refusal:
+            refusal instanceof ApiError
+              ? refusal.code
+              : refusal instanceof SendStoppedError
+                ? "not confirmed"
+                : refusal,
+          sent: send.mock.calls.slice(atTakeUp).map(([made, bounds]) => [made, bounds.key]),
+          status: write?.status,
+        };
+      }
+      expect(taken).toEqual({
+        deleted: { refusal: "ARTIFACT_DELETED", sent: [], status: "refused" },
+        "retired-past-the-window": { refusal: "not confirmed", sent: [], status: "refused" },
+        "retired-within-the-window": {
+          refusal: undefined,
+          sent: [[put, "retired-within-the-window"]],
+          status: "sending",
+        },
+      });
+    } finally {
+      send.mockRestore();
+      for (const tab of tabs) tab.close();
+    }
+  });
+});
+
+// A write the reader pressed that Dispatch refused `410 BUILD_RETIRED` is kept refused first - so
+// the reload the shell then makes takes it up and sends it again under its key - and only then
+// tells the shell that a press was refused (`requirePressReload`). A quiet write (a read mark) is
+// no press of the reader's and tells the shell nothing; nor does a press refused any other way.
+test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told, and a quiet one or another refusal tells it nothing", async () => {
+  await onFakeClock(async () => {
+    const told: Record<string, unknown[]> = {};
+    const tabs: KeptTab[] = [];
+    try {
+      for (const [name, presentation, code] of [
+        ["pressed", "composer", "BUILD_RETIRED"],
+        ["quiet", "quiet", "BUILD_RETIRED"],
+        ["deleted", "composer", "ARTIFACT_DELETED"],
+      ] as const) {
+        const tab = keptTab();
+        tabs.push(tab);
+        const send = spyOn(api, "send").mockRejectedValue(
+          new ApiError(410, { code, error: "refused" })
+        );
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        const seen: unknown[] = [];
+        const stop = subscribeReload((reason) => {
+          const key = writes.rows()[0]?.key;
+          const kept = key === undefined ? undefined : (tab.kept(key) as Pick<KeptWrite, "state">);
+          seen.push([reason, kept?.state.status]);
+        });
+        try {
+          void writes
+            .run({
+              detail: { olderBuildShowsIt: false },
+              kind: olderBuildWrite,
+              label: name,
+              presentation,
+              request: put,
+            })
+            .catch(() => {});
+          await settle();
+        } finally {
+          stop();
+          send.mockRestore();
+        }
+        told[name] = seen;
+      }
+      expect(told).toEqual({ deleted: [], pressed: [["press-retired", "refused"]], quiet: [] });
+    } finally {
       for (const tab of tabs) tab.close();
     }
   });

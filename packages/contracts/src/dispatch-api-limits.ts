@@ -543,15 +543,22 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
-/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
- *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  which first started more than an hour ago, and no process of any other build has served within
- *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
- *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
- *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
- *  holds nothing the reader could lose. Generated into Go as
+/** The close code Dispatch ends a live socket with when the socket's page is of a retired build
+ *  (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  which first started more than ten minutes ago, and no process of any other build has served
+ *  within those ten minutes, so they count from when the fleet last served two builds, however a
+ *  rollout, rollback or undone rollout ended. Dispatch closes a socket so as it opens, and closes
+ *  every open socket of such a page when the build retires. It accepts the upgrade first, so the
+ *  page reads the code; the page stops reconnecting and offers Reload, or reloads at once while it
+ *  is hidden and holds nothing the reader could lose. Generated into Go as
  *  `contracts.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The code of the `410` Dispatch answers each request of a page of a retired build with
+ *  (`LIVE_SOCKET_BUILD_RETIRED_CLOSE` says when a build is retired), before anything runs or claims
+ *  its `Idempotency-Key`, and the code each live subscription of such a page fails with. The page
+ *  never sends the request again: it keeps its writes and reloads, or offers Reload. Generated into
+ *  Go as `contracts.DispatchBuildRetired`. */
+export const DISPATCH_BUILD_RETIRED = "BUILD_RETIRED";
 /** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
  *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
  *  names a build by, and the value a page names its build by. Generated into Go as

@@ -251,6 +251,20 @@ type LiveHeartbeat struct {
 // liveHeartbeat is the heartbeat frame before the socket has sampled a round trip.
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
+// LiveUpdateAvailable tells a page whose build is not the one build every live server process
+// serves which build that is: Live is its entry chunk (contracts.DashboardEntryChunkPattern). The
+// page offers Reload and loads its next navigation in full (runDashboardBuildWatch, and
+// serveLiveSocket as a socket opens). A build that does not know the frame drops it.
+type LiveUpdateAvailable struct {
+	Type string `json:"type"`
+	Live string `json:"live"`
+}
+
+// liveUpdateAvailable is the frame naming live, the one live build's entry chunk.
+func liveUpdateAvailable(live string) LiveUpdateAvailable {
+	return LiveUpdateAvailable{Type: "update_available", Live: live}
+}
+
 // viewReads is what a view kind's answer is read from, and the hub derives from it everything that
 // differs between the two sources: what moves the view, whether its spec holds a project, whether
 // it judges freshness, and what its subscribers are refused with (refusal).

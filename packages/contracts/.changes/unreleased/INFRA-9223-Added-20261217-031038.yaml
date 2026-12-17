@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `LiveUpdateAvailable`, the `update_available` frame of `GET /ws/live` that names, in `live`,
+  the entry chunk of the one build every live Dispatch process serves, sent to a page of another
+  build; and `DISPATCH_BUILD_RETIRED` (`BUILD_RETIRED`), the code of the `410` Dispatch answers
+  each request of a page of a retired build with, generated into Go as
+  `contracts.DispatchBuildRetired`. `LIVE_SOCKET_BUILD_RETIRED_CLOSE` now says a build retires
+  ten minutes after the fleet last served another, and that open sockets are closed then too.
+time: 2026-12-17T03:10:38Z
+custom:
+    Issue: INFRA-9223

@@ -548,6 +548,8 @@ func decodeSocketFrame(t *testing.T, data []byte) any {
 		return decodeSocketFrameAs[LiveAgentFrame](t, data)
 	case "ended":
 		return decodeSocketFrameAs[LiveEnded](t, data)
+	case "update_available":
+		return decodeSocketFrameAs[LiveUpdateAvailable](t, data)
 	}
 	t.Fatalf("a frame of no known type: %.200s", data)
 	return nil

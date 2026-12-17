@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { requireNewerBuild, subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -298,7 +298,8 @@ const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-
  * (the create-issue dialog keeps its title and spec in its own fields), a text field that is not
  * empty, or an editable region with text in it. The draft stores keep only the composers' text
  * (`draft-store.ts`) and the write store only what the reader pressed (`write-storage.ts`), so a
- * page that reloads by itself (a retired build, below) does so only where this is false.
+ * page that reloads by itself (a retired build, below) or turns a navigation into a full load
+ * (`DeploymentRouter`) does so only where this is false.
  */
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {
@@ -320,13 +321,23 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
+/** Whether a load of the page would lose nothing: no write still out (whose reload would ask the
+ *  reader to confirm leaving) and nothing typed or open that no store keeps (`holdsUnkeptInput`). */
+export function losesNothingOnLoad(): boolean {
+  return !writeStorage().holdsUnconfirmed() && !holdsUnkeptInput();
+}
+
 /**
  * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's. A page
- * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
- * hidden, holds no write still out and nothing typed or open that a reload would lose
- * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
- * where the reader dismissed the notice before, since its live updates have stopped.
+ * deliberate reload once every live server process serves one build other than the page's
+ * (`requireNewerBuild`: Dispatch's `update_available`, or the build check on focus). A page whose
+ * build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`, or a request answered
+ * `410 BUILD_RETIRED`) reloads by itself while it is hidden; one in front of the reader reloads only
+ * for a write the reader pressed that Dispatch refused so (`requirePressReload`), which the write
+ * store has kept and the reloaded page sends again, since a read so refused may be a refresh nobody
+ * asked for. Either reload needs a page that loses nothing (`losesNothingOnLoad`) and a recovery
+ * reload left; any other retired page offers Reload, even where the reader dismissed the notice
+ * before, since its live updates have stopped.
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -349,12 +360,11 @@ export function DeploymentResilience(): ReactNode {
   useEffect(
     () =>
       subscribeReload((reason) => {
-        const retired = reason === "build-retired";
+        const retired = reason === "build-retired" || reason === "press-retired";
         if (
           retired &&
-          document.visibilityState === "hidden" &&
-          !writeStorage().holdsUnconfirmed() &&
-          !holdsUnkeptInput() &&
+          (reason === "press-retired" || document.visibilityState === "hidden") &&
+          losesNothingOnLoad() &&
           spendChunkReload(Date.now())
         ) {
           window.location.reload();
@@ -374,9 +384,7 @@ export function DeploymentResilience(): ReactNode {
       lastVersionCheckAt.current = now;
       void deploymentChanged()
         .then((changed) => {
-          if (changed && !dismissed.current) {
-            setUpdateAvailable(true);
-          }
+          if (changed) requireNewerBuild();
         })
         .catch(() => undefined);
     };
