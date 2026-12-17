@@ -51,9 +51,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,
 		Resource: "rewrites", Kind: kindCollection,
-		Shape: routeShape{
-			Status: http.StatusAccepted, Response: askRewriteAnswer{}, Request: askRewriteInput{}, OptionalRequest: true,
-		},
+		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Body:        requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
