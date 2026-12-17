@@ -234,7 +234,7 @@ try {
       let input = "";
       for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
-        if (message.role !== "user") continue;
+        if (message === undefined || message.role !== "user") continue;
         if (typeof message.content === "string") {
           input = message.content;
           break;
@@ -419,13 +419,14 @@ try {
         match === null ? undefined : deliveryKinds[`${match[1]} ${match[4] ?? match[5]}`];
       const receipt = url.searchParams.get("write_receipt");
       // A reply's path names no attempt.
+      const id = match?.[2];
       const route =
-        match !== null && kind !== undefined
+        match !== null && kind !== undefined && id !== undefined
           ? {
               kind,
-              id: match[2],
+              id,
               receipt,
-              attempt: match[3] === undefined ? undefined : Number(match[3]),
+              ...(match[3] === undefined ? {} : { attempt: Number(match[3]) }),
             }
           : null;
       // A gate or a hold takes a reply, or the Send's own request of an attempt: one that asks
@@ -451,7 +452,7 @@ try {
           ...route,
           ...(typeof commandOutcome === "string" ? { command_outcome: commandOutcome } : {}),
         });
-      if (route && holdable && gate?.kind === kind) {
+      if (route && holdable && gate?.kind === route.kind) {
         const held = gate;
         gate = undefined;
         held.id = route.id;
@@ -465,7 +466,7 @@ try {
       const answer = await fetch(new URL(url.pathname + url.search, dispatch), {
         method: request.method,
         headers: request.headers,
-        body,
+        ...(body === undefined ? {} : { body }),
       });
       // Dispatch answers a refusal with {code, error}; the record keeps the code alone.
       const refusal = match && !answer.ok ? await answer.text() : undefined;
@@ -487,13 +488,13 @@ try {
       const headers = new Headers(answer.headers);
       for (const name of ["content-encoding", "content-length", "transfer-encoding"])
         headers.delete(name);
-      if (route && holdable && answerHold?.kind === kind) {
+      if (route && holdable && answerHold?.kind === route.kind) {
         const held = answerHold;
         answerHold = undefined;
         // Read whole now: Dispatch's side of the exchange ends while the host waits.
         const payload = refusal ?? (await answer.arrayBuffer());
         held.id = route.id;
-        held.attempt = route.attempt;
+        if (route.attempt !== undefined) held.attempt = route.attempt;
         held.status = answer.status;
         held.heldAt = Date.now();
         emit({ kind: "http-answer-held", boundary: kind, id: route.id, status: answer.status });

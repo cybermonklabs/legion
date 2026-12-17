@@ -369,11 +369,13 @@ export class PiOrderDriver implements HostDriver {
         getCommands: () => [],
       } as unknown as PiApi);
       await this.#emit(process, "session_start");
-      process.agent = natsState.controls.get(DIRECT);
-      process.control = natsState.controls.get(agentStreamControlSubject(SESSION));
-      if (process.agent === undefined || process.control === undefined)
+      const agent = natsState.controls.get(DIRECT);
+      const control = natsState.controls.get(agentStreamControlSubject(SESSION));
+      if (agent === undefined || control === undefined)
         throw new Error("Pi did not subscribe its delivery and agent-stream subjects");
-      process.control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      process.agent = agent;
+      process.control = control;
+      control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
       await this.#emit(process, "agent_start");
     });
     await this.flush();

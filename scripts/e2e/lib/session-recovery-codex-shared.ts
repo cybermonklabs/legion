@@ -432,12 +432,14 @@ export async function codexSharedRecovery(
     );
     const stored = await latest(id);
     const answers = await answersTo(setup, id);
+    const [answer] = answers;
     requireCondition(
       answers.length === 1 &&
-        stored.reply_id === answers[0]?.id &&
-        answers[0].author.kind === "session" &&
-        answers[0].author.id === session &&
-        answers[0].body === fixture.commandRefusal &&
+        answer !== undefined &&
+        stored.reply_id === answer.id &&
+        answer.author.kind === "session" &&
+        answer.author.id === session &&
+        answer.body === fixture.commandRefusal &&
         stored.state === "sent" &&
         !stored.write_receipt_expired_at,
       `Dispatch did not store exactly one refusal of the slash Send from the resumed thread: ${JSON.stringify({ stored, answers })}`
@@ -776,7 +778,10 @@ async function settledRequests(
     const replies = replyPosts(since, id);
     return {
       recovers: requests(since, id, "recover"),
-      replies: replies.map(({ phase, status }) => ({ phase, status })),
+      replies: replies.map(({ phase, status }) => ({
+        phase,
+        ...(status === undefined ? {} : { status }),
+      })),
       posted: replies.filter((row) => row.phase === "request").length,
     };
   };

@@ -418,12 +418,14 @@ async function codexRecoverySlash(
   );
   const stored = await latest(id);
   const answers = await answersTo(setup, id);
+  const [answer] = answers;
   requireCondition(
     answers.length === 1 &&
-      stored.reply_id === answers[0].id &&
-      answers[0].author.kind === "session" &&
-      answers[0].author.id === recovery.session &&
-      answers[0].body === recovery.registered.commandRefusal &&
+      answer !== undefined &&
+      stored.reply_id === answer.id &&
+      answer.author.kind === "session" &&
+      answer.author.id === recovery.session &&
+      answer.body === recovery.registered.commandRefusal &&
       stored.state === "sent",
     "Dispatch did not store exactly one refusal of the slash Send from the resumed session"
   );
