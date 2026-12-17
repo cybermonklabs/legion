@@ -1,0 +1,2 @@
+gate	HEAD	pass	OUT=/work/out/press MODE=gate LAYOUTS=intermediate KINDS=decision-reply,decision SAMPLES=20 SEED=production RUNNER_CLASS=build-nosandbox-spot NODE_OPTIONS=--max-old-space-size=6144 bash e2e/acceptance/inbox-open-press.sh
+profile	HEAD	pass	OUT=/work/out/profile MODE=profile LAYOUTS=intermediate KINDS=decision-reply SAMPLES=20 SEED=production RUNNER_CLASS=build-nosandbox-spot NODE_OPTIONS=--max-old-space-size=6144 bash e2e/acceptance/inbox-open-press.sh
