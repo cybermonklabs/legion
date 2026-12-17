@@ -1054,6 +1054,10 @@ type githubProxyCall struct {
 	// expiry that answer carried, zero where it carried none the front could read.
 	Answered string    `json:"-"`
 	Expires  time.Time `json:"-"`
+	// Granted is the installation a grant read's answer named (identifierInstallationGrant), which a
+	// comparison holds a grant read it takes out of a mint race to (identifierGrantReadOwn), 0 where
+	// the answer named none the front could read.
+	Granted int64 `json:"-"`
 	// Connection is how the call reached the front that logged it (r4ServeGitHubFront).
 	Connection identifierCallConnection `json:"-"`
 }
@@ -8388,6 +8392,9 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 			entry := identifierProbeCall(call.Method, call.Path, call.Status, call.Request)
 			if call.Answered != "" {
 				entry["answered_token"] = call.Answered
+			}
+			if call.Granted != 0 {
+				entry["answered_grant"] = call.Granted
 			}
 			out["github"] = append(out["github"], entry)
 			call.Request = nil

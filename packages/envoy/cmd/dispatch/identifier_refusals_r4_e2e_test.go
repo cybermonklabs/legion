@@ -628,6 +628,7 @@ func (c r4HeadComparison) log(t *testing.T, caseID string) {
 		identifierInventoryLabel(t, caseID)
 		t.Logf("r4-compare case=%s w_to_%s(equal=%t bindings=%d diffs=%d compat=%s)",
 			caseID, c.head, c.WToHead.Equal, len(c.WToHead.Bindings), len(c.WToHead.Differences), c.WToHead.CompatList)
+		logR4GrantReads(t, caseID, "w_to_"+c.head, *c.WToHead)
 	}
 }
 
@@ -1017,8 +1018,9 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		request.ReceivedAt = received
 		probes.GitHubRequests.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		mint := identifierInstallationMint.matches(map[string]any{"method": r.Method, "escaped_path": r.URL.EscapedPath(), "raw_query": []byte(r.URL.RawQuery)})
-		if mint {
+		target := map[string]any{"method": r.Method, "escaped_path": r.URL.EscapedPath(), "raw_query": []byte(r.URL.RawQuery)}
+		mint, grant := identifierInstallationMint.matches(target), identifierInstallationGrant.matches(target)
+		if mint || grant {
 			rec.body = &bytes.Buffer{}
 		}
 		defer func() {
@@ -1033,6 +1035,12 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 			if mint && json.Unmarshal(rec.body.Bytes(), &minted) == nil {
 				call.Answered = minted.Token
 				call.Expires, _ = time.Parse(time.RFC3339, minted.ExpiresAt)
+			}
+			var granted struct {
+				ID int64 `json:"id"`
+			}
+			if grant && json.Unmarshal(rec.body.Bytes(), &granted) == nil {
+				call.Granted = granted.ID
 			}
 			probes.recordGitHubCall(call)
 		}()
