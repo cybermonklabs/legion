@@ -803,10 +803,14 @@ func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 // phase worker's start is one of them: one row, which carries the task (StartOrOwe). A step record
 // is left out: each start and end of a step writes one beside the move's own rows, and the tests
 // of the step sites (step_sites_test.go, step_sites_linger_test.go) read those rows exactly
-// (stepWrites), so every row of any other kind is still compared here.
+// (stepWrites). So is a core point: each obligation the workflow core opens queues its three
+// points (work, controller, outage) on the runner's own lane, which the point lane's tests read
+// exactly (corerun's TestRunnerKeepsObligations, daemon's obligation_sweep_test.go). Every row of
+// any other kind is still compared here.
 func assertOutboxKinds(t *testing.T, pool *pgxpool.Pool, want []string) {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select kind from outbox where kind <> $1 order by id`, string(record.OutboxKindStepRecord))
+	rows, err := pool.Query(t.Context(), `select kind from outbox where kind <> all($1) order by id`,
+		[]string{string(record.OutboxKindStepRecord), string(record.OutboxKindCorePoint)})
 	if err != nil {
 		t.Fatalf("read outbox: %v", err)
 	}
