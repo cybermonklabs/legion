@@ -686,7 +686,7 @@ func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(map[string]string{
+	transport, err := settledDispatch(context.Background(), cfg, "", getenvOf(map[string]string{
 		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: subject,
 	}), quietLogger())
@@ -696,14 +696,17 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
 }
 
-// sharedDaemonClient is the Dispatch client of project P that a daemon without
-// dispatch_token_broker built (daemonDispatchClient) before readBoot refused such a boot: the
-// bearer dispatch_token_file names, the shared agent token. Each write names the session of the
-// issue's project's daemon. It is the control of a write the shared token makes.
+// sharedDaemonClient is the daemon's Dispatch client of project P as boot builds it without
+// dispatch_token_broker (dispatchCredential, daemonDispatchClient): the bearer dispatch_token_file
+// names, the shared agent token. Each write names the session of the issue's project's daemon.
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "", quietLogger())
+	transport, err := settledDispatch(context.Background(), cfg, r.dispatch.token, getenvOf(nil), quietLogger())
+	if err != nil {
+		r.t.Fatalf("the daemon's boot without dispatch_token_broker: %v", err)
+	}
+	return daemonDispatchClient(cfg, transport, "", quietLogger())
 }
 
 // otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
