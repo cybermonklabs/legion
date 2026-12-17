@@ -431,7 +431,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	defer stopWaiting()
 	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
-	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, func(text reviewer.Text) {
+	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, "", func(text reviewer.Text) {
 		drafts.put(ctx, text)
 	})
 	if err := drafts.writer.Flush(ctx); err != nil {
@@ -471,7 +471,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Info("dispatch: a rewrite's refine was not made", "ask", run.askID, "reason", reason, "error", err)
 		return
 	}
-	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, nil)
+	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, "", nil)
 	calls = append(calls, refine.Calls...)
 	s.recordAskRewriteCalls(ctx, run, calls)
 	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
