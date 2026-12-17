@@ -740,3 +740,35 @@ func TestTheOwningArchitectsBacklogOfAChildAPersonClosedAfterItsMergeIsSetBack(t
 		t.Fatalf("the production check of %s after its owner's backlog = %+v, want it open still", ownerChild, check)
 	}
 }
+
+// The managing architect sets its own child todo in Dispatch, which takes it only from triage,
+// before the child starts and while no person or controller parked it (R35, design row 14). On a
+// child a person took back to triage, the daemon takes that todo as it takes a person's: the child
+// enters the tree again, and nothing is set back.
+func TestTheManagingArchitectsTodoOnAChildAPersonTookBackToTriageEntersTheTree(t *testing.T) {
+	t.Parallel()
+	entered := func(session string) record.Issue {
+		t.Helper()
+		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
+		rig.write(ownerChild, "triage", "")
+		rig.assertLeft(ownerChild, "triage")
+		before := len(effects(t, rig.pool))
+		rig.write(ownerChild, "todo", session)
+		for _, write := range payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool)[before:], ownerChild)) {
+			if write.Kind == record.ReassertStatusRow {
+				t.Errorf("the todo of session %q on %s queued the set-back %+v, want none", session, ownerChild, write)
+			}
+		}
+		return issue(t, rig.pool, ownerChild)
+	}
+	person := entered("")
+	if person.Left() || person.Generation != 2 {
+		t.Fatalf("%s after a person's todo = phase %s, status %s, generation %d, want it in the tree again at generation 2",
+			ownerChild, person.Phase, person.Status, person.Generation)
+	}
+	if architect := entered(rootArchitect); architect.Phase != person.Phase || architect.Status != person.Status ||
+		architect.Generation != person.Generation {
+		t.Fatalf("%s after its architect's todo = phase %s, status %s, generation %d; want it where a person's todo puts it: phase %s, status %s, generation %d",
+			ownerChild, architect.Phase, architect.Status, architect.Generation, person.Phase, person.Status, person.Generation)
+	}
+}
