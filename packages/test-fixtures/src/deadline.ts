@@ -256,7 +256,7 @@ export function deadlineFor(start: number, caller: string): Deadline {
     if (guard === 0) {
       return { at: Number.POSITIVE_INFINITY, source: "with no deadline (bun test --timeout 0)" };
     }
-    const margin = Math.max(1_000, guard / 20);
+    const margin = marginFor(guard);
     const counted =
       newestMark === undefined
         ? ", counted from the wait's own start because no row-deadline preload took a mark"
@@ -284,4 +284,24 @@ export function deadlineFor(start: number, caller: string): Deadline {
     at: deadline.getTime() - performance.timeOrigin,
     source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
   };
+}
+
+/** The part of a guard kept back from its waits, for their failure and the row's own cleanups. */
+function marginFor(guard: number): number {
+  return Math.max(1_000, guard / 20);
+}
+
+/**
+ * The milliseconds a wait that starts at `now` has before its deadline (`deadlineFor`). With no
+ * mark each wait counts from its own start, so that is the guard less the margin exactly, the same
+ * at every reading: the deadline less `now` would land a rounding step either side of it, and the
+ * time left could rise from one reading to the next.
+ */
+export function millisecondsLeft(now: number, caller: string): number {
+  const { at } = deadlineFor(now, caller);
+  if (newestMark !== undefined || runner?.inBunTest !== true || !Number.isFinite(at)) {
+    return at - now;
+  }
+  const guard = rowGuardMs ?? runner.guardMs;
+  return guard - marginFor(guard);
 }

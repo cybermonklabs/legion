@@ -1,5 +1,5 @@
 import { jest } from "bun:test";
-import { type Deadline, deadlineFor } from "./deadline";
+import { type Deadline, deadlineFor, millisecondsLeft } from "./deadline";
 
 // The one wait of the Bun tests. A test waits here for what it cannot make happen itself, and no
 // function takes a duration for a wait for a fact: each wait ends at its row's deadline, which the
@@ -127,13 +127,14 @@ export async function quiet<T>(
 /**
  * Milliseconds left before the current deadline, 0 once it has passed, and at most the longest
  * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` there is no
- * deadline, and that is what it returns.
+ * deadline, and that is what it returns. Between two readings that no mark and no row guard
+ * separate, it never rises: with no row-deadline preload it is the guard less the margin at every
+ * reading (`millisecondsLeft`).
  */
 export function timeLeft(...extra: never[]): number {
   refuseExtra("timeLeft()", extra);
   refuseFakeTimers("timeLeft");
-  const now = performance.now();
-  return Math.min(LONGEST_TIMER_MS, Math.max(0, deadlineFor(now, "timeLeft").at - now));
+  return Math.min(LONGEST_TIMER_MS, Math.max(0, millisecondsLeft(performance.now(), "timeLeft")));
 }
 
 function isTruthy<T>(value: T): value is Truthy<T> {

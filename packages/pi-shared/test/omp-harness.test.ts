@@ -135,14 +135,15 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
   }[] = [];
   const headerSets: Map<string, string>[] = [];
   let asks = 0;
-  // What the row had left at the latest ask; a request made with no ask before it compares
-  // against nothing (NaN), and fails the row that checks it.
+  // What the row had left at the latest ask, which the next request uses up: a request with no
+  // ask of its own before it compares against nothing (NaN), and fails the row that checks it.
   let leftAtAsk = Number.NaN;
   let ended: unknown;
   const frame: RelayFrame = {
     connection: {
       request: (subject, _payload, options) => {
         sent.push({ subject, timeout: options?.timeout, before: leftAtAsk, left: timeLeft() });
+        leftAtAsk = Number.NaN;
         return answer(sent.length);
       },
     },
@@ -192,7 +193,8 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
   // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send made it.
   // The rig reads what the row had left at the ask that sent and again when the request is made,
-  // so the send's reading lies between the two however long the machine takes between them.
+  // and the time left never rises between two readings (`timeLeft`), so the send's reading lies
+  // between the two however long the machine takes between them.
   for (const { timeout, before, left } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
     expect(timeout ?? 0, `timeout ${timeout}, left at the ask ${before}`).toBeLessThanOrEqual(
