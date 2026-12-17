@@ -200,9 +200,10 @@ start() {
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
   # failed, Bazel rejects every later remote call of the command.
-  # Each Bazel command holds at most 100 calls to the cache at once: one connection, of Bazel's
-  # default 100 calls a connection (--remote_max_concurrency_per_connection). Bazel's default of 100
-  # connections lets a command hold 10,000, and its input prefetcher
+  # Each Bazel command holds at most 100 calls to the cache at once: one connection
+  # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
+  # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
+  # default of 100 connections lets a command hold 10,000, and its input prefetcher
   # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
   # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
   # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
@@ -225,6 +226,7 @@ start() {
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
     echo "common --remote_max_connections=1"
+    echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"
