@@ -48,7 +48,7 @@ const staleCompletionAfterTheReturn = "the stopped tester's completion from befo
 // testing; the tester's claim still serves the stopped entry, since the retirement of its task
 // leaves that (supervise's RetireStoppedTask). Once no child is open the return takes the held
 // testing back as testing, on an entry of its own raised as a move back out of awaiting_children
-// (record.PhaseRow.EntryMovedBack). The engine reads a tester's completion as one of the phase the
+// (record.RunEntry.MovedBack). The engine reads a tester's completion as one of the phase the
 // issue stands in, so what refuses the stopped round's completion is the entry fence
 // (intake.EntryFence, intake.BehindEntryClause), which the route judges first and the workflow's
 // handoff again under the fact's lock: it is behind an entry a move back raised, and the route
@@ -121,8 +121,8 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		}
 	}
 	assertIssuePhase(t, h, phase.Testing)
-	if entry := rowEntry(t, h, parent, claim.RoleTester); entry != stopped+1 {
-		t.Fatalf("the tester's row is on entry %d, want the return's %d above the stopped %d", entry, stopped+1, stopped)
+	if entry := roleEntry(t, h, parent, claim.RoleTester); entry != stopped+1 {
+		t.Fatalf("the tester stands on entry %d, want the return's %d above the stopped %d", entry, stopped+1, stopped)
 	}
 
 	// The return's task reaches the tester, and the completion of its own round is taken.

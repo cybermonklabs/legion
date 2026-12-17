@@ -3,8 +3,9 @@ import { expect, test } from "bun:test";
 import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chunks";
 import type { RouteEntry } from "../../web/src/route-data";
 
-// Rule (5) of web/scripts/today-chunks.ts, which CI's step "Check Dispatch chunk rules" runs on
-// the build: each route of ROUTES loads as its entry says, judged from the HTML entry chunk, the
+// Rule (5) of web/scripts/today-chunks.ts, which scripts/build-checks.sh, in
+// //packages/dispatch:build, runs on the build: each route of ROUTES loads as its entry says,
+// judged from the HTML entry chunk, the
 // one the first load runs. A lazy route's module is in a chunk that the HTML entry chunk reaches
 // only through a dynamic import, a chunk of its own or one it shares, so the first load does not
 // download its page; an eager route's module is no dynamic entry and is in a chunk that the HTML

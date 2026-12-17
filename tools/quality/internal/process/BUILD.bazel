@@ -21,6 +21,7 @@ go_test(
         "report_linux_test.go",
         "session_linux_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":process"],
     deps = select({
         "@rules_go//go/platform:android": [

@@ -389,12 +389,7 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
   const root = resolve(repo.dispatch, "..", "..");
-  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
-    const into = join(root, ".github", "scripts", script);
-    mkdirSync(dirname(into), { recursive: true });
-    copyFileSync(join(SCRIPTS, script), into);
-    chmodSync(into, 0o755);
-  }
+  baseScripts(root);
   commit(repo, "the base script");
   run(root, repo.env, [GIT, "branch", "-M", "main"]);
   const main = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
@@ -418,6 +413,60 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   expect(behind.out).not.toContain(`base ${ahead.slice(0, 12)} holds`);
   expect(behind.code).toBe(1);
 });
+
+// The bot dispatches a merge group's CI with the base it read, and the base script accepts one
+// older than main's commit under the group (main moved after the read). Compared with that older
+// commit, an entry that re-adds a copy main removed since would pass the ratchet.
+test("a dispatch of a merge-group ref holds the ratchet to main's commit under it, not to an older migration-base", () => {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  baseScripts(root);
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "an older main, whose baseline holds a copy");
+  run(root, repo.env, [GIT, "branch", "-M", "main"]);
+  const older = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: {} }, null, 2)}\n`
+  );
+  commit(repo, "main removes the copy");
+  const main = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  const ref = `gh-readonly-queue/main/pr-3-${main}`;
+  run(root, repo.env, [GIT, "checkout", "-q", "-b", ref]);
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "the entry, which re-adds the copy");
+  // origin is the repository itself, whose main is the commit under the entry.
+  run(root, repo.env, [GIT, "remote", "add", "origin", root]);
+  const payload = join(scratch("events"), "dispatch.json");
+  writeFileSync(payload, JSON.stringify({ inputs: { "migration-base": older } }));
+  const dispatched = gate(repo, {
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_EVENT_PATH: payload,
+    GITHUB_REF: `refs/heads/${ref}`,
+  });
+  expect(dispatched.out).toContain(`edited-migrations base: ${main}, the merge base of HEAD`);
+  expect(dispatched.out).toContain(`base ${main.slice(0, 12)} holds`);
+  expect(dispatched.out).toContain("fingerprint ffffffffffffffff is new");
+  expect(dispatched.out).not.toContain(`base ${older.slice(0, 12)} holds`);
+  expect(dispatched.code).toBe(1);
+});
+
+/** The base script and its fetch helper, copied into the row's repository at `root`. */
+function baseScripts(root: string): void {
+  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
+    const into = join(root, ".github", "scripts", script);
+    mkdirSync(dirname(into), { recursive: true });
+    copyFileSync(join(SCRIPTS, script), into);
+    chmodSync(into, 0o755);
+  }
+}
 
 /** A repository whose head commits a baseline that grew: the ratchet refuses it against its
  *  first commit, which it returns. */

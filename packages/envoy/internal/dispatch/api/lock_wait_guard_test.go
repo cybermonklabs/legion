@@ -56,6 +56,10 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":           {"queueStateLock"},
 	"internal/dispatch/store/ownerlock.go":            {"ownerLockExclusive", "ownerLockShared"},
 	"internal/dispatch/textversions/restore.go":       {"lockCursorRow"},
+
+	"internal/dispatch/delivery/stored_attribution.go":   {"lockStoredPullRequests"},
+	"internal/dispatch/mergebot/mergebotstore/staging.go": {"StartStaging"},
+	"internal/dispatch/refs/pull_request_lock.go":         {"PullRequestHeadLock", "PullRequestHeadsLock"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
