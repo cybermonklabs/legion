@@ -248,11 +248,13 @@ const (
 // executes, hands back every row as it came but for the columns in added: it is PL/pgSQL, every
 // RETURN returns new, it assigns no field of NEW but one of added and never NEW itself, it selects
 // into nothing, and it holds no statement outside blocks, IF, CASE, RAISE, PERFORM, assignments,
-// returns and SQL. Each assignment's target is read from the parse, the datum its varno names, so
-// NEW under an alias or qualified by the function's name is still NEW. A BEFORE trigger that
-// returns null drops the row a later write sends, as one on DELETE does with return new, whose NEW
-// is null, and one that assigns a key rewrites it, which no graph transaction records, as a rule
-// that does the same is refused.
+// returns and SQL, and it declares no variable named new or old in any block, which would shadow
+// the trigger's own NEW or OLD and leave every RETURN and assignment reading another record. Each
+// assignment's target is read from the parse, the datum its varno names, so NEW under an alias or
+// qualified by the function's name is still NEW. A BEFORE trigger that returns null drops the row
+// a later write sends, as one on DELETE does with return new, whose NEW is null, and one that
+// assigns a key rewrites it, which no graph transaction records, as a rule that does the same is
+// refused.
 func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 	if functionLanguage(function.tree.GetCreateFunctionStmt()) != "plpgsql" {
 		return false
@@ -284,6 +286,20 @@ func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 		parent, _ := field["recparentno"].(float64)
 		name, _ := field["fieldname"].(string)
 		return parent != newVarno || added[name]
+	}
+	// The trigger's NEW and OLD are datums 1 and 2; a later datum of either name is a declaration
+	// of the function's own, which shadows it.
+	for number, value := range datums {
+		if float64(number) == newVarno || float64(number) == old(tree) {
+			continue
+		}
+		datum, _ := value.(map[string]any)
+		for _, kind := range []string{"PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row"} {
+			declared, _ := datum[kind].(map[string]any)
+			if name, _ := declared["refname"].(string); strings.EqualFold(name, "new") || strings.EqualFold(name, "old") {
+				return false
+			}
+		}
 	}
 	var keeps func(any) bool
 	keeps = func(value any) bool {
@@ -321,6 +337,15 @@ func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 		return true
 	}
 	return keeps(tree["action"])
+}
+
+// old is a trigger function's OLD datum number, -1 where its parse names none.
+func old(tree map[string]any) float64 {
+	number, ok := tree["old_varno"].(float64)
+	if !ok {
+		return -1
+	}
+	return number
 }
 
 // plpgsqlQuery is the SQL text of a PL/pgSQL expression node, "" where value is none.

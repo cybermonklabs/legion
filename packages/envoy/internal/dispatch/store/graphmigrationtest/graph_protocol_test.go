@@ -793,6 +793,15 @@ create trigger backlink_mark_graph_nodes_truncate before truncate on public.grap
 		{"a statement-level BEFORE trigger on INSERT", quiet + strings.Replace(quietTrigger, "before insert or update on graph_tuples for each row", "before insert on graph_tuples for each statement", 1), true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
 		{"a row-level BEFORE DELETE trigger that returns new", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin return new; end $$;
 ` + strings.Replace(quietTrigger, "insert or update", "delete", 1), false, nil},
+		{"a BEFORE trigger whose function declares its own new", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare new record; begin return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger whose function declares a new of the row type", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare new public.graph_tuples%rowtype; begin new.kind := 'rewritten'; return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger whose function declares old", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare old record; begin return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger whose function declares an ordinary variable", `alter table graph_tuples add column rowless_owner text;
+create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare filled text; begin filled := 'deployment'; new.rowless_owner := filled; return new; end $$;
+` + quietTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn), form("graph_tuples", GraphSchemaTrigger)}},
 		{"an AFTER trigger on a function the file defines", quiet + afterTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
 		{"CREATE OR REPLACE TRIGGER", quiet + strings.Replace(afterTrigger, "create trigger", "create or replace trigger", 1), false, nil},
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
