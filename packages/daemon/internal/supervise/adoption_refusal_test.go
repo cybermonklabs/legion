@@ -11,6 +11,7 @@ import (
 )
 
 func TestARefusedAdoptionTurnWriteDoesNotConfirmAnUnsentPhaseTask(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "worker", Email: "worker@example.com"}, nil

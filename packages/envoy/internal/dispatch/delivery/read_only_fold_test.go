@@ -243,6 +243,21 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	})
 }
 
+// TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds the two statements
+// HeadsAttributedTo sends, which it names as variables for the keyed-write guard, to the two forms
+// newHeadsStatement makes of its read, so a change to how a read's WITH list is laid reaches them as
+// it reaches every other read of the results path.
+func TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement(t *testing.T) {
+	t.Parallel()
+	read := newHeadsStatement(linkedPullRequestTerms(), headsAttributedQuery, 1, "")
+	if headsAttributedWriterRead != read.writer {
+		t.Errorf("headsAttributedWriterRead is\n%s\nwant newHeadsStatement's writer form\n%s", headsAttributedWriterRead, read.writer)
+	}
+	if headsAttributedAnsweredRead != read.answered {
+		t.Errorf("headsAttributedAnsweredRead is\n%s\nwant newHeadsStatement's answered form\n%s", headsAttributedAnsweredRead, read.answered)
+	}
+}
+
 // packageSource is the package's non-test files as TestEachHeadsReadOnTheResultsPathIsOneStatement
 // reads them: every function and method in source order, every package-level constant, variable
 // and type, and the names each function, method, constant and variable refers to.
@@ -1086,12 +1101,12 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 // foldOracle is the writer's path's answer to each question, by its String. In one transaction,
 // rolled back once the reads have run, each answer of the request is stored on the rows the
 // writers left, in the order the request read them, as a writer's read-through stores it
-// (upsertHeadKeepingOneRow): through upsertPullRequestHeadInTx, which lands it on the row stored
-// under another case of its name, and then, where the read was asked under another key than the
-// row the write landed on, with that row's former heads moved and the row dropped
-// (rekeyAndDropHead). Then the writer's read runs in the transaction, through attributor as the
-// read-only read's does. No transaction of the oracle commits, so the read-only reads beside it
-// read the rows the writers left.
+// (UpsertPullRequestHead): through upsertPullRequestHeadInTx, which lands it on the row stored
+// under another case of its name and, where the read was asked under another key than that row,
+// moves the asked row's former heads onto it and drops the asked row (rekeyAndDropHead). Then the
+// writer's read runs in the transaction, through attributor as the read-only read's does. No
+// transaction of the oracle commits, so the read-only reads beside it read the rows the writers
+// left.
 func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -1104,14 +1119,8 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			written, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
-			if err != nil {
+			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
-			}
-			if written.repo != head.Repo {
-				if err := rekeyAndDropHead(ctx, tx, head.Repo, written.repo, head.Number); err != nil {
-					t.Fatalf("the oracle's step %d, drop %s#%d: %v", index, head.Repo, head.Number, err)
-				}
 			}
 		}
 	}

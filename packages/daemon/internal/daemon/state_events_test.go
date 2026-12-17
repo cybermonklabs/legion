@@ -93,7 +93,7 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	view.store, view.records, view.project, view.projectToken = st, r.records, "LEGION", "legion"
 	view.deployment = func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} }
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler)
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), OperatorToken: testOperatorToken, Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
 	r.stateURL, r.stateClient = server.URL, server.Client()
 	return st
@@ -107,11 +107,7 @@ func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
-	if err != nil {
-		t.Fatalf("build the state request: %v", err)
-	}
-	response, err := r.stateClient.Do(request)
+	response, err := operatorGet(ctx, r.stateClient, r.stateURL+"/legion/v1/state")
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}

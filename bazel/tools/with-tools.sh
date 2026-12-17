@@ -48,12 +48,48 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
 fi
 
+if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
+  # The source_tree tool: the files this target declares, copied out of the runfiles' main tree as
+  # real files (links dereferenced, as bazel/sh/harness.sh copies a harness's tree), the tree a go
+  # command builds, lists or vets in place of the live checkout. testcheckout.Find and
+  # bazel/sh/checkout.sh read LEGION_TEST_CHECKOUT; a copy of the test binary the test starts
+  # inherits it. A file the target does not declare is not in the tree.
+  tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
+  mkdir -p "$tree"
+  cp -RL "$runfiles/_main/." "$tree/"
+  export LEGION_TEST_CHECKOUT=$tree
+  if [ "$LEGION_SOURCE_TREE" = git ]; then
+    # The source_tree_git tool: the same tree as a git repository of one commit, made with a fixed
+    # author, committer and date, so its id is a function of the declared files alone. A test that
+    # stamps a build with `git rev-parse HEAD` of the checkout, or reads its status, reads this
+    # commit; the history a test of other commits needs is not in it. node_modules, which
+    # bun_checkout publishes below, is excluded.
+    (
+      cd "$tree"
+      export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=source-tree \
+        GIT_AUTHOR_EMAIL=source-tree@example.invalid GIT_COMMITTER_NAME=source-tree \
+        GIT_COMMITTER_EMAIL=source-tree@example.invalid GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' \
+        GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
+      git init -q -b main .
+      mkdir -p .git/info
+      printf 'node_modules/\n' >> .git/info/exclude
+      git add -A
+      git commit -q --no-verify -m 'the declared files'
+    ) || { echo "with-tools.sh: could not make the source tree a git repository" >&2; exit 2; }
+  fi
+fi
+
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
-  # The checkout this test reads: runfiles link its files, .bazelversion among them. The same
-  # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes
-  # missing members and verifies an existing install before the test runs.
-  pins=$(readlink -e "$runfiles/_main/.bazelversion") || { echo "with-tools.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
-  root=$(dirname "$pins")
+  # The checkout this test reads: the source tree above where the target names source_tree, else
+  # the one its runfiles link to (.bazelversion among them). The same publisher a workflow step
+  # runs as `bazel run //bazel/tools:publish_bun_checkout` publishes missing members and verifies
+  # an existing install before the test runs.
+  if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
+    root=$LEGION_TEST_CHECKOUT
+  else
+    pins=$(readlink -e "$runfiles/_main/.bazelversion") || { echo "with-tools.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+    root=$(dirname "$pins")
+  fi
   bash "${LEGION_BUN_CHECKOUT_TOOL:?bun_checkout names its publisher in LEGION_BUN_CHECKOUT_TOOL}" \
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi

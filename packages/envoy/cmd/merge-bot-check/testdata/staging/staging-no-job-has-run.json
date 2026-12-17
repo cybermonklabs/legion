@@ -16,29 +16,6 @@
     { "id": 2, "name": "pr-title (staging)", "status": "queued", "conclusion": "" },
     { "id": 3, "name": "private-names (staging)", "status": "queued", "conclusion": "" },
     { "id": 4, "name": "ci-ok (staging)", "status": "queued", "conclusion": "" },
-    { "id": 5, "name": "envoy-go-legs / envoy-go (leg 1)", "status": "queued", "conclusion": "" },
-    { "id": 6, "name": "envoy-go-legs / envoy-go (leg 2)", "status": "queued", "conclusion": "" },
-    { "id": 7, "name": "envoy-go-legs / envoy-go (leg 3)", "status": "queued", "conclusion": "" },
-    { "id": 8, "name": "envoy-go-legs / envoy-go (leg 4)", "status": "queued", "conclusion": "" },
-    { "id": 9, "name": "envoy-go-legs / envoy-go (leg 5)", "status": "queued", "conclusion": "" },
-    {
-      "id": 10,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
-      "status": "queued",
-      "conclusion": ""
-    },
-    {
-      "id": 11,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
-      "status": "queued",
-      "conclusion": ""
-    },
-    {
-      "id": 12,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
-      "status": "queued",
-      "conclusion": ""
-    },
     {
       "id": 13,
       "name": "test-arm64 (1)",
