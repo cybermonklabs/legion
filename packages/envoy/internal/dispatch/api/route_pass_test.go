@@ -313,6 +313,8 @@ type routePass struct {
 	implementers map[string][]types.Type
 	// implementations is each such method's implementations, by the interface's method.
 	implementations map[*types.Func][]*ssa.Function
+	// dataFreeOf is dataFree's answer, by the interface's method.
+	dataFreeOf map[*types.Func]string
 
 	nodes   map[*ssa.Function]*routePassNode
 	globals map[*ssa.Global]*routePassNode
@@ -351,9 +353,15 @@ type routePassNode struct {
 // within them and no further.
 const routePassModulePrefix = "github.com/sjawhar/envoy/"
 
-// loadRoutePass loads this package and every package it imports from source with the declared
-// go, in the checkout's directory of this package (testcheckout), and builds the module's
-// packages to SSA.
+// routePassServerCommand is the server command, from this package's directory: it wires the
+// implementations of the interfaces the handlers call (Deps), so loading it puts them in the
+// program the pass reads.
+const routePassServerCommand = "../../../cmd/dispatch"
+
+// loadRoutePass loads this package, the server command that wires its dependencies (so the
+// implementations of the interfaces it calls are in the program), and every package they import,
+// from source with the declared go, in the checkout's directory of this package (testcheckout),
+// and builds the module's packages to SSA.
 func loadRoutePass(t *testing.T) *routePass {
 	t.Helper()
 	config := &packages.Config{
@@ -362,7 +370,7 @@ func loadRoutePass(t *testing.T) *routePass {
 		Dir: testcheckout.Dir(t),
 		Env: append(os.Environ(), "CGO_ENABLED=0"),
 	}
-	loaded, err := packages.Load(config, ".")
+	loaded, err := packages.Load(config, ".", routePassServerCommand)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,8 +383,8 @@ func loadRoutePass(t *testing.T) *routePass {
 	if len(faults) > 0 {
 		t.Fatalf("the route pass could not type-check the source it reads:\n%s", strings.Join(faults, "\n"))
 	}
-	if len(loaded) != 1 {
-		t.Fatalf("the route pass loaded %d packages for this directory, not 1", len(loaded))
+	if len(loaded) != 2 {
+		t.Fatalf("the route pass loaded %d packages for this directory and %s, not 2", len(loaded), routePassServerCommand)
 	}
 	prog, initial := ssautil.AllPackages(loaded, 0)
 	var wait sync.WaitGroup
@@ -386,11 +394,16 @@ func loadRoutePass(t *testing.T) *routePass {
 		}
 	}
 	wait.Wait()
+	api := initial[0]
+	if loaded[1].PkgPath == reflect.TypeFor[server]().PkgPath() {
+		api = initial[1]
+	}
 	pass := &routePass{
 		prog:            prog,
-		api:             initial[0],
+		api:             api,
 		dispatches:      map[*ssa.Function][]string{},
 		implementations: map[*types.Func][]*ssa.Function{},
+		dataFreeOf:      map[*types.Func]string{},
 		nodes:           map[*ssa.Function]*routePassNode{},
 		globals:         map[*ssa.Global]*routePassNode{},
 		inits:           map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
@@ -547,13 +560,12 @@ func (pass *routePass) method(name string) (*ssa.Function, error) {
 }
 
 // walk follows root through every function it calls statically or takes as a value (a method
-// value, a closure, a function handed to another), every implementation in the module of a method
-// of an interface the module declares that it calls, within the module's packages, and through
-// every package-level variable such a function reads, and records each classed table a string
-// constant names and each viewer sink reached, with the function that names or reaches it. It does
-// not walk into a sink, whose own statements are the check, nor into stop. It answers each call it
-// could not follow, and each route a dispatch it reaches serves (routePassDispatches), whose call
-// it does not count as unfollowed.
+// value, a closure, a function handed to another), within the module's packages, and through every
+// package-level variable such a function reads, and records each classed table a string constant
+// names and each viewer sink reached, with the function that names or reaches it. It does not walk
+// into a sink, whose own statements are the check, nor into stop. It answers each call it could
+// not follow (routePass.call), and each route a dispatch it reaches serves (routePassDispatches),
+// whose call it does not count as unfollowed.
 func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]string) (unresolved, composes []string) {
 	seenFns := map[*ssa.Function]bool{root: true, stop: true}
 	seenGlobals := map[*ssa.Global]bool{}
@@ -674,13 +686,17 @@ func (pass *routePass) reach(node *routePassNode, fn *ssa.Function) {
 }
 
 // call adds to node what one call reaches. A static call reaches its callee, and a call of one of
-// routePassDispatchers is a dispatch the walk cannot follow. A call of a method of an interface
-// the module declares reaches each implementation the module holds. A call of http.Handler's
-// ServeHTTP is a dispatch the walk cannot follow; a call of another interface's method goes past
-// the module, into the standard library's or a dependency's types, or the module's adapters of
-// them (an io.Writer, an http.ResponseWriter, an error), and is no read. A call of a function value
-// reaches it where the value is a function, a closure, or a function handed in by a caller (whose
-// operand the caller's own walk reaches), and is a call the walk cannot follow otherwise: a
+// routePassDispatchers is a dispatch the walk cannot follow. A call of http.Handler's ServeHTTP is
+// a dispatch the walk cannot follow. A call of a method of the answer writer the router hands the
+// handler (a value read from the handler's http.ResponseWriter) is the router's, as the caller's
+// resolution is, and the walk does not follow it. A call of a method of another interface the
+// module declares is followed nowhere, since the walk cannot tell which implementation a call
+// reaches, and adds nothing where every implementation the program holds reads no table outside
+// class N and makes no call the walk cannot follow (routePass.dataFree); otherwise it is a call
+// the walk cannot follow. A call of another interface's method goes past the module, into the
+// standard library's or a dependency's types, and is no read. A call of a function value reaches
+// it where the value is a function, a closure, a builtin, or a function handed in by a caller
+// (whose operand the caller's own walk reaches), and is a call the walk cannot follow otherwise: a
 // function a field, a map or a call answers.
 func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 	common := call.Common()
@@ -696,14 +712,82 @@ func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 		switch {
 		case method.FullName() == "(net/http.Handler).ServeHTTP":
 			node.unresolved = append(node.unresolved, pass.site(call, method.FullName()))
+		case routePassAnswerWriter(common.Value, map[ssa.Value]bool{}):
 		case routePassModuleInterface(method):
-			for _, fn := range pass.implementationsOf(method) {
-				pass.reach(node, fn)
+			if why := pass.dataFree(method); why != "" {
+				node.unresolved = append(node.unresolved, pass.site(call, method.FullName()+", "+why))
 			}
 		}
 	case !routePassKnownValue(common.Value, map[ssa.Value]bool{}):
 		node.unresolved = append(node.unresolved, pass.site(call, "a "+common.Value.Type().String()))
 	}
+}
+
+// dataFree is why a call of method, a method of an interface the module declares, may read a
+// project's rows, and empty where every implementation the program holds reads no table outside
+// class N and leaves no call the walk cannot follow. An interface no type of the program implements
+// has its implementations outside what the pass loads, which it cannot read.
+func (pass *routePass) dataFree(method *types.Func) string {
+	if why, ok := pass.dataFreeOf[method]; ok {
+		return why
+	}
+	pass.dataFreeOf[method] = "" // a call of method within its own implementations adds nothing more
+	why := ""
+	implementations := pass.implementationsOf(method)
+	if len(implementations) == 0 {
+		why = "which no type the pass loads implements"
+	}
+	for _, fn := range implementations {
+		tables, sinks := map[string]string{}, map[string]string{}
+		unresolved, _ := pass.walk(fn, pass.callerResolution, tables, sinks)
+		var reads []string
+		for table := range tables {
+			if store.RowSecurityClasses[table].Class != store.RowSecurityNone {
+				reads = append(reads, table)
+			}
+		}
+		slices.Sort(reads)
+		switch {
+		case len(reads) > 0:
+			why = "whose implementation " + fn.String() + " reads " + strings.Join(reads, " ")
+		case len(unresolved) > 0:
+			why = "whose implementation " + fn.String() + " leaves " + unresolved[0]
+		}
+		if why != "" {
+			break
+		}
+	}
+	pass.dataFreeOf[method] = why
+	return why
+}
+
+// routePassAnswerWriter reports whether value is read from an http.ResponseWriter: the writer
+// the router hands the handler, or a value asserted from it.
+func routePassAnswerWriter(value ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[value] {
+		return false
+	}
+	seen[value] = true
+	if named, ok := types.Unalias(value.Type()).(*types.Named); ok && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "ResponseWriter" {
+		return true
+	}
+	switch value := value.(type) {
+	case *ssa.TypeAssert:
+		return routePassAnswerWriter(value.X, seen)
+	case *ssa.Extract:
+		return routePassAnswerWriter(value.Tuple, seen)
+	case *ssa.ChangeInterface:
+		return routePassAnswerWriter(value.X, seen)
+	case *ssa.Phi:
+		for _, edge := range value.Edges {
+			if !routePassAnswerWriter(edge, seen) {
+				return false
+			}
+		}
+		return len(value.Edges) > 0
+	}
+	return false
 }
 
 // site names a call the walk cannot follow: what it calls, the function that makes it, and where.
@@ -783,7 +867,7 @@ func routePassKnownValue(value ssa.Value, seen map[ssa.Value]bool) bool {
 	}
 	seen[value] = true
 	switch value := value.(type) {
-	case *ssa.Function, *ssa.MakeClosure, *ssa.Parameter, *ssa.FreeVar:
+	case *ssa.Function, *ssa.MakeClosure, *ssa.Parameter, *ssa.FreeVar, *ssa.Builtin:
 		return true
 	case *ssa.ChangeType:
 		return routePassKnownValue(value.X, seen)
