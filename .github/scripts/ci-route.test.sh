@@ -402,9 +402,9 @@ class Routes(unittest.TestCase):
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
-        # The run's checks that the queue still holds its group, and a leg's checkout, succeed, as
-        # every step but the validator does here.
-        held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test", "checkout")}
+        # The run's checks that the queue still holds its group, and a leg's checkout and selection
+        # download, succeed, as every step but the validator does here.
+        held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test", "checkout", "selection")}
         steps = {validator["id"]: {"outputs": outputs}, "held": held["held"]}
         invocations = []
         for name, job in document["jobs"].items():
@@ -461,7 +461,7 @@ class Routes(unittest.TestCase):
         arm = ("test-arm64", 1, GRAPH_COMMAND)
         targets = ("targets", None, GRAPH_COMMAND)
         held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
-        checked = "steps.checkout.outcome == 'success'"
+        checked = "steps.checkout.outcome == 'success' && steps.selection.outcome == 'success'"
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64' }}", "}}")],
@@ -547,7 +547,7 @@ class Routes(unittest.TestCase):
         tiny = {job: 1 for job in TEST_JOBS}
         self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
         held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
-        checked = "steps.checkout.outcome == 'success'"
+        checked = "steps.checkout.outcome == 'success' && steps.selection.outcome == 'success'"
         broken = mutate((f"${{{{ !cancelled() && {checked} && matrix.leg == 1 && {held} }}}}",
                          f"${{{{ !cancelled() && {checked} && matrix.leg == 3 && {held} }}}}"))
         self.assertEqual(self.graph_check_invocations(broken, case, tiny), [])
@@ -1079,16 +1079,19 @@ class EmptyLegs(unittest.TestCase):
                         "Set up Bazel for the graph checks",
                         "Check the graph, its inputs, the image triggers and the Go test name lists")
 
-    def checkout_readers_run(self, document, job, checkout):
+    def checkout_readers_run(self, document, job, checkout, selection=None):
         """Which of CHECKOUT_READERS run on leg 1 of the job in a merge group after a step failed,
         with the leg's checkout step ended as given: failure, or skipped after a failed download, or
-        success with the tests failed later."""
+        success with the tests failed later; or, with selection="failure", the checkout succeeded
+        and the selection's download failed, so every step after it skipped."""
         case = next(case for case in CASES if case.name == "merge group")
         steps = document["jobs"][job]["steps"]
-        later = "success" if checkout == "success" else "skipped"
+        later = "success" if checkout == "success" and selection is None else "skipped"
         outputs = {step["id"]: {"outcome": later, "outputs": {}} for step in steps if "id" in step}
         outputs["checkout"] = {"outcome": checkout, "outputs": {}}
-        if checkout == "success":
+        if selection is not None:
+            outputs["selection"] = {"outcome": selection, "outputs": {}}
+        elif checkout == "success":
             outputs["restores"] = {"outcome": "success", "outputs": {"empty": "false"}}
             outputs["ordinary"] = {"outcome": "failure", "outputs": {}}
         evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs}, failure=True)
@@ -1107,15 +1110,28 @@ class EmptyLegs(unittest.TestCase):
             with self.subTest(job=job, checkout="success"):
                 want = ["Keep the ordinary run's evidence"] + ([graph] if job == "test-arm64" else [])
                 self.assertEqual(self.checkout_readers_run(document, job, "success"), sorted(want))
-        # The control: with the checkout's outcome out of their conditions, they run after it failed.
+        # The control: with the checkout's outcome out of their conditions (and the selection's, which
+        # skipped after the checkout failed), they run after it failed.
         broken = load(CI_TEXT)
         for job in TEST_JOBS:
             for step in broken["jobs"][job]["steps"]:
                 if step.get("name") in self.CHECKOUT_READERS:
                     step["if"] = (str(step["if"]).replace("steps.checkout.outcome == 'success' && ", "")
+                                  .replace("steps.selection.outcome == 'success' && ", "")
                                   .replace(" && steps.checkout.outcome == 'success'", ""))
         self.assertEqual(self.checkout_readers_run(broken, "test-x86_64", "failure"), ["Keep the ordinary run's evidence"])
         self.assertEqual(self.checkout_readers_run(broken, "test-arm64", "failure"), sorted(self.CHECKOUT_READERS))
+
+    def test_after_a_failed_selection_download_leg_1_runs_no_graph_check(self):
+        # The graph check reads the selection's ci-executed.json and is no setup step, so after a
+        # failed download it would fail and the merge bot would read the leg as the change's failure.
+        graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
+        self.assertNotIn(graph, self.checkout_readers_run(load(CI_TEXT), "test-arm64", "success", selection="failure"))
+        # The control: with the selection's outcome out of its condition, it runs.
+        broken = load(CI_TEXT)
+        step = next(step for step in broken["jobs"]["test-arm64"]["steps"] if step.get("name") == graph)
+        step["if"] = str(step["if"]).replace("steps.selection.outcome == 'success' && ", "")
+        self.assertIn(graph, self.checkout_readers_run(broken, "test-arm64", "success", selection="failure"))
 
     def test_a_variable_tool_installs_only_where_restores_says_a_test_declares_it(self):
         # ci-leg.sh restores writes <tool>=true where a test of the part declares the tool's
