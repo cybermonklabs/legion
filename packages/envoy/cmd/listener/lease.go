@@ -133,7 +133,6 @@ type leaseStatus struct {
 // listener state bucket. Start runs it; Holding and Status read it at any time; Changes signals
 // each acquisition and each loss; Release gives it up on a graceful stop.
 type lease struct {
-	kv       bus.KeyValue
 	key      string
 	instance string
 	boot     string
@@ -158,7 +157,10 @@ type lease struct {
 	givenUpAt        time.Time
 	receiveDownSince time.Time
 
-	mu             sync.Mutex
+	mu sync.Mutex
+	// kv is the listener state bucket's handle every call of the lease goes through (bucket),
+	// replaced once a reopen of the bucket opens another (reopenBucket).
+	kv             bus.KeyValue
 	held           bool
 	rev            uint64
 	validUntil     time.Time
@@ -176,6 +178,12 @@ type lease struct {
 	giveUpTerm uint64
 	// receiveUp is the receiver's signal, nil until it is wired (SetReceiveSignal).
 	receiveUp func() bool
+	// reopen opens the bucket again once its handle can answer no call (SetReopen, bucketLost);
+	// nil keeps the first handle. reopening is set while a reopen runs, so one runs at a time, and
+	// runCtx is the running loop's context, which ends a reopen too (Start).
+	reopen    func(context.Context) (bus.KeyValue, error)
+	reopening bool
+	runCtx    context.Context
 	stop      context.CancelFunc
 	done      chan struct{}
 }
@@ -210,13 +218,32 @@ func (l *lease) SetReceiveSignal(up func() bool) {
 	l.mu.Unlock()
 }
 
+// SetReopen gives the lease the way it opens its bucket again once the handle it holds can answer
+// no call (bucketLost): reopen opens the listener state bucket, on the lease's connection, or on one
+// it dials again once that has closed for good (openDeliveryLease), and returns the new handle. It
+// runs on a goroutine of the lease's own, one at a time, under the running loop's context
+// (reopenBucket). It is set once, before Start; a lease with none, a test's, keeps its first
+// handle.
+func (l *lease) SetReopen(reopen func(context.Context) (bus.KeyValue, error)) {
+	l.mu.Lock()
+	l.reopen = reopen
+	l.mu.Unlock()
+}
+
+// bucket is the handle every call on the listener state bucket goes through now.
+func (l *lease) bucket() bus.KeyValue {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.kv
+}
+
 // Start runs the lease until ctx ends or Release stops it: a standby polls and takes the record,
 // a holder renews it. Start is called once.
 func (l *lease) Start(ctx context.Context) {
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	l.mu.Lock()
-	l.stop, l.done = stop, done
+	l.stop, l.done, l.runCtx = stop, done, ctx
 	l.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -405,7 +432,7 @@ func (l *lease) writeRelease(record leaseRecord, rev uint64) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("encode the released lease record: %w", err)
 	}
-	next, err := l.kv.Update(l.key, value, rev)
+	next, err := l.bucket().Update(l.key, value, rev)
 	switch {
 	case err == nil:
 		l.mu.Lock()
@@ -482,6 +509,7 @@ func (l *lease) giveUp() time.Duration {
 	rev, err := l.letGo()
 	if err != nil {
 		l.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
+		l.bucketLost(err)
 	}
 	return l.standDown(rev)
 }
@@ -562,7 +590,7 @@ func (l *lease) renew() time.Duration {
 		l.noteFailure("encode", err)
 		return l.cfg.renewEvery
 	}
-	next, err := l.kv.Update(l.key, value, rev)
+	next, err := l.bucket().Update(l.key, value, rev)
 	if bus.IsCASConflict(err) {
 		own, mine, err := l.ownRevision()
 		if err != nil {
@@ -637,7 +665,7 @@ func (l *lease) stepDown() {
 // is this process's own unreleased write (its boot), which only a renewal whose reply was lost
 // leaves behind.
 func (l *lease) ownRevision() (uint64, bool, error) {
-	entry, err := l.kv.Get(l.key)
+	entry, err := l.bucket().Get(l.key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, false, nil
 	}
@@ -661,7 +689,7 @@ func (l *lease) ownRevision() (uint64, bool, error) {
 // hold the machine's lease and deliver nothing from it. It forgets the revision it was timing
 // with it, so once the connection is back it stands by again from that poll on.
 func (l *lease) poll(down bool) time.Duration {
-	entry, err := l.kv.Get(l.key)
+	entry, err := l.bucket().Get(l.key)
 	seen := l.now()
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		l.recovered()
@@ -736,10 +764,11 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		return l.cfg.standbyPoll
 	}
 	var rev uint64
+	kv := l.bucket()
 	if previous == nil {
-		rev, err = l.kv.Create(l.key, value)
+		rev, err = kv.Create(l.key, value)
 	} else {
-		rev, err = l.kv.Update(l.key, value, previous.Revision())
+		rev, err = kv.Update(l.key, value, previous.Revision())
 	}
 	if bus.IsCASConflict(err) {
 		l.seenRev = 0
@@ -749,7 +778,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		l.noteFailure("take", err)
 		return l.cfg.standbyPoll
 	}
-	written, err := l.kv.Get(l.key)
+	written, err := kv.Get(l.key)
 	if err != nil || written.Revision() != rev {
 		l.seenRev, l.seenAt = rev, l.now()
 		if err == nil || errors.Is(err, nats.ErrKeyNotFound) {
@@ -777,8 +806,10 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	return l.renew()
 }
 
-// noteFailure logs the first failed bucket call of a streak; recovered logs its end.
+// noteFailure logs the first failed bucket call of a streak, and has the bucket opened again when
+// the failure says its handle can answer no call (bucketLost); recovered logs the streak's end.
 func (l *lease) noteFailure(action string, err error) {
+	l.bucketLost(err)
 	if l.failing {
 		return
 	}
@@ -793,4 +824,75 @@ func (l *lease) recovered() {
 	}
 	l.failing = false
 	l.logger.Info("listener lease state available again", slog.String("lease", l.key))
+}
+
+// The lines the lease logs as it opens its bucket again (reopenBucket).
+const (
+	// leaseBucketReopenFailedLine is a try that failed, at WARN, or at ERROR when the NATS grant
+	// refused the bucket, with the error and the wait before the next try.
+	leaseBucketReopenFailedLine = "listener lease bucket reopen failed; retrying"
+	// leaseBucketReopenedLine is the open that succeeded, at INFO.
+	leaseBucketReopenedLine = "listener lease bucket reopened"
+)
+
+// bucketLost starts a reopen of the bucket's handle when err, a failed bucket call's, says that
+// handle can answer no call again: its connection has closed for good (nats.ErrConnectionClosed),
+// as nats.go closes one whose nkey the server refused twice in a row, or the bucket's stream is
+// gone, which a read answers with no responders and a write with no stream (nats.ErrNoResponders,
+// nats.ErrNoStreamResponse). A reopen already running, a lease given no way to reopen (SetReopen)
+// and one whose loop has not started start none. The calls go on through the old handle meanwhile
+// and fail as before, so a holder's validity runs out and its loss is signalled as any lapse's.
+func (l *lease) bucketLost(err error) {
+	if !errors.Is(err, nats.ErrConnectionClosed) && !errors.Is(err, nats.ErrNoResponders) && !errors.Is(err, nats.ErrNoStreamResponse) {
+		return
+	}
+	l.mu.Lock()
+	ctx := l.runCtx
+	start := l.reopen != nil && ctx != nil && !l.reopening
+	if start {
+		l.reopening = true
+	}
+	l.mu.Unlock()
+	if start {
+		go l.reopenBucket(ctx)
+	}
+}
+
+// reopenBucket opens the bucket again (SetReopen's reopen) until an open succeeds or ctx, the
+// running loop's, ends, and makes the handle it opened the one every later call goes through
+// (bucket). A failed try is logged with leaseBucketReopenFailedLine, at WARN, or at ERROR when the
+// NATS grant refuses the bucket (errListenerStateRefused), and tried again after durableBindPoll,
+// the wait doubling up to durableRefusedRetryCap (nextRefusedWait), as a start step's refused
+// tries wait.
+func (l *lease) reopenBucket(ctx context.Context) {
+	defer func() {
+		l.mu.Lock()
+		l.reopening = false
+		l.mu.Unlock()
+	}()
+	wait := durableBindPoll
+	for ctx.Err() == nil {
+		kv, err := l.reopen(ctx)
+		if err == nil {
+			l.mu.Lock()
+			l.kv = kv
+			l.mu.Unlock()
+			l.logger.Info(leaseBucketReopenedLine, slog.String("lease", l.key), slog.String("bucket", bus.ListenerStateBucket))
+			return
+		}
+		level := slog.LevelWarn
+		if errors.Is(err, errListenerStateRefused) {
+			level = slog.LevelError
+		}
+		l.logger.LogEvent(level, leaseBucketReopenFailedLine, slog.String("lease", l.key),
+			slog.String("bucket", bus.ListenerStateBucket), slog.String("error", err.Error()),
+			slog.String("retry_in", wait.String()))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		wait = nextRefusedWait(wait)
+	}
 }

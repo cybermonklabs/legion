@@ -70,6 +70,10 @@ the main client has a connected connection, and a term that is receiving is subs
 A pod still preparing - reading the durable, waiting out a binding, settling before it has subscribed - counts as receiving, as `/healthz` counts it a standby rather than an inactive subscription.
 The lease judges that signal once a round, for the holder's release and the standby's take alike ("Take-over" below).
 
+The lease's own connection takes the rules of the listener's other connections: it declares a link that goes silent lost two to three seconds in and reconnects (`bus.WithSilentCutDetection`), so a holder whose lease link alone is cut renews again within seconds (`dialLease`).
+When nats.go closes it for good, as it does after an nkey refused twice in a row, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
+A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, at ERROR when the NATS grant refuses the bucket, and is tried again after 1 s, the wait doubling up to 30 s.
+
 The term's connection is compared with the bus client's own (`bus.Client.ConnectedConn`), not with the receive loop's copy of it:
 a run of the reconnect hooks stops at the first hook that fails and main registers the KV rewatch hook ahead of the receive loop's (`durableReceiver.reconnected`), so a rewatch that keeps failing leaves the loop's copy naming the connection the client replaced - the same closed connection the term is subscribed on, which read against each other said this pod was receiving while it delivered nothing.
 A reconnect in place keeps the connection and nats.go re-sends its subscriptions, so the signal reads up throughout one, its hooks included.

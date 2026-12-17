@@ -28,7 +28,7 @@ const (
 )
 
 // listenerStateOpenSends is how many of its requests' waits one open of the bucket may take
-// (openListenerState). The bucket is opened on the lease's own connection (bus.Dial), which no bus
+// (openListenerState). The bucket is opened on the lease's own connection (dialLease), which no bus
 // client owns, so the server's refusal of a request reaches the open only as the connection's last
 // error, read once the open has ended (listenerStateRefusal); bounded by the start's hang guard
 // alone, a refused request would be sent again for 36 s before that read. Three waits is what an
@@ -39,8 +39,9 @@ const (
 const listenerStateOpenSends = 3
 
 // errListenerStateRefused marks a listener whose NATS user may not use the listener state
-// bucket: nothing opens it again, and the pod stays without a lease until it restarts
-// (openDeliveryLease). It wraps the server's own violation.
+// bucket: at the start nothing opens it again, and the pod stays without a lease until it restarts
+// (openDeliveryLease), while a reopen of the bucket of a pod that holds a lease logs it at ERROR and
+// tries again (lease.reopenBucket). It wraps the server's own violation.
 var errListenerStateRefused = errors.New("NATS refused KV bucket " + bus.ListenerStateBucket +
 	": the listener's NATS user lacks the grant for KV bucket " + bus.ListenerStateBucket +
 	" (" + listenerGrant + ")")

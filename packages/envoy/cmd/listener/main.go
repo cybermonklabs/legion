@@ -1982,9 +1982,12 @@ func bucketSubject(subject, bucket string) bool {
 
 // openDeliveryLease opens the listener state bucket and makes machineID's delivery lease over it
 // for this process, instance, and returns it. The bucket is opened on a NATS connection of the
-// lease's own (bus.Dial, as the user and through the proxy the environment names), which nats.go
-// reconnects in place for the life of the process: the bus client replaces its connection after a
-// close, and a handle on the replaced one would never renew the lease again. By the start rule
+// lease's own (dialLease), which nats.go reconnects in place, a link gone silent included, since
+// the connection detects one as every other connection of the listener does. A bus client would
+// replace its connection after a close, and a handle on the replaced one would never renew the
+// lease again; this connection is the lease's to dial again instead: once nats.go has closed it
+// for good, or the bucket is gone, the lease opens the bucket again, on a connection dialled again
+// when the old one has closed (lease.SetReopen, lease.bucketLost). By the start rule
 // (cmd/listener/README.md, "Start"), an open the server cannot take in its cluster's present state
 // is tried again after waitOutClusterState, and an open that fails for want of a connection, or
 // for any other cause, every startRetry, so a NATS that answers late does not end the start. An
@@ -1998,12 +2001,25 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 	for {
 		var err error
 		if conn == nil {
-			conn, err = bus.Dial("envoy-listener-lease "+instance, urls, os.LookupEnv)
+			conn, err = dialLease(urls, instance)
 		}
 		if err == nil {
 			var kv bus.KeyValue
 			if kv, err = openListenerState(ctx, conn, replicas, listenerStateRequestWait); err == nil {
-				return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger)
+				l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger)
+				// One reopen runs at a time (lease.reopenBucket), each after the last has
+				// returned, so conn needs no lock of its own.
+				l.SetReopen(func(ctx context.Context) (bus.KeyValue, error) {
+					if conn.IsClosed() {
+						redialled, err := dialLease(urls, instance)
+						if err != nil {
+							return bus.KeyValue{}, err
+						}
+						conn = redialled
+					}
+					return openListenerState(ctx, conn, replicas, listenerStateRequestWait)
+				})
+				return l
 			}
 		}
 		if errors.Is(err, errListenerStateRefused) {
@@ -2026,6 +2042,17 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		)
 		time.Sleep(startRetry)
 	}
+}
+
+// dialLease dials the delivery lease's own NATS connection for instance (openDeliveryLease), as
+// the user and through the proxy the environment names (bus.Dial), with the rules of every other
+// NATS connection of the listener: silent-cut detection (bus.WithSilentCutDetection), without
+// which a link whose packets stop reads connected for four to six minutes while every renewal of
+// the lease times out (listenerStreamOptions), and the test build's switches
+// (listenerBuildDialOptions).
+func dialLease(urls []string, instance string) (*nats.Conn, error) {
+	options := append([]bus.DialOption{bus.WithSilentCutDetection()}, listenerBuildDialOptions()...)
+	return bus.Dial("envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
 }
 
 // listenerStateOpenFailedLine is the WARN a listener logs at each try of the listener state bucket
@@ -2134,8 +2161,8 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 // -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries), as
 // relaySocketCheckBuild is set. They are empty in every other build, whose clients keep the bus's
 // own waits. promptReconnectBuild=1 gives every client the listener dials bus.WithPromptReconnect
-// (listenerDialOptions), so a test that restarts its NATS server finds the listener back within
-// milliseconds rather than on nats.go's next 1 s ReconnectWait.
+// (listenerBuildDialOptions), so a test that restarts its NATS server finds the listener back
+// within milliseconds rather than on nats.go's next 1 s ReconnectWait.
 // silentCutPingIntervalBuild sets the interval between pings for every client that detects
 // silent cuts (bus.WithSilentCutPingInterval).
 var (
@@ -2143,15 +2170,14 @@ var (
 	silentCutPingIntervalBuild string
 )
 
-// listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
-// 1. A build that set it to anything else is a broken build, and stops.
-// It also returns bus.WithSilentCutPingInterval where the build sets that interval, and
-// bus.WithRequestWait where the build's route budget is above production
-// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
-// main client, the role lane and the session-consumer connection through its start
-// (natsStart.extra), and an edge listener's relay-socket client.
-func listenerDialOptions() []bus.ConnectOption {
-	var options []bus.ConnectOption
+// listenerBuildDialOptions returns the test build's switches every NATS connection of the listener
+// takes: bus.WithPromptReconnect where promptReconnectBuild is 1, and bus.WithSilentCutPingInterval
+// where the build sets that interval. A build that set promptReconnectBuild to anything else is a
+// broken build, and stops. Every other build gets none. The delivery lease's own connection, which
+// bus.Dial makes, takes these alone (dialLease); every bus client takes them through
+// listenerDialOptions.
+func listenerBuildDialOptions() []bus.DialOption {
+	var options []bus.DialOption
 	switch promptReconnectBuild {
 	case "":
 	case "1":
@@ -2161,6 +2187,19 @@ func listenerDialOptions() []bus.ConnectOption {
 	}
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
+	}
+	return options
+}
+
+// listenerDialOptions returns the test build's switches (listenerBuildDialOptions) and
+// bus.WithRequestWait where the build's route budget is above production
+// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
+// main client, the role lane and the session-consumer connection through its start
+// (natsStart.extra), and an edge listener's relay-socket client.
+func listenerDialOptions() []bus.ConnectOption {
+	var options []bus.ConnectOption
+	for _, option := range listenerBuildDialOptions() {
+		options = append(options, option)
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }

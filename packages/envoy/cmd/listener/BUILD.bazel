@@ -394,6 +394,7 @@ go_test(
         "known_session_hook_test.go",
         "known_session_test.go",
         "lease_bucket_test.go",
+        "lease_connection_test.go",
         "lease_flags_test.go",
         "lease_receive_test.go",
         "lease_record_test.go",
