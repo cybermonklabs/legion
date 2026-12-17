@@ -4,22 +4,26 @@
 # decoded bytes of each read and of each view: a view's total sums every answer, a repeated path
 # each time, as the page's first-load record does (web/src/lib/first-load.ts).
 #
-# The request lists are the lab's (`test-results/page-reads/<view>.json`, e2e/page-reads.ts): a
-# JSON array of `{ "method": "GET", "path": ... }`, each path naming the seed's issue as `{key}`,
-# its project as `{project}` and a document of the issue as `{artifact:<slug>}`, which this reads
-# from the issue read of ISSUE.
+# READS_DIR holds one request list per view, `<view>.json`: a JSON array of
+# `{ "method": "GET", "path": ... }`, each path naming the issue as `{key}`, its project as
+# `{project}` and a document of the issue as `{artifact:<slug>}`, which this reads from the issue
+# read of ISSUE. The lab's page-load rows (INFRA-5939's task `t-measure-lab`) write these lists.
+# Only a path under `/api/` or `/auth/` is sent: any other is refused before the request, since it
+# names nothing of Dispatch's and could move the request, and its bearer, to another host.
 #
 # Inputs: ISSUE, PROJECT and READS_DIR (required). DISPATCH_PROXY_SOCKET, which `dispatch proxy
 # --socket <path> -- <this script>` sets, or DISPATCH_URL with DISPATCH_TOKEN_FILE (the bearer is
 # read from the file and never printed). `--shape` also prints each read's item count and the
 # UTF-8 bytes of its text fields. Answers stay in a temporary directory deleted on exit.
 #
-# Exit 0: every view at most 2,000,000 bytes. 1: a view over it. 2: nothing was read.
+# A view is FAIL once the answers it read pass 2,000,000 bytes, else UNKNOWN when its list is
+# empty or not a JSON array, a request was refused, or an answer was not 200, else PASS.
+# Exit 0: every view PASS. 1: a view FAIL. 2: nothing was read. 3: a view UNKNOWN.
 set -euo pipefail
 
 : "${ISSUE:?set ISSUE to the issue key}"
 : "${PROJECT:?set PROJECT to the project key}"
-: "${READS_DIR:?set READS_DIR to the directory of the lab request lists}"
+: "${READS_DIR:?set READS_DIR to the directory of the request lists}"
 shape=false
 [[ "${1:-}" == "--shape" ]] && shape=true
 BOUND=2000000
@@ -48,19 +52,37 @@ jq -r '(.artifacts // [])[] | "\(.slug)\t\(.id)"' "$work/issue.json" >"$work/art
 
 TEXT_KEYS='["body","text","question","label","description","run","negative_control","reading","title","markdown"]'
 read_total=0
-exit_status=0
+failed=false
+unknown_view=false
 shopt -s nullglob
 for list in "$READS_DIR"/*.json; do
   view=$(basename "$list" .json)
   total=0
-  unknown=0
+  unknown=false
+  requests=()
+  if ! jq -c 'if type == "array" then .[] else error("not a JSON array") end' "$list" \
+    >"$work/requests.jsonl" 2>"$work/list.err"; then
+    echo "UNKNOWN view=$view: the list cannot be read: $(head -c 200 "$work/list.err")"
+    unknown=true
+  else
+    mapfile -t requests <"$work/requests.jsonl"
+    if ((${#requests[@]} == 0)); then
+      echo "UNKNOWN view=$view: the list names no request"
+      unknown=true
+    fi
+  fi
   index=0
-  while IFS= read -r request; do
+  for request in "${requests[@]}"; do
     index=$((index + 1))
     method=$(jq -r '.method // "GET"' <<<"$request")
-    path=$(jq -r '.path' <<<"$request")
+    path=$(jq -r '.path // ""' <<<"$request")
     path=${path//\{key\}/$ISSUE}
     path=${path//\{project\}/$PROJECT}
+    if [[ ! "$path" =~ ^/(api|auth)/ ]]; then
+      echo "UNKNOWN $path refused: not a path under /api/ or /auth/"
+      unknown=true
+      continue
+    fi
     # A path that still names one of the seed's ids, before the issue's own documents are put in,
     # or that names a document the issue lacks, reads nothing that this Dispatch holds.
     seed_id=false
@@ -73,7 +95,7 @@ for list in "$READS_DIR"/*.json; do
     done
     if [[ "$method" != GET || "$seed_id" == true || "$path" == *missing-* ]]; then
       echo "UNKNOWN $path"
-      unknown=1
+      unknown=true
       continue
     fi
     out="$work/$view-$index.json"
@@ -81,7 +103,7 @@ for list in "$READS_DIR"/*.json; do
     bytes=$(wc -c <"$out" | tr -d ' ')
     if [[ "$status" != 200 ]]; then
       echo "UNKNOWN $path status=$status"
-      unknown=1
+      unknown=true
       continue
     fi
     total=$((total + bytes))
@@ -93,13 +115,15 @@ for list in "$READS_DIR"/*.json; do
       line+=" items=$items text_bytes=$text"
     fi
     echo "$line"
-  done < <(jq -c '.[]' "$list")
+  done
+  # What a view read already over the bound fails it, whatever it could not read.
   verdict=PASS
-  if ((unknown == 1)); then
-    verdict=UNKNOWN
-  elif ((total > BOUND)); then
+  if ((total > BOUND)); then
     verdict=FAIL
-    exit_status=1
+    failed=true
+  elif $unknown; then
+    verdict=UNKNOWN
+    unknown_view=true
   fi
   echo "page-reads-replay view=$view total=$total verdict=$verdict"
 done
@@ -107,4 +131,6 @@ if ((read_total == 0)); then
   echo "page-reads-replay UNKNOWN: nothing was read (no request list in $READS_DIR, or no answer)"
   exit 2
 fi
-exit "$exit_status"
+if $failed; then exit 1; fi
+if $unknown_view; then exit 3; fi
+exit 0

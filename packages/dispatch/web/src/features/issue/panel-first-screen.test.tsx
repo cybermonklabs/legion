@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { act, render, waitFor } from "@testing-library/react";
+import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
@@ -11,6 +11,7 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Artifact, IssueDetails } from "../../api/types";
+import * as firstLoad from "../../lib/first-load";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -224,7 +225,13 @@ afterEach(() => {
   restore = undefined;
 });
 
-function renderTab(tab: IssueTab, data: boolean) {
+/** Keeps the router's `navigate` where a case can reach it. */
+function Navigator({ into }: { into: { current?: NavigateFunction } }) {
+  into.current = useNavigate();
+  return null;
+}
+
+function renderTab(tab: IssueTab, data: boolean, navigator: { current?: NavigateFunction } = {}) {
   const issue = issueWith(data);
   restore = answerReads(issue, data);
   const runtime = fakeDocumentRuntime({ text: data ? "The document's first words." : "" });
@@ -238,6 +245,7 @@ function renderTab(tab: IssueTab, data: boolean) {
         <KeymapProvider>
           <DocumentRuntime.Provider value={runtime.runtime}>
             <MarginProvider>
+              <Navigator into={navigator} />
               <Routes>
                 <Route element={<IssuePage />} path="/issues/:key/*" />
               </Routes>
@@ -288,3 +296,30 @@ test.each(cases)(
     }
   }
 );
+
+test("today's page starts the record of each tab's first load, and a replace onto another tab starts the next", async () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  const navigator: { current?: NavigateFunction } = {};
+  const { view } = renderTab("spec", true, navigator);
+  try {
+    await waitFor(() =>
+      expect(started).toHaveBeenCalledWith(
+        { issueKey: "CORE-1", kind: "issue", tab: "spec" },
+        expect.anything()
+      )
+    );
+    const before = started.mock.calls.length;
+    // A replace, as an item landing that moves to its owning issue's tab makes.
+    act(() => navigator.current?.("/issues/CORE-1/plan", { replace: true }));
+    await waitFor(() =>
+      expect(started).toHaveBeenLastCalledWith(
+        { issueKey: "CORE-1", kind: "issue", tab: "plan" },
+        expect.anything()
+      )
+    );
+    expect(started.mock.calls.length).toBeGreaterThan(before);
+  } finally {
+    view.unmount();
+    started.mockRestore();
+  }
+});
