@@ -1089,9 +1089,9 @@ type Config struct {
 	// nkey seed in any spelling refuses the start, naming the setting and never the value
 	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
-	// it signed, presented with its user key's signature over the server's nonce, into the account
-	// CLICKHOUSE with ClickHouse's grant (natsgrant.ClickHouse), until the JWT's expiry, at most 30
-	// days after its issue; a hub declares CLICKHOUSE before the broker sets it. Any value but an
+	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
+	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
+	// the JWT's expiry, at most 30 days after its issue. Any value but an
 	// account public key refuses the start, naming the setting and never the value
 	// (ParseNATSClickHouseIssuer); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth

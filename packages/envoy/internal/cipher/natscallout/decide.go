@@ -13,10 +13,10 @@
 // it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
 // for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. ClickHouse's NATS reader sends a NATS user JWT that the issuer
-// BROKER_NATS_CLICKHOUSE_ISSUER names signed, and its user key's signature over the nonce, as a
-// client given a credentials file sends them; it is answered with natsgrant.ClickHouse in
-// natsgrant.ClickHouseAccount (decideClickHouse). Every other connection is refused.
+// connection. ClickHouse's NATS reader sends user "clickhouse" (natscred.ClickHouseUser) and, as the
+// password, a NATS user JWT that the issuer BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as
+// a service's platform token is; it is answered with natsgrant.ClickHouse (decideClickHouse). Every
+// other connection is refused.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -106,15 +106,11 @@ type Request struct {
 	// Nonce is the nonce the server sent this connection, which a session's proof signs.
 	Nonce string
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
-	// and its proof, which nats.go sends base64url-encoded; or, beside JWT, the user key's
-	// signature over Nonce.
+	// and its proof, which nats.go sends base64url-encoded.
 	Token, Sig string
-	// JWT is the CONNECT's user JWT, which a client given a credentials file sends: ClickHouse's
-	// NATS reader's credential.
-	JWT string
 	// User and Password are the CONNECT's user and password: a service's user,
 	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
-	// and its platform identity token.
+	// and its platform identity token; or natscred.ClickHouseUser and ClickHouse's user JWT.
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
@@ -129,9 +125,6 @@ type Decision struct {
 	Grant natsgrant.Permissions
 	// Expires is when the user expires: when the credential it was issued for does.
 	Expires time.Time
-	// Account is the account the user is placed in, when it is not the service's own
-	// (Settings.Account): natsgrant.ClickHouseAccount for ClickHouse's reader, "" for every other.
-	Account string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
@@ -193,15 +186,15 @@ const (
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, ClickHouse's user
-// JWT beside its signature and no token or user, or none of them.
+// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, ClickHouse's user,
+// natscred.ClickHouseUser, and password, or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
 	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
 		return credentialService
-	case req.JWT != "" && req.Sig != "" && req.Token == "" && req.User == "":
+	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
 	}
 	return credentialNone
@@ -339,20 +332,19 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 // the bound every other credential the broker compares with its own clock is held to.
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 
-// decideClickHouse decides ClickHouse's NATS reader's connection from its user JWT and its
-// signature over the server's nonce, as nats-server decides a user JWT in operator mode: the JWT
-// decodes with a valid signature of its issuer (jwt.DecodeUserClaims), that issuer is
-// BROKER_NATS_CLICKHOUSE_ISSUER and signed for no other account, it names a user key, an expiry
-// this broker's clock has not passed and an issue at most longestClickHouseCredential before it,
-// and that user key signed the nonce, so the JWT alone, without its seed, admits nobody. The
-// signature is base64url, or standard base64, as nats-server reads one (server/auth.go). The JWT's
-// own permissions and limits are not read: the answer is natsgrant.ClickHouse, in
-// natsgrant.ClickHouseAccount, until the JWT's expiry. No issuer configured admits no JWT.
+// decideClickHouse decides ClickHouse's NATS reader's connection from the user JWT it presents as
+// its password: the JWT decodes with a valid signature of its issuer (jwt.DecodeUserClaims), that
+// issuer is BROKER_NATS_CLICKHOUSE_ISSUER and signed for no other account, and it names a user key,
+// an expiry this broker's clock has not passed and an issue at most longestClickHouseCredential
+// before it. The JWT is a bearer, as a service's platform token is: a hub in config mode drops a
+// user JWT sent in the CONNECT's own field and asks for no proof of its key (natscred.ClickHouseUser).
+// Its own permissions and limits are not read: the answer is natsgrant.ClickHouse, in the hub
+// account every other client sits in, until the JWT's expiry. No issuer configured admits no JWT.
 func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if deps.ClickHouseIssuer == "" {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 	}
-	user, err := jwt.DecodeUserClaims(req.JWT)
+	user, err := jwt.DecodeUserClaims(req.Password)
 	if err != nil {
 		return Decision{}, refuse(labelUserJWTInvalid, "user JWT invalid").because(err)
 	}
@@ -373,21 +365,7 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if user.IssuedAt <= 0 || expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(req.Sig)
-	if err != nil {
-		sig, err = base64.StdEncoding.DecodeString(req.Sig)
-	}
-	if err != nil {
-		return Decision{}, refuse(labelProofInvalid, "proof invalid: signature encoding")
-	}
-	key, err := nkeys.FromPublicKey(user.Subject)
-	if err != nil {
-		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no user key").because(err)
-	}
-	if req.Nonce == "" || key.Verify([]byte(req.Nonce), sig) != nil {
-		return Decision{}, refuse(labelProofInvalid, "proof invalid: nonce signature")
-	}
-	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires, Account: natsgrant.ClickHouseAccount}, nil
+	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit

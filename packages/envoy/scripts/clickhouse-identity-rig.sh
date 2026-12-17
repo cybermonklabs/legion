@@ -2,45 +2,43 @@
 # packages/envoy/scripts/clickhouse-identity-rig.sh
 #
 # The driver of check c-broker-identity: whether ClickHouse's NATS table engine reads its own
-# durables through the identity the NATS auth service admits it by, across restarts and a credential
-# rotation, and reaches nothing of another account's. It runs a throwaway hub beside a ClickHouse
-# server the caller runs, and prints one line per fact, each PASS, FAIL or UNKNOWN, then a count.
+# durables through the identity the NATS auth service admits it by, in the hub's one account,
+# across server restarts and a credential rotation, and reaches no other durable. It runs a
+# throwaway hub beside a ClickHouse server the caller runs, and prints one line per fact, each
+# PASS, FAIL or UNKNOWN, then a count.
 #
-# Part A, the global account. One nats-server keeps every user in $G, as a hub with no accounts
-# block does. ClickHouse's engine reads its durable as a user whose grant subscribes only its own
-# inbox prefix, _INBOX_clickhouse.>: the engine's client takes no inbox prefix, so its subscription
-# is refused and it reads nothing. As a user that subscribes _INBOX.>, it reads every message, and a
-# reply another identity publishes on _INBOX.<x> reaches it: the global account gives such a reader
-# no reply inbox of its own. Part B runs the same two users through Redpanda Connect's
-# nats_jetstream input when RIG_REDPANDA_CONNECT names its binary.
+# Part A, the reply inbox. One nats-server keeps every user in $G, as the hub does, by name and
+# password. ClickHouse's engine reads its durable as a user whose grant subscribes only its own inbox
+# prefix, _INBOX_clickhouse.>: the engine's client takes no inbox prefix, so its subscription is
+# refused and it reads nothing. As a user that subscribes _INBOX.>, it reads every message, and a
+# reply another identity publishes on _INBOX.<x> reaches it: in the shared account the reader's
+# replies are no more its own than the listener's are. Part B runs the same two users through
+# Redpanda Connect's nats_jetstream input when RIG_REDPANDA_CONNECT names its binary.
 #
-# Part C, the hub's accounts layout. Three nats-servers in one cluster: JETSTREAM keeps the streams,
-# ENVOY keeps the auth service's user and the static users, and CLICKHOUSE imports from JETSTREAM
-# only ClickHouse's grant's subjects (natsgrant.ClickHouse). The auth service is calloutd, the
-# broker's own decision code (natscallout), admitting ClickHouse's user JWT, signed by the issuer
-# -clickhouse-issuer names, into CLICKHOUSE. ClickHouse reads both streams with a credentials file
-# from a named collection, while a second identity publishes:
+# Part C, the identity. Three nats-servers in one cluster keep every client in $G behind the auth
+# callout, as the clustered hub does. The auth service is calloutd, the broker's own decision code
+# (natscallout), admitting the CONNECT user clickhouse with a user JWT the -clickhouse-issuer key
+# signed as its password. ClickHouse reads both streams with that user and password from a named
+# collection, while a second identity publishes:
 #   (1) each server restarts in turn;
-#   (2) the credential rotates: the file is replaced with a JWT that expires within a minute, the
-#       server holding ClickHouse's connection restarts so ClickHouse reads that JWT, the file is
-#       replaced again before it expires, and the server closes ClickHouse's connection at its
-#       expiry; ClickHouse reconnects with the replacement;
-#   then every message published during them is counted in the store, once each. Its control leaves
-#   the expiring JWT in place: the reads stop at its expiry, and resume once the file is replaced.
-#   (3) a nonce published on a subject under ClickHouse's _INBOX. inside CLICKHOUSE reaches its
-#       subscriber, and one published on the same subject from ENVOY does not; the negative control
-#       is the same with the subscriber in ENVOY, holding ClickHouse's grant, where the foreign nonce
-#       arrives and the isolation assertion fails.
+#   (2) the credential rotates: the collection is rewritten with a JWT of another user key, the
+#       server's configuration reloaded, and the NATS tables detached and attached, after which the
+#       servers report ClickHouse's connections under the new key;
+#   then every message published before, during and after them is counted in the store, once each.
+#   Two controls must each fail that count or stop the reads: a reload that also recreates the
+#   reader's durable, which hands it every message again, and a JWT left to expire in the
+#   collection, at whose expiry the servers close the reader's connection and refuse it again.
 #   (4) as ClickHouse, a pull from the second identity's durable draws nothing, and one from its own
-#       draws messages.
+#       draws messages; the second identity's own pull of its durable draws messages too.
 # Then it lists every subject ClickHouse's connections published and subscribed, read from the
 # servers' trace logs, and names any outside its grant.
 #
 # Inputs, from the environment:
 #   RIG_DIR                the work directory, which the ClickHouse server must read at the same
-#                          path: the script writes its configuration to $RIG_DIR/clickhouse/config.d
-#                          and touches $RIG_DIR/clickhouse/ready, for whoever starts the server to
-#                          copy it into config.d and start it; the credentials file is under it.
+#                          path: the script writes its configuration to $RIG_DIR/clickhouse/config.d,
+#                          which whoever starts the server links into its config.d, and touches
+#                          $RIG_DIR/clickhouse/ready once it is written; it touches $RIG_DIR/done
+#                          when it ends, however it ends.
 #   RIG_NATS_SERVER        nats-server (default: the one on PATH)
 #   RIG_CALLOUTD           calloutd (internal/testnats/cmd/calloutd)
 #   RIG_CLICKHOUSERIG      clickhouserig (internal/testnats/cmd/clickhouserig)
@@ -92,7 +90,7 @@ CALLOUTD="${RIG_CALLOUTD:?RIG_CALLOUTD names calloutd}"
 RIG="${RIG_CLICKHOUSERIG:?RIG_CLICKHOUSERIG names clickhouserig}"
 CH_URL="${RIG_CLICKHOUSE_URL:-http://127.0.0.1:8123}"
 WAIT="${RIG_SECONDS:-60}"
-KEYS="$RIG_DIR/keys" NATS_DIR="$RIG_DIR/nats" CREDS="$RIG_DIR/creds/clickhouse.creds"
+KEYS="$RIG_DIR/keys" NATS_DIR="$RIG_DIR/nats" JWT="$RIG_DIR/creds/clickhouse.jwt"
 URLS="nats://127.0.0.1:4222,nats://127.0.0.1:4223,nats://127.0.0.1:4224"
 GLOBAL_URL="nats://127.0.0.1:4300"
 mkdir -p "$KEYS" "$NATS_DIR" "$RIG_DIR/creds" "$RIG_DIR/clickhouse/config.d" "$RIG_DIR/clickhouse/log" "$RIG_DIR/out"
@@ -166,8 +164,16 @@ read_count() {
   awk -F'\t' '$3 == "true"' "$1" | wc -l | tr -d ' '
 }
 
-# --- ClickHouse's configuration, then the server. ---
-cat >"$RIG_DIR/clickhouse/config.d/rig.xml" <<EOF
+# --- The keys, ClickHouse's first JWT, and ClickHouse's configuration, then the server. ---
+"$RIG" keys -dir "$KEYS"
+# shellcheck disable=SC1091
+source "$KEYS/keys.env"
+# mint issues ClickHouse's JWT for the user key named $2, expiring $1 from now, into $JWT.
+mint() { "$RIG" jwt -issuer "$KEYS/clickhouse-issuer.seed" -user "$KEYS/$2.seed" -life "$1" -out "$JWT"; }
+# write_collection writes ClickHouse's configuration, whose named collection rig_nats holds the
+# cluster's servers, the user clickhouse and the JWT $JWT holds as its password.
+write_collection() {
+  cat >"$RIG_DIR/clickhouse/config.d/rig.xml.new" <<EOF
 <clickhouse>
   <logger>
     <level>debug</level>
@@ -177,12 +183,17 @@ cat >"$RIG_DIR/clickhouse/config.d/rig.xml" <<EOF
   <named_collections>
     <rig_nats>
       <nats_server_list>127.0.0.1:4222,127.0.0.1:4223,127.0.0.1:4224</nats_server_list>
-      <nats_credential_file>$CREDS</nats_credential_file>
+      <nats_username>clickhouse</nats_username>
+      <nats_password>$(cat "$JWT")</nats_password>
       <nats_reconnect_wait>500</nats_reconnect_wait>
     </rig_nats>
   </named_collections>
 </clickhouse>
 EOF
+  mv "$RIG_DIR/clickhouse/config.d/rig.xml.new" "$RIG_DIR/clickhouse/config.d/rig.xml"
+}
+mint 720h clickhouse-user
+write_collection
 touch "$RIG_DIR/clickhouse/ready"
 tries=0
 until curl -sf "$CH_URL/ping" >/dev/null; do
@@ -214,7 +225,7 @@ drop_reader() {
   ch "DROP TABLE IF EXISTS rig.$1 SYNC" >/dev/null
 }
 
-# --- Part A: the global account. ---
+# --- Part A: the reply inbox in the global account. ---
 printf 'rigadmin=%s\nchprefix=%s\nchinbox=%s\nother=%s\n' "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
   "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
   "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" >"$KEYS/passwords"
@@ -252,7 +263,7 @@ leak="$("$RIG" nonce -urls "$GLOBAL_URL" -user chinbox -password "$(password chi
   -peer-user rigadmin -peer-password "$(password rigadmin)" -foreign-user other -foreign-password "$(password other)")"
 echo "  $leak"
 if [[ "$leak" == *"foreign nonce received 1"* ]]; then
-  line PASS "A2 in \$G, the reply another identity published on the reader's _INBOX. subject reached it: \$G gives the reader no inbox of its own"
+  line PASS "A2 in \$G, the reply another identity published on the reader's _INBOX. subject reached it: the shared account gives the reader no inbox of its own"
 else
   line FAIL "A2 in \$G, a reply another identity published on _INBOX. did not reach the reader: $leak"
 fi
@@ -286,7 +297,7 @@ if [ -n "${RIG_REDPANDA_CONNECT:-}" ]; then
   else
     line FAIL "B1 Redpanda Connect in \$G with a grant confined to _INBOX_clickhouse.>: read $got messages"
   fi
-  grep -m3 -i 'permission\|error' "$RIG_DIR/out/rp-chprefix.log" | sed 's/^/  log: /' || true
+  grep -m3 -i 'permission' "$RIG_DIR/out/rp-chprefix.log" | sed 's/^/  log: /' || true
   got="$(rp_run chinbox)"
   if [ "$got" -eq "$dispatch_count" ]; then
     line PASS "B1 control: with a grant of _INBOX.> it read $got of $dispatch_count messages"
@@ -299,16 +310,13 @@ fi
 kill "${PIDS[global]}" && wait "${PIDS[global]}" 2>/dev/null || true
 unset 'PIDS[global]'
 
-# --- Part C: the hub's accounts layout, behind the broker's decision code. ---
-"$RIG" keys -dir "$KEYS"
-# shellcheck disable=SC1091
-source "$KEYS/keys.env"
+# --- Part C: the identity, in the hub's one account, behind the broker's decision code. ---
 "$RIG" config -dir "$NATS_DIR" -keys "$KEYS"
 for n in 1 2 3; do start_nats "n$n" "$NATS_DIR/n$n.conf"; done
 for port in 8222 8223 8224; do
   await_healthz "$port" || { echo "clickhouse-identity-rig: the cluster member on monitoring port $port never came up" >&2; exit 2; }
 done
-"$CALLOUTD" -keys "$KEYS" -nats "$URLS" -account ENVOY -clickhouse-issuer "$CLICKHOUSE_ISSUER_PUBLIC" >"$NATS_DIR/calloutd.log" 2>&1 &
+"$CALLOUTD" -keys "$KEYS" -nats "$URLS" -clickhouse-issuer "$CLICKHOUSE_ISSUER_PUBLIC" >"$NATS_DIR/calloutd.log" 2>&1 &
 PIDS[calloutd]=$!
 tries=0
 until grep -q 'calloutd: ready' "$NATS_DIR/calloutd.log"; do
@@ -320,19 +328,21 @@ until grep -q 'calloutd: ready' "$NATS_DIR/calloutd.log"; do
   fi
   sleep 0.5
 done
-mint() { "$RIG" creds -issuer "$KEYS/clickhouse-issuer.seed" -user "$KEYS/clickhouse-user.seed" -life "$1" -out "$CREDS"; }
-mint 720h
 "$RIG" setup -urls "$URLS" -seed "$KEYS/admin.seed"
 
-# The table form: a named collection with the durable and its subjects given beside it. The
-# collection holds the servers and the credentials file, which only a collection may name.
+# The table form: the named collection, with the durable and its subjects given beside it. The
+# collection holds the servers and the credential.
 CH_FORM=collection
 if ! ch "CREATE TABLE rig.notifications (body String) ENGINE = NATS(rig_nats, nats_stream = 'ENVOY_NOTIFICATIONS',
       nats_consumer_name = 'clickhouse-notifications', nats_subjects = '$CH_FILTERS', nats_format = 'RawBLOB')" >"$RIG_DIR/out/create.txt" 2>&1; then
-  echo "  the collection form with overrides was refused: $(head -c 400 "$RIG_DIR/out/create.txt")"
+  echo "  the collection form with overrides was refused: $(head -c 600 "$RIG_DIR/out/create.txt")"
   CH_FORM=settings
-  ch "CREATE TABLE rig.notifications (body String) ENGINE = NATS(rig_nats) SETTINGS nats_stream = 'ENVOY_NOTIFICATIONS',
-      nats_consumer_name = 'clickhouse-notifications', nats_subjects = '$CH_FILTERS', nats_format = 'RawBLOB'" >/dev/null
+  if ! ch "CREATE TABLE rig.notifications (body String) ENGINE = NATS(rig_nats) SETTINGS nats_stream = 'ENVOY_NOTIFICATIONS',
+      nats_consumer_name = 'clickhouse-notifications', nats_subjects = '$CH_FILTERS', nats_format = 'RawBLOB'" >"$RIG_DIR/out/create.txt" 2>&1; then
+    echo "  the SETTINGS form was refused too: $(head -c 600 "$RIG_DIR/out/create.txt")"
+    tail -n 30 "$NATS_DIR/calloutd.log" | sed 's/^/  calloutd: /'
+    exit 2
+  fi
 fi
 echo "part C: tables made in the $CH_FORM form, nats_subjects '$CH_FILTERS'"
 if [ "$CH_FORM" = collection ]; then
@@ -363,22 +373,28 @@ settle() {
   judge "$1" "$RIG_DIR/out/stored-$2.tsv"
 }
 
-# A first read, before anything restarts: ClickHouse reads its two durables through CLICKHOUSE.
-"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c0- -for 5s -every 20ms -out "$RIG_DIR/out/c0.tsv"
-verdict="$(settle "$RIG_DIR/out/c0.tsv" c0-)"
-line "${verdict%% *}" "C0 ClickHouse admitted by its user JWT into CLICKHOUSE read both streams: ${verdict#* }"
-if [ "${verdict%% *}" != PASS ]; then
-  grep -i 'nats' "$RIG_DIR/clickhouse/log/clickhouse-server.err.log" | tail -n 20 | sed 's/^/  clickhouse: /' || true
-fi
-
-# hosting_ports prints the monitoring port of each member that holds a connection authorized as
-# ClickHouse's reader.
-hosting_ports() {
+# reader_users prints, once each, the user each member reports a connection of ClickHouse's
+# reader authorized as, clickhouse/<user key>.
+reader_users() {
   for port in 8222 8223 8224; do
-    if curl -sf "http://127.0.0.1:$port/connz?auth=1&limit=1024" | grep -q '"authorized_user": *"clickhouse/'; then
-      echo "$port"
-    fi
+    curl -sf "http://127.0.0.1:$port/connz?auth=1&limit=1024" | grep -o '"authorized_user": *"clickhouse/[A-Z0-9]*"' | sed 's/.*"clickhouse\//clickhouse\//; s/"$//' || true
+  done | sort -u | tr '\n' ' '
+}
+
+# reload_readers is the rotation's step on ClickHouse: its configuration reloaded, so the named
+# collection holds the new JWT, and the NATS tables detached and attached, so each connects again
+# with it. The views go first and come back last, so no block is cut in two.
+reload_readers() {
+  ch 'SYSTEM RELOAD CONFIG' >/dev/null
+  for table in notifications ci; do
+    ch "DETACH TABLE rig.${table}_mv" >/dev/null
+    ch "DETACH TABLE rig.$table" >/dev/null
   done
+  for table in notifications ci; do
+    ch "ATTACH TABLE rig.$table" >/dev/null
+    ch "ATTACH TABLE rig.${table}_mv" >/dev/null
+  done
+  echo "  reloaded the readers at $(date -u +%H:%M:%S)"
 }
 
 # restart_member restarts the member whose monitoring port is $1, and waits for it.
@@ -392,6 +408,17 @@ restart_member() {
   echo "  restarted n$n at $(date -u +%H:%M:%S)"
 }
 
+# A first read, before anything restarts.
+"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c0- -for 5s -every 20ms -out "$RIG_DIR/out/c0.tsv"
+verdict="$(settle "$RIG_DIR/out/c0.tsv" c0-)"
+line "${verdict%% *}" "C0 ClickHouse admitted as clickhouse with its JWT read both streams through its durables: ${verdict#* }"
+if [ "${verdict%% *}" != PASS ]; then
+  grep -i 'nats' "$RIG_DIR/clickhouse/log/clickhouse-server.err.log" | tail -n 20 | sed 's/^/  clickhouse: /' || true
+  tail -n 10 "$NATS_DIR/calloutd.log" | sed 's/^/  calloutd: /'
+fi
+before="$(reader_users)"
+echo "  ClickHouse's connections are authorized as: $before"
+
 # (1) and (2), while the second identity publishes.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c1- -for 30m -every 50ms -out "$RIG_DIR/out/c1.tsv" &
 PIDS[publisher]=$!
@@ -400,71 +427,67 @@ for port in 8222 8223 8224; do
   restart_member "$port"
   sleep 10
 done
-echo "  members holding ClickHouse's connections after the restarts: $(hosting_ports | tr '\n' ' ')"
-# expiries counts the servers' log lines of a connection closed at its user's expiry.
-expiries() { cat "$NATS_DIR"/n?.log | grep -c 'User Authentication Expired' || true; }
-expired_before="$(expiries)"
-mint 60s
-rotated_at=$(date +%s)
-hosts="$(hosting_ports)"
-for port in $hosts; do restart_member "$port"; done
-sleep 15
-mint 720h
-echo "  replaced the expiring JWT at $(date -u +%H:%M:%S), $(($(date +%s) - rotated_at)) s after it was written"
-left=$((75 - ($(date +%s) - rotated_at)))
-if [ "$left" -gt 0 ]; then sleep "$left"; fi
+mint 720h clickhouse-user2
+write_collection
+reload_readers
+sleep 10
+after="$(reader_users)"
+echo "  ClickHouse's connections are authorized as: $after"
 sleep 20
 kill "${PIDS[publisher]}" && wait "${PIDS[publisher]}" 2>/dev/null || true
 unset 'PIDS[publisher]'
-expired_after="$(expiries)"
-if [ -n "$hosts" ] && [ "$expired_after" -gt "$expired_before" ]; then
-  line PASS "C2 the rotation ran: ClickHouse reconnected on the expiring JWT, and $((expired_after - expired_before)) of its connections were closed at that JWT's expiry"
+if [ "$after" = "clickhouse/$CLICKHOUSE_USER2_PUBLIC " ] && [ "$before" = "clickhouse/$CLICKHOUSE_USER_PUBLIC " ]; then
+  line PASS "C2 the reload took the new credential: ClickHouse's connections moved from the first JWT's key to the second's"
 else
-  line UNKNOWN "C2 the rotation was not exercised: members holding ClickHouse's connections '$hosts', expiries before $expired_before and after $expired_after"
+  line FAIL "C2 the reload did not move ClickHouse's connections to the new key: before '$before', after '$after'"
 fi
 verdict="$(settle "$RIG_DIR/out/c1.tsv" c1-)"
-line "${verdict%% *}" "C1+C2 every message published during the three restarts and the rotation is in the store once: ${verdict#* }"
+line "${verdict%% *}" "C1+C2 every message published before, during and after the three restarts and the reload is in the store once: ${verdict#* }"
 
-# The rotation's control: the expiring JWT stays in place. Reads stop at its expiry and resume once
-# the file is replaced.
-mint 45s
-control_at=$(date +%s)
-for port in $(hosting_ports); do restart_member "$port"; done
-"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c2- -for 75s -every 50ms -out "$RIG_DIR/out/c2.tsv"
-want="$(read_count "$RIG_DIR/out/c2.tsv")"
-sleep 10
-stalled="$(ch "SELECT uniqExact(id) FROM rig.bus WHERE startsWith(id, 'c2-')")"
-if [ "$stalled" -lt "$want" ]; then
-  line PASS "C2 control: with the expired JWT left in the file, the store held $stalled of $want messages $(($(date +%s) - control_at)) s after it was written; the rotation check can fail"
+# The first control: a reload that also recreates the reader's durable. The count must fail.
+"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c2- -for 20s -every 50ms -out "$RIG_DIR/out/c2.tsv" &
+PIDS[publisher]=$!
+sleep 8
+"$RIG" recreate -urls "$URLS" -seed "$KEYS/admin.seed"
+reload_readers
+wait "${PIDS[publisher]}" 2>/dev/null || true
+unset 'PIDS[publisher]'
+verdict="$(settle "$RIG_DIR/out/c2.tsv" c2-)"
+duplicated="$(sed -n 's/.*duplicated \([0-9]*\).*/\1/p' <<<"$verdict")"
+if [ "${verdict%% *}" = FAIL ] && [ "${duplicated:-0}" -gt 0 ]; then
+  line PASS "C2 control: a reload that recreated the durable failed the count, as it must: ${verdict#* }"
 else
-  line FAIL "C2 control: with the expired JWT left in the file, the store still held all $want messages"
+  line FAIL "C2 control: a reload that recreated the durable did not fail the count: $verdict"
+fi
+
+# The second control: a JWT left to expire in the collection. The reads stop at its expiry, and
+# resume, losing nothing, once a live JWT is reloaded.
+mint 45s clickhouse-user
+write_collection
+reload_readers
+control_at=$(date +%s)
+"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c3- -for 75s -every 50ms -out "$RIG_DIR/out/c3.tsv"
+want="$(read_count "$RIG_DIR/out/c3.tsv")"
+sleep 10
+stalled="$(ch "SELECT uniqExact(id) FROM rig.bus WHERE startsWith(id, 'c3-')")"
+expired="$(cat "$NATS_DIR"/n?.log | grep -c 'User Authentication Expired' || true)"
+if [ "$stalled" -lt "$want" ]; then
+  line PASS "C2 control: with the JWT left to expire, the store held $stalled of $want messages $(($(date +%s) - control_at)) s after the reload; the servers logged $expired closures at a user's expiry"
+else
+  line FAIL "C2 control: with the JWT left to expire, the store still held all $want messages"
 fi
 grep -m3 'user JWT not live' "$NATS_DIR/calloutd.log" | sed 's/^/  calloutd: /' || true
-mint 720h
-verdict="$(settle "$RIG_DIR/out/c2.tsv" c2-)"
-line "${verdict%% *}" "C2 control: once the file was replaced, reads resumed: ${verdict#* }"
-
-# (3) the reply inbox.
-own="$("$RIG" nonce -urls "$URLS" -creds "$CREDS" -peer-seed "$KEYS/peer.seed" -foreign-seed "$KEYS/other.seed")"
-echo "  $own"
-if [[ "$own" == *"isolation assertion holds"* ]]; then
-  line PASS "C3 ClickHouse in CLICKHOUSE received its own nonce and no copy of the nonce published on the same subject from ENVOY"
-else
-  line FAIL "C3 $own"
-fi
-shared="$("$RIG" nonce -urls "$URLS" -seed "$KEYS/control.seed" -peer-seed "$KEYS/admin.seed" -foreign-seed "$KEYS/other.seed")"
-echo "  $shared"
-if [[ "$shared" == *"foreign nonce received 1"* && "$shared" == *"isolation assertion fails"* ]]; then
-  line PASS "C3 negative control: ClickHouse's grant in the shared account ENVOY received the foreign nonce, and the isolation assertion failed"
-else
-  line FAIL "C3 negative control did not fail: $shared"
-fi
+mint 720h clickhouse-user
+write_collection
+reload_readers
+verdict="$(settle "$RIG_DIR/out/c3.tsv" c3-)"
+line "${verdict%% *}" "C2 control: once a live JWT was reloaded, reads resumed and lost nothing: ${verdict#* }"
 
 # (4) the durables. ClickHouse's own reads are paused, so its durable holds the new messages.
 ch 'DETACH TABLE rig.notifications_mv' >/dev/null
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c4- -for 2s -every 50ms -out "$RIG_DIR/out/c4.tsv"
-foreign="$("$RIG" pull -urls "$URLS" -creds "$CREDS" -durable other-durable)"
-owned="$("$RIG" pull -urls "$URLS" -creds "$CREDS" -durable clickhouse-notifications)"
+foreign="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable other-durable)"
+owned="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable clickhouse-notifications)"
 owner="$("$RIG" pull -urls "$URLS" -seed "$KEYS/other.seed" -durable other-durable)"
 echo "  as ClickHouse: $foreign"
 echo "  as ClickHouse: $owned"
@@ -493,5 +516,4 @@ violations="$(cat "$NATS_DIR"/n?.log | grep 'Permissions Violation' | grep -c 'c
 echo "  permissions violations of ClickHouse's user in the servers' logs: $violations (the foreign pull of C4 is one)"
 
 echo "$passed passed, $failed failed or unknown"
-touch "$RIG_DIR/done"
 [ "$failed" -eq 0 ]

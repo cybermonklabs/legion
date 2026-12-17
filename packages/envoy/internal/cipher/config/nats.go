@@ -73,7 +73,7 @@ const NATSClickHouseIssuerVariable = "BROKER_NATS_CLICKHOUSE_ISSUER"
 
 // ParseNATSClickHouseIssuer is the issuer BROKER_NATS_CLICKHOUSE_ISSUER names: the public key of
 // the account key whose seed the deployment holds and signs ClickHouse's NATS user JWTs with, which
-// the NATS auth service admits into natsgrant.ClickHouseAccount (natscallout.Deps.ClickHouseIssuer).
+// the NATS auth service admits with natsgrant.ClickHouse (natscallout.Deps.ClickHouseIssuer).
 // Unset, it is "", which admits none. Any value but an account public key (A and 55 base32
 // characters with a valid checksum) is refused, naming the setting and never the value: a seed
 // pasted where the public key goes would otherwise reach the pod's log.

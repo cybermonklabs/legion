@@ -1,21 +1,22 @@
 // Command clickhouserig is the Go half of scripts/clickhouse-identity-rig.sh, which shows on a
 // throwaway NATS cluster and a ClickHouse server that ClickHouse's NATS table engine reads its own
 // durables through the identity the NATS auth service admits it by (natscallout's
-// decideClickHouse), and reaches nothing of another account's. Each subcommand does one step the
+// decideClickHouse), across restarts and a credential rotation. Each subcommand does one step the
 // script names, and prints what it saw on stdout, one line per fact:
 //
-//	keys     makes every key of the rig: the auth callout's three, ClickHouse's issuer and user,
-//	         and the static users' seeds, and writes their public keys to keys.env
-//	creds    issues ClickHouse's user JWT, signed by its issuer, and writes the credentials file
-//	         in place of the old one in one rename
-//	config   writes each cluster member's nats-server configuration in the hub's accounts layout,
-//	         or the global-account server's (-global)
+//	keys     makes every key of the rig: the auth callout's three, ClickHouse's issuer and two user
+//	         keys, and the static users' seeds, and writes their public keys to keys.env
+//	jwt      issues ClickHouse's user JWT, signed by its issuer, and writes it in place of the old
+//	         one in one rename
+//	config   writes each cluster member's nats-server configuration, every client in the global
+//	         account as the hub keeps them, or the password-user server's (-global)
 //	setup    creates the two streams and the durables the readers bind
+//	recreate deletes a durable and creates it again from the stream's first message
 //	publish  publishes numbered messages until it is stopped, and writes the id of each one a
 //	         stream acknowledged
-//	nonce    step (3): a nonce published inside the subscriber's account, and one published on the
-//	         same subject from another account, and which of them the subscriber received
-//	pull     step (4): a pull from one durable as one identity, and the messages it drew
+//	nonce    a nonce published on a reply subject by the subscriber's peer, one published on the
+//	         same subject by another identity, and which of them the subscriber received
+//	pull     a pull from one durable as one identity, and the messages it drew
 //	subjects the subjects ClickHouse's own connections published and subscribed, read from the
 //	         servers' trace logs
 //
@@ -53,11 +54,11 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: clickhouserig keys|creds|config|setup|publish|nonce|pull|subjects [flags]")
+		fmt.Fprintln(os.Stderr, "usage: clickhouserig keys|jwt|config|setup|recreate|publish|nonce|pull|subjects [flags]")
 		os.Exit(2)
 	}
 	commands := map[string]func([]string) error{
-		"keys": keys, "creds": creds, "config": writeConfig, "setup": setup, "publish": publish,
+		"keys": keys, "jwt": mint, "config": writeConfig, "setup": setup, "recreate": recreate, "publish": publish,
 		"nonce": nonce, "pull": pull, "subjects": subjects,
 	}
 	command, ok := commands[os.Args[1]]
@@ -71,19 +72,10 @@ func main() {
 	}
 }
 
-// The static users of the rig, each an nkey seed file of the keys directory: admin and other sit
-// in the account every client sits in (ENVOY), admin with every subject and other, the second
-// identity, with the stream subjects, its own durable and replies; peer sits in CLICKHOUSE beside
-// ClickHouse's reader and publishes only replies; control sits in ENVOY with ClickHouse's grant,
-// the negative control's reader in the shared account.
-var staticUsers = []string{"admin", "other", "peer", "control"}
-
-// The accounts of the hub's layout: JetStream's, which no client sits in, the clients', and
-// ClickHouse's own.
-const (
-	jetStreamAccount = "JETSTREAM"
-	clientsAccount   = "ENVOY"
-)
+// The static users of the rig, each an nkey seed file of the keys directory, in the global account
+// as every client of the hub is: admin with every subject, and other, the second identity, with the
+// stream subjects, the JetStream API, acknowledgements and replies.
+var staticUsers = []string{"admin", "other"}
 
 // otherDurable is the second identity's durable of the notification stream.
 const otherDurable = "other-durable"
@@ -110,8 +102,8 @@ func keys(args []string) error {
 		name   string
 		create func() (nkeys.KeyPair, error)
 	}{
-		{"clickhouse-issuer", nkeys.CreateAccount}, {"clickhouse-user", nkeys.CreateUser},
-		{"admin", nkeys.CreateUser}, {"other", nkeys.CreateUser}, {"peer", nkeys.CreateUser}, {"control", nkeys.CreateUser},
+		{"clickhouse-issuer", nkeys.CreateAccount}, {"clickhouse-user", nkeys.CreateUser}, {"clickhouse-user2", nkeys.CreateUser},
+		{"admin", nkeys.CreateUser}, {"other", nkeys.CreateUser},
 	} {
 		pair, err := key.create()
 		if err != nil {
@@ -136,15 +128,15 @@ func readPair(path string) (nkeys.KeyPair, error) {
 	return nkeys.FromSeed([]byte(strings.TrimSpace(string(seed))))
 }
 
-// creds issues ClickHouse's user JWT for the user seed, signed by the issuer seed, expiring -life
-// after now, and writes the credentials file at -out by a rename, so a reader never sees half a
-// file. -issued moves the issue time back from now, for a JWT that lives longer than it seems.
-func creds(args []string) error {
-	flags := flag.NewFlagSet("creds", flag.ContinueOnError)
+// mint issues ClickHouse's user JWT for the user seed, signed by the issuer seed, expiring -life
+// after now, and writes it, the password ClickHouse presents, to -out by a rename, so a reader never
+// sees half a file.
+func mint(args []string) error {
+	flags := flag.NewFlagSet("jwt", flag.ContinueOnError)
 	issuerSeed := flags.String("issuer", "", "the issuer's seed file")
 	userSeed := flags.String("user", "", "the user's seed file")
 	life := flags.Duration("life", 30*24*time.Hour, "how long after now the JWT expires")
-	out := flags.String("out", "", "the credentials file")
+	out := flags.String("out", "", "the file the JWT is written to")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -164,19 +156,14 @@ func creds(args []string) error {
 	if err != nil {
 		return err
 	}
-	seed, _ := user.Seed()
-	config, err := jwt.FormatUserConfig(encoded, seed)
-	if err != nil {
-		return err
-	}
 	temporary := *out + ".new"
-	if err := os.WriteFile(temporary, config, 0o644); err != nil {
+	if err := os.WriteFile(temporary, []byte(encoded), 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(temporary, *out); err != nil {
 		return err
 	}
-	fmt.Printf("creds: wrote %s, expires %s\n", *out, time.Unix(claims.Expires, 0).UTC().Format(time.RFC3339))
+	fmt.Printf("jwt: wrote %s for user %s, expires %s\n", *out, public, time.Unix(claims.Expires, 0).UTC().Format(time.RFC3339))
 	return nil
 }
 
@@ -198,20 +185,12 @@ func publicOf(dir, name string) (string, error) {
 	return pair.PublicKey()
 }
 
-// clickHouseImports are the subjects CLICKHOUSE imports from JETSTREAM: for each of ClickHouse's
-// durables, its info, its pull and its acknowledgements, ClickHouse's grant's publish list.
-func clickHouseImports() []string {
-	return natsgrant.ClickHouse().Publish
-}
-
-// writeConfig writes each member's configuration into -dir, n1.conf to n<servers>.conf: the hub's
-// accounts layout, JETSTREAM holding JetStream and exporting the JetStream API, acknowledgements
-// and the stream subjects as services and the reply roots as streams; ENVOY holding the auth
-// service's user and the static users admin, other and control, importing all of that, and running
-// the auth callout; and CLICKHOUSE holding peer and importing only clickHouseImports. With -global
-// it writes global.conf instead: one server with every user in $G, users by name and password from
-// -passwords, which ClickHouse's engine and Redpanda Connect each take, as the hub keeps every
-// client today.
+// writeConfig writes each member's configuration into -dir, n1.conf to n<servers>.conf, as the
+// clustered hub keeps its clients: no accounts block, so every user and stream is in the global
+// account; the auth service's user and the static users admin and other configured, and every
+// other client sent to the auth callout. With -global it writes global.conf instead: one server
+// with every user in $G, users by name and password from -passwords, which ClickHouse's engine and
+// Redpanda Connect each take.
 func writeConfig(args []string) error {
 	flags := flag.NewFlagSet("config", flag.ContinueOnError)
 	dir := flags.String("dir", "", "where the configurations go")
@@ -248,29 +227,10 @@ func writeConfig(args []string) error {
 	user := func(name string, publish, subscribe []string) string {
 		return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }", keyEnv[name], quoted(publish), quoted(subscribe))
 	}
-	services := slices.Concat([]string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "$KV.>"}, streamSubjects(), []string{"notifications.ci.>"})
-	var exports, envoyImports, chImports []string
-	for _, service := range services {
-		responses := ""
-		if service == "$JS.API.>" {
-			responses = ", response_type: stream"
-		}
-		exports = append(exports, fmt.Sprintf("{ service: %q%s }", service, responses))
-		envoyImports = append(envoyImports, fmt.Sprintf("{ service: { account: %q, subject: %q } }", jetStreamAccount, service))
-	}
-	for _, stream := range []string{"_INBOX.>", "_INBOX_envoy.>"} {
-		exports = append(exports, fmt.Sprintf("{ stream: %q }", stream))
-		envoyImports = append(envoyImports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", jetStreamAccount, stream))
-	}
-	for _, subject := range clickHouseImports() {
-		chImports = append(chImports, fmt.Sprintf("{ service: { account: %q, subject: %q } }", jetStreamAccount, subject))
-	}
-	control := natsgrant.ClickHouse()
-	envoyUsers := []string{
+	users := []string{
 		user("service", []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
 		user("admin", []string{">"}, []string{">"}),
 		user("other", []string{"notifications.>", "$JS.API.>", "$JS.ACK.>", "_INBOX.>"}, []string{"_INBOX.>"}),
-		user("control", control.Publish, control.Subscribe),
 	}
 	authUsers := []string{}
 	for _, name := range append([]string{"service"}, staticUsers...) {
@@ -283,56 +243,31 @@ func writeConfig(args []string) error {
 				routes = append(routes, fmt.Sprintf("nats://127.0.0.1:%d", *clusterPort+other-1))
 			}
 		}
-		conf := fmt.Sprintf(`server_name: n%[1]d
-listen: 127.0.0.1:%[2]d
-http: 127.0.0.1:%[3]d
+		conf := fmt.Sprintf(`server_name: n%d
+listen: 127.0.0.1:%d
+http: 127.0.0.1:%d
 debug: true
 trace: true
-logfile: %[4]q
-jetstream { store_dir: %[5]q }
+logfile: %q
+jetstream { store_dir: %q }
 cluster {
   name: rig
-  listen: 127.0.0.1:%[6]d
-  routes: %[7]s
-}
-accounts {
-  %[8]q {
-    jetstream: enabled
-    exports: [
-      %[9]s
-    ]
-  }
-  %[10]q {
-    users: [
-      %[11]s
-    ]
-    imports: [
-      %[12]s
-    ]
-  }
-  %[13]q {
-    users: [
-      %[14]s
-    ]
-    imports: [
-      %[15]s
-    ]
-  }
+  listen: 127.0.0.1:%d
+  routes: %s
 }
 authorization {
   timeout: 2
+  users: [
+    %s
+  ]
   auth_callout {
-    issuer: %[16]q
-    account: %[10]q
-    auth_users: [ %[17]s ]
-    xkey: %[18]q
+    issuer: %q
+    auth_users: [ %s ]
+    xkey: %q
   }
 }
 `, n, *clientPort+n-1, *monitorPort+n-1, filepath.Join(*dir, fmt.Sprintf("n%d.log", n)), filepath.Join(*dir, fmt.Sprintf("n%d", n)),
-			*clusterPort+n-1, quoted(routes), jetStreamAccount, strings.Join(exports, "\n      "), clientsAccount,
-			strings.Join(envoyUsers, "\n      "), strings.Join(envoyImports, "\n      "), natsgrant.ClickHouseAccount,
-			user("peer", []string{"_INBOX.>"}, []string{"_INBOX.>"}), strings.Join(chImports, "\n      "),
-			issuer, strings.Join(authUsers, ", "), xkeyPublic)
+			*clusterPort+n-1, quoted(routes), strings.Join(users, "\n    "), issuer, strings.Join(authUsers, ", "), xkeyPublic)
 		if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("n%d.conf", n)), []byte(conf), 0o600); err != nil {
 			return err
 		}
@@ -504,6 +439,39 @@ func setup(args []string) error {
 		}
 		fmt.Printf("setup: durable %s on %s, filters %v%v\n", info.Name, durable.stream, info.Config.FilterSubjects, info.Config.FilterSubject)
 	}
+	return nil
+}
+
+// recreate deletes -durable of -stream and creates it again with ClickHouse's filters
+// (bus.ClickHouseFilters), from the stream's first message: what a reload that recreated the reader's
+// durable would do, which hands the reader every message the stream holds again.
+func recreate(args []string) error {
+	flags := flag.NewFlagSet("recreate", flag.ContinueOnError)
+	urls := flags.String("urls", "", "the servers")
+	stream := flags.String("stream", bus.Stream, "the stream")
+	durable := flags.String("durable", bus.ClickHouseDurable, "the durable")
+	var auth authFlags
+	auth.register(flags, "")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	nc, err := auth.connect(*urls, "rig-recreate", nil)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		return err
+	}
+	if err := js.DeleteConsumer(*stream, *durable); err != nil {
+		return fmt.Errorf("delete %s: %w", *durable, err)
+	}
+	info, err := js.AddConsumer(*stream, durableConfig(*durable, bus.ClickHouseFilters()))
+	if err != nil {
+		return fmt.Errorf("create %s again: %w", *durable, err)
+	}
+	fmt.Printf("recreate: durable %s on %s created again, %d messages pending\n", info.Name, *stream, info.NumPending)
 	return nil
 }
 
@@ -736,7 +704,7 @@ func normalized(subject string) string {
 
 // subjects reads the servers' trace logs and prints every subject ClickHouse's own connections
 // published or subscribed, each once, normalized: a connection is ClickHouse's when its CONNECT
-// names the C client (libnats, "lang":"C") and carries a user JWT. A connection's id is the
+// names the C client (libnats, "lang":"C") and the user clickhouse. A connection's id is the
 // server's own, so each log is read apart.
 func subjects(args []string) error {
 	flags := flag.NewFlagSet("subjects", flag.ContinueOnError)
@@ -760,7 +728,7 @@ func subjects(args []string) error {
 			}
 			cid, verb, rest := match[1], match[2], match[3]
 			if verb == "CONNECT" {
-				if strings.Contains(rest, `"lang":"C"`) && strings.Contains(rest, `"jwt":`) {
+				if strings.Contains(rest, `"lang":"C"`) && strings.Contains(rest, `"user":"clickhouse"`) {
 					clickHouse[cid] = true
 					connections++
 				}
