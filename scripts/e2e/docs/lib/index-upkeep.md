@@ -37,7 +37,8 @@ On a machine with `apt`, `python3-numpy` and `python3-psycopg2` serve as well.
 DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/lib/index-upkeep.sh rebuild --output /work/rebuild --case all
 ```
 
-The helper first runs `lib/index-upkeep-judge-controls.sh` (below), then the driver's `--mode rebuild` against the head's server for each case, and passes only when every case's verdict passes.
+The helper first runs `lib/index-upkeep-judge-controls.sh` (below), then the driver's `--mode rebuild` against the head's server for each case, then each wrong build of those cases against its own server ([index-upkeep-rebuild](../index-upkeep-rebuild.md#the-wrong-builds)).
+It runs every case and every control whatever the others end in, and passes only when every case's verdict passes and every control fails on its named predicate.
 The cases need the scratch server's settings that [index-upkeep-rebuild](../index-upkeep-rebuild.md#the-scratch-server) gives.
 
 ## lib/index-upkeep-judge-controls.sh
