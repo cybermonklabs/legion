@@ -110,3 +110,48 @@ func TestAWantedRebuildEndedAfterThePassReadTheCatalogIsNotStartedAgain(t *testi
 		t.Errorf("after the next pass the wants read %v and the rebuilds %q, want the want served by the one rebuild", got, rebuilt)
 	}
 }
+
+// TestAnEndThatAnotherDecidedIsNeitherRecordedNorLoggedAgain: an end whose start the record no
+// longer holds at its time, as after a pass decided it first or a later start of the same index or
+// table, writes and logs nothing and leaves the record's start as it is; the same end of the start
+// the record holds clears that start, holds the cycle and logs one line. A rebuild and a cleanup
+// each.
+func TestAnEndThatAnotherDecidedIsNeitherRecordedNorLoggedAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.eo")})
+	h.graphTable("eo", false, "a")
+	h.record()
+	var rebuildAt, cleanupAt time.Time
+	if err := h.db.Pool.QueryRow(h.ctx, `update index_upkeep set rebuild_started_at = now() where index_name = 'public.eo_a'
+		returning rebuild_started_at`).Scan(&rebuildAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.Pool.QueryRow(h.ctx, `update index_upkeep_tables set cleanup_started_at = now() where table_name = 'public.eo'
+		returning cleanup_started_at`).Scan(&cleanupAt); err != nil {
+		t.Fatal(err)
+	}
+	starts := func() (rebuild, cleanup *time.Time) {
+		t.Helper()
+		if err := h.db.Pool.QueryRow(h.ctx, `select u.rebuild_started_at, t.cleanup_started_at from index_upkeep u
+			join index_upkeep_tables t on t.table_name = u.table_name where u.index_name = 'public.eo_a'`).Scan(&rebuild, &cleanup); err != nil {
+			t.Fatal(err)
+		}
+		return rebuild, cleanup
+	}
+	rebuild := rebuildEnd{table: "public.eo", index: "public.eo_a", started: rebuildAt.Add(-time.Minute), outcome: OutcomeFailure}
+	cleanup := cleanupEnd{table: "public.eo", started: cleanupAt.Add(-time.Minute), outcome: OutcomeFailure}
+	h.upkeep.endRebuild(h.ctx, rebuild)
+	h.upkeep.endCleanup(h.ctx, cleanup)
+	if r, c := starts(); len(h.lines(LineRebuild)) != 0 || len(h.lines(LineCleanup)) != 0 || h.held("eo") != nil || r == nil || c == nil {
+		t.Fatalf("an end whose start the record no longer holds at its time writes and logs nothing; it logged %q and %q, held %v, and "+
+			"left the starts %v and %v, want no line, no hold and both starts kept", h.lines(LineRebuild), h.lines(LineCleanup), h.held("eo"), r, c)
+	}
+	rebuild.started, cleanup.started = rebuildAt, cleanupAt
+	h.upkeep.endRebuild(h.ctx, rebuild)
+	h.upkeep.endCleanup(h.ctx, cleanup)
+	if r, c := starts(); len(h.lines(LineRebuild)) != 1 || len(h.lines(LineCleanup)) != 1 || h.held("eo")["reason"] != "failure" || r != nil || c != nil {
+		t.Errorf("the end of the start the record holds logged %q and %q, held %v, and left the starts %v and %v, want one line each, "+
+			"the failure held and both starts cleared", h.lines(LineRebuild), h.lines(LineCleanup), h.held("eo"), r, c)
+	}
+}

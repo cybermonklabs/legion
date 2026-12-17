@@ -22,8 +22,8 @@ const (
 	// LineWantServed is a want cleared once each graph of its table has a horizon above the want's
 	// transaction ID, with the table's clean horizon.
 	LineWantServed = "dispatch: index upkeep want served"
-	// LineWantHeld is a want held behind a cycle due past half the cycle deadline, which then takes
-	// every turn, logged once for each want, with the cycle's table.
+	// LineWantHeld is a want held behind the head cycle at a pass where a cut applied (wantCut),
+	// logged once for each want, with the cycle's table, the cut and its readings.
 	LineWantHeld = "dispatch: index upkeep want held"
 	// LineNoGauge is logged once per process that has no gauge: only a rebuild's guards read one.
 	LineNoGauge = "dispatch: index upkeep has no gauge; it starts no rebuild"

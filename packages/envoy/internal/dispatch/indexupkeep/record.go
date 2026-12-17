@@ -40,7 +40,7 @@ type tableRow struct {
 	cleanupIndexScans    *int64
 	cleanupSampledAt     *time.Time
 	statementEndedAt     *time.Time // when the end of the table's last rebuild or cleanup was decided
-	cleanupSeconds       *float64   // the duration of its last cleanup a process saw end
+	cleanupSeconds       *float64   // the duration of its last completed cleanup (recordedSeconds)
 }
 
 // indexRow is one index's row of index_upkeep.
@@ -58,9 +58,9 @@ type indexRow struct {
 	rebuildBackendStart  *time.Time
 	rebuildWorkers       *int32
 	rebuildReadings      []byte
-	horizon              *uint64  // the horizon of the last completed rebuild a process saw end, nil where none is known
+	horizon              *uint64  // the horizon of the last completed rebuild the record took with proof of the index it produced, nil where none is known
 	filenode             *uint32  // the file node that rebuild produced, which the horizon holds for
-	rebuildSeconds       *float64 // the duration of its last rebuild a process saw end
+	rebuildSeconds       *float64 // the duration of its last completed rebuild (recordedSeconds)
 }
 
 // startReadings is what the record keeps beside a start, which the line of its end repeats when a
@@ -294,9 +294,18 @@ func (u *Upkeep) recordRebuild(ctx context.Context, index string, oid uint32, id
 		rebuild_filenode = $4, `+clearRebuild+` where index_name = $1`, index, oid, horizon, filenode)
 }
 
-// clearRebuildStart clears index's start, decided otherwise than completed.
-func (u *Upkeep) clearRebuildStart(ctx context.Context, index string) error {
-	return u.exec(ctx, "clear the start of "+index, `update public.index_upkeep set `+clearRebuild+` where index_name = $1`, index)
+// claimRebuildEnd clears index's start where the record still holds it at started, and answers
+// whether it did, so each end is recorded and logged once: by whichever of the statement's own
+// process and a later pass decides it first. A backend that a termination or a restart ends frees
+// UPKP as it exits, before its process reads the error, and a pass in that window decides the start
+// too; the later of the two, and any end that would clear a later start of the same index, finds no
+// start at started.
+func (u *Upkeep) claimRebuildEnd(ctx context.Context, index string, started time.Time) (bool, error) {
+	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep set `+clearRebuild+` where index_name = $1 and rebuild_started_at = $2`, index, started)
+	if err != nil {
+		return false, fmt.Errorf("clear the start of %s: %w", index, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // completeCycle ends table's cycle with its completed cleanup, observed or found: no cycle due, no
@@ -311,10 +320,16 @@ func (u *Upkeep) completeCycle(ctx context.Context, table string) error {
 const clearCleanup = `cleanup_started_at = null, cleanup_instance_start = null, cleanup_readings = null,
 	cleanup_vacuum_count = null, cleanup_phase = null, cleanup_index_scans = null, cleanup_sampled_at = null`
 
-// clearCleanupStart clears table's cleanup start, decided otherwise than completed, so the cleanup
-// stays owed and runs again.
-func (u *Upkeep) clearCleanupStart(ctx context.Context, table string) error {
-	return u.exec(ctx, "clear the cleanup start of "+table, `update public.index_upkeep_tables set `+clearCleanup+` where table_name = $1`, table)
+// claimCleanupEnd clears table's cleanup start where the record still holds it at started, and
+// answers whether it did, as claimRebuildEnd does for a rebuild. A cleanup whose end is not
+// completed stays owed and runs again.
+func (u *Upkeep) claimCleanupEnd(ctx context.Context, table string, started time.Time) (bool, error) {
+	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep_tables set `+clearCleanup+` where table_name = $1 and cleanup_started_at = $2`,
+		table, started)
+	if err != nil {
+		return false, fmt.Errorf("clear the cleanup start of %s: %w", table, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // forget deletes table's rows from the record, its wants among them.

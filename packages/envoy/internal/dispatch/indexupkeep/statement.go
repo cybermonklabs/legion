@@ -183,35 +183,36 @@ type rebuildEnd struct {
 	newOID, newFilenode uint32
 }
 
-// endRebuild records a rebuild's end and logs its line. Every line names the OID the rebuild
-// started from and, where the index's name now names another, the OID it produced; an end that
-// swapped nothing names none. A completed rebuild, observed or found, is recorded by
-// recordCompletion, with its duration (recordedSeconds). A failure holds the cycle as a failure; a
-// cancel, a termination or a restart holds it as a cancel, unless a give-way or the near-limit
-// cancel recorded since the start says more; none of them changes the index's horizon or its
-// duration.
+// endRebuild records a rebuild's end and logs its line, once: where the record no longer holds the
+// start at end.started, another decided this end first (claimRebuildEnd), and it does nothing. Every
+// line names the OID the rebuild started from and, where the index's name now names another, the
+// OID it produced; an end that swapped nothing names none. A completed rebuild, observed or found,
+// is recorded by recordCompletion, with its duration (recordedSeconds). A failure holds the cycle as
+// a failure; a cancel, a termination or a restart holds it as a cancel, unless a give-way or the
+// near-limit cancel recorded since the start says more; none of them changes the index's horizon or
+// its duration.
 func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
+	claimed, recordErr := u.claimRebuildEnd(ctx, end.index, end.started)
+	if recordErr == nil && !claimed {
+		return
+	}
 	oidAfter, sizeAfter, readErr := u.indexNow(ctx, end.index)
 	var produced any = ""
 	if oidAfter != 0 && oidAfter != end.oid {
 		produced = oidAfter
 	}
-	var recordErr error
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
-		recordErr = u.recordCompletion(ctx, end, oidAfter, sizeAfter)
+		recordErr = errors.Join(recordErr, u.recordCompletion(ctx, end, oidAfter, sizeAfter))
 		if recordErr == nil {
 			recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = `+recordedSeconds+`
 				where index_name = $1`, end.index, tookSeconds(end.took), end.started)
 		}
 	case OutcomeFailure:
-		recordErr = errors.Join(u.clearRebuildStart(ctx, end.index),
-			u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err)))
+		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err)))
 	case OutcomeCancelled, OutcomeTerminated, OutcomeRestart:
-		recordErr = errors.Join(u.clearRebuildStart(ctx, end.index),
-			u.hold(ctx, end.table, "cancelled", time.Now(), &end.started, map[string]any{"statement": StatementRebuild, "index": end.index, "outcome": end.outcome}))
-	default:
-		recordErr = u.clearRebuildStart(ctx, end.index)
+		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
+			map[string]any{"statement": StatementRebuild, "index": end.index, "outcome": end.outcome}))
 	}
 	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)
@@ -432,29 +433,29 @@ type cleanupEnd struct {
 	sampledAt *time.Time
 }
 
-// endCleanup records a cycle cleanup's end and logs its line. A completed cleanup, observed or
-// found, completes the cycle and records its duration (recordedSeconds); any other end leaves the
-// cleanup owed, so it runs again at the next pass that admits it, a failure holding the cycle as a
-// failure and a cancel, a termination or a restart as a cancel, unless a give-way recorded since the
-// start says more. Its index scans are the last progress sample's where that sample followed the
-// index phase, and unknown otherwise.
+// endCleanup records a cycle cleanup's end and logs its line, once, as endRebuild does
+// (claimCleanupEnd). A completed cleanup, observed or found, completes the cycle and records its
+// duration (recordedSeconds); any other end leaves the cleanup owed, so it runs again at the next
+// pass that admits it, a failure holding the cycle as a failure and a cancel, a termination or a
+// restart as a cancel, unless a give-way recorded since the start says more. Its index scans are
+// the last progress sample's where that sample followed the index phase, and unknown otherwise.
 func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
-	var recordErr error
+	claimed, recordErr := u.claimCleanupEnd(ctx, end.table, end.started)
+	if recordErr == nil && !claimed {
+		return
+	}
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
-		recordErr = u.completeCycle(ctx, end.table)
+		recordErr = errors.Join(recordErr, u.completeCycle(ctx, end.table))
 		if recordErr == nil {
 			recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = `+
 				recordedSeconds+` where table_name = $1`, end.table, tookSeconds(end.took), end.started)
 		}
 	case OutcomeFailure:
-		recordErr = errors.Join(u.clearCleanupStart(ctx, end.table),
-			u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementCleanup, end.table, end.err)))
+		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementCleanup, end.table, end.err)))
 	case OutcomeCancelled, OutcomeTerminated, OutcomeRestart:
-		recordErr = errors.Join(u.clearCleanupStart(ctx, end.table),
-			u.hold(ctx, end.table, "cancelled", time.Now(), &end.started, map[string]any{"statement": StatementCleanup, "outcome": end.outcome}))
-	default:
-		recordErr = u.clearCleanupStart(ctx, end.table)
+		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
+			map[string]any{"statement": StatementCleanup, "outcome": end.outcome}))
 	}
 	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)

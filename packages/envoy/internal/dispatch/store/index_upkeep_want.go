@@ -17,8 +17,9 @@ import (
 // unnamed table is autovacuum's to repair; a named table is recorded at the upkeep's pass after its
 // first graph, so the caller asks again at its next check.
 //
-// The upkeep's passes rebuild each of the table's graphs, before a cycle's next rebuild, once their
-// own snapshot's xmin is above the want's transaction ID, and delete the want once the table's clean
+// The upkeep's passes rebuild each of the table's graphs, in turn with a due cycle's rebuilds and
+// after the cleanups due cycles owe, once their own snapshot's xmin is above the want's transaction
+// ID, while the cycle's cuts leave the want room, and delete the want once the table's clean
 // horizon (IndexUpkeepCleanHorizon) is above it. A served want covers each delete that committed
 // before tx ended, so a caller wants in a transaction that starts after each delete it must cover
 // has committed. The insert locks no row the upkeep writes, so tx, open or not, holds back no pass.

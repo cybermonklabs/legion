@@ -10,12 +10,14 @@
 -- reused) of its last rebuild, which stays after that rebuild's end is decided: a lock watch can
 -- tell the server of a backend it cancelled after that backend's own process has already recorded
 -- the cancel, and the backend is how that give-way finds the cycle it held (indexupkeep.GiveWays);
--- and the horizon of its last completed rebuild that a process saw end, the snapshot xmin that
--- rebuild read before its REINDEX, with the file node the rebuild produced: the rebuilt index holds
--- no entry of a row version whose delete committed before that read, and a rewrite that keeps the
--- OID (a plain REINDEX, VACUUM FULL, CLUSTER) gives the index another file node and so no horizon
--- (store.IndexUpkeepCleanHorizon); and the duration of its last rebuild that a process saw end,
--- from which a pass judges whether a want's rebuild leaves a due cycle time to finish.
+-- and the horizon of its last completed rebuild that a process saw complete, or that a later pass
+-- found completed with the index a pass saw it build, the snapshot xmin that rebuild read before its
+-- REINDEX, with the file node the rebuild produced: the rebuilt index holds no entry of a row
+-- version whose delete committed before that read, and a rewrite that keeps the OID (a plain
+-- REINDEX, VACUUM FULL, CLUSTER) gives the index another file node and so no horizon
+-- (store.IndexUpkeepCleanHorizon); and the duration of its last completed rebuild, the run its
+-- process saw or, for one a later pass found, the time from its start to that pass, from which a
+-- pass judges whether a want's rebuild leaves a due cycle time to finish.
 --
 -- index_upkeep_tables keeps, for each named table, whether the server owns its vacuum_index_cleanup
 -- option, when its current cycle became due and what last held it, the indexes the cycle rebuilt,
@@ -25,12 +27,12 @@
 -- cleanup's end as a rebuild's does; the last progress sample of that cleanup; when the end of
 -- the table's last rebuild or cleanup was decided, from which, as from its own last rebuild, the
 -- restart window of every other table's cycle runs, so time one table's statement held the key
--- counts for no other cycle's restart; and the duration of its last cleanup that a process saw
--- end, the other term of a cycle's remaining time.
+-- counts for no other cycle's restart; and the duration of its last completed cleanup, taken as a
+-- rebuild's is, the other term of a cycle's remaining time.
 --
 -- index_upkeep_wants keeps one row for each transaction that wants a rebuild of a table's HNSW
 -- indexes (store.WantIndexUpkeep): its transaction ID and time, and when a pass first held it behind
--- a cycle past half its deadline, so that hold is logged once. A want's insert locks no row the
+-- a due cycle under a cut, so that hold is logged once. A want's insert locks no row the
 -- upkeep writes, so a caller's open transaction holds back no pass. A pass deletes the rows of a
 -- table whose clean horizon has passed their transaction ID.
 --
