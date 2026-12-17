@@ -178,9 +178,6 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
 // route does.
 //
-// A verified token's session is recorded before the request does anything else
-// (recordSessionToken).
-//
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
@@ -489,8 +486,6 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	return nil
 }
 
-// remember is session's record, made where records holds none and moved to the front of the
-// order either way; a record made past sessionRecordsLimit drops the least recently seen one.
 // records.mu is held.
 func (records *sessionRecords) remember(session string) *sessionRecord {
 	if element, held := records.items[session]; held {
