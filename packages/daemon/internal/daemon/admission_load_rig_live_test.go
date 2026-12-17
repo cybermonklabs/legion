@@ -1069,14 +1069,31 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
-			if i.phase == phase.AwaitingChildren {
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
-			}
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
+			}
+			if i.phase == phase.AwaitingChildren {
+				// A wait on children holds the start of one task of the issue's own plan at its
+				// generation, which owns it (record.ChildrenWait.Owner): the seed writes that plan,
+				// one running implementation task, and the wait after it.
+				v := record.PlanVersion{Issue: i.key, Generation: 1, Version: 1, ArtifactID: "plan-" + i.key, Source: record.PlanSourceOwner,
+					GivenBy: mustClaimToken(t, i.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				task := record.PlanTask{Issue: i.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Continue " + i.key + ".", State: record.TaskRunning}
+				steps := []record.PlanStep{{Issue: i.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
+				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+					return err
+				}
+				owner, err := recordtest.TaskOf(ctx, tx, records, i.key, 1, "a")
+				if err != nil {
+					return err
+				}
+				since := time.Now().Add(-time.Hour)
+				issue.ChildrenWaitedAt = &since
+				issue.ChildrenWait = &record.ChildrenWait{Owner: owner, Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: since}
+				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
+					return err
+				}
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
 			// writes it from an event: the boot listing and every later event say the same.
