@@ -290,3 +290,29 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 		t.Fatalf("the acceptance path made %d scoped mints, want the near-expiry mint renewed once and then reused", got)
 	}
 }
+
+// TestTheAcceptanceCarryOfASHA256RepositoryIsRefusedBeforeTheWorker: the conflict worker's clones
+// are SHA-1 repositories, which cannot fetch a SHA-256 repository's commit, so an acceptance that
+// passed at one 64-digit head and is carried to another is not read: the read answers an error
+// naming the SHA-256 repository, and the worker gets no request, so no clone of the wrong format
+// is left on its disk.
+func TestTheAcceptanceCarryOfASHA256RepositoryIsRefusedBeforeTheWorker(t *testing.T) {
+	t.Parallel()
+	r, _ := newAcceptanceGateRig(t, true)
+	accepted, head, base := strings.Repeat("c7", 32), strings.Repeat("d8", 32), strings.Repeat("e9", 32)
+	passOwnerAcceptance(t, r, accepted)
+	var workerCalls atomic.Int64
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		workerCalls.Add(1)
+		http.Error(w, "no request expected", http.StatusTeapot)
+	}))
+	testcleanup.Add(t, worker.Close)
+	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
+	_, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, base, 70)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 repository") {
+		t.Fatalf("the acceptance read of a SHA-256 repository answered %v, want an error naming the SHA-256 repository", err)
+	}
+	if got := workerCalls.Load(); got != 0 {
+		t.Fatalf("the acceptance read made %d worker calls, want none", got)
+	}
+}
