@@ -34,13 +34,16 @@ type MovePlan = (
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
-/** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
- *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for
- *  a move that leaves the card where it is; once the rule's dry run answered that it asks nothing;
- *  and once a choice of the rule's question landed, with each other issue that choice moved
- *  already in its cell. A move that ends with its card not placed - kept, cancelled, or refused
- *  before it was placed - does not tell it. A keyboard move says then where the card landed. */
-type OnPlaced = () => void;
+/** Told `"placed"` each time a move places its card: in the call itself, before its PATCH goes
+ *  out, for a card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and
+ *  at once for a move that leaves the card where it is; once the rule's dry run answered that it
+ *  asks nothing; and once a choice of the rule's question landed, with each other issue that
+ *  choice moved already in its cell. A move that ends with its card not placed - kept, cancelled,
+ *  or refused before it was placed - does not tell it. A keyboard move says then where the card
+ *  landed. Told `"restored"` when a refusal puts a placed card back where the page last read it,
+ *  before the board draws it there, which is the only moment a reader's own focus elsewhere can
+ *  be told from the focus the going card left behind. */
+type OnPlaced = (where: "placed" | "restored") => void;
 
 /** What the board says of the move of `key` that did not land. One the reader stopped may have
  *  been made: the card goes back to where the page last read it, and the read that follows shows
@@ -190,12 +193,13 @@ export function useBoardMoves(
       // tick so a second move computes from it. The refetch after it restores what it drops.
       void queryClient.cancelQueries({ queryKey, exact: true });
       queryClient.setQueryData(queryKey, moved.issues);
-      onPlaced?.();
+      onPlaced?.("placed");
       try {
         await send({ input: moved.input, key });
         setError(undefined);
         return { landed: true };
       } catch (cause) {
+        onPlaced?.("restored");
         queryClient.setQueryData(queryKey, previous);
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
         return { landed: false, refusal: cause };
@@ -270,7 +274,7 @@ export function useBoardMoves(
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       const moved = previous === undefined ? undefined : plan(previous);
       if (moved === undefined) {
-        onPlaced?.();
+        onPlaced?.("placed");
         return;
       }
       // The status the move writes, where it moves the card to another column.

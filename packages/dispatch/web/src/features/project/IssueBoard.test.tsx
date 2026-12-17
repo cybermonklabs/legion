@@ -545,6 +545,307 @@ test("Shift+L moves the focused card to the top of the next status and focus fol
   }
 });
 
+// A refused move puts its card back where the page last read it. A focus that followed the card
+// to its new column goes back with it, so the reader can press again from the same card.
+test("a keyboard move the server refuses puts the card back, and the focus that followed it with it", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    expect(within(board).getByRole("alert").textContent).toBe("not your project");
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a refused keyboard move leaves alone a focus the reader moved off its card", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    act(() => alpha.focus());
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+    );
+    await afterFrameAndTasks();
+    expect(alpha).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// A card moved into Icebox or Done while the edges are hidden has no node of its own: the focus
+// lands on the rail. A refusal puts the card back in its column, and the focus goes with it,
+// from the rail it was left on.
+test("a keyboard move into a collapsed rail that the server refuses gives the focus back to the card", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup } = renderBoard({}, undefined, [
+    issue({ key: "CORE-1", rank: "a", status: "backlog", title: "Alpha" }),
+    issue({ key: "CORE-2", rank: "b", status: "backlog", title: "Bravo" }),
+  ]);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}H{/Shift}");
+    const rail = within(board).getByRole("region", { name: "Icebox (collapsed)" });
+    await waitFor(() => expect(rail).toHaveFocus());
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const backlog = within(board).getByRole("region", { name: "Backlog" });
+    await waitFor(() =>
+      expect(within(backlog).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus()
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// A move Dispatch refuses under the parent-status rule puts the card back and asks. The card the
+// choice then places is drawn again, and twice more as the read that follows answers, and the
+// focus follows it through each of those draws.
+test("a keyboard move refused under the rule keeps its focus through the question, the choice and the read that follows", async () => {
+  const user = userEvent.setup();
+  const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(fixtureRefusal("conflict"))
+    .mockResolvedValue({ ...patched, key: "CORE-2", status: "in_progress" });
+  const { cleanup, listIssues } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    act(() => within(todo).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    // The refusal puts the card back in Todo, with its focus, and the question opens.
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+    );
+    const question = await screen.findByRole("dialog");
+    // The read that follows the choice answers the status Dispatch wrote, so the card is drawn
+    // again in its new column after the choice has placed it there.
+    listIssues.mockImplementation(async () =>
+      parentIssues.map((entry) =>
+        entry.key === "CORE-2" ? { ...entry, status: "in_progress" as const } : entry
+      )
+    );
+    await user.click(within(question).getByRole("button", { name: /Move them with it/ }));
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    await afterFrameAndTasks();
+    expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A reader who presses a blank spot while the move is out has the focus on the body by their own
+// act, not because the card went: the refusal puts the card back and leaves that focus alone.
+test("a refused keyboard move leaves alone a body the reader's own press left", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    const landed = await waitFor(() => {
+      const card = within(inProgress).getByRole("article", { name: "CORE-2 Bravo" });
+      expect(card).toHaveFocus();
+      return card;
+    });
+    act(() => landed.blur());
+    expect(document.body).toHaveFocus();
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+    );
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// Two moves can be out at once: the second takes its turn behind the first (`useBoardMoves`), and
+// the reader's focus is on the card of the second. A refusal of the first leaves it there.
+test("a refusal of an earlier keyboard move leaves the focus on the card a later one moved", async () => {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(() => new Promise<Issue>(() => {}));
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    act(() => within(todo).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus()
+    );
+    // The second move, on another card, while the first is unanswered.
+    act(() => within(todo).getByRole("article", { name: "CORE-3 Charlie" }).focus());
+    await user.keyboard("{Shift>}K{/Shift}");
+    await waitFor(() =>
+      expect(
+        within(todo)
+          .getAllByRole("article")
+          .map((node) => node.getAttribute("aria-label"))
+      ).toEqual(["CORE-2 Bravo", "CORE-3 Charlie", "CORE-1 Alpha"])
+    );
+    const charlie = within(todo).getByRole("article", { name: "CORE-3 Charlie" });
+    expect(charlie).toHaveFocus();
+
+    await act(async () => {
+      first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    await afterFrameAndTasks();
+    expect(within(todo).getByRole("article", { name: "CORE-3 Charlie" })).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// The read after a refusal can draw the card in a collapsed cell - here someone else closed it
+// meanwhile, as a choice of the rule's question can close it too. The card then has no node of
+// its own, and the focus goes to the rail of the cell the card is in now, not the one it left.
+test("a refused keyboard move whose read draws the card in a collapsed cell gives the focus to that rail", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const list = [
+    issue({ key: "CORE-1", rank: "a", status: "retro", title: "Alpha" }),
+    issue({ key: "CORE-2", rank: "b", status: "retro", title: "Bravo" }),
+  ];
+  const { cleanup, listIssues } = renderBoard({}, undefined, list);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const retro = within(board).getByRole("region", { name: "Retro" });
+    act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    const read = Promise.withResolvers<void>();
+    listIssues.mockImplementation(async () => {
+      await read.promise;
+      return list.map((entry) =>
+        entry.key === "CORE-2" ? { ...entry, status: "done" as const } : entry
+      );
+    });
+    await user.keyboard("{Shift>}K{/Shift}");
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    await waitFor(() =>
+      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    await act(async () => {
+      read.resolve();
+      await afterFrameAndTasks();
+    });
+    await waitFor(() =>
+      expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveFocus()
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// A choice of the rule's question writes the status, and the card's place goes as a PATCH of its
+// own. That PATCH refused leaves the status Dispatch wrote, so the read that follows draws the
+// card in its new column, and the focus is on the card there. The refusal and that read are held
+// apart here, so the rollback is drawn before the read answers: two draws, not one.
+test("a rank PATCH refused after a choice of the question leaves the focus on the card at the status Dispatch wrote", async () => {
+  const user = userEvent.setup();
+  const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup, listIssues } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    act(() => within(todo).getByRole("article", { name: "CORE-1 Parent" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const question = await screen.findByRole("dialog");
+    // Dispatch wrote the status the choice sent, so the read that follows answers it - held here
+    // until the board has drawn the rollback.
+    const read = Promise.withResolvers<void>();
+    listIssues.mockImplementation(async () => {
+      await read.promise;
+      return parentIssues.map((entry) =>
+        entry.key === "CORE-1" ? { ...entry, status: "in_progress" as const } : entry
+      );
+    });
+    await user.click(within(question).getByRole("button", { name: /Move them with it/ }));
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    // The choice placed the card, and the focus went with it.
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+    );
+    // The rank PATCH is refused: the card goes back to Todo while the read is still out.
+    await act(async () => {
+      refusal.reject(new ApiError(400, { code: "RANK_INPUT", error: "rank neighbors" }));
+    });
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+    );
+    // Then the read answers the status Dispatch wrote, and the focus goes with the card again.
+    await act(async () => {
+      read.resolve();
+      await afterFrameAndTasks();
+    });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 const laneIssues: IssueSummary[] = [
   issue({ key: "CORE-1", priority: 0, rank: "a", status: "todo", title: "P0 card" }),
   issue({ key: "CORE-2", priority: 3, rank: "b", status: "todo", title: "P3 card" }),

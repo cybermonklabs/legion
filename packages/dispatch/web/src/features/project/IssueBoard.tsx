@@ -558,42 +558,48 @@ export function IssueBoard({
     [showEdges]
   );
 
-  // One `aria-live` sentence per keyboard move; `focusAfterMove` names the card focus follows
-  // once the optimistic list has rendered (a status move remounts the article under its new
-  // column, so the old node cannot keep focus; a card moved into a rail has no node, and focus
-  // lands on the rail). A move sets it only once it has placed the card (its `onPlaced`), and only
-  // while the focus then stands in the card the press moved (`pressed`): on the card itself, or on
-  // a control inside it, such as the card's link that a Tab reaches while the move's dry run is
-  // out. The move draws the card in its new column, which takes that control away with the card,
-  // so the focus goes with the card. A move sets it too where the rule's question took the focus
-  // from that card or from a control inside it (`questionTookFocusFrom`). The question's choice
-  // places the card, and the question gives the focus back where it took it from as it closes
-  // (`useDialog`). The plan's `from` is the element the focus stood on in that card, or the one
-  // the question took it from. Another dialog gives a move no focus, and nor does a question that
-  // took the focus from the body or from another control. The move reads this as it places the
-  // card, before the board draws the card in its new place and so takes the focus off that card.
-  // So a move that ends without placing the card takes no focus later, and nor does a move the
-  // rule's dry run checks first, placed once the dry run answers, where the reader has moved the
-  // focus out of the card by then - a key to another card, a Tab out of the card, a click, a
-  // click on a blank spot that leaves the focus on the body too. A move that takes no focus
-  // leaves the plan of an earlier move as it is: the effect checks that plan against its own
-  // press. The effect runs on the `columns`/`boardLanes` render - the announcement's own render
-  // comes first, before the query observer has notified, and would focus the doomed node. It
-  // moves the focus only while the focus still stands on the plan's `from`, or on the body where
-  // that element's going with the card left it, or where the question's hand-back left it once
-  // that element had gone. That focus asks for no scroll (`preventScroll`) where the window, or
-  // the card's own sideways box (`data-layout-scroll="board"`), moved by more than 1 px between
-  // the press and the move's placing of the card - the reader scrolled while the dry run was
-  // out - so they stay where they scrolled; else it scrolls as the browser's own focus does,
-  // which brings a card moved into a column outside the box's view into it, as `h` and `l` do.
+  // One `aria-live` sentence per keyboard move; `moveFocus` is the claim that keeps the focus
+  // with the card a keyboard move works on, for as long as that move draws it. A move draws its
+  // card more than once: where it places it, where a refusal puts it back where the page last
+  // read it, where a choice of the rule's question places it again, and where the read that
+  // follows answers. Each of those draws takes the card's node away and makes another (a status
+  // move draws the card under another column; a card moved into a collapsed cell is drawn as no
+  // node at all, and the focus lands on the rail), so one hand-off is not enough: the claim
+  // lives on and each draw hands the focus to where the card stands then.
+  //
+  // A move claims the focus as it places the card (its `onPlaced`), while the focus then stands
+  // in the card the press moved - on the card itself, or on a control inside it, such as the
+  // card's link that a Tab reaches while the move's dry run is out - or where the rule's
+  // question took the focus from that card or from a control inside it (`questionTookFocusFrom`,
+  // given back as the question closes). So a move that ends without placing its card takes no
+  // focus, and nor does one where the reader has moved the focus out of the card by then: a key
+  // to another card, a Tab out of the card, a click, or a click on a blank spot that leaves the
+  // focus on the body.
+  //
+  // `held` is the element the board last gave the focus to for this move: the card, the control
+  // inside it the claim started on, or the rail. The effect runs on the `columns`/`boardLanes`
+  // render - the announcement's own render comes first, before the query observer has notified,
+  // and would focus the doomed node - and moves the focus while it still stands on `held`, or on
+  // the body where `held` went away with the card, and then holds the node it moved it to. A
+  // focus the reader puts anywhere else ends the claim, since neither test holds again. That
+  // focus asks for no scroll (`preventScroll`) where the window, or the card's own sideways box
+  // (`data-layout-scroll="board"`), moved by more than 1 px between the press and the move's
+  // placing of the card - the reader scrolled while the dry run was out - so they stay where
+  // they scrolled; else it scrolls as the browser's own focus does, which brings a card moved
+  // into a column outside the box's view into it, as `h` and `l` do.
   const [announcement, setAnnouncement] = useState("");
-  const focusAfterMove = useRef<{
+  const moveFocus = useRef<{
     key: string;
-    status: IssueStatus;
-    laneId: string | null;
-    from: Element | null;
+    held: Element;
     scrolled: boolean;
+    /** The press that claimed the focus: the move ends its own claim and no later one's. */
+    press: object;
+    /** Whether the move has ended: the draw of its last read is the claim's last. */
+    ended: boolean;
   } | null>(null);
+  /** The latest keyboard move's press: an earlier move, answered after it, takes no focus, since
+   *  the focus belongs to the card the reader pressed last. */
+  const latestPress = useRef<object | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -604,21 +610,38 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
+  // The claim is a ref, and `columns`/`boardLanes` are the draw this effect answers, not a read.
   useEffect(() => {
-    const pending = focusAfterMove.current;
-    if (pending === null) {
+    const claim = moveFocus.current;
+    if (claim === null) return;
+    const stands =
+      document.activeElement === claim.held || (!claim.held.isConnected && focusOnDocument());
+    if (!stands) {
+      moveFocus.current = null;
       return;
     }
-    focusAfterMove.current = null;
-    const { from } = pending;
-    const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
-    if (!stands) return;
-    const card =
-      boardNode(`[data-board-card="${pending.key}"]`) ??
-      boardNode(laneColumnSelector(pending.status, pending.laneId));
-    if (pending.scrolled) card?.focus({ preventScroll: true });
-    else card?.focus();
+    // A move that has ended draws its card once more with the read it ends with, and that read
+    // can answer after the move's own promise has: the claim ends on the first draw with no read
+    // of the project's issues out.
+    const reading = queryClient.isFetching({ queryKey: projectIssuesQueryKey(project, []) }) > 0;
+    // The card's own node, else the rail of the collapsed cell the list puts it in now - the
+    // cell a placement drew it into, the one a refusal put it back in, or the one a read moved
+    // it to - and nothing where the card is in no cell this board draws.
+    const now = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).find(
+      (issue) => issue.key === claim.key
+    );
+    const cell = now?.status as IssueStatus | undefined;
+    const rail =
+      now !== undefined && cell !== undefined && isVisible(now) && isCollapsed(cell)
+        ? boardNode(laneColumnSelector(cell, lanes ? laneKey(issuePriority(now).level) : null))
+        : undefined;
+    const landing = boardNode(`[data-board-card="${claim.key}"]`) ?? rail ?? null;
+    if (landing !== null && landing !== document.activeElement) {
+      claim.held = landing;
+      if (claim.scrolled) landing.focus({ preventScroll: true });
+      else landing.focus();
+    }
+    if (claim.ended && !reading) moveFocus.current = null;
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -680,10 +703,16 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
+    /** This press. Its claim carries it, so this move reads and ends its own claim alone: the
+     *  reader can press on another card while this move is unanswered, and that later press's
+     *  claim is the one the focus belongs to. */
+    const press = {};
+    latestPress.current = press;
+    moveFocus.current = null;
     // Where the box that scrolls the board up and down (`whatScrolls`, the page itself on the
     // board's page), the window across and the card's own sideways box (the board's, or its
     // swimlane's) stand, the only boxes a focus on the card can scroll: read as the press is
-    // handled, and again as the move places the card (`focusAfterMove`).
+    // handled, and again as the move places the card (`moveFocus`).
     const scrollBox = pressed.closest('[data-layout-scroll="board"]');
     const scroller = whatScrolls(pressed);
     const pressedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
@@ -694,10 +723,20 @@ export function IssueBoard({
     // moved is already in its cell, so the count holds them. A move that ends without placing
     // the card (kept, cancelled or refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
+    /** Whether `node` stands in the card this press moved, read by the card's key rather than by
+     *  the node the press stood on: each draw of the card gives it a node of its own. */
+    const inTheCard = (node: Element | null) =>
+      node !== null && cardAround(node)?.dataset.boardCard === key;
+    /** This press's claim, while it is the one the board holds; `null` once a later press has
+     *  taken the focus over. */
+    const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
+    /** Whether the focus stands where this move put it: in its card, or on the rail that a card
+     *  drawn into a collapsed cell leaves it on. */
+    const ours = (node: Element | null) =>
+      inTheCard(node) || (node !== null && node === claim()?.held);
     /** Says where the card stands now - its position and count in the visible cell, the one the
-     *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
-     *  card the press moved, has focus follow the card once the board has drawn it there
-     *  (`focusAfterMove`). */
+     *  user sees, or nothing while it is not in that cell - and, while the focus stands where
+     *  this move put it, claims the focus for the card (`moveFocus`). */
     const placed = () => {
       const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
         (issue) =>
@@ -714,18 +753,49 @@ export function IssueBoard({
       // reader's click. A choice of the question places the card while the question is still
       // open, so `questionTookFocusFrom` still holds what the question took the focus from.
       const active = document.activeElement;
-      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
-      if (pressed.contains(stood)) {
+      const stood = ours(active) ? active : questionTookFocusFrom.current;
+      if (latestPress.current === press && ours(stood) && stood !== null) {
         const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
         const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
-        focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
+        moveFocus.current = {
+          ended: false,
+          held: stood,
+          key,
+          press,
+          scrolled,
+        };
       }
     };
-    if (lanes && lane !== undefined) {
-      void moveCardToLane(key, target.status, lane, target.insertionIndex, placed);
-    } else {
-      void moveCard(key, target.status, target.insertionIndex, placed);
-    }
+    /** A refusal puts the placed card back where the page last read it, and the focus goes with
+     *  it while it still stands where this move put it. A focus the reader has moved elsewhere
+     *  ends the claim here: this is the last moment it can be told from the focus the card
+     *  leaves on the body as it goes. */
+    const restored = () => {
+      if (latestPress.current !== press) return;
+      const active = document.activeElement;
+      if (!ours(active) || active === null) {
+        if (claim() !== null) moveFocus.current = null;
+        return;
+      }
+      moveFocus.current = {
+        ended: false,
+        held: active,
+        key,
+        press,
+        scrolled: false,
+      };
+    };
+    const told = (where: "placed" | "restored") => (where === "placed" ? placed() : restored());
+    const moved =
+      lanes && lane !== undefined
+        ? moveCardToLane(key, target.status, lane, target.insertionIndex, told)
+        : moveCard(key, target.status, target.insertionIndex, told);
+    // The move's last draw comes with the read it ends with, so the claim ends on that draw: a
+    // claim that outlived its move would take the focus to this card at a draw of someone
+    // else's making.
+    void moved.finally(() => {
+      if (moveFocus.current?.press === press) moveFocus.current.ended = true;
+    });
   };
   const focusedCard = () => cardAround(document.activeElement) !== null;
   /** Copies the focused card's key or `dispatch://` reference and announces which. */
