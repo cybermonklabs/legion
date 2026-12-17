@@ -1,0 +1,74 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
+
+go_library(
+    name = "telemetry",
+    srcs = [
+        "client.go",
+        "migrate.go",
+        "run.go",
+    ],
+    # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
+    # needs no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["schema/*.up.sql"]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/pgmigrate",
+    ],
+)
+
+# The cases that run the event store, a ClickHouse and a NATS server in containers of their own
+# (telemetrytest): telemetry_containers_test.
+# keep
+CONTAINERS = [
+    "TestOneRecord",
+    "TestTheReaderRolesReadTheStoreUnderTheirLimits",
+    "TestTheReferencePageListsEveryColumn",
+    "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+]
+
+go_test(
+    name = "telemetry_test",
+    srcs = [
+        "store_test.go",
+        "telemetry_test.go",
+    ],
+    # The container cases are telemetry_containers_test's.
+    args = [
+        "-test.skip",
+        anchored(CONTAINERS),
+    ],  # keep
+    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
+    data = ["REFERENCE.md"],  # keep
+    embed = [":telemetry"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# The container cases: each starts the ClickHouse copy and the NATS hub's copy of
+# .github/ci-images.yaml, loaded from the oci_load its images name under the tags
+# bazel/images/tags.bzl gives them.
+# keep
+go_test_part(
+    name = "telemetry_containers_test",
+    of = "telemetry_test",
+    args = [
+        "-test.run",
+        anchored(CONTAINERS),
+    ],
+    env = {
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_3_alpine"],
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_3_alpine",
+    ],
+    tags = ["requires-docker"],
+)

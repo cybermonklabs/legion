@@ -1,0 +1,15 @@
+{
+  "route": "stored",
+  "subject": "notifications.ci.acme.gadgets.workflow_job",
+  "body": {
+    "event_id": "evt-ci-marker",
+    "source": "github",
+    "source_event_id": "0a1b2c3d-4b5a-11f1-8000-000000000003",
+    "topic": "notifications.ci.acme.gadgets.workflow_job",
+    "dedupe_key": "github.0a1b2c3d-4b5a-11f1-8000-000000000003",
+    "issued_at": 1797401800000,
+    "payload_summary": "workflow_job completed acme/gadgets: body left out, 1100000 bytes, past the hub's max payload of 1048576 bytes",
+    "payload": "{\"body_omitted\":\"past the hub's max payload of 1048576 bytes\",\"body_bytes\":1100000,\"event\":\"workflow_job\",\"action\":\"completed\",\"delivery\":\"0a1b2c3d-4b5a-11f1-8000-000000000003\",\"repository\":\"acme/gadgets\",\"object_id\":\"77002\",\"head_sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
+    "trace_id": "trace-ci-marker"
+  }
+}

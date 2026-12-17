@@ -80,10 +80,36 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: telemetrytest.Image, the ClickHouse
+# //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test starts.
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.3-alpine row: testnats.HubImage, the NATS server
+# //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test starts.
+oci.pull(
+    name = "ci_nats_2_15_3_alpine",
+    digest = "sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_clickhouse_server",
     "ci_nats_2_10",
+    "ci_nats_2_15_3_alpine",
     "ci_pgvector_textsearch",
 )
 

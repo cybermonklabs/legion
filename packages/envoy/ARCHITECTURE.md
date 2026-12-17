@@ -38,6 +38,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
+- Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
+  Dispatch writes no row of the store: ClickHouse reads the owners' subjects of the bus with its NATS table engine, each table through a JetStream durable of its own, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
+  The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+
 ### The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.

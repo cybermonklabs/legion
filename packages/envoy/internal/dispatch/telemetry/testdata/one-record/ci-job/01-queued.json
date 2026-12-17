@@ -1,0 +1,15 @@
+{
+  "route": "stored",
+  "subject": "notifications.ci.acme.gadgets.workflow_job",
+  "body": {
+    "event_id": "evt-ci-queued",
+    "source": "github",
+    "source_event_id": "0a1b2c3d-4b5a-11f1-8000-000000000001",
+    "topic": "notifications.ci.acme.gadgets.workflow_job",
+    "dedupe_key": "github.0a1b2c3d-4b5a-11f1-8000-000000000001",
+    "issued_at": 1797400800000,
+    "payload_summary": "workflow_job queued acme/gadgets: test run 5500 queued",
+    "payload": "{\"action\":\"queued\",\"repository\":{\"full_name\":\"acme/gadgets\"},\"workflow_job\":{\"id\":77001,\"run_id\":5500,\"run_attempt\":2,\"name\":\"test\",\"workflow_name\":\"CI\",\"head_branch\":\"legion/GD-3\",\"head_sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"status\":\"queued\",\"conclusion\":null,\"labels\":[\"ubuntu-24.04\"],\"runner_name\":null,\"created_at\":\"2026-12-16T06:00:00Z\",\"started_at\":\"2026-12-16T06:00:00Z\",\"completed_at\":null}}",
+    "trace_id": "trace-ci-queued"
+  }
+}

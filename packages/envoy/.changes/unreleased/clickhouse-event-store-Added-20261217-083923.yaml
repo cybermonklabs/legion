@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch's server applies Legion's event store schema to ClickHouse at boot when
+  `DISPATCH_CLICKHOUSE_URL` is set, with `DISPATCH_CLICKHOUSE_SCHEMA_USER`,
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` (or its `_FILE` form) and `DISPATCH_CLICKHOUSE_NATS_COLLECTION`.
+  The schema has NATS tables that read `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS` through the
+  durables `clickhouse-notifications` and `clickhouse-ci`, the raw table `events.bus`, and tables
+  that keep one row for each event under its owner's id: Dispatch's events and records, each
+  daemon's state and worker events, GitHub's deliveries, CI jobs and runs, and the listener's
+  `refused_message_end`. It also creates the roles `legion_reader` and `legion_dispatch_reader`.
+  A run that fails is logged, Dispatch serves on, and the run is tried again every 5 minutes.
+  `internal/dispatch/telemetry/REFERENCE.md` describes each table and column.
+time: 2026-12-17T08:39:23Z
+custom:
+  Issue: clickhouse-event-store

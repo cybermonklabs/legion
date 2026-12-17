@@ -290,16 +290,79 @@ SELECT
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_CI_EVENTS'
-    AND startsWith(subject, 'notifications.ci.')
+    AND endsWith(subject, '.workflow_job')
     AND NOT JSONHas(github, 'body_omitted')
     AND job_id > 0;
 
--- The CI stream's markers: a workflow_job delivery too large for the hub, stored as the delivery's
--- name without its body. events.ci_jobs skips each, and this table counts them, by delivery.
-CREATE TABLE IF NOT EXISTS events.ci_job_markers (
+-- GitHub Actions workflow runs, from the CI stream alone, one row for each run attempt: its
+-- repository, run id and attempt. Each workflow_run action GitHub sends replaces the row of an
+-- earlier action (requested, in_progress, completed, by action_rank), and the same action
+-- delivered again is the same row; a new attempt of a run is a row of its own.
+CREATE TABLE IF NOT EXISTS events.ci_runs (
+    repository String,
+    run_id UInt64,
+    run_attempt UInt32,
+    action LowCardinality(String),
+    action_rank UInt8,
+    status LowCardinality(String),
+    conclusion LowCardinality(String),
+    workflow_id UInt64,
+    name String,
+    path String,
+    event LowCardinality(String),
+    head_branch String,
+    head_sha String,
+    pull_requests Array(UInt64),
+    created_at Nullable(DateTime64(3, 'UTC')),
+    run_started_at Nullable(DateTime64(3, 'UTC')),
+    updated_at Nullable(DateTime64(3, 'UTC')),
+    delivery_id String,
+    received_at DateTime64(3, 'UTC'),
+    written_at DateTime64(3, 'UTC')
+) ENGINE = ReplicatedReplacingMergeTree(action_rank)
+ORDER BY (repository, run_id, run_attempt)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_runs_mv TO events.ci_runs AS
+WITH
+    JSONExtractString(body, 'payload') AS github,
+    JSONExtractString(github, 'action') AS run_action
+SELECT
+    lower(JSONExtractString(github, 'repository', 'full_name')) AS repository,
+    JSONExtractUInt(github, 'workflow_run', 'id') AS run_id,
+    toUInt32(JSONExtractUInt(github, 'workflow_run', 'run_attempt')) AS run_attempt,
+    run_action AS action,
+    toUInt8(multiIf(run_action = 'requested', 1, run_action = 'in_progress', 2, run_action = 'completed', 3, 0)) AS action_rank,
+    JSONExtractString(github, 'workflow_run', 'status') AS status,
+    JSONExtractString(github, 'workflow_run', 'conclusion') AS conclusion,
+    JSONExtractUInt(github, 'workflow_run', 'workflow_id') AS workflow_id,
+    JSONExtractString(github, 'workflow_run', 'name') AS name,
+    JSONExtractString(github, 'workflow_run', 'path') AS path,
+    JSONExtractString(github, 'workflow_run', 'event') AS event,
+    JSONExtractString(github, 'workflow_run', 'head_branch') AS head_branch,
+    JSONExtractString(github, 'workflow_run', 'head_sha') AS head_sha,
+    arrayMap(pull_request -> JSONExtractUInt(pull_request, 'number'), JSONExtractArrayRaw(github, 'workflow_run', 'pull_requests')) AS pull_requests,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_run', 'created_at'), 3, 'UTC') AS created_at,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_run', 'run_started_at'), 3, 'UTC') AS run_started_at,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_run', 'updated_at'), 3, 'UTC') AS updated_at,
+    JSONExtractString(body, 'source_event_id') AS delivery_id,
+    fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
+    written_at
+FROM events.bus
+WHERE stream = 'ENVOY_CI_EVENTS'
+    AND startsWith(subject, 'notifications.ci.')
+    AND endsWith(subject, '.workflow_run')
+    AND NOT JSONHas(github, 'body_omitted')
+    AND run_id > 0;
+
+-- The CI stream's markers: a workflow_job or workflow_run delivery too large for the hub, stored as
+-- the delivery's name without its body. events.ci_jobs and events.ci_runs skip each, and this table
+-- counts them, by delivery.
+CREATE TABLE IF NOT EXISTS events.ci_markers (
     repository String,
     delivery_id String,
-    job_id UInt64,
+    event LowCardinality(String),
+    object_id UInt64,
     action LowCardinality(String),
     head_sha String,
     body_bytes UInt64,
@@ -310,12 +373,13 @@ CREATE TABLE IF NOT EXISTS events.ci_job_markers (
 ORDER BY (repository, delivery_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_job_markers_mv TO events.ci_job_markers AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_markers_mv TO events.ci_markers AS
 WITH JSONExtractString(body, 'payload') AS marker
 SELECT
     lower(JSONExtractString(marker, 'repository')) AS repository,
     JSONExtractString(marker, 'delivery') AS delivery_id,
-    toUInt64OrZero(JSONExtractString(marker, 'object_id')) AS job_id,
+    JSONExtractString(marker, 'event') AS event,
+    toUInt64OrZero(JSONExtractString(marker, 'object_id')) AS object_id,
     JSONExtractString(marker, 'action') AS action,
     JSONExtractString(marker, 'head_sha') AS head_sha,
     JSONExtractUInt(marker, 'body_bytes') AS body_bytes,
@@ -410,8 +474,6 @@ FROM events.nats_ci;
 -- the importers or the dashboards. The deployment makes the users and grants them these roles.
 CREATE ROLE IF NOT EXISTS legion_reader;
 
-CREATE ROLE IF NOT EXISTS legion_dispatch_reader;
-
 CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader SETTINGS
     max_execution_time = 5 MAX 5,
     timeout_overflow_mode = 'throw' CONST,
@@ -420,8 +482,9 @@ CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader SETTINGS
     max_bytes_to_read = 200000000 MAX 200000000,
     read_overflow_mode = 'throw' CONST,
     max_result_rows = 100000 MAX 100000,
-    result_overflow_mode = 'throw' CONST
-TO legion_dispatch_reader;
+    result_overflow_mode = 'throw' CONST;
+
+CREATE ROLE IF NOT EXISTS legion_dispatch_reader SETTINGS PROFILE 'legion_dispatch_reader';
 
 GRANT SELECT ON events.legion_schema_versions TO legion_reader, legion_dispatch_reader;
 
@@ -439,6 +502,8 @@ GRANT SELECT ON events.github_deliveries TO legion_reader, legion_dispatch_reade
 
 GRANT SELECT ON events.ci_jobs TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.ci_job_markers TO legion_reader, legion_dispatch_reader;
+GRANT SELECT ON events.ci_runs TO legion_reader, legion_dispatch_reader;
+
+GRANT SELECT ON events.ci_markers TO legion_reader, legion_dispatch_reader;
 
 GRANT SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;
