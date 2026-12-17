@@ -134,13 +134,19 @@ function pastBoxBelow(text: string, item: Item, head: ListMarker): number | unde
 
 /** Where the words of `item` start where its marker line holds none of them, as the Proof editor
  *  reads them: past the task's box GFM reads on the next line (`pastBoxBelow`), or at the start of
- *  the first paragraph there, with a box GFM reads as words (`openingWords`). Undefined for any
- *  other item. */
+ *  the first paragraph there, with a box GFM reads as words (`openingWords`), in both past the
+ *  opening delimiters of the marks the words open with (`afterOpeners`), where the editor's caret
+ *  stands. Undefined for any other item. */
 function wordsBelowMarker(text: string, item: Item): number | undefined {
   const at = item.position?.start.offset;
   const head = at === undefined ? undefined : markerAt(text, at);
   if (head === undefined) return undefined;
-  return pastBoxBelow(text, item, head) ?? openingWords(text, item, head);
+  const box = pastBoxBelow(text, item, head);
+  if (box !== undefined) return box;
+  const words = openingWords(text, item, head);
+  const first = item.children[0];
+  if (words === undefined || first?.type !== "paragraph") return words;
+  return afterOpeners(text, first.children, words);
 }
 
 /** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
@@ -441,14 +447,35 @@ function selectionTabEdit(
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items, tree);
   const to = toItemWords(text, givenTo, items, tree);
+  /** Where `end`, an end of the selection, stands after `spaced`: where it maps it, but an end at
+   *  the inner marker of a line of two markers, the outer item's place, goes to the inner item's
+   *  words where the key puts that marker at the start of a line of its own, as the Proof editor's
+   *  selection has no place before a marker, and a word typed over the selection would make the
+   *  marker words. */
+  const landing = (spaced: ListTabEdit, end: number): number => {
+    const mapped = spaced.map(end);
+    const head = markerAt(text, end);
+    if (head === undefined || /^[ \t>]*$/.test(text.slice(lineStart(text, end), end)))
+      return mapped;
+    const written = text.slice(0, spaced.start) + spaced.replacement + text.slice(spaced.end);
+    if (!/^[ \t>]*$/.test(written.slice(lineStart(written, mapped), mapped))) return mapped;
+    return spaced.map(wordsPlace(text, head, end, itemAt(tree, end)));
+  };
   const placed = (spaced: ListTabEdit): ListTabEdit => {
-    if (from === givenFrom && to === givenTo) return spaced;
-    const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from);
-    const toPlace = to === givenTo ? to : afterOpeners(text, wordsAt(tree, to), to);
+    // Ends that both stand at one item's words are one caret there, past the opening delimiters
+    // of the marks the words open with, though one of them already stood at their start.
+    const caret = from === to ? afterOpeners(text, wordsAt(tree, from), from) : undefined;
+    const fromPlace =
+      caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from));
+    const toPlace = caret ?? (to === givenTo ? to : afterOpeners(text, wordsAt(tree, to), to));
     return {
       ...spaced,
       map: (position) =>
-        spaced.map(position === givenFrom ? fromPlace : position === givenTo ? toPlace : position),
+        position === givenFrom
+          ? landing(spaced, fromPlace)
+          : position === givenTo
+            ? landing(spaced, toPlace)
+            : spaced.map(position),
     };
   };
   if (from === to) {
