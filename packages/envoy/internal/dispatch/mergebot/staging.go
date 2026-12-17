@@ -97,6 +97,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			return
 		}
 		if ended {
+			// A follower of a group that ended red is discarded in the same step, before any of
+			// its results can stand.
+			if len(chain) > 1 {
+				if _, err := b.Stagings.DiscardFollowers(ctx, repo); err != nil {
+					b.log().Warn("dispatch: merge bot: discard followers", "repo", repo, "error", err)
+				}
+			}
 			if err := b.finishStagings(ctx, repo); err != nil {
 				b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 			}

@@ -437,18 +437,44 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false
 		}
 	}
+	// At a depth above 1 the group recorded is the next one of the chain: one that no live staging
+	// already holds. At depth 1 no group is built behind another, so the record stays the whole
+	// ready group.
+	var ahead map[int]bool
+	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil && b.ChainDepths.Of(repo) > 1 {
+		chain, _, err := b.Stagings.InFlightStagings(ctx, repo)
+		if err != nil {
+			log.Error("dispatch: merge bot: read the stagings in flight", "error", err)
+			return false
+		}
+		for _, s := range chain {
+			if !s.DiscardedAt.IsZero() {
+				continue
+			}
+			if ahead == nil {
+				ahead = map[int]bool{}
+			}
+			for _, m := range s.Members {
+				ahead[m.Number] = true
+			}
+		}
+	}
 	orders, orderResults, err := b.readPersonOrders(ctx, repo, seen)
 	if err != nil {
 		log.Error("dispatch: merge bot: read person orders", "error", err)
 		return false
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, Ahead: ahead, PersonOrders: orders})
 	outcome := func(number int) (bool, string, bool) {
 		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
 			return true, "", true
 		}
 		if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == number }); i >= 0 {
+			// A group ahead holds it: the group that took it decided the order, not this one.
+			if group.LeftOut[i].Reason == LeftOutInGroupAhead {
+				return false, "", false
+			}
 			return false, "left out of the group: " + string(group.LeftOut[i].Reason), true
 		}
 		return false, "", false

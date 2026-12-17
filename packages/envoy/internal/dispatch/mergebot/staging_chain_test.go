@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // holdChainRuns leaves every staging run in progress until a test ends it.
@@ -196,8 +197,9 @@ func TestMergeBotRecoveryTheThirdCancelAheadDiscardsTheFollower(t *testing.T) {
 func TestMergeBotStagingADiscardedFollowerKeepsItsSlotUntilItsRunEnds(t *testing.T) {
 	t.Parallel()
 	r, a, b := newChainRig(t, groupB())
-	r.g.jobs[runOf(t, r, a, 1)] = redStagingJobs()
-	r.g.failures[runOf(t, r, a, 1)] = mergebot.RunFailures{}
+	// #2's own test fails: A ends leaves, with no halves to wait for.
+	r.g.jobs[runOf(t, r, a, 1)] = pushRedJobs()
+	r.g.failures[runOf(t, r, a, 1)] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 	r.step(t)
 	if follower := stagingOf(t, r, b.ID); follower.DiscardedAt.IsZero() || !follower.EndedAt.IsZero() {
 		t.Fatalf("the follower of a red group ahead was not discarded with its run unended: %+v", follower)
@@ -244,6 +246,7 @@ func TestMergeBotStagingAOneUnitFollowerWithAnUnknownCauseRunsAloneOnMainBeforeA
 		t.Fatalf("the unit ran again on a speculative base: %+v, %v", chain, err)
 	}
 	r.g.jobs[runOf(t, r, a, 1)] = greenStagingJobs()
+	r.step(t) // A passes and ends.
 	r.step(t)
 	alone, _, found, err := r.s.InFlightStaging(t.Context(), stagingRepo)
 	if err != nil || !found || alone.Ahead != uuid.Nil || alone.BaseSHA != r.group.BaseSHA || !slices.EqualFunc(alone.Members, unit, sameMember) {
@@ -256,5 +259,43 @@ func TestMergeBotStagingAOneUnitFollowerWithAnUnknownCauseRunsAloneOnMainBeforeA
 	}
 	if hold, err := r.s.StagingHold(t.Context(), stagingRepo, unit); err != nil || hold.Count != 1 || !hold.Holds(r.group.BaseSHA) {
 		t.Fatalf("the unit is not held after its run on main failed: %+v %v", hold, err)
+	}
+}
+
+// While a group is in flight at depth 2, the group the bot records is the next one of the chain:
+// the ready pull requests the group in flight does not hold. At depth 1 the record stays the whole
+// ready group, as before chaining.
+func TestMergeBotStagingRecordsTheNextGroupOfTheChain(t *testing.T) {
+	t.Parallel()
+	for _, depth := range []int{1, 2} {
+		r := newStagingRig(t)
+		r.b.ChainDepths = mergebot.ChainDepths{stagingRepo: depth}
+		r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+		holdChainRuns(r)
+		all := r.group.Members
+		r.group.Members = all[:2]
+		r.recordGroup(t)
+		r.step(t)
+		var now time.Time
+		if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = storetest.Judgement(t, r.p, now), now
+		mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+		if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
+			t.Fatalf("depth %d: the group was not recorded; %s", depth, r.logs.String())
+		}
+		group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+		if err != nil || !found {
+			t.Fatalf("depth %d: last group = %t, %v", depth, found, err)
+		}
+		wantMembers, wantReason := []int{3, 4}, mergebot.LeftOutInGroupAhead
+		if depth == 1 {
+			wantMembers, wantReason = []int{1, 2}, mergebot.LeftOutBeyondSize
+		}
+		if !slices.Equal(botMembers(group), wantMembers) || len(group.LeftOut) != 2 ||
+			group.LeftOut[0].Reason != wantReason || group.LeftOut[1].Reason != wantReason {
+			t.Fatalf("depth %d: recorded group holds %v and leaves out\n%v\nwant %v and the rest %s", depth, botMembers(group), leftOutText(group.LeftOut), wantMembers, wantReason)
+		}
 	}
 }
