@@ -54,8 +54,10 @@ TOOLS = {
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
-    # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
-    # test hands docker itself.
+    # Docker Compose: the release production's hosts install (packages/envoy/deploy/scripts), and
+    # 2.12.2, the oldest release the deploy scripts support, each a plugin binary a test runs
+    # straight.
+    "docker_compose": struct(files = {"DOCKER_COMPOSE": "//bazel/tools:docker_compose"}),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "go": struct(
         path = ["//bazel/tools:go"],

@@ -357,6 +357,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "docker_compose_linux_amd64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose",
+)
+
+ci_tools_archive(
+    name = "docker_compose_linux_arm64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose-aarch64",
+)
+
+ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',
     ci_tools = "//:.github/ci-tools.yaml",

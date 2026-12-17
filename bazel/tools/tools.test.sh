@@ -98,9 +98,11 @@ case $tool in
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
-  docker_compose_2_12_2)
-    case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
-    prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+  docker_compose | docker_compose_2_12_2)
+    variable=DOCKER_COMPOSE${tool#docker_compose}
+    variable=${variable^^}
+    case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    prints "$release" "${!variable}" version --short
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null

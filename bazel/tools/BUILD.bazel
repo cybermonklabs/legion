@@ -187,6 +187,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "docker_compose",
+    repository = "docker_compose",
+    target = "docker-compose",
+)
+
+linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
@@ -295,6 +301,7 @@ linux_tool(
         "claude": ["claude"],
         "codex": ["codex"],
         "crane": ["crane"],
+        "docker_compose": ["docker_compose"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "go": [],
         "gofmt": [],
