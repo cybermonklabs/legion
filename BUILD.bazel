@@ -81,7 +81,10 @@ exports_files(
 # keep
 exports_files(
     ["MODULE.bazel"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -1254,12 +1257,12 @@ exports_files(
     ],
 )
 
-# The native carry image check reads the checkout's Bazel configuration.
+# The native carry image check reads the checkout's Bazel configuration; MODULE.bazel is exported
+# to it beside CI's reach above.
 # keep
 exports_files(
     [
         ".bazelversion",
-        "MODULE.bazel",
         "MODULE.bazel.lock",
         "REPO.bazel",
     ],
