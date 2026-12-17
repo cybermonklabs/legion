@@ -902,6 +902,21 @@ type Config struct {
 	// principal, its from, because a handover lets the person's account's session names cross
 	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
+	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
+	// (BROKER_PERSON_CONTAINERS), a lowercase domain name such as example.com. A person signed in
+	// as <local>@<this domain> stores a credential in <kind>.<local>; a person of any other domain
+	// stores none, since two domains can hold one local part and a container's name holds only
+	// that part. Required with BROKER_PERSON_CONTAINERS, and refused without it.
+	PersonDomain string
+	// BROKER_PERSON_CONTAINERS: the kinds of a person's container the broker writes for a person
+	// signed in on their own machine (api's PUT /v1/operator/containers/{name}), a JSON list
+	// policy.ParseContainerKinds reads, such as
+	// [{"kind":"github","type":"github-app","tiers":["agent"],"github_owners":"example-org"}].
+	// The broker writes those containers with its own store credential, so it refuses to start
+	// with this set on a store it does not write (secretstore.Opened.Writer), and on a profiles
+	// file that declares no kind of an entry's name, since each container goes behind its kind.
+	// Unset, the broker writes no container.
+	PersonContainers []policy.ContainerKind
 	// BROKER_SESSION_ACCOUNT_PAIRS: pairs of Kubernetes service accounts that take each other's
 	// session names, whitespace-separated <account>=<account> entries, each account
 	// system:serviceaccount:<namespace>:<name> as BROKER_SERVICES writes one, such as
@@ -1818,6 +1833,32 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 		people[account] = person
 	}
 	return people, nil
+}
+
+// personDomainPattern is a lowercase domain name of two or more labels, each of letters, digits
+// and inner hyphens: the part of a person's email after its @ as record.CanonicalLogin leaves it.
+var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
+// BROKER_PERSON_DOMAIN beside it. A domain is required with kinds, since without it any person
+// whose local part is a container's namespace would own it, and refused without them, since it
+// would then say the broker writes containers it does not; one that is no lowercase domain name is
+// refused, since no person's canonical login would end in it.
+func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, string, error) {
+	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
+	if err != nil {
+		return nil, "", err
+	}
+	domain = strings.TrimSpace(domain)
+	switch {
+	case len(kinds) > 0 && domain == "":
+		return nil, "", errors.New("BROKER_PERSON_CONTAINERS needs BROKER_PERSON_DOMAIN: the domain whose people own the containers, since a container's name holds only the part of a person's email before its @")
+	case len(kinds) == 0 && domain != "":
+		return nil, "", errors.New("BROKER_PERSON_DOMAIN is set and BROKER_PERSON_CONTAINERS declares no kind: the broker writes no person's container without one, so set both or neither")
+	case domain != "" && !personDomainPattern.MatchString(domain):
+		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
+	}
+	return kinds, domain, nil
 }
 
 // mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
@@ -3303,6 +3344,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := mappedAccountRefusal(&cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN")); err != nil {
 		return Config{}, err
 	}
 	var sessionSeconds int

@@ -1150,6 +1150,11 @@ func explainSearch(t *testing.T, database *store.Store, statement explaintest.St
 // under, on the connection it holds for one measurement.
 const explainSearchStatement = "explain_search_statement"
 
+// explainOneBlockReads is the setting under which explainSearchSamples counts shared buffers: each
+// read of a read stream reads one block, so that every block a counted run reads is counted
+// (explainSearchSamples says why).
+const explainOneBlockReads = "set local io_combine_limit = 1"
+
 // explainSearchSamples runs statement as EXPLAIN (options, FORMAT JSON) in one transaction of its
 // own, under the settings of scan (searchScanSettings) with jit off (asOfJITOff says why):
 // warmups runs, whose plans it does not decode, then countedRuns counted runs. It answers the
@@ -1207,6 +1212,27 @@ const explainSearchStatement = "explain_search_statement"
 // the statement's locks for the first time: the first counted run, and sometimes the second, then
 // reads back the catalog entries that reset dropped, mostly in its planning but a few blocks in its
 // plan, and those reads show that too.
+//
+// Where options count shared buffers, every read of a read stream in the transaction is also one
+// block (explainOneBlockReads), so that each block a counted run reads is counted. A sequential or
+// bitmap heap scan reads its table through a read stream, which joins up to io_combine_limit
+// neighbouring blocks into one read (read_stream.c). Each block such a read takes is pinned at
+// once, and counted at once if it is a hit; a miss is counted when its read starts. Under an
+// io_method other than sync, as the tests' servers run, a read that finds another backend reading
+// one of its blocks stops short of that block (AsyncReadBuffers, bufmgr.c), and hands it and the
+// blocks after it, still pinned, to the next read. When that other backend has made the block
+// valid by then, the next read takes it as a hit without counting it, in neither the plan node's
+// hits nor its reads (StartReadBuffersImpl, bufmgr.c, at PostgreSQL 18.7 and at master). So a
+// scan can count fewer blocks than it read when another backend reads the same blocks of the same
+// table from outside shared buffers at the same moment: on the tests' shared server, a search of
+// the same database that runs beside the measurement, while other tests push its pages out of the
+// 128 MB of shared buffers. The walk of a meaning arm is such a scan, a bitmap heap scan of
+// embeddings, and two readings of one statement then differed there by a few blocks (INFRA-8556).
+// With io_combine_limit at 1 every read is one block, which no read stops short of and none hands
+// on: each block is counted when it is pinned or when its read starts, or, if another backend read
+// it first, when this read finds it valid (AsyncReadBuffers). A scan that runs to its end, as each
+// walk does into its sort, pins the same blocks as before, and the planner does not read the
+// setting.
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -1227,7 +1253,12 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			t.Errorf("deallocate the %s: %v", what, err)
 		}
 	}()
-	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan") {
+	fenced := explainCountsBuffers(options)
+	settings := append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
+	if fenced {
+		settings = append(settings, explainOneBlockReads)
+	}
+	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -1235,7 +1266,6 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	if countedRuns > 1 {
 		explainHoldPlannerInputs(t, tx, what)
 	}
-	fenced := explainCountsBuffers(options)
 	var fence explainFence
 	if fenced {
 		fence = newExplainFence(t, tx, what)
@@ -1506,15 +1536,17 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 // (explainSearchSamples), behind the fence explainSearchSamples puts around counted runs that
 // count shared buffers. The fence makes the transaction hold a lock on each TOAST table and its
 // index to its end, so a detoast in a counted run takes no fresh lock, which would let a reset of
-// the backend's catalog caches land in that run. It answers each meaning arm by its window kind
-// (meaningArms), with every field and the reads by scan taken from the one counted run whose root
-// read the fewest shared buffers, first on a tie, and with the blocks of the catalogs each counted
-// run read (cutReadsArm.catalogReads): anything but zeros there means a reset reached a counted
-// run all the same, as one still can where a run parses an SQL function's text body
-// (explainSearchSamples says where). The second counted run is there for the check that both runs
-// agree on their plan and row work. Nothing here reads a node's time, so the runs leave out
-// EXPLAIN's clock reads around each row of each node (TIMING OFF): ANALYZE still counts each
-// node's rows, loops and buffers, the figures every caller reads.
+// the backend's catalog caches land in that run. The counted runs also read each block of a read
+// stream on its own (explainOneBlockReads), so that a walk's bitmap heap scan counts each block it
+// reads even where another backend reads the same blocks at the same moment. It answers each
+// meaning arm by its window kind (meaningArms), with every field and the reads by scan taken from
+// the one counted run whose root read the fewest shared buffers, first on a tie, and with the
+// blocks of the catalogs each counted run read (cutReadsArm.catalogReads): anything but zeros
+// there means a reset reached a counted run all the same, as one still can where a run parses an
+// SQL function's text body (explainSearchSamples says where). The second counted run is there for
+// the check that both runs agree on their plan and row work. Nothing here reads a node's time, so
+// the runs leave out EXPLAIN's clock reads around each row of each node (TIMING OFF): ANALYZE
+// still counts each node's rows, loops and buffers, the figures every caller reads.
 //
 // An arm's issue reads are the loops of its scans of the issues table whose alias is not
 // present_issue's: the issues shadow's, which every arm but the issue arm reads after its walk for
