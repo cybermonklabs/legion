@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
@@ -20,6 +21,10 @@ interface RewritePress extends AskPress {
 export interface AskRewrite {
   /** What the rewrite's badge draws (`RewriteBadge`), and what a press of it does. */
   readonly badge: ComponentProps<typeof RewriteBadge>;
+  /** The question so far while the model writes the rewrite, drawn in place of the question
+   *  until the rewrite applies: none before its first words, once the run ended, and where the
+   *  draft's stream went before its end. */
+  readonly draft: string | undefined;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
   readonly original: TextWording | undefined;
@@ -98,16 +103,22 @@ export function useAskRewrite({
   const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
-  // In a decision block the agent's wording stands in place of the document's text: the block's
-  // frame is marked while it does, and its content hole hides (`styles.css`). The mark is on the
-  // frame, outside the editor's content, so the editor reads nothing of it.
-  const showsOriginalInBlock = inBlock && original !== undefined;
+  // The draft is read once Dispatch holds the run, the press landed or the read says one runs: a
+  // read sent before the run's commit finds no run, and its stream ends at once.
+  const draftPath =
+    shownRewrite?.state === "rewriting" ? `/api/v1/asks/${ask.id}/rewrites/stream` : null;
+  const draft = useModelDraft<{ readonly body: string } | null>(draftPath)?.body || undefined;
+  // In a decision block the card's own wording, the agent's or the model's draft, stands in place
+  // of the document's text: the block's frame is marked while it does, and its content hole hides
+  // (`styles.css`). The mark is on the frame, outside the editor's content, so the editor reads
+  // nothing of it.
+  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {
     const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!showsOriginalInBlock || frameElement == null) return undefined;
+    if (!ownWordsInBlock || frameElement == null) return undefined;
     frameElement.setAttribute("data-ask-original", "");
     return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, showsOriginalInBlock]);
+  }, [root, ownWordsInBlock]);
   const isOpen = ask.state === "open";
   const startRewrite = () => {
     if (!isOpen || isApproval || rewriteRunning) return;
@@ -119,7 +130,9 @@ export function useAskRewrite({
     "rewrite",
     press?.askId === ask.id ? press : undefined,
     rewriteRunning
-      ? "running"
+      ? draft === undefined
+        ? "running"
+        : "draft"
       : shownRewrite?.state === "rewritten"
         ? "words"
         : shownRewrite?.state === "failed"
@@ -136,6 +149,7 @@ export function useAskRewrite({
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    draft,
     original,
     running: rewriteRunning,
     start: startRewrite,

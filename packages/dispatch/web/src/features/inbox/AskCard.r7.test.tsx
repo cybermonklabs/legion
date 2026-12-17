@@ -3,6 +3,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -443,6 +444,105 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     view.unmount();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+// While the model writes the rewrite, the card draws the question so far in place of the
+// question, and the options as they are, until the read carries the rewrite.
+test("Rewrite draws the model's draft as the question while it runs, then the rewrite", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: "2026-10-08T00:04:00Z",
+      by: "person",
+      original: agentWording,
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(keyedCard(ask));
+  try {
+    await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() =>
+      expect(streams.reads.map((read) => read.path)).toEqual([
+        `/api/v1/asks/${ask.id}/rewrites/stream`,
+      ])
+    );
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
+    expect(await card().findByText("Ship the release")).toBeTruthy();
+    expect(card().queryByText(ask.question)).not.toBeInTheDocument();
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+    expect(card().getByRole("radio", { name: "Ship Go out today." })).toBeTruthy();
+
+    // A new try writes its draft again from nothing: the card draws the question as it is.
+    act(() => streams.reads[0]?.give(draftFrame(null)));
+    expect(await card().findByText(ask.question)).toBeTruthy();
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship today?" })));
+    expect(await card().findByText("Ship today?")).toBeTruthy();
+
+    // The stream's end keeps the last draft until the read says how the run ended.
+    act(() => streams.reads[0]?.give(END_FRAME));
+    expect(card().getByText("Ship today?")).toBeTruthy();
+    const rewritten = "Ship it today, or hold it a week?";
+    rerender(
+      keyedCard({
+        ...ask,
+        question: rewritten,
+        rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewritten" },
+      })
+    );
+    expect(await card().findByText(rewritten)).toBeTruthy();
+    expect(card().queryByText("Ship today?")).not.toBeInTheDocument();
+    expect(streams.reads).toHaveLength(1);
+  } finally {
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+// A page loaded while a rewrite runs reads its draft too. A stream that goes before its end leaves
+// no draft, so the card never draws a draft as the final wording: it draws the read's.
+test("a draft whose stream drops leaves the card on the ask's read until the read carries the rewrite", async () => {
+  const ask = openAsk({
+    rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewriting" },
+  });
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(keyedCard(ask));
+  try {
+    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
+    expect(await card().findByText("Ship the rel")).toBeTruthy();
+    act(() => streams.reads[0]?.drop());
+    expect(await card().findByText(ask.question)).toBeTruthy();
+    expect(card().queryByText("Ship the rel")).not.toBeInTheDocument();
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+
+    const rewritten = "Ship it today, or hold it a week?";
+    rerender(
+      keyedCard({
+        ...ask,
+        question: rewritten,
+        rewrite: {
+          at: "2026-10-08T00:06:00Z",
+          by: "person",
+          original: agentWording,
+          state: "rewritten",
+        },
+      })
+    );
+    expect(await card().findByText(rewritten)).toBeTruthy();
+  } finally {
+    view.unmount();
+    streams.readStream.mockRestore();
   }
 });
 

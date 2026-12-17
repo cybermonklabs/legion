@@ -71,6 +71,8 @@ export interface FakeModelRequest {
   releasedAt?: number;
   /** Set only when the listener returns its response, after the delay; absent while pending. */
   answeredAt?: number;
+  /** Set only for a streamed reply sent in pieces (`chunkMs`), when its first piece was sent. */
+  firstPieceAt?: number;
   /** The actual response's HTTP status, absent while pending. */
   status?: number;
   /** The actual response body, including protocol framing for a streamed reply; for a streamed
@@ -192,8 +194,10 @@ function piecesOf(text: string, chunkMs: number | undefined): string[] {
 }
 
 /** A streamed reply: `head`, the events of the text's pieces, each `chunkMs` after the one before
- *  where it is set, then `tail`. */
+ *  where it is set, then `tail`. A reply sent in pieces stamps `request.firstPieceAt` as its
+ *  first piece goes out, which a caller measures its first word from. */
 function eventStreamResponse(
+  request: FakeModelRequest,
   head: string,
   pieces: readonly string[],
   tail: string,
@@ -205,6 +209,7 @@ function eventStreamResponse(
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (sent > 0) await Bun.sleep(chunkMs);
+      else request.firstPieceAt = Date.now();
       const last = sent === pieces.length - 1;
       controller.enqueue(
         encoder.encode(`${sent === 0 ? head : ""}${pieces[sent]}${last ? tail : ""}`)
@@ -235,6 +240,7 @@ function anthropicResponse(request: FakeModelRequest, reply: FakeModelReply): Re
     });
   }
   return eventStreamResponse(
+    request,
     event("message_start", {
       message: {
         ...message,
@@ -298,6 +304,7 @@ function chatResponse(
       usage: chunkUsage,
     });
   return eventStreamResponse(
+    request,
     "",
     piecesOf(text, reply.chunkMs).map((piece, i) =>
       chunk(
