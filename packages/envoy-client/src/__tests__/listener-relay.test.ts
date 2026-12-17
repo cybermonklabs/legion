@@ -476,25 +476,28 @@ describe("a relay socket", () => {
   test("an upgrade refused 403 trades a fresh token, and waits 1 s, then 2 s, as after 4403", async () => {
     useRowGuard(30_000);
     const server = standIn();
+    const logs: string[] = [];
+    const asks = { count: 0 };
+    const stales = { count: 0 };
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 403);
-    // The stand-in stamps each upgrade on the fake clock, which moves a millisecond a turn, so the
-    // gaps the row reads below are at least the waits the relay set.
-    const step = {
-      each: () => jest.advanceTimersByTime(1),
-      state: () => `upgrades ${JSON.stringify(server.upgrades)}`,
-    };
     let trades = 0;
     await onFakeClock(async () => {
-      await opened(server, "ses_a");
+      await opened(server, "ses_a", { logs, asks, stales });
       trades = server.tradesAsked;
       server.refuseUpgrades = 403;
       server.close(1012, "listener_stopping");
-      await turnsUntil("two upgrades refused 403", () => refused().length >= 2, step);
+      await turnsUntil("the 1012 close", () => logs.some((line) => line.includes("1012")));
+      // Bun's fake clock runs a 0 ms timer only once it moves, by a millisecond at least.
+      jest.advanceTimersByTime(1);
+      // The relay tells the credential its token was refused just before it sets the next wait.
+      await turnsUntil("the first upgrade refused 403", () => stales.count === 1);
+      asksAfter(asks, 1_000);
+      await turnsUntil("the second upgrade refused 403", () => stales.count === 2);
       server.refuseUpgrades = undefined;
+      asksAfter(asks, 2_000);
       await turnsUntil(
         "the socket to open once upgrades are taken again",
-        () => opens(server).length === 2,
-        step
+        () => opens(server).length === 2
       );
     });
     const held = opens(server)[0]?.token;

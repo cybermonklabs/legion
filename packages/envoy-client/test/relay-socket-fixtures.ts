@@ -30,6 +30,9 @@ export interface Heard {
   readonly asks?: { count: number };
   /** Counts each ask the credential has answered, with headers or a failure. */
   readonly answers?: { count: number };
+  /** Counts each time the relay tells the credential that the token it presented caused an end
+   *  (`RequestCredential.stale`), which it does just before it sets the wait for its next open. */
+  readonly stales?: { count: number };
   /** The outage report the socket shares with a row's registrations; one that tells nothing
    *  where a row gives none. */
   readonly outage?: RelayOutage;
@@ -101,6 +104,10 @@ export function relaySocketFixtures(prefix: string) {
               answer.then(count, count);
             }
             return answer;
+          },
+          stale: (...args) => {
+            if (heard.stales !== undefined) heard.stales.count += 1;
+            credential.stale?.(...args);
           },
         },
         outage: heard.outage ?? { refused: () => undefined },
