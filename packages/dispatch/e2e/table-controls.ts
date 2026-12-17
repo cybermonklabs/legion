@@ -28,7 +28,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";
 import { assertPageFits } from "./unclipped";
@@ -1880,9 +1880,12 @@ async function expectOneBar(
     `${where}: ${said}, so it is not one line as tall as its tallest control`
   ).toBeLessThanOrEqual(1);
   spot?.ran("the bar is one line");
-  // The Inbox's bar starts with its switch, its search box standing in the header line.
+  // The Inbox drawer's bar starts with its switch, its search box standing in its header line. The
+  // Inbox page's bar is its one-row head from the split width, which starts with its search box as
+  // every other page's bar does; below it the page's phone bar holds the box (`PhoneInboxBar`).
+  const pageHead = name === "Inbox" && (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
   expect(reading.controls[0]?.control, `${where}: ${said}, its first control`).toBe(
-    INBOXES.includes(name) ? CONTROL.segmentedControl : CONTROL.searchBox
+    INBOXES.includes(name) && !pageHead ? CONTROL.segmentedControl : CONTROL.searchBox
   );
   spot?.ran("the bar's first control");
   expect(
@@ -2069,9 +2072,13 @@ export async function expectOneBarOn(
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
-    case "Inbox drawer":
+    case "Inbox drawer": {
+      // From the split width the Inbox page's bar is its one-row head, which leads with its
+      // search box and Done; the drawer and the phone draw the box elsewhere.
+      const head = name === "Inbox" && !phone ? ['search-box "Search asks"', 'button "Done"'] : [];
       return narrow
         ? [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -2079,6 +2086,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ]
         : [
+            ...head,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -2086,6 +2094,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'more-menu "More"',
             'bar-action "New message"',
           ];
+    }
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filters"'];
     case "Agents page":
