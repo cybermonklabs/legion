@@ -29,7 +29,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"access answers, which accept a subject DISPATCH_ACCESS_ACCOUNTS lists. Every other caller with a " +
 			"credential (a person's sign-in, a personal token, the shared agent token, any broker token, a broker " +
 			"token whose service the setting lists among them, and every service-account token while the setting " +
-			"is unset) is 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project; a " +
+			"is unset) is 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project, and a " +
+			"restricted member's is 403 RESTRICTED_MEMBER from the gate, as on every route its class holds; a " +
 			"request with no credential, or one whose credential does not verify, is answered as every route " +
 			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
