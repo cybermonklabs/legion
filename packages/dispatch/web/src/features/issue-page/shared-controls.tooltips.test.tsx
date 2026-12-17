@@ -58,10 +58,11 @@ import {
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue/text-marks";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
   architecture,

@@ -6,9 +6,10 @@ import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
-import { changeDocumentIds, decisionChanges } from "../decision-review";
+import { decisionChangeComments } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
+import { changeDocumentIds, decisionChanges } from "../review-rules";
 import { nodesInOrder } from "../tree-keys";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import {
@@ -200,7 +201,13 @@ export function useDecisionsEntries({
     [refetchAsks, refetchDecisions]
   );
   const changes = useMemo(
-    () => decisionChanges(decisions, comments, issue, documents),
+    () =>
+      decisionChanges(
+        decisions,
+        comments,
+        issue,
+        decisionChangeComments(decisions, comments, issue, documents)
+      ),
     [decisions, comments, issue, documents]
   );
   // How this issue addresses a node, which is the one rule the tree was built with, so a

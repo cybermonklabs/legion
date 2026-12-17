@@ -78,6 +78,7 @@ import { issuePriority } from "../issue/issue-priority";
 import { RepoControl } from "../issue/RepoControl";
 import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue/text-marks";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine, PRIORITY_TRIGGER_AFTER_CHIP } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -87,7 +88,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
 import {
   architecture,

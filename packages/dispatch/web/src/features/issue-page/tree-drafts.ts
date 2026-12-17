@@ -18,12 +18,7 @@ import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import {
-  type ChangeComment,
-  decisionChangeComments,
-  decisionChanges,
-  inReviewList,
-} from "./decision-review";
+import { decisionChangeComments } from "./decision-review";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   IssueTreeReads,
@@ -34,6 +29,7 @@ import type {
   NodeOption,
   TreeAsk,
 } from "./issue-tree";
+import { type ChangeComment, decisionChanges, inReviewList } from "./review-rules";
 import {
   type AskState,
   blockAttributeLabel,
@@ -171,13 +167,7 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
     reads.issue,
     reads.documents
   );
-  const changes = decisionChanges(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents,
-    placed
-  );
+  const changes = decisionChanges(reads.decisions, reads.comments, reads.issue, placed);
   addTurns(drafts, reads, context, asks, placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);

@@ -23,6 +23,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -40,7 +41,7 @@ import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
 import { threadMarks } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
-import { authorText, KEY_REPORTS, pageChrome } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,

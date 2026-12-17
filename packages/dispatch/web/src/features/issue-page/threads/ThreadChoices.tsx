@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Chip } from "../../../components/Chip";
-import { pageChrome } from "../page-structure";
+import { pageChrome } from "../../issue/text-marks";
 import { THREADS_WORDS } from "../page-words";
 
 /** One of the four choices over the list (dispatch://INFRA-5704/spec#b-r-view, R2). */

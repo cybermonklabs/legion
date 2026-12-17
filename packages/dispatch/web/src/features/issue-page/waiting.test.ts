@@ -14,8 +14,9 @@ import type {
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
-import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
+import { decisionChangeComments } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
+import { changeDocumentIds, decisionChanges } from "./review-rules";
 import { nodesInOrder } from "./tree-keys";
 
 /**
@@ -587,7 +588,7 @@ test("a person's comment on a decision block a person decided asks no change of 
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
   expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChanges(read, [change], issue)).toEqual(new Map());
   expect(changeDocumentIds(issue, read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],

@@ -10,6 +10,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -33,7 +34,6 @@ import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../nod
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
-import { authorText, pageChrome } from "../page-structure";
 import {
   type AuthorKind,
   authorKind,

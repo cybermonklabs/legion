@@ -24,7 +24,7 @@ import {
   changeDocumentIds,
   decisionChanges,
   inReviewList,
-} from "../issue-page/decision-review";
+} from "../issue-page/review-rules";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -230,7 +230,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const changed =
     issue === undefined
       ? new Map<string, ChangeComment>()
-      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
+      : decisionChanges(reads.decisions, reads.changes, issue);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {

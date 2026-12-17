@@ -19,11 +19,12 @@
  *     imports, transitively, following no import into the new page's chunk (`IssueOutlinePage`)
  *     or the Dashboard chunk (`DashboardTab`). No chunk of this set holds the new page's word list
  *     (`page-words.ts` and its `page-words-*.ts` part files), `page-structure.ts`, `RowText.tsx`,
- *     the new page's own rules (`waiting.ts`, `decision-review.ts`, which the Dashboard chunk
- *     reads, and `verification-filter/statement-state.ts`) or the model (`tree-drafts.ts`,
- *     `issue-tree.ts`, `useIssueTree.ts`). The rules Dashboard shares with today's pages live in
- *     `statement-rules.ts`, `first-line.ts` and `target-naming.ts`, which import no model module,
- *     so this set may hold them.
+ *     the new page's own rules (`waiting.ts`, which the Dashboard chunk reads,
+ *     `decision-review.ts`, which places a Change by the blocks the page has read, and
+ *     `verification-filter/statement-state.ts`) or the model (`tree-drafts.ts`, `issue-tree.ts`,
+ *     `useIssueTree.ts`). The rules Dashboard shares with today's pages live in
+ *     `statement-rules.ts`, `review-rules.ts`, `first-line.ts` and `target-naming.ts`, which
+ *     import no model module, so this set may hold them.
  * (2) The Dashboard chunk: `DashboardTab` with every chunk it imports statically, transitively.
  *     This set holds `page-words.ts` and `RowText.tsx`, and holds no `issue-tree.ts`,
  *     `useIssueTree.ts` or `tree-drafts.ts`.

@@ -8,12 +8,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { postDeletion } from "../../refs/post-marks";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
-import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { RowText } from "../RowText";
 

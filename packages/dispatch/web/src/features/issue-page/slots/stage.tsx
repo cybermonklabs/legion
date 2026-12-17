@@ -21,12 +21,12 @@ import {
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
+import { pageChrome } from "../../issue/text-marks";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, PRESET_NAMES, type Preset } from "../page-words";
 import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
