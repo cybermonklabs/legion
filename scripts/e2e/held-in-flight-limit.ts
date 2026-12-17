@@ -10,6 +10,8 @@
 //                (outstanding)
 //   live         Chromium on Dispatch's live view of the session: it logs every change of the
 //                session line and takes the screenshots and reloads its control file asks for
+//   settled      exits 0 once the bridge's count the live view's log holds has stopped changing,
+//                and with --line once the session line shows it
 //   read         the report: each assertion with the values it was judged on
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -784,6 +786,54 @@ async function live(args: string[]) {
   }
 }
 
+// The live view's session line for a held count and reason (`sessionHeldLine` in
+// packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx); the count is the
+// bridge's, as Dispatch stores it from the bridge's report.
+function sessionLine(n: number, reason: string): string | null {
+  const messages = `${n} ${n === 1 ? "message" : "messages"} held`;
+  switch (reason) {
+    case "record_unsaved":
+      return `${messages}: the session's record cannot be saved`;
+    case "undecided_input":
+      return `${messages}: the session has not confirmed whether it arrived`;
+    case "behind_undecided":
+      return `${messages}, starting with one the session has not confirmed`;
+    case "output_unsaved":
+      return "Output held: the session record cannot be saved yet";
+    case "output_and_messages":
+      return `Output held: the session record cannot be saved yet. ${messages}.`;
+  }
+  return null;
+}
+
+// settled reads --live, the live view's log, and exits 0 where the bridge's count it holds last
+// changed at or after --since, is positive with a reason, and a read that started --steady-ms or
+// more after that change still found it; with --line, also where the session line the page logged
+// last is that count's line. A bridge that takes its frames back after a restart reports the count
+// once per frame, many times between two of the live view's reads, so a line read while the count
+// climbs can show a count no read recorded.
+async function settled(args: string[]) {
+  const live = jsonLines(flag(args, "--live"));
+  const since = Number(flag(args, "--since"));
+  const steady = Number(flag(args, "--steady-ms"));
+  const last = (kind: string) => live.filter((event) => event.kind === kind).at(-1);
+  const held = last("held") as
+    | { at: number; count: number | null; reason: string | null }
+    | undefined;
+  const read = last("read") as { startedAt: number } | undefined;
+  const line = last("line") as { text: string | null } | undefined;
+  const ok =
+    held !== undefined &&
+    held.at >= since &&
+    typeof held.count === "number" &&
+    held.count > 0 &&
+    held.reason !== null &&
+    read !== undefined &&
+    read.startedAt >= held.at + steady &&
+    (!args.includes("--line") || line?.text === sessionLine(held.count, held.reason));
+  process.exitCode = ok ? 0 : 1;
+}
+
 // ---- the report ----------------------------------------------------------------------------
 type Mark = { at: number; name: string; detail?: unknown };
 type Row = {
@@ -845,25 +895,6 @@ async function readReport(args: string[]) {
     : undefined;
   const waitStart = typeof send?.acceptedAt === "number" ? send.acceptedAt : undefined;
   const results: { name: string; verdict: "PASS" | "FAIL" | "NOT RUN"; observed: unknown }[] = [];
-  // The live view's session line for a held count and reason (`sessionHeldLine` in
-  // packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx); the count is the
-  // bridge's, as Dispatch stores it from the bridge's report.
-  const sessionLine = (n: number, reason: string): string | null => {
-    const messages = `${n} ${n === 1 ? "message" : "messages"} held`;
-    switch (reason) {
-      case "record_unsaved":
-        return `${messages}: the session's record cannot be saved`;
-      case "undecided_input":
-        return `${messages}: the session has not confirmed whether it arrived`;
-      case "behind_undecided":
-        return `${messages}, starting with one the session has not confirmed`;
-      case "output_unsaved":
-        return "Output held: the session record cannot be saved yet";
-      case "output_and_messages":
-        return `Output held: the session record cannot be saved yet. ${messages}.`;
-    }
-    return null;
-  };
   const storedHeld = live.filter((event) => event.kind === "held") as {
     at: number;
     count: number | null;
@@ -1389,6 +1420,7 @@ const modes: Record<string, (args: string[]) => Promise<void>> = {
   frames,
   consumer,
   live,
+  settled,
   read: readReport,
 };
 const run = modes[mode ?? ""];

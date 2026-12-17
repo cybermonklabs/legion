@@ -28,7 +28,7 @@ The frames in flight (`num_ack_pending`) are recorded and are not N: frames stil
 | :--- | :--- |
 | the session's held line with the bridge's count at its first sight, within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes; the line in force at the wait start, or else the first that shows after it, shows within 30 s (0 s where it already showed) and is the expected text of a positive count and reason the bridge reported; every text logged in those 30 s is recorded |
 | the session's held line with the bridge's count after a reload | the first line the reloaded page shows, within 30 s, is the same |
-| the session's held line with the bridge's count after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the same |
+| the session's held line with the bridge's count after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the same; the new bridge reports its count once for each frame it takes back, many times between two reads of the helper, so that screenshot waits until the count has not changed for 3 s and then up to 30 s for the line to show it (`held-in-flight-limit.ts settled`) |
 | the Send's card shows no Retry and no Delivered while held | at the `held`, `reloaded` and `before-restore` screenshots, the page shows the Send's row (`AgentThread.tsx`'s user row: `agent-message-user`, `agent-message-other` or `agent-send-held`, holding the Send's token), with no control in it named Retry and no "Delivered" in its text; the row's text, its `agent-delivery-notice` lines and its controls are recorded at each |
 | the line clears within 30 s once storage returns | the page shows no line within 30 s of the journal file's restore, and the line does not show again; every line and every count the bridge reported after the restore are recorded |
 | the Send arrives once, after the frames | one transcript user row (or `queued_command` attachment) holds the Send's token, one model request carries it in its newest user text, no request's context holds it twice, every frame reached the transcript, and the Send's row and first request come after every frame's |
@@ -81,7 +81,8 @@ A `/proc` monitor (`monitor`) records each process of the pane: the bridge, Clau
 
 8. The pane's plugin killed; where Claude Code starts it again, the consumer is read back once it registers.
 
-9. The pane's Claude Code killed again, so the daemon resumes the claim on a bridge whose journal still cannot open; the consumer read back; the line again and a screenshot.
+9. The pane's Claude Code killed again, so the daemon resumes the claim on a bridge whose journal still cannot open; the consumer read back.
+   Once the bridge's count has not changed for 3 s and the line shows it, or 30 s after that, the line again and a screenshot.
 
 10. The journal file given its mode back; the line read until it clears, and a screenshot.
 
