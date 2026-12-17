@@ -2315,7 +2315,9 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : name === "readStream"
+              ? ["/api/v1/asks/a/rewrite/stream", new AbortController().signal]
+              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
