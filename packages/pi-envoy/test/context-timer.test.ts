@@ -74,6 +74,24 @@ describe("the session context's timer stand-in", () => {
     expect(seen).toEqual(["first"]);
   });
 
+  test("a timer armed after an await in a callback runs when that callback's time plus its delay is within the horizon", async () => {
+    const ran: Promise<void>[] = [];
+    const setTimeout = contextTimeout(1_000, ran);
+    const seen: string[] = [];
+    const settled = Promise.withResolvers<void>();
+    setTimeout(async () => {
+      seen.push("first");
+      await Promise.resolve();
+      setTimeout(() => seen.push("second"), 600);
+      settled.resolve();
+    }, 400);
+    await settled.promise;
+    await nextMacrotask();
+    await Promise.all(ran);
+
+    expect({ seen, awaited: ran.length }).toEqual({ seen: ["first", "second"], awaited: 2 });
+  });
+
   test("timers armed outside any callback run within the horizon and stay pending past it", async () => {
     const ran: Promise<void>[] = [];
     const setTimeout = contextTimeout(1_000, ran);
