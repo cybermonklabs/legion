@@ -389,6 +389,7 @@ export async function expectDesignAudits(
   surface: string
 ): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
+  // The pointer is the Playwright project's own and never changes while the page is open.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
