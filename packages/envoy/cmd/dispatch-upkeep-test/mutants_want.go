@@ -150,10 +150,14 @@ var wantWrongBuilds = []wantWrongBuild{
 		"`coalesce($2::float8, extract(epoch from clock_timestamp() - $3::timestamptz)::float8)`",
 		"`coalesce($2::float8, case when $3::timestamptz is null then 0 end)`"}}},
 		upkeepPackage, "TestACleanupOutlivesItsWorkerAndIsFoundCompleted", "after the found completion the record holds the cleanup's duration"},
-	// A pass decides starts from the record it read before the key check.
-	{wrongBuild{"stale-record", []substitution{{upkeepWorker,
-		"\tif tables, err = u.readTables(ctx); err != nil {\n\t\treturn err\n\t}\n\tif indexes, err = u.readIndexes(ctx); err != nil {\n\t\treturn err\n\t}\n\trunning, err := u.decideStarts(",
-		"\trunning, err := u.decideStarts("}}},
+	// A pass decides starts from the record it read before the key check, and a completion in a due
+	// cycle is recorded by its index's name alone: either guard alone keeps one end from being
+	// recorded twice.
+	{wrongBuild{"stale-record", []substitution{
+		{upkeepWorker,
+			"\tif tables, err = u.readTables(ctx); err != nil {\n\t\treturn err\n\t}\n\tif indexes, err = u.readIndexes(ctx); err != nil {\n\t\treturn err\n\t}\n\trunning, err := u.decideStarts(",
+			"\trunning, err := u.decideStarts("},
+		{upkeepRecord, "rebuild_started_at = $9`", "$9::timestamptz is not null`"}}},
 		upkeepPackage, "TestAStartEndedAfterThePassReadTheRecordIsNotDecidedAgain", "want one, completed, from its own process"},
 	// A pass goes on to start after it decided a start whose backend ran at its catalog read.
 	{wrongBuild{"stale-catalog", []substitution{{upkeepWorker,
