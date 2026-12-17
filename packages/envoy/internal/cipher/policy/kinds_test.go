@@ -203,6 +203,8 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 		{every, policy.TypeGoogleLogin, proxyrules.WayMint, true},
 		{every, policy.TypeGoogleServiceAccount, proxyrules.WayMint, true},
 		{every, policy.TypeAnthropicFederation, proxyrules.WayMint, true},
+		{every, policy.TypeSlackLogin, proxyrules.WayMint, true},
+		{proxyrules.Kind{Ways: []string{proxyrules.WaySwap}}, policy.TypeSlackLogin, proxyrules.WayMint, false},
 		{every, policy.TypeAzureLogin, proxyrules.WayExchange, true},
 		{proxyrules.Kind{Ways: []string{proxyrules.WaySwap}}, policy.TypeAnthropicFederation, proxyrules.WayMint, false},
 		{proxyrules.Kind{Ways: []string{proxyrules.WayMint}}, policy.TypeAzureLogin, proxyrules.WayExchange, false},

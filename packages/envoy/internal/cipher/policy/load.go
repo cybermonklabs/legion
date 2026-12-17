@@ -280,11 +280,11 @@ const (
 	ReasonProfileLooser = "profile-looser"
 	// ReasonProfileSourceNotProxied: a profile behind no kind - its source carries no proxy tag
 	// and it names no kind as its proxy string - whose source is a stored token, a google-login,
-	// an azure-login or an anthropic-federation secret, whose credential a profile cannot narrow at
-	// a mint, so only the proxy scopes it; or whose own allow, which narrows only at the proxy,
-	// would then narrow nothing. The profile is refused, and so is its source by its own name, so
-	// a secret created again with no proxy tag is never released as its value under a profile
-	// whose allow nobody reads.
+	// an azure-login, an anthropic-federation or a slack-login secret, whose credential a profile
+	// cannot narrow at a mint, so only the proxy scopes it; or whose own allow, which narrows only
+	// at the proxy, would then narrow nothing. The profile is refused, and so is its source by its
+	// own name, so a secret created again with no proxy tag is never released as its value under a
+	// profile whose allow nobody reads.
 	ReasonProfileSourceNotProxied = "profile-source-not-proxied"
 	// ReasonProxyKindUnknown: the secret's proxy tag (TagProxy) names no kind of the profiles
 	// file, so the broker knows no host its credential may go to. Its detail names the tag's

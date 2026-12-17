@@ -172,7 +172,7 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					entered <- struct{}{}
 					<-ctx.Done()
-					return secrets.Minted{}, fmt.Errorf("%w: Google was cancelled before it answered", secrets.ErrMintUpstream)
+					return secrets.Minted{}, fmt.Errorf("%w: Google was cancelled before it answered: %w", secrets.ErrMintUpstream, ctx.Err())
 				},
 			}
 		}},

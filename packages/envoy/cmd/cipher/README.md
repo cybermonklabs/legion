@@ -118,10 +118,11 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
-or `anthropic-federation`, or `none` for a stored secret. The docs site's
+is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`,
+`anthropic-federation` or `slack-login`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
-what each type's value holds and what its release returns.
+what each type's value holds and what its release returns, and [Store a Slack
+sign-in](#store-a-slack-sign-in) below says how this CLI makes a `slack-login` value.
 
 A type secret's value is checked before it is written, by the decoder the broker's minter for that
 type reads it with: `secret create --type` checks the value it stores, `secret set` checks it under
@@ -676,6 +677,36 @@ catches an unregistered name — the broker's refusal prints with its reason and
 1, with the tag already written — so correct the name with another `secret retag`.
 
 `agent-secrets --help` and `agent-secrets-helper --help` list every form and environment variable.
+
+## Store a Slack sign-in
+
+A `slack-login` secret holds one person's Slack sign-in, made with a Slack app's OAuth client, and the broker releases that sign-in's access token.
+Its value is a JSON object: `client_id`, `token_url` (a method under `https://slack.com/api/`) and `refresh_token`, and, for a sign-in that has them, `access_token` with its `expires_at` (an RFC 3339 time), `resource` and `client_secret`.
+Slack replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in its own database, and the stored value only starts that chain: the app must have token rotation on.
+
+`secret create --type slack-login --slack-client-id ID` and `secret set NAME --slack-client-id ID` make the sign-in themselves, and read no value:
+
+```sh
+agent-secrets secret create SLACK_USER_TOKEN --owner me --tier human --type slack-login --default-grant session --slack-client-id 1234567890.1234567890
+```
+
+The form prints a link to Slack's authorization, `https://slack.com/oauth/v2_user/authorize`, with a PKCE S256 challenge, a state of its own, the Slack MCP server (`https://mcp.slack.com`) as the resource, and the scopes that server's protected-resource metadata (`https://mcp.slack.com/.well-known/oauth-protected-resource`) advertises, which the form reads first.
+`--default-grant session` keeps the first approved grant for the rest of the session, so a client that reruns the request when its token ends needs no second approval.
+Open the link and approve the sign-in in Slack.
+Slack then sends the browser to `--slack-redirect-uri`, `http://localhost:3118/callback` unless you name another, which must be one of the app's redirect URLs and is `http://localhost:PORT/PATH` or `http://127.0.0.1:PORT/PATH`.
+The form listens there, on 127.0.0.1 alone, and takes the browser's request.
+You can also paste the address the browser was sent to into standard input, and the form takes whichever comes first; where it cannot listen, as when another program holds the port, it says so, and the paste is the one way.
+It then trades the code at `https://slack.com/api/oauth.v2.user.access` with the verifier of the challenge and stores the sign-in through the checks, the broker's reread and the cleanup a typed value goes through.
+A redirect that carries another state than the link's, an error Slack sent instead of a code, a trade Slack refuses (it answers `"ok": false`) and an answer with no refresh token each store nothing and exit 1, naming Slack's error code where Slack sent one.
+No line the form prints holds a token, the code or the verifier.
+A terminal shows the address you paste, which holds the code; the code works once, and only with the verifier, which the form sends to Slack alone.
+The form waits for the redirect as long as it would wait for a value: ten minutes for a `create` on GCP Secret Manager, which makes the secret before it has the value, and until the sign-in comes back or you end the form otherwise.
+A sign-in whose trade Slack answers only after that window stores nothing and exits 1, as a value read after it does.
+Nothing would then hold the access token Slack issued, so the form revokes it at `https://slack.com/api/auth.revoke`, waiting at most ten seconds, and says whether Slack revoked it; a revoke that fails is named by its HTTP status or Slack's error code, and leaves that token live until it expires.
+Slack documents `auth.revoke` as revoking the one token it is sent, here the access token; the form prints and stores the refresh token issued with it nowhere.
+
+`--slack-client-id` with any other type than `slack-login`, on a create's `--type` or under the type tag a set finds, is a usage error (exit 2) that writes nothing, and so are `--slack-redirect-uri` without it and a redirect of another shape.
+Without `--slack-client-id`, a `slack-login` create or set reads an existing sign-in's value from standard input, as it reads every typed value.
 
 ## Build
 

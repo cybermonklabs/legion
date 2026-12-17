@@ -631,10 +631,33 @@ marked with tags or annotations:
   ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
   is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
-  service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
-  the broker gets by federation as one Google service account. For each of the last two, the
-  account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
-  secret with a type must have a current value.
+  service account the broker mints a token as, `anthropic-federation` for an Anthropic token
+  the broker gets by federation as one Google service account, or `slack-login` for one person's
+  Slack OAuth sign-in, released as the sign-in's current access token. For `google-service-account`
+  and `anthropic-federation`, the account is the one the deployment binds the secret to
+  (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
+  A `slack-login` value is the seed of a refresh chain the broker keeps in its own database,
+  sealed under a key drawn from the sign-in's refresh token: Slack replaces the refresh token at
+  each refresh, so the chain cannot stay in the secret store. A new sign-in starts a chain of its
+  own, and a use of the secret deletes its other chains that nothing has seeded or refreshed for a
+  day. A release serves the chain's access
+  token while an hour or more of it is left, and otherwise refreshes the chain at Slack under the
+  chain's row lock and stores Slack's new pair before it serves it, so two releases at once, on one
+  broker pod or two, make one refresh. It never refreshes for any other reason: Slack keeps two
+  tokens of a sign-in live and revokes the oldest of any more. A refresh Slack refuses stores
+  nothing and is answered `MINT_FAILED`, a login that needs a new sign-in. A refresh that fails for
+  Slack's own reason, a `5xx`, one of Slack's own failure codes, or a Slack the broker could not
+  reach or that did not answer, stores nothing either: the release serves the stored access token
+  while its expiry has not come, since it works until then, and logs the failure at WARN; once that
+  expiry has come, the release is answered `MINT_FAILED`. A refresh whose request may have reached
+  Slack and got no answer logs that Slack may have rotated the login's tokens. The refresh follows
+  no redirect, and it ends halfway between its start and the end of the release's work, so the
+  write of Slack's answer keeps the other half. A refresh Slack answered and the broker could not
+  store loses Slack's new pair: that release is answered `MINT_FAILED` naming the case, and the
+  next release refreshes once more with the refresh token Slack replaced, which Slack takes only
+  within a grace period whose length it does not publish; past it, the login needs a new sign-in.
+  [Store a Slack sign-in](/legion/broker/guides/manage-a-secret/#store-a-slack-sign-in) says how a
+  person stores one.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -968,7 +991,7 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 `github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
-`google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
+`google-login`, `azure-login`, `anthropic-federation` or `slack-login` source with no `proxy` tag and no `proxy`
 string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
 alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
@@ -1386,7 +1409,8 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-installations`, `type=google-login`,
-  `type=azure-login`, `type=google-service-account` or `type=anthropic-federation`, and a current
+  `type=azure-login`, `type=google-service-account`, `type=anthropic-federation` or
+  `type=slack-login`, and a current
   stored value. A GitHub App value holds an App identifier and private key.
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
   To use the App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token).
@@ -1986,7 +2010,7 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-installations`,
-`google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
+`google-login`, `google-service-account`, `anthropic-federation` and `slack-login` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -2006,7 +2030,7 @@ With no profile, with a profile that has no `allow`, or with more than one profi
 the secret and each of those profiles are refused (`proxy-narrowed-profiles`), and a
 `proxy-narrowed` tag of any value but `true` refuses the secret (`proxy-narrowed-malformed`). So
 a reviewed change of the file alone cannot take a narrowing away. A profile whose source is a
-stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy`
+stored token, a `google-login`, an `azure-login`, an `anthropic-federation` or a `slack-login` secret with no `proxy`
 tag is refused with its source (`profile-source-not-proxied`): without the refusal the source
 would be released to an approved command as its value, and the profile's `allow` would never be
 read.
@@ -2924,7 +2948,8 @@ Three things the log does not say, which a reviewer has to be told:
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
   `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, and a
+  answer gave it, a `slack-login` token until the expiry Slack gave it, twelve hours after its
+  refresh, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

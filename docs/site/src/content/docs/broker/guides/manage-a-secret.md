@@ -201,7 +201,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). When you delete an
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)), and `slack-login` for one
+  person's Slack OAuth sign-in, whose access token the broker serves from a refresh chain it keeps
+  ([Store a Slack sign-in](#store-a-slack-sign-in)). When you delete an
   `azure-login` secret, also delete the federated credential that trusts its subject,
   `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
   a secret made later with that name mints the same subject, so it signs in wherever that subject
@@ -559,6 +561,42 @@ source, but not exercised.
 On macOS, `poll(2)` may not report `/dev/tty` ready, so reading the value from it directly
 (`agent-secrets secret set NAME < /dev/tty`) can leave the prompt waiting after you press Enter;
 Ctrl-C ends it and restores the terminal. Run the command from the terminal's own standard input.
+
+## Store a Slack sign-in
+
+A `slack-login` secret holds one person's Slack sign-in, made with a Slack app's OAuth client,
+and the broker releases that sign-in's current access token.
+The app must rotate its tokens: Slack then hands out a refresh token with each sign-in, and
+replaces it at each refresh.
+Make the sign-in with the form itself, which runs Slack's OAuth sign-in with PKCE and stores the
+result; nothing it prints holds a token:
+
+```console
+$ agent-secrets secret create SLACK_MCP --owner me --tier human --type slack-login --default-grant session --slack-client-id <CLIENT_ID>
+```
+
+`<CLIENT_ID>` is the Slack app's client id.
+The form prints a link to Slack's authorization; open it, approve, and either let the browser come
+back to the redirect address (`--slack-redirect-uri`, `http://localhost:3118/callback` unless you
+name another the app lists), or paste the address the browser was sent to into the terminal.
+The pasted address shows on the terminal; the code in it works once, and only with the verifier
+the form sends to Slack.
+`--tier human` has a person approve each session's first request, and `--default-grant session`
+keeps that grant for the rest of the session, so a refresh needs no approval.
+
+To store a sign-in made elsewhere instead, leave out `--slack-client-id` and give the value on
+standard input: a JSON object of `client_id`, `token_url` (a method under
+`https://slack.com/api/`, such as `https://slack.com/api/oauth.v2.user.access`) and
+`refresh_token`, with `access_token` and its `expires_at` (RFC 3339) where the sign-in has them,
+and `resource` and `client_secret` where it was made with them.
+Take a sign-in nothing else refreshes: each refresh replaces the refresh token, so two places
+refreshing one sign-in end each other's.
+
+The broker refreshes the sign-in itself once its access token has less than an hour left
+([Concepts](/legion/broker/concepts/#requests-and-grants)).
+When Slack refuses a refresh, each release is answered `MINT_FAILED`, saying the login needs a new
+sign-in: run `agent-secrets secret set SLACK_MCP --slack-client-id <CLIENT_ID>`, which stores a new
+sign-in and starts a new chain.
 
 ## Which sign-in may do what
 

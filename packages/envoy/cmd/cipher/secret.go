@@ -58,10 +58,10 @@ func init() {
 			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark, proxy kind, proxy\nnarrowing, whether it carries the project tags' rollback guard and the kinds' rollback guard,\nand its created and last-changed times where the store gives them. Name the store the rows are\nin."}, cmdSecretList},
 		{command{"secret show", "agent-secrets secret show NAME [--json]",
 			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its judge\nand guidance, its proxy kind and proxy narrowing, whether it carries the kinds' rollback\nguard, its deletion once it is deleted, with the earliest purge beside it on Secrets Manager,\nand its versions; --json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
-		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
-			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
-		{command{"secret set", "agent-secrets secret set NAME",
-			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; run this set again to be sure the value is stored, since\nsecret show reads no values."}, cmdSecretSet},
+		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true] [--slack-client-id ID [--slack-redirect-uri URI]]",
+			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off. With --slack-client-id, a " + policy.TypeSlackLogin + " secret's value is\na Slack sign-in with that app instead: print a link to Slack, and store the sign-in the browser\nbrings back to --slack-redirect-uri (" + defaultSlackRedirectURI + " unless named), or\nwhose address is pasted into standard input."}, cmdSecretCreate},
+		{command{"secret set", "agent-secrets secret set NAME [--slack-client-id ID [--slack-redirect-uri URI]]",
+			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nWith --slack-client-id, a " + policy.TypeSlackLogin + " secret's new value is a Slack sign-in instead,\nas secret create makes one.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; run this set again to be sure the value is stored, since\nsecret show reads no values."}, cmdSecretSet},
 		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--judge SECONDS|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
 			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, judge, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the judge, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
@@ -216,7 +216,7 @@ func secretFail(stderr io.Writer, form string, err error) int {
 }
 
 // secretFlagValues are the secret forms' flags that take a value.
-var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true}
+var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true, "slack-client-id": true, "slack-redirect-uri": true}
 
 // secretFlags is form's flag set. The store credential comes from the environment, never a flag
 // (cmdSecret refuses --profile), so no form registers one for it.
@@ -1425,6 +1425,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	flags.StringVar(&f.Guidance, "guidance", "", "the instruction the model judge follows when it decides a request for this secret: when to grant it, in at most 2000 characters; on AWS Secrets Manager at most 256, of letters, digits, spaces and _ . : / = + - @")
 	flags.StringVar(&f.Proxy, "proxy", "", "the kind of the broker's profiles file this secret is served behind, one lowercase word such as github or anthropic: a session gets a placeholder and the broker's proxy puts the credential into the calls the kind allows. Unset, the secret is released as its value")
 	flags.StringVar(&f.ProxyNarrowed, "proxy-narrowed", "", "true: the secret is served only through its one profile, whose allow narrows its kind's")
+	slack := addSlackSignInFlags(flags)
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
 	}
@@ -1437,6 +1438,12 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	}
 	if err == nil {
 		err = checkType(f.Type)
+	}
+	if err == nil {
+		err = slack.check()
+	}
+	if err == nil {
+		err = slack.checkType(f.Type, "this create's --type")
 	}
 	if err == nil {
 		f.GitHubOwners, err = checkGitHubOwners(f.GitHubOwners, false)
@@ -1509,12 +1516,12 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	if err := checkTagValues(s.backend, tags); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	command := createCommand(name, *owner, *tier, f)
+	command := append(createCommand(name, *owner, *tier, f), slack.args()...)
 	// Install cleanup before the first store call: a signal can arrive after the store has
 	// created the empty secret but before its answer reaches the form.
 	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.PrepareCreate(s.id(slug), tags)}
 	return runCreate(pending, func(deadline time.Time) (string, error) {
-		value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
+		value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
 		if err == nil && policy.ValidType(f.Type) {
 			err = checkValueFor(f.Type, value)
 		}
@@ -1530,10 +1537,14 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	const form = "secret set"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
+	slack := addSlackSignInFlags(flags)
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
 	}
 	name, slug, err := secretName(positional)
+	if err == nil {
+		err = slack.check()
+	}
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1556,10 +1567,13 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	if secretType != "" && !policy.ValidType(secretType) {
 		return secretFailIn(stderr, form, s, usageErr{fmt.Errorf("%s's type tag %q names no type the broker mints, and it refuses the secret as %s: retag it --type %s or %s before setting its value", name, secretType, policy.ReasonTypeUnknown, strings.Join(policy.Types, ", "), tagNone)})
 	}
+	if err := slack.checkType(secretType, name+"'s type tag"); err != nil {
+		return secretFailIn(stderr, form, s, err)
+	}
 	if err := s.requireTypeTag(name, secretType); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), "secret", "set", name), time.Time{}, stderr)
+	value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), append([]string{"secret", "set", name}, slack.args()...)...), time.Time{}, stderr)
 	if err == nil && secretType != "" {
 		err = checkValueFor(secretType, value)
 	}

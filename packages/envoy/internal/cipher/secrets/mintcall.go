@@ -67,7 +67,8 @@ func (e *mintStatusError) refused() bool {
 
 // mintTransportError is an attempt that got no answer it could read: the call failed, or the
 // read of its body did. It is named by its class alone (TransportFailure) and wraps
-// ErrMintUpstream.
+// ErrMintUpstream, and also context.Canceled where its caller's leaving cut it (cancelled), so a
+// caller can tell a failure its own leaving made from the upstream's.
 type mintTransportError struct {
 	what, who, class string
 	// read is a failure reading the body of an answer that had begun.
@@ -83,6 +84,8 @@ type mintTransportError struct {
 	// status is the status that answer came with, for a read that failed; 0 where no answer
 	// arrived (answeredStatus).
 	status int
+	// cancelled is whether the request's context was cancelled, its caller gone, when it failed.
+	cancelled bool
 }
 
 func (e *mintTransportError) Error() string {
@@ -92,7 +95,12 @@ func (e *mintTransportError) Error() string {
 	return fmt.Sprintf("%s: %s: %s %s", ErrMintUpstream, e.what, e.who, e.class)
 }
 
-func (e *mintTransportError) Unwrap() error { return ErrMintUpstream }
+func (e *mintTransportError) Unwrap() []error {
+	if e.cancelled {
+		return []error{ErrMintUpstream, context.Canceled}
+	}
+	return []error{ErrMintUpstream}
+}
 
 // mintOversizeError is an answer past the call's cap, with the status it came with
 // (answeredStatus). It wraps ErrMintUpstream and is never retried (classify).
@@ -179,9 +187,11 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts). The first attempt is made whatever time the
-// caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
-// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
+// the number of attempts made (MintAttempts). An attempt that may have reached the upstream
+// unanswered is recorded on mint whatever the call's end (mintRetry.lost). The first attempt is
+// made whatever time the caller's deadline leaves, and a deadline that ends it fails the call as
+// upstream; a retry is made only when that deadline leaves its wait and a whole attempt after it
+// (retryFits).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
@@ -200,11 +210,25 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
-		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
+		mint.lost = mint.lost || served
+		again := retry && resendable && (!served || resendLost)
+		if !again || !mint.again(ctx, attempt, err) {
+			if again && errors.Is(ctx.Err(), context.Canceled) {
+				// The caller left in the wait for the next attempt: the call ends with the last
+				// attempt's failure, which its leaving cut short as it would an attempt.
+				err = &callerLeftError{err: err}
+			}
 			return body, &attemptsError{err: err, attempts: attempt}
 		}
 	}
 }
+
+// callerLeftError is a call's last failure where the caller left in the wait for the next attempt:
+// it says what that failure says, and wraps it and context.Canceled.
+type callerLeftError struct{ err error }
+
+func (e *callerLeftError) Error() string   { return e.err.Error() }
+func (e *callerLeftError) Unwrap() []error { return []error{e.err, context.Canceled} }
 
 // mintAttempt is one attempt of a mintCall, under mintAttemptTimeout within the request's own
 // context. A later attempt reads its body from the request's GetBody. A status other than want
@@ -238,12 +262,12 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err), cancelled: errors.Is(request.Context().Err(), context.Canceled)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode, cancelled: errors.Is(request.Context().Err(), context.Canceled)}
 	}
 	if int64(len(body)) > limit {
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}

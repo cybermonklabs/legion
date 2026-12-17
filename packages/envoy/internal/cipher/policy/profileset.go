@@ -329,11 +329,11 @@ func servesAny(set *Set, match func(Secret) bool) bool {
 }
 
 // scopedOnlyByProxy reports whether a credential of secretType is one a profile cannot narrow at a
-// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login
-// or an anthropic-federation secret's.
+// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login,
+// an anthropic-federation or a slack-login secret's.
 func scopedOnlyByProxy(secretType string) bool {
 	switch secretType {
-	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation:
+	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation, TypeSlackLogin:
 		return true
 	}
 	return false
@@ -520,10 +520,10 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
-//     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
-//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
-//     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
-//     follows;
+//     (a stored token, a google-login, an azure-login, an anthropic-federation or a slack-login
+//     secret), it is the App's own JSON Web Token (github.value app), which only the proxy puts
+//     into a call, or it has an allow, which narrows only at the proxy
+//     (ReasonProfileSourceNotProxied); no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);

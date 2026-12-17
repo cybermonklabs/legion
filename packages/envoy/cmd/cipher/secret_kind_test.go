@@ -141,6 +141,10 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 				// The same, and the type is human tier alone (policy.ReasonTypeHumanTier).
 				args = append(args, "--requesters", "ada@example.com", "--max-grant", "30m", "--tier", policy.TierHuman)
 				wantTier = policy.TierHuman
+			case policy.TypeSlackLogin:
+				// No tier rule binds this type, so the retag takes the secret back to agent tier from
+				// the human tier a type before it needs.
+				args = append(args, "--tier", policy.TierAgent)
 			}
 			if _, stderr, code = runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("retag %s: exit %d, stderr %q", secretType, code, stderr)
@@ -833,9 +837,10 @@ const leak = "s3cr3t"
 // refusedTypeValue is a value its type's minter refuses, and name says what is wrong with it.
 type refusedTypeValue struct{ secretType, name, value string }
 
-// refusedTypeValues are, for each of the four types, values its minter refuses: for github-app a
+// refusedTypeValues are, for each of the five types, values its minter refuses: for github-app a
 // value that is not a JSON object, no app_id, an app_id that is not digits, no private_key, a key
-// that does not parse and one that cannot sign.
+// that does not parse and one that cannot sign; for slack-login, a sign-in whose token_url is no
+// method of Slack's, so the broker would send its refresh token elsewhere.
 func refusedTypeValues(t *testing.T) []refusedTypeValue {
 	t.Helper()
 	key := appKeyPEM(t)
@@ -854,12 +859,16 @@ func refusedTypeValues(t *testing.T) []refusedTypeValue {
 		{policy.TypeAzureLogin, "not a JSON object", leak},
 		{policy.TypeAzureLogin, "no client_id", `{"tenant_id":"` + leak + `"}`},
 		{policy.TypeAzureLogin, "a tenant_id of white space", `{"tenant_id":" ","client_id":"` + leak + `"}`},
+		{policy.TypeSlackLogin, "not a JSON object", leak},
+		{policy.TypeSlackLogin, "a token_url off Slack's API", `{"client_id":"client","token_url":"https://` + leak + `.example/api/oauth.v2.user.access","refresh_token":"refresh"}`},
+		{policy.TypeSlackLogin, "no refresh_token", `{"client_id":"` + leak + `","token_url":"https://slack.com/api/oauth.v2.user.access"}`},
 	}
 }
 
 // mintRefusal is type's minter's answer to value, run as the broker runs it, with the stored
 // value the first thing it reads (the Azure minter on its own configured human-tier secret, the
-// GitHub App minter under a profile's scope, which it refuses a mint without): the words a
+// GitHub App minter under a profile's scope, which it refuses a mint without, the Slack minter
+// with no store of refresh chains, which it reaches only after the value decodes): the words a
 // client's refusal of the same value must carry.
 func mintRefusal(t *testing.T, secretType, value string) string {
 	t.Helper()
@@ -876,6 +885,8 @@ func mintRefusal(t *testing.T, secretType, value string) string {
 		_, err = (&secrets.GoogleServiceAccount{}).Mint(t.Context(), req)
 	case policy.TypeAzureLogin:
 		_, err = secrets.AzureLogin{SecretName: req.Source}.Mint(t.Context(), req)
+	case policy.TypeSlackLogin:
+		_, err = (&secrets.SlackLogin{}).Mint(t.Context(), req)
 	default:
 		t.Fatalf("no minter of type %q", secretType)
 	}
@@ -899,7 +910,7 @@ func typeArgs(secretType string) []string {
 }
 
 // TestSecretCreateSetAndRetagRefuseEveryValueTheTypesMinterRefuses: on both stores, for each of
-// the four types, create, set and retag refuse each value that type's minter refuses, and leave
+// the five types, create, set and retag refuse each value that type's minter refuses, and leave
 // the store as they found it: create holds no secret, set no new version, retag no new tag. Each
 // exits 2 naming what is wrong in the minter's own words, read back from the minter driven with
 // the same value, so the one decoder decides both, names the type after the article it takes ("an

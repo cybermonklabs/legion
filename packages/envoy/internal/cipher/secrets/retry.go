@@ -176,6 +176,11 @@ type mintRetry struct {
 	secretType string
 	waitLeft   time.Duration
 	once       bool
+	// lost is whether an attempt of a call the mint made may have reached the upstream and got no
+	// answer it could read: one that failed in transport, or that its deadline cut, after its
+	// request may have gone out (mintTransportError.sent). The upstream may have acted on it
+	// whatever the call's end, as Slack rotating a login's tokens does (SlackLogin.refresh).
+	lost bool
 }
 
 // start is the share a Mint of type begins with: the whole of mintWaitBudget.

@@ -1240,7 +1240,7 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
+// the fifteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
 // access's one, the proxy chain's three and the judge's one, unless the store is a development
 // store and so this is a local run, as the port-0 refusal above does and for the same reason: each
 // points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
@@ -1260,6 +1260,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 	}{
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE", cfg.AirlockTestGitHubAPIBase != ""},
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
+		{"BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL", cfg.AirlockTestSlackTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", cfg.AirlockTestIAMCredentialsURL != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", cfg.AirlockTestKubernetesAddress != ""},
@@ -1649,7 +1650,12 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
 				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 				Retry:         retry,
-			}),
+			},
+			// The slack-login minter keeps each sign-in's refresh chain in the broker's own
+			// database, which every broker pod shares, so one refresh at a time replaces it
+			// whichever pod releases it. The local stack names its stand-in of Slack's token
+			// endpoint; empty, each chain refreshes at the Slack method its stored value names.
+			&secrets.SlackLogin{Chains: st, TokenURL: cfg.AirlockTestSlackTokenURL, Retry: retry}),
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry. A github-installations token has no give-back: it is the token the
@@ -1975,13 +1981,14 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
 // its own binding of each google-service-account and anthropic-federation secret to the account
 // that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
-// no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other three are copied, and each
-// Retry they hold is a pointer, so minters given one Retry still draw from its one budget. The
-// github-installations minter takes no setting and calls no endpoint: it reads the tokens the
-// secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
+// no binding at all mints no secret of that type. The google-service-account,
+// anthropic-federation and slack-login minters are pointers: a method value would otherwise copy
+// the credentials the first two cache, and the gate of each chain the third keeps, away from the
+// minter every later mint reads. The other three are copied, and each Retry they hold is a
+// pointer, so minters given one Retry still draw from its one budget. The github-installations
+// minter takes no setting and calls no endpoint: it reads the tokens the secret stores, so it is
+// built here.
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin) map[string]requests.Minter {
 	return map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
 		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Mint,
@@ -1989,6 +1996,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           azureLogin.Mint,
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
+		policy.TypeSlackLogin:           slackLogin.Mint,
 	}
 }
 

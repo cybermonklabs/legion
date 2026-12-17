@@ -75,6 +75,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_PROXY_TEST_RENEWAL_MARGIN":     givesNone("a test-only duration"),
 	"BROKER_AIRLOCK_TEST_GITHUB_API_BASE":  givesNone("a test-only URL"),
 	"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL": givesNone("a test-only URL"),
+	"BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL":  givesNone("a test-only URL"),
 	"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE": givesNone("a test-only file path"),
 	"BROKER_JUDGE_MODEL_URL":               givesNone("the judge model's URL"),
 	"BROKER_JUDGE_MODEL":                   givesNone("a model id"),

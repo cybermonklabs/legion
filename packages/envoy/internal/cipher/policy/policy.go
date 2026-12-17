@@ -91,6 +91,12 @@ const (
 	// type is human tier only, its grants an hour at most, and its requesters held as
 	// google-service-account's are (TagRules).
 	TypeAnthropicFederation = "anthropic-federation"
+	// TypeSlackLogin serves the access token of one Slack OAuth sign-in its stored value holds,
+	// {"client_id", "token_url", "refresh_token" and, for a sign-in made with them,
+	// "access_token", "expires_at", "resource" and "client_secret"}, from the refresh chain the
+	// broker keeps for that sign-in in its own database, refreshed at Slack under the chain's
+	// lock once the access token has less than an hour left (secrets.SlackLogin).
+	TypeSlackLogin = "slack-login"
 	// TagMaxGrant bounds a request's signed grant lifetime for this secret (ParseMaxGrant).
 	TagMaxGrant = "max-grant"
 	// TagDefaultGrant, set to DefaultGrantSession, keeps a request that names no lifetime for this
@@ -255,7 +261,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
+var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -582,9 +588,9 @@ func ServesGitHubTokens(secretType string) bool {
 // kind's ways hold it. A secret of no type, a stored value, is swapped in (proxyrules.WaySwap), or,
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
-// github-app, github-installations, google-login, google-service-account or anthropic-federation
-// secret's token is minted, or taken from its stored tokens, and swapped in (proxyrules.WayMint),
-// and an azure-login secret's is exchanged at Microsoft's token endpoint
+// github-app, github-installations, google-login, google-service-account, anthropic-federation or
+// slack-login secret's token is minted, or taken from its stored tokens, and swapped in
+// (proxyrules.WayMint), and an azure-login secret's is exchanged at Microsoft's token endpoint
 // (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
@@ -595,7 +601,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
+	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange

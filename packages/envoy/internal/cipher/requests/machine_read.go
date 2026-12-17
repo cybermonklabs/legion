@@ -34,14 +34,17 @@ import (
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
-// MINT_FAILED; this line is the operator's. A mint whose release's caller went away before it
-// failed (context.Canceled) writes no line: that is the caller's leaving and no failure of the
-// upstream or of the broker, the call it cut short is counted cancelled in
-// broker_mint_attempts_total, and the route answers 503 REQUEST_ENDED. A minter's refusal of the
-// stored value (secrets.ErrMintStoredValue, class stored-value) writes this line whoever waits,
-// since the minter makes it before any call and it holds for every release of that value. A mint
-// whose release passed its request bound (context.DeadlineExceeded) waited on an upstream too
-// slow to answer: it writes this line, of class upstream.
+// MINT_FAILED; this line is the operator's. A mint whose release's caller went away and whose
+// failure that leaving made, a call it cut short in an attempt or in the wait before the next one
+// (an error wrapping context.Canceled), writes no line: that is the caller's leaving and no
+// failure of the upstream or of the broker, an attempt it cut is counted cancelled in
+// broker_mint_attempts_total and a wait it cut counts no further attempt, and the route answers
+// 503 REQUEST_ENDED. Every other failure writes this line whoever waits: a minter's refusal of the
+// stored value (secrets.ErrMintStoredValue, class stored-value) or another refusal it makes before
+// any call, an upstream's answer that the call does not send again, and every failure of a minter
+// whose work outlives its caller (secrets.SlackLogin). A mint whose release passed its request
+// bound (context.DeadlineExceeded) waited on an upstream too slow to answer: it writes this line,
+// of class upstream.
 const MintFailedMessage = "broker: mint failed"
 
 // TrailingLineEndingRemovedMessage is logged, at INFO, in release, each time the line-ending rule
@@ -921,10 +924,12 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
-			// The release's caller went away first, so this failure is its leaving, not the
-			// upstream's: it writes no line. A refusal of the stored value is not one: the minter
-			// made it before any call, and the value is as bad whoever waits.
+		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) {
+			// The release's caller went away and its leaving cut the mint short, so this failure
+			// is its leaving, not the upstream's: it writes no line. Any other failure stands
+			// whoever waits and writes its line: a refusal of the stored value or another made
+			// before any call, an upstream's answer, and every failure of a minter whose work
+			// outlives its caller (secrets.SlackLogin).
 			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 		}
 		// The minter's error names its class and why, never the stored value or a token, so the
