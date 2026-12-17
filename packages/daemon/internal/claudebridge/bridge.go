@@ -180,11 +180,20 @@ func (d delivery) wireID() string {
 // its final row. With no result held, a final row lets the next
 // result of any turn end the step, since a hook can remove an input with no echo and its consuming
 // result then names other inputs.
+//
+// models is the capture's count of model requests when the step's frame was handed over, and seek
+// that Claude Code is known to have started that frame since: the transcript is read for its row
+// while the step is open (seekRow). rowTaken is the step's delivery its row took before its echo:
+// that echo, where a stop is pending then, still keeps the take for the stopped turn's repair
+// (takenDuringStop), as it does for a frame no row took.
 type nativeStep struct {
 	uuid                               string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
 	hasDeferred                        bool
+	models                             uint64
+	seek                               bool
+	rowTaken                           delivery
 }
 
 // ownResult is a result that ended one of the turn's own steps, with the failure words and
@@ -320,9 +329,11 @@ type bridge struct {
 	pending, undecided []delivery
 	untold             map[string]struct{}
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
-	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
-	// readWanted is a frame having become undecided while a read was under way: the next read
-	// may find what Claude Code recorded of it since (undecide).
+	// stop waiting for another, or after the open step's frame became known started or a read left
+	// it still waiting for its row (seeking), and is nil when no read is put off so (reconciled,
+	// seekRow, readAgain). readWanted is a frame having become undecided, or that gap of a seeking
+	// frame having passed, while a read was under way: the next read may find what Claude Code
+	// recorded of it since (undecide, readAgain).
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
 	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
 	// decided them, each with the number of the first read that started after its step's end, the
@@ -883,6 +894,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.showOutputHold()
 		case <-b.captureHolds.wake():
 			b.captureChanged()
+			b.modelRequested()
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()
@@ -1415,7 +1427,7 @@ func (b *bridge) handTo(d delivery, line []byte, input string, written func()) {
 			b.refused[d.id] = r
 		}
 	}
-	b.input = nativeStep{uuid: input}
+	b.input = nativeStep{uuid: input, models: b.captureHolds.modelRequests()}
 	b.toClaude.putThen(line, "", written)
 }
 
@@ -1763,7 +1775,8 @@ func providerFailed(res resultLine) bool {
 // Code checks its prompt, with no echo and no turn run
 // (testdata/interrupt-before-prompt-check.jsonl). The echo says Claude Code took the input
 // (echoed), where Claude Code writes lifecycle rows only once a started row of a delivery's frame
-// came before it (echoTakes), and the native transcript says it was written (nativeWrites). The
+// came before it (echoTakes), and the native transcript says it was written (nativeWrites): the
+// input's `started` row has it read for that row while the step is open (seekRow). The
 // evidence rule reads each row of a delivery's frame first (frameLifecycle), so a final row that
 // ends the step has already decided what it decides of the delivery.
 func (b *bridge) commandLifecycle(command, state string) {
@@ -1773,6 +1786,7 @@ func (b *bridge) commandLifecycle(command, state string) {
 		switch state {
 		case "started":
 			b.input.started = true
+			b.seekRow()
 		case "completed", "cancelled", "discarded", "refused":
 			b.inputEnded(reads)
 		}
@@ -1929,7 +1943,8 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // wrote it under (sendNext). Identity survives hook text rewrites. The bridge's own user messages
 // (the daemon's prompt, the seed) are no delivery sent, so their echoes answer none; the echo of
 // the step's input marks it started and taken (nativeStep). A delivery taken while a stop is
-// pending gets the recovery record of its row once the next result is read (takenDuringStop).
+// pending gets the recovery record of its row once the next result is read (takenDuringStop), and
+// so does one its row took while its step was open (takeSought) whose echo comes while one is.
 func (b *bridge) echoed(uuid string) {
 	if uuid == "" {
 		return
@@ -1943,6 +1958,11 @@ func (b *bridge) echoed(uuid string) {
 			b.decideTaken(uuid, JournalEvidenceEcho)
 			return
 		}
+	}
+	if d := b.input.rowTaken; d.uuid == uuid {
+		b.input.rowTaken = delivery{}
+		b.takenDuringStop(d)
+		return
 	}
 	for i, d := range b.taking {
 		if d.uuid == "" && uuid == b.input.uuid {
