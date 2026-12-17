@@ -3,6 +3,7 @@ package contracts
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,26 +91,22 @@ func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 	if item.Topic != whole.Topic || item.SourceEventID != ciTestDelivery || item.DedupeKey != whole.DedupeKey || item.Source != "github" {
 		t.Errorf("marker topic %q, source_event_id %q, dedupe_key %q, source %q: want the envelope's own", item.Topic, item.SourceEventID, item.DedupeKey, item.Source)
 	}
-	var marker GithubCIMarker
+	var marker map[string]any
 	if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil {
-		t.Fatalf("the marker's payload is no marker: %v", err)
+		t.Fatalf("the marker's payload is no JSON object: %v", err)
 	}
-	owner, repo := githubRepo(body)
-	want := GithubCIMarker{
-		BodyOmitted: "past the hub's max payload of 1048576 bytes",
-		BodyBytes:   len(raw),
-		Event:       GithubWorkflowJob,
-		Action:      "completed",
-		Delivery:    ciTestDelivery,
-		Repository:  owner + "/" + repo,
-		ObjectID:    nestedNumberString(body, "workflow_job", "id"),
-		HeadSHA:     nestedString(body, "workflow_job", "head_sha"),
+	want := map[string]any{
+		"body_omitted": "past the hub's max payload of 1048576 bytes",
+		"body_bytes":   float64(len(raw)),
+		"event":        "workflow_job",
+		"action":       "completed",
+		"delivery":     ciTestDelivery,
+		"repository":   "scrubbed-login-2/Hello-World",
+		"object_id":    "1000001",
+		"head_sha":     "3484a3fb816e0859fd6e1cea078d76385ff50625",
 	}
-	if marker != want {
-		t.Errorf("marker = %+v, want %+v", marker, want)
-	}
-	if want.ObjectID == "" || want.HeadSHA == "" {
-		t.Fatalf("the recorded body names no job id or head commit: %+v", want)
+	if !maps.Equal(marker, want) {
+		t.Errorf("marker = %v, want %v", marker, want)
 	}
 	if strings.Contains(item.Payload, nestedString(body, "workflow_job", "html_url")) {
 		t.Errorf("the marker's payload holds part of the body: %s", item.Payload)

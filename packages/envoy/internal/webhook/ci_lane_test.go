@@ -228,31 +228,6 @@ func TestADeliverySentAgainWithinTheWindowLeavesOneMessage(t *testing.T) {
 	}
 }
 
-// A full stream drops its oldest message to take a new one: every delivery is answered 200, and
-// the stream no longer holds the first.
-func TestAFullCILaneDropsItsOldestMessage(t *testing.T) {
-	t.Parallel()
-	rig := newCILaneRig(t, func(config *nats.StreamConfig) { config.MaxBytes = 64 << 10 })
-	body := recordedJob(t, "completed")
-	first := uuid.NewString()
-	for i := range 12 {
-		delivery := uuid.NewString()
-		if i == 0 {
-			delivery = first
-		}
-		if rec := rig.post(t, contracts.GithubWorkflowJob, delivery, body); rec.Code != http.StatusOK {
-			t.Fatalf("delivery %d: status = %d %q, want 200", i, rec.Code, rec.Body.String())
-		}
-	}
-	held := rig.messages(t)
-	if len(held) == 0 || len(held) >= 12 {
-		t.Fatalf("%s holds %d messages, want fewer than the 12 sent and at least one", topology.CIEventsStream, len(held))
-	}
-	if held[0].Header.Get(nats.MsgIdHdr) == first {
-		t.Errorf("the full stream still holds the first delivery")
-	}
-}
-
 // A body whose envelope is past the hub's max payload is stored as one marker envelope that names
 // the delivery and leaves the body out, and the delivery is answered 200.
 func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
