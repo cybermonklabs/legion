@@ -14,6 +14,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -245,18 +246,21 @@ func makeStreams(t testing.TB, js nats.JetStreamContext) {
 	}
 }
 
+// natsAlias is the NATS container's name on the store's network, where ClickHouse reaches it.
+const natsAlias = "nats"
+
 // startContainers runs natsImage and clickHouseImage in containers of t's own, on a network of
-// their own where ClickHouse reaches NATS as nats:4222, and answers ClickHouse's HTTP interface
-// and NATS as the test reaches them.
+// their own where ClickHouse reaches NATS at natsAlias, port 4222, and answers ClickHouse's HTTP
+// interface and NATS as the test reaches them.
 func startContainers(t testing.TB, clickHouseImage, natsImage string) (string, string) {
 	t.Helper()
 	ctx := t.Context()
-	net, err := network.New(ctx)
-	testcontainers.CleanupNetwork(t, net)
+	bridge, err := network.New(ctx)
+	testcontainers.CleanupNetwork(t, bridge)
 	if err != nil {
 		t.Fatalf("make the store's network: %v", err)
 	}
-	natsContainer, err := tcnats.Run(ctx, natsImage, network.WithNetwork([]string{"nats"}, net))
+	natsContainer, err := tcnats.Run(ctx, natsImage, network.WithNetwork([]string{natsAlias}, bridge))
 	testcontainers.CleanupContainer(t, natsContainer)
 	if err != nil {
 		t.Fatalf("start the store's NATS: %v", err)
@@ -266,8 +270,8 @@ func startContainers(t testing.TB, clickHouseImage, natsImage string) (string, s
 		t.Fatalf("read the store's NATS address: %v", err)
 	}
 	clickHouse, err := testcontainers.Run(ctx, clickHouseImage,
-		network.WithNetwork([]string{"clickhouse"}, net),
-		testcontainers.WithEnv(map[string]string{"LEGION_NATS_URL": "nats:4222", "CLICKHOUSE_SKIP_USER_SETUP": "1"}),
+		network.WithNetwork([]string{"clickhouse"}, bridge),
+		testcontainers.WithEnv(map[string]string{"LEGION_NATS_URL": net.JoinHostPort(natsAlias, "4222"), "CLICKHOUSE_SKIP_USER_SETUP": "1"}),
 		testcontainers.WithFiles(
 			testcontainers.ContainerFile{Reader: strings.NewReader(serverConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
 			testcontainers.ContainerFile{Reader: strings.NewReader(usersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
