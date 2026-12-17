@@ -162,7 +162,7 @@ pane_rig_long_version_mark='pane-rig long version'
 
 # The nats-server the run builds when the box has none: the version packages/envoy/go.mod pins, as
 # lib/live-daemon-proof.sh installs it.
-pane_rig_nats_version=v2.15.1
+pane_rig_nats_version=v2.15.4
 
 # lib/run-verdict.sh holds the end mark the entry script sets (run_end) and the last line
 # pane_rig_cleanup prints from it (run_verdict).

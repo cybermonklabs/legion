@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -528,7 +529,7 @@ type CheckedNATS struct {
 // anything (readBoot), over the daemon's environment (environ, the `os.Environ()` form of the
 // process the check runs in, which is the daemon's own; and the process's for the OMP
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
-// (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
+// (pg.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
 // and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
@@ -558,7 +559,7 @@ func checkStartWith(cfg config.Config, environ []string, getenv func(string) str
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}
-	if _, err := store.PoolConfig(cfg.PostgresDSN); err != nil {
+	if _, err := pg.PoolConfig(cfg.PostgresDSN); err != nil {
 		return CheckedNATS{}, nil, pgdsn.ConnectError(store.DSNSetting, cfg.PostgresDSN, err)
 	}
 	checked := CheckedNATS{PaneUser: r.paneNatsUser}
