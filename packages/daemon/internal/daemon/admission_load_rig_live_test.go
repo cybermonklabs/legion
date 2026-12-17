@@ -961,7 +961,9 @@ func (r *loadRig) startBoard() {
 	for _, i := range r.seed.issues {
 		r.placeOnBoard(i)
 	}
-	server := httptest.NewServer(http.HandlerFunc(r.serveBoard))
+	// A build that refuses the shared bearer is on dispatch_token_broker (writeConfig), and its boot
+	// reads whoami and publishes its controller with the token it trades at the package's broker.
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(r.serveBoard)))
 	t.Cleanup(server.Close)
 	r.board.url = server.URL
 	r.notices = newNoticeListener()
@@ -1217,6 +1219,13 @@ func (r *loadRig) writeConfig() {
 	query := dsn.Query()
 	query.Set("pool_max_conns", strconv.Itoa(loadPoolConns))
 	dsn.RawQuery = query.Encode()
+	// Each arm's build says how its daemon presents itself to Dispatch: a build carrying the boot's
+	// refusal of the shared bearer trades at the package's broker, and an older one keeps the
+	// bearer, which it may not take the broker beside under tmux.
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, r.in.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -1226,7 +1235,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -1236,7 +1245,7 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
+`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, broker, r.envoyURL,
 		r.in.natsURL, r.cap, int(loadControllerWake.Seconds()), loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -1244,6 +1253,10 @@ github_apps:
 	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
+	if broker != "" {
+		r.env = sharedScratchBroker().withDaemonIdentity(r.env)
+	}
+	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
 		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
