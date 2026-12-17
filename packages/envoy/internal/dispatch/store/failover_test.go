@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -577,6 +578,38 @@ func TestOpenRefusesAConnectionStringThatSetsThePingBound(t *testing.T) {
 		t.Fatalf("open with pool_health_check_period answered %v; want the parameter honoured", err)
 	}
 	testwait.Returns(t, "the pool to close", opened.Pool.Close)
+}
+
+// Work a failover cuts at every run is given up within its bound: the pool starts no wait and no run
+// again that, with the longest run again so far, would not end before the bound, so its error comes
+// back before the bound and its end line's elapsed_ms is within bound_ms. Each run here fails 40 ms
+// after it starts, as a connect to a server that refuses connections does, under a context whose
+// deadline, 900 ms away, is the bound; the waits are the schedule's with no jitter, 100, 200 and
+// 400 ms, so the third run again fails 40 ms before the bound and the fourth wait, 800 ms, would
+// pass it.
+func TestWorkAFailoverCutsAtEveryRunIsGivenUpWithinItsBound(t *testing.T) {
+	// Not parallel: it replaces the package variable failoverRetryWaits, and each run's 40 ms, which the test sleeps, must not outgrow the reserve the pool measured of the runs before it, which a loaded host's late wake could.
+	const run = 40 * time.Millisecond
+	scheduled := failoverRetryWaits
+	t.Cleanup(func() { failoverRetryWaits = scheduled })
+	failoverRetryWaits = retry.Backoff{Base: scheduled.Base, Cap: scheduled.Cap}
+	logs := &logtest.Buffer{}
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+	defer cancel()
+	bound, _ := ctx.Deadline()
+	work := rerun{ctx: ctx, logger: slog.New(slog.NewJSONHandler(logs, nil)), work: workQueryRow, access: accessReads}
+	cut := fmt.Errorf("receive: %w", io.ErrUnexpectedEOF)
+	time.Sleep(run)
+	for work.again(cut) {
+		time.Sleep(run)
+	}
+	if past := time.Since(bound); past >= 0 {
+		t.Errorf("the pool gave up the work %v past its bound", past)
+	}
+	_, ends := rerunLines(t, logs)
+	if len(ends) != 1 || ends[0]["outcome"] != FailoverGaveUp || ends[0]["elapsed_ms"].(float64) >= ends[0]["bound_ms"].(float64) {
+		t.Errorf("the pool ended the work with %v; want one end line, gave_up within its bound:\n%s", ends, logs.String())
+	}
 }
 
 // FailoverCut names the failures a failover or a restart of the database cuts a connection's work
