@@ -213,13 +213,13 @@ type Claims struct {
 	// person's sign-in and a dev box never do, whatever session they carry.
 	LegionStatus bool
 	// IssueCreate is true for the token of an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a project controller's own Kubernetes service account
-	// naming one project and a person and fixing no session. Such a token is ProjectScopeNamed
-	// with that one project and holds the OAuth scope oauthwire.ScopeIssueCreate when not narrowed
-	// to reading (oauth.writeProjectScope), which Dispatch holds strictly to that one project for
-	// issue creation. Only the kubernetes identity provider sets it, never alongside LegionStatus;
-	// a job entry, a read entry, an entry naming no project or no person, an entry fixing a
-	// session, a workflow, a machine, a person's sign-in and a dev box never set it.
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a Kubernetes service account, such as a project
+	// controller's, naming one project and a person, whose entry is not a Legion daemon's own. Such
+	// a token is ProjectScopeNamed with that one project and holds the OAuth scope
+	// oauthwire.ScopeIssueCreate when not narrowed to reading (oauth.writeProjectScope), which
+	// Dispatch holds strictly to that one project for issue creation. Only the kubernetes identity
+	// provider sets it, never alongside LegionStatus; a job entry, a read entry, an entry naming no
+	// project or no person, a workflow, a machine, a person's sign-in and a dev box never set it.
 	IssueCreate bool
 	// Principal is who the session name belongs to, and is not a claim of the minted token: it is
 	// what the broker records as the name's holder, so a caller that may exchange cannot mint a

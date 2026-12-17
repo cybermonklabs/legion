@@ -30,12 +30,12 @@ type AccountEntry struct {
 	// other caller. oauthwire.LegionDaemonSessionPrefix + Project makes the entry a Legion
 	// daemon's own (exchange.Claims.LegionStatus).
 	Session string
-	// IssueCreate marks a project controller's own service account
-	// (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), whose named tokens hold the OAuth scope
-	// oauthwire.ScopeIssueCreate when not narrowed to reading. Such an entry must name one
-	// Project and a Person, must not carry Job, and must not fix a Session, so the controller
-	// keeps its own dynamic session across resume and fresh-session replacement rather than
-	// sharing a fixed daemon session.
+	// IssueCreate marks a service account (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), such as a
+	// project controller's, whose named tokens hold the OAuth scope oauthwire.ScopeIssueCreate when
+	// not narrowed to reading. Such an entry must name one Project and a Person, must not carry
+	// Job, and must not be a Legion daemon's own (isLegionDaemon), whose token holds legion-status.
+	// It may fix a Session: a controller's entry fixes none, so the controller keeps its own
+	// dynamic session across resume and fresh-session replacement.
 	IssueCreate bool
 	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers whose tokens the exchange
 	// takes for this account: those the entry names, or the list's first issuer alone where it

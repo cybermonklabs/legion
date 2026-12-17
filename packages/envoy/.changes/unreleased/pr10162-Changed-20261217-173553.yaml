@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` can mark an account whose `BROKER_EXCHANGE_ACCOUNTS` entry fixes a session,
+  such as a CronJob's, so its token holds `issue-create` for its project.
+  It still refuses a Legion daemon's own entry, an entry that names no project or no person, a job entry and a read entry.
+time: 2026-12-17T17:35:53Z
+custom:
+  Issue: pr10162

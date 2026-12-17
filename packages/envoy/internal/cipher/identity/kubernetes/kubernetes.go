@@ -259,8 +259,8 @@ func New(c Config) (*Provider, error) {
 				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
 			case entry.Project == "":
 				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names one project", where, oauthwire.ScopeIssueCreate)
-			case entry.Session != "":
-				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
+			case isLegionDaemon(entry):
+				return nil, fmt.Errorf("exchange: %s: %s cannot be set on a Legion daemon's own entry (session %q)", where, oauthwire.ScopeIssueCreate, entry.Session)
 			case isDefaultServiceAccount(entry.Account):
 				return nil, DefaultAccountRefusal("exchange: "+where, entry.Account)
 			}

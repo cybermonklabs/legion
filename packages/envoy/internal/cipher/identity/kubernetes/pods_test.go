@@ -176,8 +176,6 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project, e.Person = "", "" })},
 		{name: "job entry",
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project, e.Person, e.Job = "", "", jobList(t, project) })},
-		{name: "fixed session",
-			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = "fixed-controller" })},
 		{name: "daemon fixed session",
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = fixedSession })},
 	} {
@@ -190,6 +188,25 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 				t.Errorf("kubernetes.New(%s) refused with %q, which does not name %q", tc.name, err, tc.entry.Account)
 			}
 		})
+	}
+}
+
+// TestPodGivesIssueCreateToAMarkedEntryThatFixesASession: an entry that fixes a session other than
+// a Legion daemon's, such as a CronJob's, may be marked, and each pod of its account answers the
+// fixed session, IssueCreate and no Instance, as any fixed-session entry's pod answers no Instance.
+func TestPodGivesIssueCreateToAMarkedEntryThatFixesASession(t *testing.T) {
+	const jobSession = "example-job"
+	p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{
+		{Account: controllerAccount, Project: project, Person: person, Session: jobSession, IssueCreate: true},
+	}})
+	if err != nil {
+		t.Fatalf("kubernetes.New with a marked entry fixing %q: %v", jobSession, err)
+	}
+	want := exchange.Claims{Session: jobSession, Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, IssueCreate: true, Principal: kubernetes.Principal(controllerAccount)}
+	for _, session := range []string{"", jobSession} {
+		if got, err := decide(p, podToken(controllerAccount, podUID), session, nil); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("decide(session %q) = %+v, %v; want %+v", session, got, err, want)
+		}
 	}
 }
 

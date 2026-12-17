@@ -131,21 +131,22 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err := listingRefusal(c.Accounts, c.Reads, jobs); err != nil {
 		return Config{}, err
 	}
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: the Kubernetes service accounts of project
-	// controllers whose exchanged tokens hold the OAuth scope issue-create when not narrowed to
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: the Kubernetes service accounts, such as a project
+	// controller's, whose exchanged tokens hold the OAuth scope issue-create when not narrowed to
 	// reading, whitespace-separated system:serviceaccount:<namespace>:<name> subjects, such as
 	// system:serviceaccount:example-ns:example-controller. Each listed account must match an entry
-	// already in BROKER_EXCHANGE_ACCOUNTS that names one project and a person and fixes no
-	// session, so the controller keeps its own dynamic session across resume and fresh-session
-	// replacement while Dispatch holds its issue-create grant strictly to that one project. This
-	// is a setting of its own rather than a field on BROKER_EXCHANGE_ACCOUNTS so an older broker
-	// build keeps reading BROKER_EXCHANGE_ACCOUNTS unchanged during a rollout or rollback. Refused
-	// at start, naming this setting and the account: an account that is not
+	// already in BROKER_EXCHANGE_ACCOUNTS that names one project and a person and is not a Legion
+	// daemon's own (isLegionDaemon), so Dispatch holds the grant strictly to that one project. A
+	// controller's entry fixes no session, so the controller keeps its own dynamic session across
+	// resume and fresh-session replacement; a CronJob's entry may fix one. This is a setting of its own
+	// rather than a field on BROKER_EXCHANGE_ACCOUNTS so an older broker build keeps reading
+	// BROKER_EXCHANGE_ACCOUNTS unchanged during a rollout or rollback. Refused at start, naming
+	// this setting and the account: an account that is not
 	// system:serviceaccount:<namespace>:<name>, or is a namespace's default account; an account
 	// listed twice; an account not listed in BROKER_EXCHANGE_ACCOUNTS (including one listed only
 	// in BROKER_EXCHANGE_READ_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS); and a matching
-	// BROKER_EXCHANGE_ACCOUNTS entry that names no project or fixes a session. An entry that names
-	// a project names its person, so every entry this setting marks names one. Needs
+	// BROKER_EXCHANGE_ACCOUNTS entry that names no project or is a Legion daemon's own. An entry
+	// that names a project names its person, so every entry this setting marks names one. Needs
 	// BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present.
 	// Unset, no account entry is granted issue-create.
 	issueCreate, err := parseIssueCreateAccounts("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", getenv("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"))
@@ -591,7 +592,8 @@ func parseIssueCreateAccounts(setting, value string) ([]string, error) {
 // markIssueCreateAccounts marks each account in issueCreate on its matching BROKER_EXCHANGE_ACCOUNTS
 // entry with IssueCreate = true. It refuses, naming setting and the account, an account no entry
 // of accounts lists (naming BROKER_EXCHANGE_READ_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS where
-// reads or jobs list it) and an account whose entry names no project or fixes a session. An entry
+// reads or jobs list it) and an account whose entry names no project or is a Legion daemon's own,
+// whose token holds legion-status, which the exchange never grants beside issue-create. An entry
 // that names a project names its person (parseAccounts), so every entry it marks names one.
 func markIssueCreateAccounts(setting string, issueCreate []string, accounts []AccountEntry, reads []ReadEntry, jobs []AccountEntry) error {
 	if len(issueCreate) == 0 {
@@ -611,16 +613,16 @@ func markIssueCreateAccounts(setting string, issueCreate []string, accounts []Ac
 			case slices.ContainsFunc(jobs, func(entry AccountEntry) bool { return entry.Account == account }):
 				other = "BROKER_EXCHANGE_JOB_ACCOUNTS"
 			default:
-				return fmt.Errorf("%s names the service account %s, which no BROKER_EXCHANGE_ACCOUNTS entry lists; list it in BROKER_EXCHANGE_ACCOUNTS with one project and a person and no fixed session first", setting, account)
+				return fmt.Errorf("%s names the service account %s, which no BROKER_EXCHANGE_ACCOUNTS entry lists; list it in BROKER_EXCHANGE_ACCOUNTS with one project and a person first", setting, account)
 			}
-			return fmt.Errorf("%s names the service account %s, which is listed in %s and not BROKER_EXCHANGE_ACCOUNTS; only a BROKER_EXCHANGE_ACCOUNTS entry naming one project and a person with no fixed session may hold %s", setting, account, other, oauthwire.ScopeIssueCreate)
+			return fmt.Errorf("%s names the service account %s, which is listed in %s and not BROKER_EXCHANGE_ACCOUNTS; only a BROKER_EXCHANGE_ACCOUNTS entry naming one project and a person may hold %s", setting, account, other, oauthwire.ScopeIssueCreate)
 		}
 		entry := &accounts[i]
 		switch {
 		case entry.Project == "":
 			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry names no project; %s requires an entry bound to one project", setting, account, oauthwire.ScopeIssueCreate)
-		case entry.Session != "":
-			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry fixes the session %q; %s requires an entry with no fixed session", setting, account, entry.Session, oauthwire.ScopeIssueCreate)
+		case isLegionDaemon(*entry):
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry is a Legion daemon's own (it fixes the session %q); %s goes to no daemon's entry", setting, account, entry.Session, oauthwire.ScopeIssueCreate)
 		}
 		entry.IssueCreate = true
 	}

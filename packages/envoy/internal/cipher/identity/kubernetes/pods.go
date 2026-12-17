@@ -150,7 +150,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
 // for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
-// never fixes a session and keeps its pod uid as Instance.
+// is never a Legion daemon's own entry.
 func (p *Provider) pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	account, err := exchange.ClaimString(token, "sub")
 	if err != nil {

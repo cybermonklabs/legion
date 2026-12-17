@@ -369,7 +369,7 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 	}
 
 	e := base()
-	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = " " + controllerA + "\n\t" + controllerB + " "
+	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = " " + controllerA + "\n\t" + controllerB + " " + fixed
 	c, err := kubernetes.LoadConfig(getenv(e))
 	if err != nil {
 		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: %v", err)
@@ -380,7 +380,7 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 			gotMarked[entry.Account] = true
 		}
 	}
-	wantMarked := map[string]bool{controllerA: true, controllerB: true}
+	wantMarked := map[string]bool{controllerA: true, controllerB: true, fixed: true}
 	if !reflect.DeepEqual(gotMarked, wantMarked) {
 		t.Fatalf("marked IssueCreate accounts = %v, want %v", gotMarked, wantMarked)
 	}
@@ -413,8 +413,6 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", publicSA, "BROKER_EXCHANGE_ACCOUNTS", "project"}},
 		{name: "personless account entry", value: personless,
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", personless, "BROKER_EXCHANGE_ACCOUNTS"}},
-		{name: "account entry fixing a session", value: fixed,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", fixed, "BROKER_EXCHANGE_ACCOUNTS", "fixed-session"}},
 		{name: "daemon account entry fixing legion-daemon session", value: daemon,
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", daemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJA"}},
 	} {
