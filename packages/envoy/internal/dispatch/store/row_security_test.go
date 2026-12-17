@@ -610,6 +610,32 @@ func rlsNameByte(c byte) bool {
 	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
+// TestTheLivePredicateKeepsEveryOtherSchema holds normalizedPredicate, by which
+// TestEachTableHoldsItsSlicesPolicy compares a live class's policy with the predicate the registry
+// records, to taking away only what pg_get_expr may print or leave out: a dispatch_ function's
+// schema, enclosing parentheses, keyword case and white space. Any other public. qualification
+// stays, since it can name a function other than its unqualified name does.
+//
+// Negative control: normalizedPredicate's prefix test widened to every public. fails the row
+// "a built-in and a public function of its name".
+func TestTheLivePredicateKeepsEveryOtherSchema(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, a, b string
+		same       bool
+	}{
+		{"a dispatch_ function with and without its schema", "project_key = ANY ((SELECT public.dispatch_viewer_projects()))", "(project_key = any ((select dispatch_viewer_projects())))", true},
+		{"a built-in and a public function of its name", "cardinality(target_project_keys) = 0", "public.cardinality(target_project_keys) = 0", false},
+		{"a table of schema public kept", "exists (select 1 from public.issues)", "exists (select 1 from issues)", false},
+		{"a different operator", "project_key = any(v)", "project_key <> any(v)", false},
+	} {
+		if got := normalizedPredicate(row.a) == normalizedPredicate(row.b); got != row.same {
+			t.Errorf("%s: normalizedPredicate(%q) == normalizedPredicate(%q) is %t, want %t (they normalize to %q and %q)",
+				row.name, row.a, row.b, got, row.same, normalizedPredicate(row.a), normalizedPredicate(row.b))
+		}
+	}
+}
+
 // TestEachTableHoldsItsSlicesPolicy: every policy of a table of schema public is the one its slice
 // makes. A table whose class RowSecurityClassLive does not mark live calls slice 1a's wrapper of its
 // class or table (RowSecurityRuleOf) in its viewer policy, using and with check, and its limited
