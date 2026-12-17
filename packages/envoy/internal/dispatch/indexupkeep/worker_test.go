@@ -625,6 +625,50 @@ func TestACycleWhoseCleanupDidNotStartInTimeStartsAgain(t *testing.T) {
 	}
 }
 
+// TestARunningRebuildKeepsItsCycleFromStartingAgain (cf-rebuild l): while the rebuild of a cycle's
+// second graph runs, its start undecided, a pass of an upkeep whose restart window of 1 ms has long
+// passed since the first graph's rebuild starts the cycle no sooner: it logs no restart, and the
+// cycle keeps the first graph it rebuilt. Once that rebuild ends, the cycle holds both graphs. The
+// window's restart itself, once no start is undecided, is TestACycleWhoseCleanupDidNotStartInTimeStartsAgain's.
+func TestARunningRebuildKeepsItsCycleFromStartingAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	tables := named(t, "public.running")
+	h.upkeep = h.buildWith(Config{Tables: tables})
+	h.graphTable("running", true, "a", "all")
+	rebuilt := func() []string {
+		t.Helper()
+		var names []string
+		if err := h.db.Pool.QueryRow(h.ctx, `select rebuilt from index_upkeep_tables where table_name = 'public.running'`).Scan(&names); err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	h.passAndSettle()
+	if got := rebuilt(); !slices.Equal(got, []string{"public.running_a"}) {
+		t.Fatalf("after the first rebuild the cycle holds %q, want public.running_a", got)
+	}
+	release := h.writer("running")
+	h.pass()
+	h.waiting(store.MaintenanceReindexApplication)
+	if _, ok := h.recordedStart("running_all", false); !ok {
+		t.Fatal("the second graph's rebuild runs but the record holds no start of it")
+	}
+	testwait.Pause(5 * time.Millisecond)
+	h.passOf(h.buildWith(Config{Tables: tables, RestartWindow: time.Millisecond}))
+	if restarted := h.lines(LineCycleRestarted); len(restarted) != 0 {
+		t.Errorf("with a rebuild of the cycle running, a pass past the restart window logged %q, want no restart", restarted)
+	}
+	if got := rebuilt(); !slices.Equal(got, []string{"public.running_a"}) {
+		t.Errorf("with a rebuild of the cycle running, a pass past the restart window left the cycle holding %q, want public.running_a", got)
+	}
+	release()
+	h.idle(h.upkeep)
+	if got := rebuilt(); !slices.Equal(got, []string{"public.running_a", "public.running_all"}) {
+		t.Errorf("once the running rebuild ended the cycle holds %q, want both graphs", got)
+	}
+}
+
 // TestAGraphAddedInMidCycleIsRebuiltBeforeTheCleanup: a graph made after the cycle's first rebuild
 // joins the cycle, which rebuilds it before its cleanup.
 func TestAGraphAddedInMidCycleIsRebuiltBeforeTheCleanup(t *testing.T) {

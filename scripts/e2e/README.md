@@ -105,6 +105,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
 
+## [index-upkeep-rebuild.sh](docs/index-upkeep-rebuild.md)
+
+## [index-upkeep-cycle-copy.sh](docs/index-upkeep-cycle-copy.md)
+
 ## [database-gauge.sh](docs/database-gauge.md)
 
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
@@ -348,6 +352,10 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
 
 ## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
+
+## [lib/index-upkeep.sh](docs/lib/index-upkeep.md)
+
+## [lib/index-upkeep-judge-controls.sh](docs/lib/index-upkeep.md#libindex-upkeep-judge-controlssh)
 
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
