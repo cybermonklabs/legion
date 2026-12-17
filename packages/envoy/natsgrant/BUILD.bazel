@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "natsgrant",
@@ -98,16 +99,15 @@ go_test(
     }),
 )
 
-# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
+# The tests of natsgrant_test's //go:build natslive files, in its build with that tag. They start
+# the clustered hub's NATS image (testnats.HubImage) from //bazel/images.
 # keep
 go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"]},
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )

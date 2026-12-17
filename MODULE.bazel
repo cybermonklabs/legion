@@ -71,7 +71,8 @@ oci.pull(
 )
 
 # The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
-# //packages/envoy-client:bun_test starts.
+# //packages/envoy-client:bun_test starts, and testnats.LegacyImage, which
+# //packages/envoy/internal/bus:bus_natslive_test starts.
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
@@ -95,8 +96,20 @@ oci.pull(
     ],
 )
 
-# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# The nats-2.15.4 row: testnats.Image, the scratch image, which the natslive tests of
+# packages/envoy start (packages/envoy/internal/testnats/image.go).
+oci.pull(
+    name = "ci_nats_2_15_4",
+    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the clustered hub's server, which the event store's
+# container tests and the natslive tests of packages/envoy start.
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -129,9 +142,12 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_nats_2_15_4_alpine_linux_amd64",
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
+    "ci_nats_2_15_4_linux_amd64",
+    "ci_nats_2_15_4_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
