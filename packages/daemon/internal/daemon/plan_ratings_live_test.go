@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
 // plansAnswerEnv names the file a run keeps the answer of the person's plans read in, for a run
@@ -357,7 +358,7 @@ const dispatchCLIEnv = "LEGION_TEST_BUILD_DISPATCH_CLI"
 // (dispatchCLI), which resolves its imports from the checkout's node_modules.
 func personsDispatchCLI(t *testing.T, root string) string {
 	t.Helper()
-	declared, err := declaredRunfile(dispatchCLIEnv)
+	declared, _, err := testbin.Runfile(dispatchCLIEnv)
 	if err != nil {
 		t.Fatal(err)
 	}

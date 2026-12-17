@@ -1032,7 +1032,7 @@ const claudeEnvoyEnv = "LEGION_TEST_BUILD_CLAUDE_ENVOY"
 func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
 	out := filepath.Join(work, "claude-envoy")
-	declared, err := declaredRunfile(claudeEnvoyEnv)
+	declared, _, err := testbin.Runfile(claudeEnvoyEnv)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -55,13 +55,13 @@ func takeDownOmpHome(t *testing.T, home string) {
 	}
 }
 
-// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
-// up to within for each to exit, then looks again, since a process killed while it started
-// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
-// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
-// a pid the kernel gave another process since the read is never signalled. It answers the pids
-// still alive at the end, none for a home nothing runs under, and an error only where /proc
-// cannot be read at all.
+// endProcessesUnderHome SIGKILLs every live process whose HOME is home and every descendant of
+// one, this one aside, and waits up to within for each to exit, then looks again, since a process
+// killed while it started another leaves that one behind. Each is signalled and waited on through
+// the pidfd it was held by when it was read (holdProcessesUnderHome), so the signal reaches that
+// process or none: a pid the kernel gave another process since the read is never signalled. It
+// answers the pids still alive at the end, none for a home nothing runs under, and an error only
+// where /proc cannot be read at all.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	deadline := time.Now().Add(within)
 	for {

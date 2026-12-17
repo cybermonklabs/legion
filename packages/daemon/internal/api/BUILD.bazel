@@ -187,11 +187,9 @@ go_library(
     ],
 )
 
-# The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
+# The census of the codes the plan routes answer (plan_route_codes_test.go). It runs in
+# api_census_test; api_test skips it, so a change outside this package's data reaches that part
+# alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
@@ -538,9 +536,9 @@ go_test_part(
 )
 
 # The census (PLAN_ROUTE_CENSUS), which type-checks this package, the workflow and intake from
-# their source in the checkout (testcheckout) against the compiled types api_export_data holds
-# (LEGION_TEST_GO_EXPORT_DATA), and runs no go command. It opens no database, so it starts no
-# server of its own (services = []).
+# their source in the tree of its declared files (source_tree) against the compiled types
+# api_export_data holds (LEGION_TEST_GO_EXPORT_DATA), and runs no go command. It opens no
+# database, so it starts no server of its own (services = []).
 # keep
 go_test_part(
     name = "api_census_test",
@@ -562,6 +560,7 @@ go_test_part(
     services = [],
     # Its own tags, not api_test's: no x86_64, so it runs in test-arm64.
     tags = [],
+    tools = ["source_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -683,8 +683,8 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # checkout's node_modules, each a build output named in env: the `legion` (LEGION_TEST_BUILD_LEGION,
 # buildProofLegion), the two plugin releases (installProofPlugins), the claude-envoy plugin
 # (LEGION_TEST_BUILD_CLAUDE_ENVOY, buildClaudeEnvoy) and the person's `dispatch` bundle
-# (LEGION_TEST_BUILD_DISPATCH_CLI, personsDispatchCLI). It reads, through the checkout its runfiles
-# link to (testcheckout), scripts/e2e/step-models-check.sh with the two files it runs and
+# (LEGION_TEST_BUILD_DISPATCH_CLI, personsDispatchCLI). It reads, in the tree of its declared files
+# (source_tree), scripts/e2e/step-models-check.sh with the two files it runs and
 # packages/pi-legion/agents/deep-worker.md, each in data. So it runs in the sandbox under
 # block-network, reaches no server a job runs, and its passes are cached.
 # keep
@@ -697,8 +697,9 @@ with_tools_test(
         "-test.v",
     ],
     data = _PLUGIN_PACKS + [
-        ":all_files",
         ":daemon_step_models_chain_test_inner",
+        ":test_files",
+        "//:bazel_pins",
         "//packages/claude-envoy:plugin",
         "//packages/daemon/cmd/legion",
         "//packages/envoy-client:dispatch_cli_bundle",
@@ -728,6 +729,7 @@ with_tools_test(
         "bun",
         "claude",
         "omp",
+        "source_tree",
     ],
 )
 

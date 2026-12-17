@@ -32,9 +32,9 @@ go_test(
         "provider_test.go",
         "rules_test.go",
     ],
-    # The boundary inventory lists the daemon module's packages from its tree in the checkout
-    # (testtypes.ModulePackages) and type-checks each from its source against the compiled types
-    # of what it imports, which fault_export_data holds (LEGION_TEST_GO_EXPORT_DATA).
+    # The boundary inventory lists the daemon module's packages in the tree of its declared files
+    # (source_tree, testtypes.ModulePackages) and type-checks each from its source against the
+    # compiled types of what it imports, which fault_export_data holds (LEGION_TEST_GO_EXPORT_DATA).
     data = glob(["testdata/**"]) + [
         ":fault_export_data",  # keep
         "//packages/daemon:tree",  # keep
@@ -47,6 +47,7 @@ go_test(
     # runs in the sandbox under block-network, reaches no server a job runs, and its passes are
     # cached.
     services = ["postgres"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtypes",

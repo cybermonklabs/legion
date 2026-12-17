@@ -56,12 +56,16 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":shim"],
-    # Its child-start walk loads this package's source in the checkout (testcheckout) with the
-    # declared go (tools); the jj and git its adoption tests run are the machine's, which
-    # LEGION_RUNNER_TOOLS hashes. No test of this package opens a database. So it runs in the
-    # sandbox under block-network, reads no server a job runs, and its passes are cached.
+    # Its child-start walk loads this package's source in the tree of its declared files
+    # (source_tree) with the declared go (tools); the jj and git its adoption tests run are the
+    # machine's, which LEGION_RUNNER_TOOLS hashes. No test of this package opens a database. So it
+    # runs in the sandbox under block-network, reads no server a job runs, and its passes are
+    # cached.
     tags = ["x86_64"],  # keep
-    tools = ["go"],  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
@@ -85,7 +89,7 @@ go_test(
 )
 
 # The sources of this package and of workspace, with every package of this repository they import,
-# which the declared go reads when the child-start walk loads them from the checkout
+# which the declared go reads when the child-start walk loads them from that tree
 # (startwalk.Walk, over the shim's Run and workspace's WarmCodegraphIndex).
 # keep
 go_srcs(

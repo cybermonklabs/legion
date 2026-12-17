@@ -251,11 +251,12 @@ go_test(
         "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :supervise_export_data)",
     },  # keep
     # Its tests use a Postgres server of the target's own (services) and run no go command: the
-    # walks read the source of this package, stream and claudebridge in the checkout
-    # (testcheckout) and the compiled types supervise_export_data holds. So it runs in the sandbox
-    # under block-network, reaches no server a job runs, and its passes are cached.
+    # walks read the source of this package, stream and claudebridge in the tree of its declared
+    # files (source_tree) and the compiled types supervise_export_data holds. So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -301,6 +302,7 @@ go_test_part(
     services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [],
+    tools = ["source_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

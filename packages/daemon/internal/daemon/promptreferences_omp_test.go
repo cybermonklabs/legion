@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -394,7 +393,7 @@ func packReleaseEnv(name string) string {
 func declaredPack(t *testing.T, name string) string {
 	t.Helper()
 	variable := packReleaseEnv(name)
-	dir, err := declaredRunfile(variable)
+	dir, _, err := testbin.Runfile(variable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,24 +405,4 @@ func declaredPack(t *testing.T, name string) string {
 		t.Fatalf("%s names %s, which holds %v: want the one tarball //packages/%s:release packs (%v)", variable, dir, tarballs, name, err)
 	}
 	return tarballs[0]
-}
-
-// declaredRunfile is the path of what variable names in this test's runfiles, and "" where the
-// variable is unset. Each caller's variable holds a $(rlocationpath ...) of a target in the
-// test's data, which is a path under the runfiles root, so a variable set outside a Bazel test,
-// where there is no such root, is an error rather than a path that resolves to something else.
-func declaredRunfile(variable string) (string, error) {
-	declared := os.Getenv(variable)
-	if declared == "" {
-		return "", nil
-	}
-	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	if root == "" {
-		return "", fmt.Errorf("%s names the runfile %s, and neither RUNFILES_DIR nor TEST_SRCDIR says where this test's runfiles are", variable, declared)
-	}
-	path := filepath.Join(root, filepath.FromSlash(declared))
-	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("%s names the runfile %s, which is not at %s: %w", variable, declared, path, err)
-	}
-	return path, nil
 }

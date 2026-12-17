@@ -65,12 +65,16 @@ go_test(
     deadline = 900,  # keep
     embed = [":ompsessions"],
     # Its tests use a Postgres server of the target's own (services) and the declared go (tools):
-    # statements_test.go's type checks run go list -deps -export over this package and store, whose
-    # sources ompsessions_go_srcs declares. So it runs in the sandbox under block-network, reaches no
-    # server a job runs, and its passes are cached.
+    # statements_test.go's type checks run go list -deps -export over this package and store, in the
+    # tree of its declared files (source_tree), where ompsessions_go_srcs puts their sources. So it
+    # runs in the sandbox under block-network, reaches no server a job runs, and its passes are
+    # cached.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
-    tools = ["go"],  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",

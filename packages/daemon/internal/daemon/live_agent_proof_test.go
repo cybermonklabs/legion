@@ -223,7 +223,7 @@ func indentOutput(text string) string {
 // packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
 // the `legion` that Job built from the same commit. Unset, the driver's own checkout and a
 // `legion` built here. proofDeclaredLegionEnv is a Bazel test's: the runfile of the
-// //packages/daemon/cmd/legion its target declares (declaredRunfile).
+// //packages/daemon/cmd/legion its target declares (testbin.Runfile).
 const (
 	proofCheckoutEnv       = "LEGION_E2E_CHECKOUT_ROOT"
 	proofLegionEnv         = "LEGION_E2E_LEGION_BINARY"
@@ -262,7 +262,7 @@ func proofCheckoutRoot(t *testing.T) string {
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
-	prebuilt, err := declaredRunfile(proofDeclaredLegionEnv)
+	prebuilt, _, err := testbin.Runfile(proofDeclaredLegionEnv)
 	if err != nil {
 		t.Fatal(err)
 	}

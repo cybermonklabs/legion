@@ -63,6 +63,7 @@ go_test(
         "block-network",
         "x86_64",
     ],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fixtureenv",
