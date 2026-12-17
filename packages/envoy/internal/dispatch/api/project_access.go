@@ -165,8 +165,9 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 // read that answered err read it, and writes the refusal where they do not: a key no project holds
 // is 404 PROJECT_NOT_FOUND (the sight gate answered a project the caller does not see already), and
 // a caller who is a restricted member, or neither an administrator nor the project's owner, is 403
-// PROJECT_OWNER_REQUIRED. An owner stored for a person who is no full member, as the access
-// migration's fill may store one, does not act as the owner (access.OwnerAllowed).
+// PROJECT_OWNER_REQUIRED. The caller's own member kind, as the request's viewer reads it, decides
+// the first: a stored owner who is now a restricted member, as the access migration's fill may
+// store one, is refused as any restricted caller is.
 func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
 	if err != nil {
 		s.writeAccessError(w, r, err)
