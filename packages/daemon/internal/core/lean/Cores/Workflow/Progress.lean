@@ -64,19 +64,31 @@ def StartOwed (s : State) (t : Task) : Prop := ∃ o ∈ s.owed, o.task = t.id �
 
 instance (s : State) (t : Task) : Decidable (StartOwed s t) := by unfold StartOwed; infer_instance
 
+/-- A step whose report the core may take and leave its task at the step, waiting for an act it tells: a review's round
+(M7), an implementation whose pull request is at another head (M7), a merge (M8, or the engine's take). A planning,
+retro, testing or plan step's report the core takes always moves its task (`report`, `Step.lean:656-671`; the verdict
+is pass or fail by `EventOK`), and an acceptance takes no report (`ACCEPTANCE_IS_SIGN_OFF`). -/
+def WaitsAfterReport (t : Task) : Prop :=
+  phaseAt t = Reviewing ∨ phaseAt t = Implementing ∨ phaseAt t = Merging
+
+instance (t : Task) : Decidable (WaitsAfterReport t) := by unfold WaitsAfterReport; infer_instance
+
 /-- M3, R17 and R34: the run of the task's step at its place, of the issue's generation, is open, and its report is
-owed: the row of its place and role is not completed (`report` writes `completed`, `Step.lean:617`). -/
+owed: the row of its place and role is not completed (`report` writes `completed`, `Step.lean:617`), or the step is one
+whose taken report always moves the task, so a completed row there is an earlier run's (the core writes a fresh row
+only where `enter` enters the place, `enteredRow`; a rejoin's start after its join, `rejoinAttester`, enters none). -/
 def ReportOwed (s : State) (t : Task) : Prop :=
   ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = t.«at» ∧ r.generation = s.generation ∧
-    (rowAt s.rows t.id t.«at» r.role).completed = 0
+    ((rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t)
 
 instance (s : State) (t : Task) : Decidable (ReportOwed s t) := by unfold ReportOwed; infer_instance
 
-/-- The run of the task's step at its place, of the issue's generation, is open, and the core took its report: the
-row is completed. What that report left is read by the cases M7 and M8. -/
+/-- The run of the task's step at its place, of the issue's generation, is open, the task stands at a step that may
+wait after its report, and the core took that report: the row is completed. What that report left is read by the cases
+M7 and M8. -/
 def ReportTaken (s : State) (t : Task) : Prop :=
   ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = t.«at» ∧ r.generation = s.generation ∧
-    (rowAt s.rows t.id t.«at» r.role).completed ≠ 0
+    (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 ∧ WaitsAfterReport t
 
 instance (s : State) (t : Task) : Decidable (ReportTaken s t) := by unfold ReportTaken; infer_instance
 
