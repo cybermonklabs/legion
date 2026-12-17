@@ -12,7 +12,8 @@
 # here by name: an empty set runs nothing, which is no pass.
 #
 # LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS are already in the environment: the step
-# "Declare the browser runtime inputs" wrote them to GITHUB_ENV, and .bazelrc forwards them.
+# "Declare the browser runtime inputs" wrote them to GITHUB_ENV, and bazel/rc/ci-test-env.bazelrc
+# forwards them.
 # --nobuild_event_json_file_path_conversion keeps each output's file:// URI in the BEP file, which
 # dispatch-browser-shard-outputs.sh reads; with a remote cache Bazel would write bytestream:// URIs.
 set -euo pipefail

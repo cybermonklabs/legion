@@ -311,6 +311,7 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+            "//bazel:rc",
         ],
     )
 

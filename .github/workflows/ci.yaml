@@ -527,10 +527,11 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'true'
-      # A cacheable test's PATH (.bazelrc's test:ci PATH) starts with /opt/legion-undeclared-tools,
-      # where each program a declared tool answers to (node, gh, yq, go, psql...) refuses, naming
-      # the tool to declare. So the runner image's own copy, whose bytes no key holds, never stands
-      # in for a declared tool; an external test inherits this job's PATH, which does not hold it.
+      # A cacheable test's PATH (bazel/rc/ci-test-env.bazelrc's test:ci PATH) starts with
+      # /opt/legion-undeclared-tools, where each program a declared tool answers to (node, gh, yq,
+      # go, psql...) refuses, naming the tool to declare. So the runner image's own copy, whose
+      # bytes no key holds, never stands in for a declared tool; an external test inherits this
+      # job's PATH, which does not hold it.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - &undeclared-tools
         name: Shadow the runner's copies of the declared tools for cacheable tests
@@ -722,8 +723,8 @@ jobs:
       # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build
       # wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run the declared go, with
       # caches of their own, or no go. Restored before setup-bazel and any module download;
-      # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests (.bazelrc's
-      # test:ci --test_env=GOCACHE).
+      # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests
+      # (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
