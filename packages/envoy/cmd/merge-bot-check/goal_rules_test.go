@@ -85,6 +85,16 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.Days, b.r.MergedBefore = 1, []int{90, 91, 92, 93, 94, 95, 96}
 			return b.record()
 		}, []string{"merges a day: 2.00; the week before's: 1.00; newly ready a day: 3.00"}, []string{"FAIL: merges a day"}},
+		{"a week before with no merges leaves newly ready a day as the floor", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(2, 2, goalAt(-h), goalNotMerged).
+				group("ready", goalAt(h), goalIn(1), goalIn(2)).group("dropped", goalAt(3*h), goalOut(2, "check_not_passed")).record()
+		}, []string{
+			"merges a day: 0.14; the week before's: 0.00; newly ready a day: 0.29; the floor: 0.29, the window's newly ready a day, since the week before had no merges",
+			"FAIL: merges a day 0.14 fall below the floor 0.29, the window's newly ready a day, since the week before had no merges",
+		}, nil},
+		{"a week before with no merges and merges a day at newly ready a day", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+		}, []string{"merges a day: 0.14; the week before's: 0.00; newly ready a day: 0.14; the floor: 0.14"}, []string{"FAIL: merges a day"}},
 		{"the week before's merges not read", func() *goalRecord {
 			b := newGoalBuild()
 			b.r.MergedBefore = nil

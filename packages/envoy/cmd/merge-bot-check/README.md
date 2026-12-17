@@ -62,17 +62,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `merged_at`, or to the window's end. The check fails when the top-ranked 10% (rounded up, by
   `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
   oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the
-  smaller of the week before's merges a day and the window's newly ready pull requests a day;
-  when more pull requests are ready and not merged at the end than at the start; when 20% or
-  more of group runs are cancelled; or when a landed tree adds a failed test not on `main`'s
-  record. A window with no ready pull request gives UNKNOWN. The report also prints the median
-  wait of the merged pull requests and each week's group-run job-minutes, UNKNOWN where a job
-  cannot be read; these gate nothing.
+  floor, the smaller of the week before's merges a day and the window's newly ready pull requests
+  a day, or the newly ready a day alone when the week before had no merges, so the floor can
+  still fail; when more pull requests are ready and not merged at the end than at the start;
+  when 20% or more of group runs are cancelled; or when a landed tree adds a failed test not on
+  `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
+  median wait of the merged pull requests and each week's group-run job-minutes, UNKNOWN where a
+  job cannot be read; these gate nothing.
   Merged pull requests come from one GitHub search per day, and workflow runs from separate push
   and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
-  than a partial verdict. Failed targets must occur at the same input key in the complete main
-  record selected at the landed commit's merge time. Evidence comes from the exact tree's bound
-  staging run or its own CI run, never a later descendant.
+  than a partial verdict. Each pull request the window's merged search lists must have a
+  `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
+  the search; any other gives UNKNOWN naming it.
+  Failed targets must occur at the same input key in the complete main record selected at the
+  landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
+  run, never a later descendant.
   The pull-request reads and the job-minutes reads stop once a GitHub response's
   `X-RateLimit-Remaining` falls under 5,000, the part of the shared App budget kept for other
   sessions: an unread pull request makes the check UNKNOWN, and an unread run's jobs make that
