@@ -1373,16 +1373,16 @@ func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.
 // A Claude Code whose version is unknown (its --version printed none) and that reports no lifecycle
 // state of any input runs a turn of its own and never echoes or names the frame of the open step.
 // At the frame's hand-over bound the frame is undecided and its step ends with it, so the turn
-// ends (endUndecidedStep). The control, a listed version, which writes lifecycle rows, keeps the
-// step open past the bound, waiting for the frame's own result or final row, until the frame's
-// pass bound, unreadBound later, ends it (passUndecided).
+// ends (endUndecidedStep). A listed version, which writes lifecycle rows, keeps the step open past
+// the frame's becoming undecided, waiting for the frame's own result or final row, only until the
+// frame's pass bound, unreadBound from its hand-over, which is that same bound here: the pass ends
+// the step then (passUndecided), so neither turn stays open past the frame's bound.
 func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T) {
 	for _, row := range []struct {
-		name, version string
-		ends          bool
+		name, version, endedBy string
 	}{
-		{name: "an unknown version", version: "garbage", ends: true},
-		{name: "control: a listed version", version: fakeClaudeVersion},
+		{name: "an unknown version", version: "garbage", endedBy: "Claude Code's version is unknown and it reported no state of any input"},
+		{name: "a listed version", version: fakeClaudeVersion, endedBy: "is undecided " + unreadBound.String() + " from its hand-over: later frames go past it"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &advanceClock{}
@@ -1396,14 +1396,8 @@ func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T
 			r.quiet()
 			clock.advance(time.Second)
 			inbox.undecidedAnswer("send")
-			if row.ends {
-				r.expect("agent_end", nil)
-				return
-			}
-			clock.advance(unreadBound - time.Second)
-			r.quiet()
-			clock.advance(time.Second)
 			r.expect("agent_end", nil)
+			r.logged(row.endedBy)
 		})
 	}
 }
@@ -2027,27 +2021,23 @@ func untoldLine(t *testing.T, r *rig, receipts *inboxClient, id, uuid string) {
 }
 
 // A person's Send F that Claude Code reports nothing of is undecided unreadBound after its
-// hand-over, and the person's Send G behind it waits, reported behind_undecided. G waits so for
-// unreadBound from F's becoming undecided, and no longer, since a frame Claude Code may never
-// decide would otherwise hold the session until its next start: then F's open step ends, G goes
-// to Claude Code once, from its saved frame, and runs; its hold is reported awaiting_take, which
-// ends its behind_undecided line, and its take clears it and sends its settled line. F stays owned
-// and undecided and its hold as the undecided input is never cleared; the receipts connection gets
-// its transcript_unread line, with which claude-envoy posts the cannot-tell reply, and no settled
-// or refused line of it; and a later line of F is answered undecided and never written. A bridge
-// that holds G until the next start never writes it.
+// hand-over, and the person's Send G behind it waits, reported behind_undecided. G waits so only
+// until F's pass bound, unreadBound from F's hand-over, which is that same time, since a frame
+// Claude Code may never decide would otherwise hold the session until its next start: then F's open
+// step ends, G goes to Claude Code once, from its saved frame, and runs; its hold is reported
+// awaiting_take, which ends its behind_undecided line, and its take clears it and sends its settled
+// line. F stays owned and undecided and its hold as the undecided input is never cleared; the
+// receipts connection gets its transcript_unread line, with which claude-envoy posts the
+// cannot-tell reply, and no settled or refused line of it; and a later line of F is answered
+// undecided and never written. A bridge that holds G until the next start never writes it.
 func TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
 	receipts := r.receiptsReading("receipts")
 	c := undecidedBehindSilent(t, r, held, clock, silentScript, sendScript)
-	clock.advance(unreadBound - time.Second)
-	notPastYet(t, r, c.gUUID)
-	receipts.noAnswer()
-	clock.advance(time.Second)
 	within(t, r, "G to go past F at F's pass bound", func() bool { return r.writes(c.gUUID) == 1 })
-	if passed := clock.time() - c.undecidedAt; passed != unreadBound {
-		t.Fatalf("G went past F %v after F became undecided, want %v", passed, unreadBound)
+	if passed := clock.time() - c.undecidedAt; passed != 0 {
+		t.Fatalf("G went past F %v after F became undecided at its pass bound, want at once", passed)
 	}
 	untoldLine(t, r, receipts, "f", dispatchUUID)
 	settledUnder(t, r, receipts, "g", "")
@@ -2099,7 +2089,6 @@ func TestARestartNeverHandsOverASendThatWentUndecidedPastItsPassBound(t *testing
 	r.takenOnceSynced(first, "first")
 	receipts := r.receiptsReading("receipts")
 	c := undecidedBehindSilent(t, r, held, clock, silentScript, "script model,queued,started,init,echo,assistant,completed,result:self:1")
-	clock.advance(unreadBound)
 	within(t, r, "G to go past F at F's pass bound", func() bool { return r.writes(c.gUUID) == 1 })
 	untoldLine(t, r, receipts, "f", dispatchUUID)
 	settledUnder(t, r, receipts, "g", "")

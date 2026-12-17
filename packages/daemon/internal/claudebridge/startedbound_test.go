@@ -8,11 +8,11 @@ import (
 
 // A started frame whose step ended and that gets no final state lapses at the evidence bound: it is
 // answered undecided and no longer counts as a turn Claude Code runs, so a frame queued behind it
-// is decided at its own bound. Here a person's Send of a plugin that takes no receipts, which waits
-// behind the undecided frame until that frame's pass bound, is handed over then, stays queued with
-// no turn running, and is undecided at its own bound, written once. A bridge that counts the lapsed
-// frame as a running turn stops that bound for good, and the Send waits unanswered for the rest of
-// the bridge's life.
+// is decided at its own bound. Here a person's Send of a plugin that takes no receipts, which comes
+// once the undecided frame's pass bound, its evidence bound, has passed, is handed over at once,
+// stays queued with no turn running, and is undecided at its own bound, written once. A bridge
+// that counts the lapsed frame as a running turn stops that bound for good, and the Send waits
+// unanswered for the rest of the bridge's life.
 func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -24,14 +24,11 @@ func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.
 	inbox.answeredUndecidedWithin("send")
 	later := r.dialInbox()
 	later.writeLine(map[string]any{"id": "later", "uuid": otherUUID, "message": "dispatch-later", "content": "script queued"})
-	r.logged("Envoy delivery later waits")
-	// The clock's ceiling is absolute: the frame's pass bound ends a bound after its lapse.
-	clock.raise(2 * unreadBound)
 	r.waitFor("the later Send to be handed over past the undecided frame", func() bool { return r.writes(otherUUID) == 1 })
 	// Its bound starts once the bridge reads its queued row, which no log line marks, so the ceiling
 	// moves a bound at a time until that bound decides it; a stopped bound never does.
 	decided := "Envoy delivery later is undecided: it stayed queued with no turn running for " + unreadBound.String()
-	ceiling := 2 * unreadBound
+	ceiling := unreadBound
 	r.waitFor("the later Send to be undecided at its own bound", func() bool {
 		ceiling += unreadBound
 		clock.raise(ceiling)

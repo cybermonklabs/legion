@@ -26,6 +26,13 @@ func fNeverWrittenAgain(t *testing.T, r *rig, f *inboxClient, line any, id, fUUI
 	writtenInOrder(t, r, fUUID, gUUID)
 }
 
+// unknownVersion configures a rig's Claude Code to print no version for --version, as a release
+// the bridge cannot name: with noLifecycle it is the Claude Code that reports no lifecycle state
+// whose step a frame's evidence bound ends (endUndecidedStep).
+func unknownVersion(t *testing.T) func(*Config) {
+	return func(cfg *Config) { answerVersion(t, cfg, "garbage") }
+}
+
 // F, a person's Send Claude Code reports nothing of, is undecided at its evidence bound from its
 // hand-over, and G, which waited behind F's open step, goes past F then, at that same time.
 func TestASendBehindAFrameUndecidedAtItsBoundGoesPastItThen(t *testing.T) {
@@ -40,13 +47,14 @@ func TestASendBehindAFrameUndecidedAtItsBoundGoesPastItThen(t *testing.T) {
 	fNeverWrittenAgain(t, r, c.f, marked("f", dispatchUUID, silentScript), "f", dispatchUUID, c.gUUID)
 }
 
-// F, which a Claude Code reporting no lifecycle state ended its step without writing or echoing, is
-// undecided before its evidence bound, once the read after that step finds no row of it. G behind
-// it goes past F at F's evidence bound from its hand-over, not unreadBound after that read.
+// F, which a Claude Code of unknown version reporting no lifecycle state ended its step without
+// writing or echoing, is undecided before its evidence bound, once the read after that step finds
+// no row of it. G behind it goes past F at F's evidence bound from its hand-over, not unreadBound
+// after that read.
 func TestASendBehindAFrameAReadLeftUndecidedEarlyGoesPastItAtItsBound(t *testing.T) {
 	const readAt = 10 * time.Second
 	clock := &advanceClock{}
-	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
+	r := startRigWith(t, noLifecycle, clock, unknownVersion(t), "-p", "--resume", sessionID)
 	transcript := r.holdTranscriptIn("held")
 	f := r.dialInbox()
 	fLine := InboxDelivery{ID: "f", UUID: dispatchUUID, Message: "dispatch-f", Content: "dropped say never taken", TakeReceipts: true}
@@ -70,12 +78,13 @@ func TestASendBehindAFrameAReadLeftUndecidedEarlyGoesPastItAtItsBound(t *testing
 }
 
 // F, an agent's message whose reads failed past its bound, is offered again, and a read then finds
-// no row of it: with no sign that its line left Claude Code's queue, the offer is held undecided,
-// never written. G behind it goes past F unreadBound after that offer, not at once from F's first
-// hand-over, long passed, nor later.
+// no row of it: with no sign that its line left the queue of this Claude Code of unknown version,
+// which reports no lifecycle state, the offer is held undecided, never written. G behind it goes
+// past F unreadBound after that offer, not at once from F's first hand-over, long passed, nor
+// later.
 func TestASendBehindAFrameOfferedAgainWithNoSignGoesPastItAtItsBoundFromThatOffer(t *testing.T) {
 	clock := &stopClock{}
-	r := startRigWith(t, noLifecycle, clock, nil, "-p", "--session-id", sessionID)
+	r := startRigWith(t, noLifecycle, clock, unknownVersion(t), "-p", "--session-id", sessionID)
 	transcript := r.holdTranscriptIn("held")
 	f := r.dialInbox()
 	message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"}
