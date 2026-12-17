@@ -286,6 +286,48 @@ func TestMergeBotDrainAndRollbackEndAfterARemovedEntryIsEnteredAgain(t *testing.
 	}
 }
 
+// A person removes the landing's tail entry and enters it again at the same head within the minute
+// before the bot removes it, so GitHub's timeline from that removal's intent holds two removals.
+// Drain journals the person's removal instead of taking the entry as its own, and the sweep removes
+// the new entry as foreign and tells its issue; a rollback in stage mode whose removal answer is
+// lost journals it the same way before it removes the entry. Both still empty the queue and end the
+// landing. The rows with no hand removal are the controls.
+func TestMergeBotDrainAndRollbackEndAfterAHandReentryJustBeforeTheirRemoval(t *testing.T) {
+	for _, end := range []string{mergebot.ModeDrain, mergebot.ModeStage} {
+		for _, hand := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/hand_reentry=%t", end, hand), func(t *testing.T) {
+				r, read, writes := queueWholeGroup(t)
+				teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+				r.b.Teller = teller
+				r.b.StagingGitHub = &timelineRemovals{read}
+				members := r.group.Members
+				tail := members[len(members)-1]
+				if hand {
+					recordEvent(t, read, tail.Number, mergebot.QueueEvent{})
+					recordEvent(t, read, tail.Number, mergebot.QueueEvent{Added: true})
+				}
+				r.b.Modes[stagingRepo] = end
+				if end == mergebot.ModeStage {
+					writes.loseDequeue = tail.Number
+				}
+				for range len(members) + 2 {
+					r.step(t)
+				}
+				if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+					t.Fatalf("%s with hand re-entry %t: staging ended %t, queue %+v, dequeues %v; logs: %s",
+						end, hand, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
+				}
+				if want := map[bool]int{false: 0, true: 1}[hand]; removedRows(t, r, tail.Number) != want {
+					t.Fatalf("%s journalled %d removals of #%d, want %d", end, removedRows(t, r, tail.Number), tail.Number, want)
+				}
+				if told, want := len(teller.toldOf(tail.Number)) > 0, hand && end == mergebot.ModeDrain; told != want {
+					t.Fatalf("%s told #%d's issue of a foreign removal: %t, want %t", end, tail.Number, told, want)
+				}
+			})
+		}
+	}
+}
+
 // A staging whose start mode is unknown, a row from before the mode was recorded, does not land in
 // drain: it may have started under stage.
 func TestMergeBotDrainDoesNotLandAStagingOfUnknownStartMode(t *testing.T) {

@@ -3,9 +3,12 @@ body: |-
   A drain or a rollback of a landing no longer stops for good when a person
   removes one of its queue entries and the same pull request, entered again at
   the same head, is removed as foreign: an entry whose removal is already
-  journalled is not read again. An unknown or stalled ending no longer ends a
-  staging that has already passed, so it cannot end a landing that still has
-  queue entries.
+  journalled is not read again. Before it removes an entry, the drain or the
+  rollback reads the timeline from the bot's entry, and journals a removal a
+  person made there first, so an entry removed and entered again just before
+  the bot's removal no longer stops it either. An unknown or stalled ending no
+  longer ends a staging that has already passed, so it cannot end a landing
+  that still has queue entries.
 time: 2026-12-17T13:37:44Z
 custom:
   Issue: merge-bot-landing

@@ -362,6 +362,7 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 			}
 			continue
 		}
+		added := false
 		if enqueue.ConfirmedAt.IsZero() {
 			// An entry whose enqueue answer was lost: the timeline proves it the bot's.
 			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
@@ -371,6 +372,7 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(queue[index].Position), at); err != nil {
 				return err
 			}
+			added = true
 		}
 		if attempted {
 			if dequeue.Failure != "" {
@@ -383,6 +385,12 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 				return err
 			}
 		} else {
+			if !added {
+				reentered, err := journalReentry(ctx, store, reads, s, member, enqueue)
+				if err != nil || reentered {
+					return err
+				}
+			}
 			id, err := store.IntendDrainDequeue(ctx, s.Repo, s.ID, member.Number, member.Head)
 			if err != nil {
 				return err
@@ -461,6 +469,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 		if entry.Head != member.Head || !exists {
 			return errors.New("cannot attribute a queue entry during rollback")
 		}
+		added := false
 		if enqueue.ConfirmedAt.IsZero() {
 			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
 			if err != nil || state != "added" {
@@ -469,6 +478,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(entry.Position), at); err != nil {
 				return err
 			}
+			added = true
 		}
 		if attempted && !dequeue.ConfirmedAt.IsZero() {
 			return errors.New("a confirmed removal is queued again")
@@ -482,6 +492,11 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 				return errors.New("pending dequeue history is ambiguous")
 			}
 		} else {
+			if !added {
+				if _, err := journalReentry(ctx, store, reads, s, member, enqueue); err != nil {
+					return err
+				}
+			}
 			dequeue.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "dequeue")
 			if err != nil {
 				return err
@@ -517,6 +532,20 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 	}
 	_, err = store.DiscardStaging(ctx, s.Repo, s.ID, reason)
 	return err
+}
+
+// journalReentry reads member's queue timeline from its confirmed enqueue before the bot removes the
+// queued entry. Where that timeline no longer reads added, someone removed the bot's entry and
+// entered it again: their removal is journalled (observeQueueRemoval), so the bot's later read of
+// its own removal does not meet two removals it cannot tell apart, and the queued entry counts as
+// foreign.
+func journalReentry(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
+	state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
+	if err != nil || state == "added" {
+		return false, err
+	}
+	_, err = observeQueueRemoval(ctx, store, reads, s, member, enqueue)
+	return true, err
 }
 
 // queueClockSkew covers GitHub's event clock lagging Dispatch's database clock,
