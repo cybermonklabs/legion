@@ -865,9 +865,9 @@ check, that check uses the containing merge. A merge into the branch of any othe
 by a person or by a merger, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. A child then ends by a `done` that the controller or a person writes: its architect
-writes no status on a child, and the daemon sets such a write back, so the architect asks the
-controller (`escalate`) or a person. A root ends by a person's close.
+and the base. A child then ends by a `done` that the controller or a person writes: Dispatch refuses
+an architect's `done` on a child, so the architect asks the controller (`escalate`) or a person. A
+root ends by a person's close.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1165,14 +1165,10 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-The owning architect's `done` on a child whose pull request merged is set back: such a child closes
+Dispatch refuses the owning architect's `done` on a child: a child whose pull request merged closes
 by its checks.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+nowhere, and the controller or a person closes it with `done`.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
