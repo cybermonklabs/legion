@@ -500,6 +500,9 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 			} else {
 				_, _ = fmt.Fprintf(w, `{"sha":%q}`, commit)
 			}
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/") && strings.HasSuffix(r.URL.Path, ":.dispatch"):
+			// This build lists .dispatch first, and the rollback build reads the subtree alone.
+			_, _ = w.Write([]byte(`{"sha":"dispatch-retry","truncated":false,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":"tree-retry"}]}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/"):
 			_, _ = fmt.Fprintf(w, `{"sha":"tree-retry","truncated":false,"tree":[{"path":"api.md","mode":"100644","type":"blob","sha":"blob-retry","size":%d}]}`, len(component))
 		case r.URL.Path == "/repos/acme/arch/git/blobs/blob-retry":

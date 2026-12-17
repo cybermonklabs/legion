@@ -8561,7 +8561,17 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		_, _ = fmt.Fprintf(w, `{"sha":%q}`, head)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		commit, _, _ := strings.Cut(r.PathValue("ref"), ":")
+		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
+		// The importer lists .dispatch first: its architecture entry is the subtree below, and the
+		// repository holds no .dispatch/ci-checks.yaml.
+		if dir == ".dispatch" {
+			if err := json.NewEncoder(w).Encode(map[string]any{"sha": "dispatch-" + commit, "truncated": false, "tree": []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": "tree-" + commit},
+			}}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
 		fake.mu.Lock()
 		files := fake.commits[commit]
 		fake.mu.Unlock()
