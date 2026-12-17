@@ -65,6 +65,42 @@ const (
 	KeepCommentFirstLine Keep = "comment_first_line"
 )
 
+// Sentence is the rule as a person reads it where it stopped the Rewrite they gave instructions,
+// "" for a string that is no rule.
+func (k Keep) Sentence() string {
+	switch k {
+	case KeepMostWords:
+		return "A rewrite keeps a third of the words or more."
+	case KeepNoRecordTags:
+		return "A rewrite copies no markup of the record it reads."
+	case KeepNoRecordRun:
+		return "A rewrite copies no long passage of the record it reads."
+	case KeepFenceLines:
+		return "A rewrite keeps each fence line of a typed block."
+	case KeepOptionCount:
+		return "A rewrite keeps the number of options."
+	case KeepOptionOrder:
+		return "A rewrite keeps the order of the options."
+	case KeepOptionLabels:
+		return "A rewrite keeps each option's label."
+	case KeepChoice:
+		return "A rewrite keeps the single or multiple choice."
+	case KeepFirstLine:
+		return fmt.Sprintf("A rewrite keeps a first line of %d words or fewer.", firstLineWords)
+	case KeepRefLine:
+		return "A rewrite keeps each Ref: line."
+	case KeepPictureLines:
+		return "A rewrite keeps each picture."
+	case KeepLinks:
+		return "A rewrite keeps each link."
+	case KeepOptionLines:
+		return "A rewrite keeps each option line of a decision block that holds more than plain text."
+	case KeepCommentFirstLine:
+		return fmt.Sprintf("A rewrite keeps a comment's first line of %d words or fewer.", firstLineWords)
+	}
+	return ""
+}
+
 // firstLineWords is the most words a first line a rewrite keeps has.
 const firstLineWords = 12
 
@@ -83,6 +119,16 @@ type NotApplied struct {
 
 func (n *NotApplied) Error() string {
 	return "the rewrite is not applied: " + n.Reason
+}
+
+// Told is the rule's sentence, then the reason as a sentence of its own: what a person who gave
+// a Rewrite instructions reads where the rule stopped it.
+func (n *NotApplied) Told() string {
+	reason := []rune(n.Reason)
+	if len(reason) > 0 {
+		reason[0] = unicode.ToUpper(reason[0])
+	}
+	return n.Rule.Sentence() + " " + string(reason) + "."
 }
 
 // Preserve weighs rewrite against the text of record by the rules of what a rewrite keeps, in
