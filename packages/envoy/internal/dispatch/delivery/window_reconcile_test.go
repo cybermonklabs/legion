@@ -1562,6 +1562,12 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
 		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
 	}
+	// The captured merge_queue rule allows 10 entries to build and 4 to merge; the 304 keeps both.
+	var build, merge *int
+	if err := pool.QueryRow(ctx, `select max_entries_to_build, max_entries_to_merge from merge_window_repositories where repo = 'cybermonklabs/legion'`).Scan(&build, &merge); err != nil ||
+		build == nil || merge == nil || *build != 10 || *merge != 4 {
+		t.Fatalf("after revalidation, the queue settings recorded are %v and %v (%v); want 10 to build and 4 to merge", build, merge, err)
+	}
 }
 
 func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
@@ -1608,8 +1614,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()

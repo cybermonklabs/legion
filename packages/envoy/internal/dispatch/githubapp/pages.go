@@ -454,12 +454,15 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 	return messages, read, err
 }
 
-// BranchRuleResult is a branch's required checks and its validator, if a single short
-// page supplied one. NotModified tells the caller to keep its cached result.
+// BranchRuleResult is a branch's required checks, its merge_queue rule's two settings, and its
+// validator, if a single short page supplied one. MaxEntriesToBuild and MaxEntriesToMerge are 0
+// where the rules hold no merge_queue rule, or one without that setting. NotModified tells the
+// caller to keep its cached result.
 type BranchRuleResult struct {
-	Required    []string
-	ETag        string
-	NotModified bool
+	Required                             []string
+	MaxEntriesToBuild, MaxEntriesToMerge int
+	ETag                                 string
+	NotModified                          bool
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools. If a
