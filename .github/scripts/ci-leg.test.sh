@@ -1254,7 +1254,8 @@ broken_root() {
 new_case "control: with no deadline timer, nothing from outside cuts Bazel, and the step does not end"
 select_leg test-arm64 1 '["//:pass_test"]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
-# A working timer would have cut it by 10 s; this copy is still running when the 12 s window ends.
+# A working timer would have cut it by 10 s after the launch, and the client ends a second later;
+# this copy is still running when the 13 s window ends.
 export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=1
 broken_root no-timer $'    kill -USR1 "$$" 2> /dev/null || true\n' $'    :\n'
 ends_by=13 leftovers_by=1 run_step "$broken" "$step_text" deadline
