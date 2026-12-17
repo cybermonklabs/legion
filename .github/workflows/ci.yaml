@@ -461,9 +461,8 @@ jobs:
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
       # and the envoy module's command builds: callout_check_stack_test's stack, and
-      # core_natslive_test's and gcp_natslive_test's Dispatch and listener. Restored before
-      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
-      # runtime.bazelrc).
+      # gcp_natslive_test's listener. Restored before setup-bazel and any module download, and
+      # passed at one fixed path (GOCACHE in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

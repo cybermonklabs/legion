@@ -1934,20 +1934,6 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener, for packages/envoy/infra/core,
-# which builds both with the host go.
-# keep
-go_srcs(
-    name = "dispatch_listener_go_srcs",
-    visibility = [
-        "//packages/envoy/infra/core:__pkg__",
-    ],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-    ],
-)
-
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
 # connections reader, loopbackhost through packages/envoy/scripts/lib/nats-host.sh, and, through
 # packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
