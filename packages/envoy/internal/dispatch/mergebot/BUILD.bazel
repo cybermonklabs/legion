@@ -109,6 +109,7 @@ go_test(
         "print_writes_test.go",
         "queue_test.go",
         "queue_timeline_test.go",
+        "ready_reviews_test.go",
         "ready_test.go",
         "reaudit_record_test.go",
         "required_readiness_test.go",
