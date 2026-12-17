@@ -380,7 +380,14 @@ func (s *handoverStandIn) graphql(w http.ResponseWriter, body map[string]any) {
 func runHandoverAgainst(t *testing.T, s *handoverStandIn, flags ...string) (int, string, int, string, string) {
 	t.Helper()
 	poll, wait, watch, checksWait, groupsPoll := handoverPoll, handoverWait, handoverWatch, requiredChecksWait, githubGroupsPoll
-	handoverPoll, handoverWait, handoverWatch, requiredChecksWait, githubGroupsPoll = time.Millisecond, 20*time.Second, 40*time.Millisecond, 20*time.Second, time.Millisecond
+	// A control watches its guarded entries for handoverWatch, or until they merge. Where this
+	// GitHub merges the guarded entry, the watch must outlast the merge however loaded the machine
+	// is, and it ends at the merge; elsewhere a short watch keeps each recording small.
+	watchFor := 40 * time.Millisecond
+	if s.ignoreRequired != "" {
+		watchFor = 20 * time.Second
+	}
+	handoverPoll, handoverWait, handoverWatch, requiredChecksWait, githubGroupsPoll = time.Millisecond, 20*time.Second, watchFor, 20*time.Second, time.Millisecond
 	t.Cleanup(func() {
 		handoverPoll, handoverWait, handoverWatch, requiredChecksWait, githubGroupsPoll = poll, wait, watch, checksWait, groupsPoll
 	})
