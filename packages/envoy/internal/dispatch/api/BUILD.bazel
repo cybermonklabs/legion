@@ -2076,9 +2076,12 @@ go_test(
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
     # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
     # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
-    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
+    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs. cpu:3: its
+    # race binary held 2.11 cores on average and 2.98 at the 90th percentile over seven CI legs
+    # that sampled it (runs 50008656244, 50030843705 among them), while Bazel counted it as 1.
     services = ["postgres"],  # keep
     tags = [
+        "cpu:3",
         "resources:memory:7500",
         "slow",
     ],  # keep
@@ -2272,7 +2275,10 @@ go_test(
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
 # matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# above 600 s uncached. cpu:4: each race binary held the runner, 2.62 and 2.50 cores on average and
+# 3.79 and 3.73 at the 90th percentile over six CI legs that sampled it, while Bazel counted it as 1;
+# api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run 50030843705 after
+# starting beside three other tests.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2285,6 +2291,7 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],
@@ -2307,6 +2314,7 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],
