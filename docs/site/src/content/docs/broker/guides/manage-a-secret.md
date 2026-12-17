@@ -560,6 +560,25 @@ On macOS, `poll(2)` may not report `/dev/tty` ready, so reading the value from i
 (`agent-secrets secret set NAME < /dev/tty`) can leave the prompt waiting after you press Enter;
 Ctrl-C ends it and restores the terminal. Run the command from the terminal's own standard input.
 
+## Store your own credential in your container
+
+Where the broker's deployment declares container kinds, you store your own App key, token or
+Google login through the broker, with no grant on the store. Run it from your own shell, outside
+every agent session, on a machine logged in to the broker:
+
+```console
+$ agent-secrets container set githubtoken.ada --tier human < token.txt
+made githubtoken.ada, at human tier, at the broker AGENT_SECRETS_URL names (GCP Secret Manager)
+the broker serves githubtoken.ada now
+```
+
+The name is `<kind>.<the part of your email before its @>`; `agent-secrets` refuses a kind the
+broker does not declare, and a tier the kind does not offer, before it asks for the value. Give the
+value on standard input, or type it at the prompt. The broker writes the container with you as its
+owner and the kind's tags, and refuses another person's container (`NOT_YOUR_CONTAINER`). Running
+it again stores a new value in the same container
+([A person's container](/legion/broker/concepts/#a-persons-container)).
+
 ## Which sign-in may do what
 
 Before anything is read or written, every form asks AWS whose sign-in it holds

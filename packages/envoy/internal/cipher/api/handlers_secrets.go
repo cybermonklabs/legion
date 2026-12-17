@@ -57,6 +57,13 @@ type settingsResponse struct {
 	// file, as for a broker with no profiles file or no policy. Always written: a broker from
 	// before this field writes none.
 	Kinds []settingsKind `json:"kinds"`
+	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
+	// through PUT /v1/operator/containers/{name}, and PersonContainers the kinds of container
+	// BROKER_PERSON_CONTAINERS declares: what `agent-secrets container set` reads to name the
+	// container a person stores in and to check a value's type before it sends it. Both are
+	// absent on a broker that writes no container.
+	PersonDomain     string                 `json:"person_domain,omitempty"`
+	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
 	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
 	// by MarshalJSON: the store's and the identity providers', each documented in its own
 	// SettingsFields struct.
@@ -121,6 +128,9 @@ type settingsKind struct {
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+	if s.deps.PersonContainers.Writer != nil {
+		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
+	}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
 		for _, kind := range set.Kinds() {

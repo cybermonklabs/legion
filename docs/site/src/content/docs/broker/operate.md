@@ -1071,9 +1071,10 @@ account that is bound to no pod, such as one `kubectl create token` mints, logs 
 and enrols nothing. The login enrols its own pod alone: another pod of the account and a pod of any
 other account are each refused `403 POD_SELF_ENROLL_ONLY`, and a session name is refused
 `403 POD_SELF_ENROLL_NO_SESSION`. The pod lists and revokes none of the person's machine logins
-and grants: `GET /v1/operator/machines`, `POST /v1/operator/machines/{id}/revoke`,
-`GET /v1/operator/grants` and `POST /v1/operator/grants/{id}/revoke` refuse its login
-`403 PERSON_POD_LOGIN`. The person lists and revokes those from a box or from Dispatch. The routes
+and grants, and stores nothing in the person's containers: `GET /v1/operator/machines`,
+`POST /v1/operator/machines/{id}/revoke`, `GET /v1/operator/grants`,
+`POST /v1/operator/grants/{id}/revoke` and `PUT /v1/operator/containers/{name}` refuse its login
+`403 PERSON_POD_LOGIN`. The person does those from a box or from Dispatch. The routes
 a service calls as itself refuse the mapped account `403 PERSON_ACCOUNT`, whether or not its token
 is bound to a pod, so it registers no pod's session. Whoever can run a pod as a mapped account, or
 get a token bound to such a pod, acts as its person: Kubernetes access control on that account's
@@ -1160,6 +1161,23 @@ setting says. A roll serves the previous release beside this one against one dat
   signed in may do once its entry is gone and which ends the enrollments that login made. Roll
   back only after that. The pods log in again with no person, so no login or enrollment that
   carries a person is left for the earlier release to read.
+
+`BROKER_PERSON_CONTAINERS` and `BROKER_PERSON_DOMAIN` let each person store their own credentials
+in their own containers through the broker, with no grant on the store
+([Concepts](/legion/broker/concepts/#a-persons-container)). `BROKER_PERSON_CONTAINERS` is a JSON
+list of the kinds of container, each an object with exactly the fields `kind`, `type`, `tiers`,
+`scopes` and `github_owners`, for example
+`[{"kind":"githubtoken","type":"","tiers":["agent","human"]},{"kind":"gcloudread","type":"google-login","tiers":["agent"],"scopes":"cloud-platform.read-only userinfo.email"}]`.
+`kind` is one word of the letters a to z and must be a kind the profiles file declares; `type` is
+`""` for a stored value, `github-app` (which needs `github_owners`) or `google-login` (which needs
+`scopes`); `tiers` lists the tiers a person may choose, the first the default.
+`BROKER_PERSON_DOMAIN` is the one lowercase domain whose people own containers, such as
+`example.com`. The two are set together. The broker refuses to start on either alone, on a kind it
+cannot read, on a container kind the profiles file does not declare, and on a store it does not
+write: it writes Google Secret Manager and the memory store. On Google Secret Manager the broker's
+own identity then needs `secretmanager.secrets.create`, `secretmanager.secrets.get`,
+`secretmanager.secrets.update` and `secretmanager.versions.add` on the secrets under the prefix,
+and each container is created with the agent-secrets key as its customer-managed key.
 
 A pod trades its own projected ServiceAccount token, minted for `BROKER_EXCHANGE_K8S_AUDIENCE`, at
 the token exchange for a Dispatch access token. `BROKER_EXCHANGE_ACCOUNTS` lists the accounts whose

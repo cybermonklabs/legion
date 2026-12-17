@@ -391,6 +391,7 @@ func main() {
 	}
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
+	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
 	// The one registry every metric this process serves is built on, and the one the metrics
 	// port serves (BROKER_METRICS_LISTEN_ADDR). The policy's store-read counter is built on it
 	// here, before the loader that counts through it takes the first load, so the boot's own
@@ -758,6 +759,7 @@ func main() {
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,
+		PersonContainers:   personContainers(cfg, opened.Writer),
 		TrustedProxyHeader: cfg.TrustedProxyHeader,
 		Approval:           page,
 		Hold:               holdGate,
@@ -1499,6 +1501,37 @@ func readProfiles(path string, services []string) (policy.Profiles, error) {
 		return policy.Profiles{}, fmt.Errorf("BROKER_PROFILES_FILE: %s: %w", path, err)
 	}
 	return profiles, nil
+}
+
+// personContainersRefusal refuses the boot of a broker that declares container kinds
+// (BROKER_PERSON_CONTAINERS) it could not write or serve: on store, a store the broker does not
+// write (writer nil, secretstore.Opened.Writer), every write would fail after a person sent their
+// credential; and a kind the profiles file declares no kind of the same name for would make each
+// container of it unservable, since a container goes behind its kind (its proxy tag) and the
+// policy refuses a proxy tag naming no kind. No kinds is no refusal.
+func personContainersRefusal(kinds []policy.ContainerKind, store string, writer secretstore.BrokerWriter, declared []proxyrules.Kind) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	if writer == nil {
+		return fmt.Errorf("BROKER_PERSON_CONTAINERS declares container kinds, and the broker writes no container in the store %s; unset it, or keep the agent secrets in a store the broker writes (gcp-secret-manager)", store)
+	}
+	for _, kind := range kinds {
+		if !slices.ContainsFunc(declared, func(k proxyrules.Kind) bool { return k.Name == kind.Kind }) {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE declares no kind of that name, which each container of it is served behind; declare the kind in the profiles file", kind.Kind)
+		}
+	}
+	return nil
+}
+
+// personContainers is api.Deps.PersonContainers: cfg's domain and kinds with the broker's own
+// writer of its store, and no writer where cfg declares no kind, so a broker that writes no
+// container holds no way to write one.
+func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.PersonContainers {
+	if len(cfg.PersonContainers) == 0 {
+		return api.PersonContainers{}
+	}
+	return api.PersonContainers{Domain: cfg.PersonDomain, Kinds: cfg.PersonContainers, Writer: writer}
 }
 
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on

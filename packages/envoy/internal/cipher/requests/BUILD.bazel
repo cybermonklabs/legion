@@ -79,6 +79,7 @@ go_test(
         "export_give_back_test.go",
         "give_back_panic_test.go",
         "google_scopes_test.go",
+        "googlelogin_release_test.go",
         "grant_chain_log_test.go",
         "grant_list_relationships_test.go",
         "grant_readers_test.go",
