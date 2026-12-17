@@ -36,9 +36,9 @@ type job struct {
 }
 
 type ruleset struct {
-	ID           int64             `json:"id"`
-	Enforcement  string            `json:"enforcement,omitempty"`
-	BypassActors []json.RawMessage `json:"bypass_actors"`
+	ID           int64         `json:"id"`
+	Enforcement  string        `json:"enforcement,omitempty"`
+	BypassActors []bypassActor `json:"bypass_actors"`
 	Rules        []struct {
 		Type       string `json:"type"`
 		Parameters struct {
@@ -52,6 +52,12 @@ type ruleset struct {
 			CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
+}
+
+type bypassActor struct {
+	ActorID    *int64 `json:"actor_id"`
+	ActorType  string `json:"actor_type"`
+	BypassMode string `json:"bypass_mode"`
 }
 
 type requiredCheck struct {

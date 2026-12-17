@@ -55,7 +55,7 @@ func checkWriter(r *writerRecord, _ options) result {
 	if r.Ruleset.ID == 0 || len(r.Ruleset.Rules) == 0 {
 		out.unread("ruleset enumerated no rules")
 	}
-	checkNoBypassActors(&out, r.Ruleset)
+	checkBypassActors(&out, r.Ruleset)
 	used := make([]bool, len(r.Journal))
 	events := slices.Clone(r.Events)
 	slices.SortStableFunc(events, func(a, b queueEvent) int { return a.At.Compare(b.At) })
@@ -120,13 +120,26 @@ func checkWriter(r *writerRecord, _ options) result {
 	return out
 }
 
-// checkNoBypassActors requires an explicit empty bypass list. A token that cannot read the list
-// gets null or no field from GitHub, so either is unread, not empty.
-func checkNoBypassActors(out *result, rules ruleset) {
+// repositoryAdminRole is the actor_id of GitHub's repository Admin role in a ruleset's bypass list.
+const repositoryAdminRole int64 = 5
+
+// checkBypassActors lets only the repository Admin role bypass the ruleset, and only through a pull
+// request: each entry must be RepositoryRole 5 in mode pull_request. GitHub returns bypass_actors
+// only to a caller with write access to the ruleset, so a null or missing list is unread, not empty.
+func checkBypassActors(out *result, rules ruleset) {
 	if rules.BypassActors == nil {
 		out.unread("ruleset bypass_actors is unreadable")
-	} else if len(rules.BypassActors) > 0 {
-		out.fail("ruleset has %d bypass actors", len(rules.BypassActors))
+		return
+	}
+	for _, actor := range rules.BypassActors {
+		if actor.ActorType == "RepositoryRole" && actor.ActorID != nil && *actor.ActorID == repositoryAdminRole && actor.BypassMode == "pull_request" {
+			continue
+		}
+		id := "with no id"
+		if actor.ActorID != nil {
+			id = fmt.Sprint(*actor.ActorID)
+		}
+		out.fail("ruleset bypass actor %s %s in mode %q is not RepositoryRole %d in mode %q", actor.ActorType, id, actor.BypassMode, repositoryAdminRole, "pull_request")
 	}
 }
 

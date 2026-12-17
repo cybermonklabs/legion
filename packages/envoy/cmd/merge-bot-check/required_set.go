@@ -134,7 +134,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	checkCutoverSet(&out, "ruleset", rulesetChecks)
-	checkNoBypassActors(&out, r.Ruleset)
+	checkBypassActors(&out, r.Ruleset)
 	checkMainRules(&out, r.MainRules)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
