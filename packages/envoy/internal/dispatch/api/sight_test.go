@@ -704,9 +704,10 @@ func (reads *failingProjectReads) TraceQueryStart(ctx context.Context, conn *pgx
 // TestAScopedListWriteWhoseViewerReadFailsIsRefused: a project-scoped credential's write of a
 // project's row, which its list decides (R-35), still waits on the sight gate's read of what its
 // person reads (holdToSight). When that read fails - here past its deadline - the gate refuses the
-// write with that failure, as it refuses the same failure on the token's read of the row, and no
-// handler runs: it never falls back to the list. The same write without the fault reaches its
-// handler by the list, so the fault is what refuses it.
+// write with that failure, a server fault (5xx), with the status and refusal code it answers the
+// token's read of the row under the same fault, and no handler runs: it never falls back to the
+// list. The same write without the fault reaches its handler by the list, so the fault is what
+// refuses it.
 func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 	t.Parallel()
 	reads := &failingProjectReads{}
