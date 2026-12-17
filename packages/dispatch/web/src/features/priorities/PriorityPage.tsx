@@ -107,11 +107,12 @@ function PriorityView({ id }: { id: string }): ReactNode {
   // priority, project by project, each as that project's table narrowed to them. The chip the
   // address raises there names this priority and gives the whole table back when it is removed.
   // Grouped once a read, not once a keystroke in the fields above, and only once the whole read
-  // is in, since each link names every key of its project.
+  // is in, since each link names every key of its project: undefined until then.
   const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
+    if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
-    for (const issue of workRows ?? []) {
+    for (const issue of workRows) {
       const project = issueProject(issue.key);
       const keys = grouped.get(project);
       if (keys === undefined) grouped.set(project, [issue.key]);
@@ -187,8 +188,9 @@ const PriorityShown = memo(function PriorityShown({
   owners,
   titles,
 }: {
-  /** The keys of the work advancing the priority, by project. */
-  byProject: ReadonlyMap<string, readonly string[]>;
+  /** The keys of the open work advancing the priority, by project, once the work's whole read is
+   *  in; undefined until then. */
+  byProject: ReadonlyMap<string, readonly string[]> | undefined;
   item: PriorityItem;
   /** The work under the priority, which its table lists. */
   listing: AdvancesListing;
@@ -303,24 +305,37 @@ const PriorityShown = memo(function PriorityShown({
         </section>
 
         <section aria-label="Work advancing this priority" className="space-y-2">
-          {byProject.size === 0 ? null : (
-            <p className={`text-sm ${textSecondaryOnCanvas}`}>
-              {[...byProject.entries()]
+          {/* The links out of the scope: one line, at one height from the first frame the page
+              draws, so the rows under it stay where they first stood. It is empty while the
+              work's whole read is out, then holds a link for each project, or says that no open
+              issue advances the priority. It never wraps: where the links are wider than it, each
+              ends in an ellipsis inside its own box, with its whole words in its title. 20 px, a
+              line of its type, and 44 px where a link is (the floor of `styles.css`, on a coarse
+              pointer below 1280 px). */}
+          <p
+            className={`flex h-5 min-w-0 items-center gap-x-3 text-sm touch-floor:h-11 ${textSecondaryOnCanvas}`}
+            data-testid="priority-work-links"
+          >
+            {byProject === undefined ? null : byProject.size === 0 ? (
+              <span className="truncate">No open issue advances this priority.</span>
+            ) : (
+              [...byProject.entries()]
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([project, keys]) => (
                   <Link
-                    className={`mr-3 ${linkText} ${linkHoverText}`}
+                    className={`flex min-w-0 ${linkText} ${linkHoverText}`}
                     key={project}
+                    title={`Open in ${project}`}
                     to={addressPath(
                       buildProjectPath({ kind: "issues", project }),
                       selectIssues(copyAddress(), keys, title)
                     )}
                   >
-                    Open in {project}
+                    <span className="truncate">Open in {project}</span>
                   </Link>
-                ))}
-            </p>
-          )}
+                ))
+            )}
+          </p>
           <IssuesTable
             layout={WORK_LAYOUT}
             listing={listing}
