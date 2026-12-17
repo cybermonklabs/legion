@@ -236,8 +236,8 @@ const unheardTellingSource = "refresh-held-unheard"
 //
 // The held claim is the one the telling names (record.Notice.Claim), else the role's own on issue.
 // The daemon refuses to stop a tree's root architect, so its commands name no stop: whether the held
-// claim is one is read from that claim as this daemon supervises it, as the stop's refusal reads it
-// (supervise's rootStopRefusal), so a root the operator spawned on an issue no record holds is one
+// claim is one is read from that claim as this daemon supervises it, as the stop's refusal reads
+// it, so a root the operator spawned on an issue no record holds is one
 // too, and only for a claim it does not supervise from the record of issue, in the same
 // transaction. Every outcome logs one line once the transaction has committed: written, or, at
 // Debug, written before under the same key, which a row that waits on a suspended owner meets at
@@ -298,7 +298,7 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 
 // unheardTellingWords is the message and the alert of a telling of a held refresh that its owning
 // architect, architect ("" where the delivery found none), did not take for why: the telling's
-// reason whole, a sentence that the architect, or no architect where there is none, did not take
+// reason whole, a sentence that the architect did not take
 // it and why, and the operator's commands that end the hold (acts), since the reader of both runs
 // the daemon. Every part has a bound (heldTelling.reason, and why is one of the endings' own
 // sentences), so the message stays within Dispatch's block and body bounds.
