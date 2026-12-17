@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,15 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-)
-
-// The intake's lines for a merged head whose runs it could not keep: a hand-back, and an overflowed
-// record.
-const (
-	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
-	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
 )
 
 // keptAppID is the App id every run of these rows names, so a row that drops it reads as a change.
@@ -277,6 +273,62 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	})
 }
 
+// failingFirstRecords answers its first read through first and every later one through then.
+type failingFirstRecords struct {
+	first, then CIRecords
+	reads       atomic.Int64
+}
+
+func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	if f.reads.Add(1) == 1 {
+		return f.first.Head(ctx, owner, repo, number, sha)
+	}
+	return f.then.Head(ctx, owner, repo, number, sha)
+}
+
+// TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery: the intake's first read of the
+// record of a merged head goes through a NATS client that is closed, the read a lost connection
+// makes, so the merge keeps nothing and is handed back with its WARN; its redelivery reads the
+// record through the intake's own client and keeps the runs.
+func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	logs := captureIntakeLogs(t)
+	redeliverHeadWritesSoon(t)
+	r.openBucket()
+	head := sha("c")
+	r.recordRun("acme", "tools", 105, head, "unit", 1201, "completed", "success")
+
+	closed, err := bus.Connect([]string{r.url}, bus.WithName("dispatch-closed"))
+	if err != nil {
+		t.Fatalf("connect the client the row closes: %v", err)
+	}
+	closed.Close()
+	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
+	if err != nil {
+		t.Fatalf("connect the intake: %v", err)
+	}
+	t.Cleanup(client.Close)
+	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), newFakeGitHub(t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
+	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup()), then: intake.mergedHeadRecords}
+	intake.mergedHeadRecords = records
+	startIntake(t, intake)
+	awaitBoundDurable(t, client)
+
+	deliverClose(t, client, 105, testID(t), head, true)
+	handBacks := 0
+	for _, record := range logs() {
+		if record["level"] == "WARN" && record["msg"] == mergedHeadHandBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
+			handBacks++
+		}
+	}
+	if reads := records.reads.Load(); handBacks != 1 || reads != 2 {
+		t.Fatalf("the merge of #105 was handed back %d times over %d reads of its record, want once over two; the lines are %v", handBacks, reads, logs())
+	}
+	wantKept(t, "after the redelivery of the merge of #105", keptRuns(t, r.ctx, r.pool, head), r.settlerRecord(105, head), 105, "merge")
+}
+
 // TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's
 // settlement of its final head folds the record into the kept runs, so a rerun that ends after the
 // merge replaces the run kept at the merge; a write of the record that brings no settlement changes
@@ -328,5 +380,67 @@ func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
 	settleChecks(t, client, 108, open)
 	if kept := keptRuns(t, r.ctx, r.pool, open); len(kept) != 0 {
 		t.Fatalf("the settlement of #108, which is open, kept %v, want nothing", kept)
+	}
+}
+
+// TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling: RecordMergedHeadCI keeps a record's
+// runs only where pull_request_heads holds the pull request merged at the head, under any spelling
+// of its repository, as a writer with no delivery (a backfill) calls it; a write under another
+// spelling folds into the same rows. MergedHeadCI reads them under any spelling, and answers false
+// for a head or a repository it keeps nothing of.
+func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head, other := sha("a"), sha("b")
+	record := cistore.State{Checks: map[string]cistore.Check{
+		"unit": {Name: "unit", CheckRunID: 9001, URL: "https://github.com/Acme/Widgets/runs/9001", Status: "completed",
+			Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z", AppID: keptAppID},
+		"lint": {Name: "lint", CheckRunID: 9002, URL: "https://github.com/Acme/Widgets/runs/9002", Status: "in_progress",
+			ObservedAt: "2026-12-01T09:01:00Z", AppID: keptAppID},
+	}}
+	storeMarksHead(t, ctx, pool, "Acme/Widgets", 7, head, "open", "")
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, record, "backfill"); err != nil {
+		t.Fatalf("keep the runs of open #7: %v", err)
+	}
+	if kept := keptRuns(t, ctx, pool, head); len(kept) != 0 {
+		t.Fatalf("the runs of #7 while it is open were kept: %v", kept)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged' where repo = 'Acme/Widgets' and number = 7`); err != nil {
+		t.Fatalf("merge #7: %v", err)
+	}
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, other, record, "backfill"); err != nil {
+		t.Fatalf("keep the runs of #7 at a commit that is not its final head: %v", err)
+	}
+	if kept := keptRuns(t, ctx, pool, other); len(kept) != 0 {
+		t.Fatalf("the runs of #7 at a commit that is not its final head were kept: %v", kept)
+	}
+	if err := RecordMergedHeadCI(ctx, pool, "Acme/Widgets", 7, head, record, "backfill"); err != nil {
+		t.Fatalf("keep the runs of merged #7: %v", err)
+	}
+	wantKept(t, "after the backfill of merged #7", keptRuns(t, ctx, pool, head), record, 7, "backfill")
+
+	rerun := record.Checks["lint"]
+	rerun.Status, rerun.Conclusion, rerun.ObservedAt = "completed", "failure", "2026-12-01T09:05:00Z"
+	again := cistore.State{Checks: map[string]cistore.Check{"lint": rerun}}
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, again, mergedHeadSourceSettlement); err != nil {
+		t.Fatalf("keep the ended lint run of #7 under the lowercase spelling: %v", err)
+	}
+	kept := keptRuns(t, ctx, pool, head)
+	if lint := kept["lint"]; len(kept) != 2 || lint.conclusion != "failure" || lint.source != mergedHeadSourceSettlement || kept["unit"].source != "backfill" {
+		t.Fatalf("after the lint run ended, #7 keeps %v, want two rows: lint failed by the settlement, unit as the backfill kept it", kept)
+	}
+
+	read, held, err := MergedHeadCI(ctx, pool, "acme/widgets", head)
+	if err != nil || !held {
+		t.Fatalf("read the kept runs of acme/widgets at %.7s: held %t, %v", head, held, err)
+	}
+	want := map[string]cistore.Check{"unit": record.Checks["unit"], "lint": rerun}
+	if len(read.Checks) != len(want) || read.Checks["unit"] != want["unit"] || read.Checks["lint"] != want["lint"] {
+		t.Fatalf("the kept runs of acme/widgets at %.7s read %v, want %v", head, read.Checks, want)
+	}
+	for _, miss := range []struct{ repo, sha string }{{"acme/widgets", other}, {"acme/gadgets", head}} {
+		if read, held, err := MergedHeadCI(ctx, pool, miss.repo, miss.sha); err != nil || held || len(read.Checks) != 0 {
+			t.Fatalf("the kept runs of %s at %.7s read %v (held %t, %v), want none", miss.repo, miss.sha, read.Checks, held, err)
+		}
 	}
 }

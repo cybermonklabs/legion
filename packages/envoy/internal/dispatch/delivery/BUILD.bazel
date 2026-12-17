@@ -10,6 +10,7 @@ go_library(
         "branch.go",
         "changes.go",
         "check_rows.go",
+        "ci_merged_heads.go",
         "ci_record_marks.go",
         "ci_results.go",
         "commit_held.go",
