@@ -270,9 +270,10 @@ func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn Slac
 	return next, nil
 }
 
-// slackWorkBound bounds a chain's work under a caller with no deadline, as the airlock's proxy mints:
-// the wait for a database connection and for another broker pod's row lock, the read, the refresh
-// and the write. The refresh's own attempts are bounded (mintAttemptTimeout, mintWaitBudget).
+// slackWorkBound bounds a chain's work under a caller with no deadline, or one whose deadline and
+// wire.RequestWriteMargin end later than this: the wait for a database connection and for another
+// broker pod's row lock, the read, the refresh and the write. The refresh's own attempts are
+// bounded (mintAttemptTimeout, mintWaitBudget).
 const slackWorkBound = time.Minute
 
 func (m *SlackLogin) now() time.Time {

@@ -67,7 +67,8 @@ func (e *mintStatusError) refused() bool {
 
 // mintTransportError is an attempt that got no answer it could read: the call failed, or the
 // read of its body did. It is named by its class alone (TransportFailure) and wraps
-// ErrMintUpstream.
+// ErrMintUpstream, and also context.Canceled where its caller's leaving cut it (cancelled), so a
+// caller can tell a failure its own leaving made from the upstream's.
 type mintTransportError struct {
 	what, who, class string
 	// read is a failure reading the body of an answer that had begun.
@@ -83,6 +84,8 @@ type mintTransportError struct {
 	// status is the status that answer came with, for a read that failed; 0 where no answer
 	// arrived (answeredStatus).
 	status int
+	// cancelled is whether the request's context was cancelled, its caller gone, when it failed.
+	cancelled bool
 }
 
 func (e *mintTransportError) Error() string {
@@ -92,7 +95,12 @@ func (e *mintTransportError) Error() string {
 	return fmt.Sprintf("%s: %s: %s %s", ErrMintUpstream, e.what, e.who, e.class)
 }
 
-func (e *mintTransportError) Unwrap() error { return ErrMintUpstream }
+func (e *mintTransportError) Unwrap() []error {
+	if e.cancelled {
+		return []error{ErrMintUpstream, context.Canceled}
+	}
+	return []error{ErrMintUpstream}
+}
 
 // mintOversizeError is an answer past the call's cap, with the status it came with
 // (answeredStatus). It wraps ErrMintUpstream and is never retried (classify).
@@ -238,12 +246,12 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err), cancelled: errors.Is(request.Context().Err(), context.Canceled)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode, cancelled: errors.Is(request.Context().Err(), context.Canceled)}
 	}
 	if int64(len(body)) > limit {
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}

@@ -20,6 +20,11 @@ body: |-
   `--slack-redirect-uri` names the loopback redirect the app lists
   (`http://localhost:3118/callback` by default). Without `--slack-client-id`, the value is read from
   standard input as every typed value is.
+  A release whose caller went away now writes its `broker: mint failed` line whenever the failure is
+  not one the caller's leaving made: a refusal the minter makes before any call, an upstream's
+  answer, and every failure of a `slack-login` refresh, which runs on past its caller to the
+  release's bound and `RequestWriteMargin` more. A call the caller's leaving cut short still writes
+  no line and is counted `cancelled`.
 time: 2026-12-17T07:46:26Z
 custom:
   Issue: INFRA-9191

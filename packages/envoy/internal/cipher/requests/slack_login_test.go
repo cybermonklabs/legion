@@ -23,14 +23,14 @@ import (
 )
 
 // slackStandIn is Slack's token endpoint for the rows below: each refresh it answers rotates the
-// chain to access-<n> and refresh-<n>, n counting from 2, lasting twelve hours, unless refuse is
-// set, when it answers Slack's refusal of a refresh token. It keeps the refresh token each refresh
-// sent, signals each on arrived, and while hold is set holds each refresh until hold is closed.
+// chain to access-<n> and refresh-<n>, n counting from 2, lasting twelve hours, unless code is set,
+// when it answers Slack's "ok": false with that code. It keeps the refresh token each refresh sent,
+// signals each on arrived, and while hold is set holds each refresh until hold is closed.
 type slackStandIn struct {
 	server  *httptest.Server
 	mu      sync.Mutex
 	sent    []string
-	refuse  bool
+	code    string
 	hold    chan struct{}
 	arrived chan struct{}
 }
@@ -44,15 +44,15 @@ func newSlackStandIn(t *testing.T) *slackStandIn {
 		}
 		s.mu.Lock()
 		s.sent = append(s.sent, r.PostForm.Get("ref"+"resh_token"))
-		n, refuse, hold := len(s.sent)+1, s.refuse, s.hold
+		n, code, hold := len(s.sent)+1, s.code, s.hold
 		s.mu.Unlock()
 		s.arrived <- struct{}{}
 		if hold != nil {
 			<-hold
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if refuse {
-			_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_refresh_token"}`))
+		if code != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "acc" + "ess_token": "access-" + strconv.Itoa(n), "ref" + "resh_token": "refresh-" + strconv.Itoa(n), "expires_in": 43200})
@@ -139,7 +139,7 @@ func TestASlackRefusalOfARefreshFailsTheReleaseAndKeepsTheSecretServed(t *testin
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	slack := newSlackStandIn(t)
-	slack.refuse = true
+	slack.code = "invalid_refresh_token"
 	m.Minters = map[string]Minter{policy.TypeSlackLogin: slack.minter(m)}
 	retag(t, m, expiredSlackLogin("SLACK_AGENT", policy.TierAgent))
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read Slack", "SLACK_AGENT"), "")
@@ -154,7 +154,7 @@ func TestASlackRefusalOfARefreshFailsTheReleaseAndKeepsTheSecretServed(t *testin
 		t.Fatal("Slack's refusal made the policy refuse the secret; want it served")
 	}
 	slack.mu.Lock()
-	slack.refuse = false
+	slack.code = ""
 	slack.mu.Unlock()
 	after, err := m.Values(t.Context(), *request.GrantID, enr, ReleaseCall{})
 	if err != nil || after.Values["SLACK_AGENT"] != "access-3" {
@@ -165,43 +165,48 @@ func TestASlackRefusalOfARefreshFailsTheReleaseAndKeepsTheSecretServed(t *testin
 	}
 }
 
-// TestASlackRefusalThatArrivesAfterTheCallerLeftIsLogged: the Slack minter's refresh runs on when
-// its release's caller goes away, so Slack's refusal can arrive after the caller left. That refusal
-// is Slack's answer, not the caller's leaving, and writes its MintFailedMessage line of class
-// refused at once, not at the next release whose caller waits.
+// TestASlackFailureThatArrivesAfterTheCallerLeftIsLogged: the Slack minter's refresh runs on when
+// its release's caller goes away, so Slack's answer can arrive after the caller left. A failure it
+// answers then, a refusal or Slack's own failure, is Slack's, not the caller's leaving, and writes
+// its MintFailedMessage line of its class at once, not at the next release whose caller waits.
 //
 // The named revert: count every failure of a release whose caller left as its leaving, and this
 // release writes no line.
-func TestASlackRefusalThatArrivesAfterTheCallerLeftIsLogged(t *testing.T) {
+func TestASlackFailureThatArrivesAfterTheCallerLeftIsLogged(t *testing.T) {
 	t.Parallel()
-	m, enr, key, _ := newFixture(t)
-	slack := newSlackStandIn(t)
-	slack.refuse, slack.hold = true, make(chan struct{})
-	m.Minters = map[string]Minter{policy.TypeSlackLogin: slack.minter(m)}
-	retag(t, m, expiredSlackLogin("SLACK_LEFT", policy.TierAgent))
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read Slack", "SLACK_LEFT"), "")
-	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create = %+v, %v; want a grant", request, err)
-	}
-	capture := captureRecords(m)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
-		_, err := m.Values(ctx, *request.GrantID, enr, ReleaseCall{})
-		ended <- err
-	}()
-	<-slack.arrived
-	cancel()
-	close(slack.hold)
-	if err := <-ended; !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
-		t.Fatalf("Values = %v (class %s); want Slack's refusal", err, secrets.MintErrorClass(err))
-	}
-	if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != 1 || lines[0].level != slog.LevelError {
-		t.Fatalf("the log holds\n%s\nwant one %q line at ERROR", loggedText(capture), MintFailedMessage)
-	}
-	if want := MintFailedMessage + " name=SLACK_LEFT type=slack-login class=refused"; !strings.Contains(loggedText(capture), want) {
-		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
+	for _, row := range []struct{ code, class string }{{"invalid_refresh_token", "refused"}, {"internal_error", "upstream"}} {
+		t.Run(row.class, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newFixture(t)
+			slack := newSlackStandIn(t)
+			slack.code, slack.hold = row.code, make(chan struct{})
+			m.Minters = map[string]Minter{policy.TypeSlackLogin: slack.minter(m)}
+			retag(t, m, expiredSlackLogin("SLACK_LEFT", policy.TierAgent))
+			request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read Slack", "SLACK_LEFT"), "")
+			if err != nil || request.GrantID == nil {
+				t.Fatalf("Create = %+v, %v; want a grant", request, err)
+			}
+			capture := captureRecords(m)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := m.Values(ctx, *request.GrantID, enr, ReleaseCall{})
+				ended <- err
+			}()
+			<-slack.arrived
+			cancel()
+			close(slack.hold)
+			if err := <-ended; !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != row.class {
+				t.Fatalf("Values = %v (class %s); want Slack's %s failure", err, secrets.MintErrorClass(err), row.class)
+			}
+			if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != 1 || lines[0].level != slog.LevelError {
+				t.Fatalf("the log holds\n%s\nwant one %q line at ERROR", loggedText(capture), MintFailedMessage)
+			}
+			if want := MintFailedMessage + " name=SLACK_LEFT type=slack-login class=" + row.class; !strings.Contains(loggedText(capture), want) {
+				t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
+			}
+		})
 	}
 }
 

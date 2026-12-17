@@ -681,8 +681,8 @@ func TestASlackLoginsWorkEndsWithinTheBrokersWriteMargin(t *testing.T) {
 	if _, err := minter.Mint(ctx, slackRequest(slackValue(t, nil))); err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
-	if !chains.bounded || chains.deadline.Before(callerEnd) || chains.deadline.After(callerEnd.Add(wire.RequestWriteMargin)) {
-		t.Fatalf("the work ran to %v (bounded %v); want after the caller's deadline %v and no later than %v past it", chains.deadline, chains.bounded, callerEnd, wire.RequestWriteMargin)
+	if want := callerEnd.Add(wire.RequestWriteMargin); !chains.bounded || !chains.deadline.Equal(want) {
+		t.Fatalf("the work ran to %v (bounded %v); want %v, the caller's deadline %v and %v past it", chains.deadline, chains.bounded, want, callerEnd, wire.RequestWriteMargin)
 	}
 	before := time.Now()
 	if _, err := minter.Mint(context.Background(), slackRequest(slackValue(t, nil))); err != nil {
