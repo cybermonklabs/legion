@@ -31,6 +31,13 @@ const SlackLoginRefreshMargin = time.Hour
 // name=, source= and expires_at=, the new access token's expiry; never a token.
 const SlackLoginRefreshedMessage = "broker: a Slack login was refreshed"
 
+// SlackLoginRotationLostMessage is logged, at ERROR, by a release whose refresh Slack answered and
+// whose write of the new pair then failed, followed by name=, source= and error=, the store's
+// failure; never a token. Slack has replaced the refresh token the store still holds, so the next
+// release refreshes with it once more, and Slack takes it only within a grace period it does not
+// publish; past that, the login needs a new sign-in.
+const SlackLoginRotationLostMessage = "broker: Slack rotated a Slack login's tokens and the broker could not store them"
+
 // SlackLoginChains is where the broker keeps each slack-login secret's refresh chain: its own
 // Postgres (store.Store.WithSlackLoginChain). A chain is named by the stored secret it belongs to
 // (source) and by the sign-in it grew from (chain), and is held sealed: the store never reads it.
@@ -60,7 +67,11 @@ type SlackLoginChains interface {
 // stored. A refresh Slack refuses stores nothing and answers ErrMintRefused, a login that needs a
 // new sign-in; Slack's own failure stores nothing either and answers ErrMintUpstream. An attempt
 // that got no answer is sent again with the same refresh token, which Slack still takes for a
-// short while after it has rotated it (mintCall's resendLost).
+// short while after it has rotated it (mintCall's resendLost). A write that fails after Slack
+// answered loses the pair Slack rotated to: the release serves nothing and answers ErrMintUpstream
+// naming that case (SlackLoginRotationLostMessage), and the next release refreshes once more with
+// the replaced refresh token, which only that grace period, whose length Slack does not publish,
+// lets through.
 //
 // TokenURL, when set, is where every chain is refreshed in place of the stored token_url, as the
 // local stack points the minter at a stand-in Slack; HTTP is the client it refreshes through (the
@@ -168,10 +179,14 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		served, refreshed = next, true
 		return stored, nil
 	})
-	if err != nil {
-		if MintErrorClass(err) == "unknown" {
-			return Minted{}, fmt.Errorf("%w: the broker's store of Slack logins: %w", ErrMintUpstream, err)
+	if err != nil && MintErrorClass(err) == "unknown" {
+		if refreshed {
+			m.logger().Error(SlackLoginRotationLostMessage, "name", req.Name, "source", req.Source, "error", err)
+			return Minted{}, fmt.Errorf("%w: Slack rotated this Slack login's tokens and the broker could not store them (%w); the next release refreshes once more with the refresh token Slack replaced, which Slack takes only within a grace period it does not publish, and past it the login needs a new sign-in", ErrMintUpstream, err)
 		}
+		return Minted{}, fmt.Errorf("%w: the broker's store of Slack logins: %w", ErrMintUpstream, err)
+	}
+	if err != nil {
 		return Minted{}, err
 	}
 	if refreshed {

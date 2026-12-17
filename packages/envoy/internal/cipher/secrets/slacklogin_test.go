@@ -542,3 +542,62 @@ type failingChains struct{}
 func (failingChains) WithSlackLoginChain(context.Context, string, string, []byte, func([]byte) ([]byte, error)) error {
 	return errors.New("connection refused")
 }
+
+// unstoredChains is memoryChains whose next write fails after its use has run, as a commit that
+// fails after Slack has answered does: the use's answer is dropped and the error returned.
+type unstoredChains struct {
+	memoryChains
+	failNext bool
+}
+
+func (c *unstoredChains) WithSlackLoginChain(ctx context.Context, source, chain string, seed []byte, use func([]byte) ([]byte, error)) error {
+	if !c.failNext {
+		return c.memoryChains.WithSlackLoginChain(ctx, source, chain, seed, use)
+	}
+	c.failNext = false
+	return c.memoryChains.WithSlackLoginChain(ctx, source, chain, seed, func(sealed []byte) ([]byte, error) {
+		if _, err := use(sealed); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("commit: connection reset")
+	})
+}
+
+// TestARefreshTheBrokerCouldNotStoreFailsItsReleaseNamingTheCase: when Slack has rotated the chain
+// and the store's write then fails, the release serves nothing and answers an error naming that
+// case: the pair Slack answered is lost, and the next release refreshes with the refresh token Slack
+// replaced, which Slack takes only within a grace period it does not publish. The release asks
+// Slack once and does not try again itself, and writes one ERROR line naming the secret and no
+// token. The next release, with the store answering, makes that one refresh with the replaced
+// token and serves what Slack answers.
+func TestARefreshTheBrokerCouldNotStoreFailsItsReleaseNamingTheCase(t *testing.T) {
+	slack := newFakeSlack(t, rotated("access-2", "refresh-2"), rotated("access-3", "refresh-3"))
+	clock := slackNow
+	var logged logtest.Buffer
+	chains := &unstoredChains{failNext: true}
+	minter := slackMinter(chains, slack, &clock)
+	minter.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
+
+	minted, err := minter.Mint(t.Context(), slackRequest(value))
+	if minted.Value != "" || secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), "Slack rotated this Slack login's tokens and the broker could not store them") ||
+		!strings.Contains(err.Error(), "grace period") {
+		t.Fatalf("Mint whose write failed after Slack rotated = %+v, %v (class %s); want upstream naming the lost rotation and the grace period", minted, err, secrets.MintErrorClass(err))
+	}
+	if sent := slack.sent(); len(sent) != 1 {
+		t.Fatalf("the release sent %d refreshes; want one, and no retry of its own", len(sent))
+	}
+	lines := logged.String()
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "level=ERROR") || !strings.Contains(lines, `msg="`+secrets.SlackLoginRotationLostMessage+`"`) ||
+		!strings.Contains(lines, "name=SLACK_LOGIN") || strings.Contains(lines, "access-2") || strings.Contains(lines, "refresh-2") {
+		t.Fatalf("the release logged:\n%s\nwant one ERROR line naming the lost rotation and the secret, and no token", lines)
+	}
+
+	after, err := minter.Mint(t.Context(), slackRequest(value))
+	if err != nil || after.Value != "access-3" {
+		t.Fatalf("the next release = %+v, %v; want Slack's next token", after, err)
+	}
+	if sent := slack.sent(); len(sent) != 2 || sent[1].Get("ref"+"resh_token") != slackSeedRefresh {
+		t.Fatalf("the next release sent %v; want one refresh, of the refresh token Slack had replaced", sent)
+	}
+}

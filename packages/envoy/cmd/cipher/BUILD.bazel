@@ -88,6 +88,7 @@ go_library(
         "secret_retag.go",
         "secret_signal_darwin.go",
         "secret_signal_linux.go",
+        "secret_slack_signin.go",
         "secret_tags.go",
         "sign.go",
         "signin_renewer.go",
@@ -109,6 +110,7 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipherclient",
@@ -126,6 +128,7 @@ go_library(
         "//packages/envoy/tlsalert",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_term//:term",
     ] + select({
         "@rules_go//go/platform:aix_ppc64": [
@@ -422,6 +425,8 @@ go_test(
         "secret_reread_command_test.go",
         "secret_reread_test.go",
         "secret_signin_reread_test.go",
+        "secret_slack_signin_linux_test.go",
+        "secret_slack_signin_test.go",
         "secret_store_write_attempts_test.go",
         "secret_tag_store_limit_test.go",
         "secret_test.go",

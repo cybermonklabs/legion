@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The secret type `slack-login` serves one person's Slack OAuth sign-in. Its stored value is the
+  sign-in: `client_id`, `token_url` (a method under `https://slack.com/api/`), `refresh_token`, and
+  `access_token` with `expires_at`, `resource` and `client_secret` where the sign-in has them. Slack
+  replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in a
+  table of its own database (`slack_login_chains`, migration 0064), sealed under a key drawn from the
+  sign-in's refresh token. A release serves the chain's access token while an hour or more is left,
+  and otherwise refreshes it at Slack under the chain's row lock and stores Slack's new pair before
+  it serves it, so releases at once on one broker pod or several make one refresh; it refreshes for
+  no other reason. A refresh Slack refuses is answered `MINT_FAILED`, the login needs a new sign-in,
+  with the pair left as it was. A refresh Slack answered whose new pair the broker could not store is
+  answered `MINT_FAILED` naming that case and logged `broker: Slack rotated a Slack login's tokens and
+  the broker could not store them`; the next release refreshes once more with the replaced refresh
+  token, which Slack takes only within a grace period it does not publish. Each stored refresh is
+  logged `broker: a Slack login was refreshed`. The local stack points the minter at a stand-in with
+  `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL`, which a production start refuses.
+  `agent-secrets secret create --type slack-login --slack-client-id <client id>` and
+  `secret set NAME --slack-client-id <client id>` run Slack's OAuth sign-in with PKCE and store it;
+  `--slack-redirect-uri` names the loopback redirect the app lists
+  (`http://localhost:3118/callback` by default). Without `--slack-client-id`, the value is read from
+  standard input as every typed value is.
+time: 2026-12-17T07:46:26Z
+custom:
+  Issue: INFRA-9191

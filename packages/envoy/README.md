@@ -86,6 +86,16 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   it is human tier, names its `--requesters`, and takes a `--max-grant` of an hour or less, as a `google-service-account` secret does whether or not it is marked.
   The secret's `--requesters` name its one person owner, and at human tier the registered services that may ask beside them.
 
+- `slack-login`: stores one Slack OAuth sign-in, `{"client_id":"<client>","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"<token>"}`, with `access_token` and `expires_at` (RFC 3339), `resource` and `client_secret` where the sign-in has them;
+  releases the sign-in's current access token.
+  Slack replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in its own database (`slack_login_chains`), sealed with AES-256-GCM under a key drawn from the sign-in's refresh token, which only the secret store holds.
+  A release serves the chain's access token while an hour or more of it is left; otherwise it refreshes the chain at Slack under the chain's row lock and stores Slack's new pair before it serves it, so releases at once on one broker pod or several make one refresh.
+  It refreshes for no other reason, a 401 a client met included: Slack keeps two tokens of a sign-in live and revokes the oldest of any more.
+  A refresh Slack refuses leaves the pair as it was, and the release is answered `MINT_FAILED`: the login needs a new sign-in.
+  A refresh Slack answered whose new pair the broker could not store loses that pair: that release is answered `MINT_FAILED` naming the case, without trying again, and logs it at ERROR; the next release refreshes once more with the refresh token Slack replaced, which Slack takes only within a grace period whose length it does not publish, and past it the login needs a new sign-in.
+  `agent-secrets secret create … --type slack-login --slack-client-id <client id>` runs Slack's OAuth sign-in with PKCE and stores it (`cmd/cipher/README.md`, "Store a Slack sign-in").
+  `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL` points every chain's refresh at a stand-in; a production start refuses it.
+
 Without a type, the broker releases the stored value unchanged.
 
 One decoder reads each type's stored value, `secrets.ParseValue`, which the minters, the broker's policy load and `agent-secrets secret` all call.
