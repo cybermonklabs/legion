@@ -20,6 +20,7 @@ import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
 import { unrecordedRefused, unrecordedStopped } from "./lib/served-rows-refusals";
 import { RowContext } from "./lib/served-rows-run";
+import { transcriptSyncDisplay } from "./lib/served-rows-seams";
 import {
   PERSON,
   pgUrl,
@@ -134,6 +135,13 @@ const ROWS: Row[] = [
     hooks: "no: as L1",
     run: answerResumeOverlap,
   },
+  {
+    name: "transcript-sync-display",
+    check: "c-output-durability",
+    procedure: "Transcript-sync: what the Send shows when every sync of the transcript fails",
+    hooks: "no: what F shows follows the bridge's syncs and its take evidence",
+    run: transcriptSyncDisplay,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -153,6 +161,7 @@ const CONTROLS: Record<string, string[]> = {
   "capture-delay": ["clock"],
   "capture-never-holds": ["holds"],
   "capture-holds-later": ["holds"],
+  "sync-error-ignored": ["transcript-sync-display"],
 };
 
 function flag(args: string[], name: string): string | undefined {

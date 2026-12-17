@@ -43,6 +43,9 @@ export interface SessionOptions {
   seam?: { name: string; rewriteEvery?: number };
 }
 
+type SeamName = "journal" | "rewrite" | "transcript";
+type SeamMode = "pass" | "fail" | "hold";
+
 export interface StderrLine {
   at: number;
   line: string;
@@ -131,6 +134,8 @@ export class Session {
   private stdin: FileSink | undefined;
   private exited: Promise<number> | undefined;
   private providerUrl = "";
+  // The seams as the row last set them, which every later launch of the seam bridge starts with.
+  private seamModes: Partial<Record<SeamName, SeamMode>> = {};
   private built: LaunchSpec | undefined;
 
   constructor(
@@ -168,10 +173,7 @@ export class Session {
   }
 
   /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`. */
-  async seamMode(
-    seam: "journal" | "rewrite" | "transcript",
-    mode: "pass" | "fail" | "hold"
-  ): Promise<void> {
+  async seamMode(seam: SeamName, mode: SeamMode): Promise<void> {
     if (!this.options.seam)
       throw new Error("the session runs the release bridge, which has no seams");
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -194,6 +196,7 @@ export class Session {
       },
     });
     await promise;
+    this.seamModes[seam] = mode;
     this.record.emit({ kind: "seam", session: this.id, seam, mode, answered: answered.trim() });
   }
 
@@ -372,6 +375,9 @@ export class Session {
           SERVED_ROWS_ARGV: JSON.stringify(plan.argv.slice(plan.argv.indexOf("--") + 1)),
           SERVED_ROWS_SEAMS: this.seamDir,
           ...(seam.rewriteEvery ? { SERVED_ROWS_REWRITE_EVERY: String(seam.rewriteEvery) } : {}),
+          SERVED_ROWS_SEAM_MODES: Object.entries(this.seamModes)
+            .map(([name, mode]) => `${name}=${mode}`)
+            .join(","),
         }
       : plan.env;
     if (seam) mkdirSync(this.seamDir, { recursive: true, mode: 0o700 });
