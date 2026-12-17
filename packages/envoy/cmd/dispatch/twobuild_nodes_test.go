@@ -32,8 +32,8 @@ import (
 // removes such a document the same way, deleting the row and stating its node gone (api's
 // removeArtifact), and so does this tree built as the previous build in
 // dispatch_twobuild_same_test. A build of the deleted mark keeps the row, marks it deleted and
-// states nothing of the node. That build removes no row, so beside it the orders of a removal have
-// nothing to order and skip, and this build's own removal covers the pairing.
+// states nothing of the node. That build removes no row, so beside it the orders of a removal
+// have nothing to order and skip, and this build's own removal covers the pairing.
 //
 // So this build's removal leaves the census nothing to name beside any of the three: the row goes
 // and its node is stated gone in one transaction, so no live node stands behind no row.

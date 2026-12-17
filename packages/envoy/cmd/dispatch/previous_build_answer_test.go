@@ -30,8 +30,8 @@ import (
 
 // baseRelease is the envoy-dispatch binary of the base release at $TMPDIR/base-dispatch, which
 // the Verification document's preamble builds once for each head from BASELINE_SHA, stamped with
-// that commit, and which dispatch_basebuild_test builds, stamped the same way, from the commit it
-// pins for TestNoReadReachesTheDecisionsDocument (BASE_COMMIT in
+// that commit, and which //packages/envoy/cmd/dispatch:dispatch_basebuild_test prepares, stamped the
+// same way, from the commit it pins for TestNoReadReachesTheDecisionsDocument (BASE_COMMIT of
 // packages/envoy/scripts/dispatch-build-pins.txt).
 // It builds nothing: a test of this tag compares this head with that one build, and a binary this
 // helper built would be another. It fails the test where the binary is not there, never skips it,
@@ -48,7 +48,7 @@ func baseRelease(t *testing.T) string {
 // releaseBinary is the envoy-dispatch binary at $TMPDIR/file, which what calls, or why it cannot
 // be run: TMPDIR is unset, the file cannot be read, or it is no executable file. The Verification
 // document's preamble builds it from the commit the environment variable variable names, and
-// dispatch_basebuild_test builds the base release for the one test of this tag it runs
+// dispatch_basebuild_test prepares the base release for the one test of this tag CI runs
 // (baseRelease). It builds nothing, for the reason baseRelease gives. baseRelease fails the test
 // with that reason, and the named builds (named_builds_test.go) fail it as a run that could not
 // run.

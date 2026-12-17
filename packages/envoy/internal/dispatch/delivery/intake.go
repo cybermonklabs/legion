@@ -16,9 +16,9 @@
 // authority transaction retries without a cap (errGitHubAuthorityNotApplied). Intake.deliver
 // explains why it keeps an in-flight slot and logs at ERROR past the head-write cap. The intake
 // also hands a push of a branch to the architecture importer (PushImports), so a component
-// source's branch is imported when it moves rather than at the importer's next five-minute pass; a
-// hand-off that fails is logged and the message acked too, and that five-minute pass is its
-// catch-up.
+// source's branch is imported when it moves, and the importer's five-minute pass then leaves the
+// source unread for an hour (architecture.Importer.ListDue); so a hand-off that fails is handed
+// back as well, under the head write's bound (errPushNotHandedOver).
 package delivery
 
 import (
@@ -129,11 +129,18 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
 // returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
-// so Pushed may read through the pool. A failure it answers is logged at WARN (`process event`)
-// and the message acknowledged, as deliver does for a handler's error other than ErrHeadNotStored.
+// so Pushed may read through the pool. A failure it answers is errPushNotHandedOver's, and deliver
+// hands the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
+
+// errPushNotHandedOver marks a push of a branch the importer answered an error for
+// (handlePushEnvelope): its read of the sources failed, so it started no import. The envelope is
+// the push's only record once GitHub saw its delivery succeed, and the importer's pass leaves a
+// source a recent sync covers unread for an hour, so deliver hands such an envelope back for
+// redelivery rather than acknowledge it, as it hands back one whose head row was not stored.
+var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -309,8 +316,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // is skipped where none is wired (in.pushes is nil). It reads no setting and writes nothing of the
 // delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
 // the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
-// failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
-// five-minute pass imports the source all the same.
+// failure is errPushNotHandedOver, which deliver hands back for redelivery.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
@@ -332,7 +338,10 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if in.pushes == nil {
 		return nil
 	}
-	return in.pushes.Pushed(ctx, payload["repo"], branch)
+	if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
+		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+	}
+	return nil
 }
 
 // recordDeployed writes the issue.deployed of every pull request the envelope just handled may have
@@ -563,10 +572,8 @@ func consumerGenerationMetadata() map[string]string {
 // settings the cache holds, or by none while no settings are saved, under the intake's
 // messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
 // retry, and a route error (a failed GitHub call, or that deadline passing) is caught up by the
-// next reconcile pass rather than by
-// NATS redelivery -- see the package doc comment -- as a push the importer failed to take is by
-// the importer's own five-minute pass. One route error is not, and is the second case below. The
-// deadline is what makes the ack wait
+// next reconcile pass rather than by NATS redelivery -- see the package doc comment. Some route
+// errors are not, and are the cases below. The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
 // in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
 // route answers not handled (an empty payload, a kind route sends to no handler, a push, which
@@ -603,6 +610,12 @@ func consumerGenerationMetadata() map[string]string {
 // so asking again within the second would buy nothing. The same delay and the same bound serve
 // both (headWriteRedeliverAfter, headWriteMaxDeliveries): a mark is one statement, as a head write
 // is.
+//
+// A push of a branch the importer could not take (errPushNotHandedOver, handlePushEnvelope) is
+// handed back the same way, under the same bound: the importer's pass leaves a source a recent
+// sync covers unread for an hour, so an acknowledged push would leave its source's model behind
+// the branch for that hour. The importer recorded nothing for the push, and a redelivery runs the
+// push's check of lost closes again (Attributor.LeaveClosedHeadsUnread).
 //
 // A merge group event of a repository the merge-group cancel acts on whose record could not be
 // written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
@@ -697,6 +710,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
 			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
 		return
+	case errors.Is(err, errPushNotHandedOver):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
+			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
@@ -709,9 +727,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded, errCheckStatesNotMarked): false once it has
-// spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true
-// before, logged at WARN as handBack. fields follow the subject in both lines.
+// err (ErrHeadNotStored, errMergeGroupNotRecorded, errCheckStatesNotMarked, errPushNotHandedOver):
+// false once it has spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as
+// spent, and true before, logged at WARN as handBack. fields follow the subject in both lines.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)

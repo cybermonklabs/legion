@@ -183,10 +183,18 @@ shows the rest. Every card the session displays also reaches Dispatch's live vie
 on the agent stream (`@legion/pi-shared/agent-stream`), as a user message that says who sent it
 and holds those words, with the card's `note` and `body_note` under them; a card with no such
 words, such as a Dispatch notification, an empty message or one of the plugin's own notices, shows
-there whole and verbatim. A card that delivers a Dispatch message to the session, or the agent's
-copy of a person's `!command` report, names that message in its `details` (`dispatchMessageId`)
-and stays out of the stream, since the live view shows the message from Dispatch's store and the
-report from its own frame.
+there whole and verbatim. A card that delivers a Dispatch message to the session names that
+message in its `details` (`dispatchMessageId`), whoever wrote it: a person, another session or an
+issue. The stream carries such a card in the shape Claude Code and Codex publish theirs: a user
+message tagged with that message (`dispatchMessageId`) that names who wrote it (`sender`), whose
+first text part is the heading `Envoy message from <sender>:`, its second the message's body, then
+each of the card's notes as a part of its own and a placeholder for each picture. The body is the
+stored body, or, where the card's event carried it in part and the session could not read it
+whole, the part the event carried, with the card's `body_note` after it. The live view checks the
+body part against its stored copy and draws the message where the session took it, under its
+author; a card whose words it cannot check that way is drawn there under its sender. The agent's
+copy of a person's `!command` report names its message too and stays out of the stream, since the
+report's own frame already places that message.
 
 `envoy_inbox` returns the 50 most recent delivered envelopes as metadata (`event_id`, `at`, `from`,
 and `summary`) for recovery after an interrupt. `envoy_role_get` returns the current holder and
@@ -376,6 +384,13 @@ My Pi blanks the result as it loads the session, before the ring can copy it, wh
 before the restart still showed the output. The ring keys a card that names no id, such as one of
 the plugin's own notices, by what it says, since Oh My Pi hands `message_end` a copy of the
 message `message_start` was handed.
+
+Each message keeps one time (`at`) in the live view, a replay, a page of earlier turns and after a
+restart: its place in the order the session's journal holds it, which is its own stamp or a
+millisecond after the message before it, whichever is later. A viewer that orders messages by that
+time alone therefore draws them in journal order, messages the session wrote in one millisecond
+included. A message the live view shows before the journal holds it, such as an answer as it
+streams, moves to that place once the journal holds it.
 
 ## A `task` subagent
 

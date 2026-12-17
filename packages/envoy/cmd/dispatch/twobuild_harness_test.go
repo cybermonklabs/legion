@@ -18,13 +18,15 @@
 // checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its corpus read
 // from the working tree.
 //
-// The suite has its own build tag, twobuild, and its own Bazel targets (the dispatch_twobuild_*
-// targets of BUILD.bazel), for the reason the multiprocess suite has its own: a row waits for
-// durable hand-overs and settings polls, tens of seconds each. Each target prepares the earlier
-// builds it names (dispatch_build_test, packages/envoy/scripts/defs.bzl) and runs this suite, or
-// the one row it names, against them. This file carries no tag: the task progress rollout rows
-// (twobuild_task_progress_test.go, under the tag taskprogressroll) start their two builds with the
-// same harness, so every build of the package's tests compiles it, the untagged one with no caller,
+// The suite has its own build tag, twobuild, and its own CI targets,
+// dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
+// the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
+// of seconds each. Each target prepares its earlier builds itself
+// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
+// where the leg restored one, and runs this suite against them. This file carries no tag: the
+// task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
+// start their two builds with the same harness, so every build of the package's tests compiles
+// it, the untagged one with no caller,
 // as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
 // keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
 // tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file

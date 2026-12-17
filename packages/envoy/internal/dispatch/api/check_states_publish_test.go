@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestAStateIsStoredForEachCheckAtEachOpenHead: ACME-1 has the open pull requests #70 at H1 and
@@ -227,10 +228,9 @@ func parseWithContractsSchema(t *testing.T, payloads ...model.CheckStateChangedE
 	if err := os.WriteFile(file, encoded, 0o600); err != nil {
 		t.Fatalf("write the payloads: %v", err)
 	}
-	contracts, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "contracts"))
-	if err != nil {
-		t.Fatalf("find packages/contracts: %v", err)
-	}
+	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
+	// target copies into a tree of real files, with the install bun_checkout publishes there.
+	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
 	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());
 for (const payload of payloads) CheckStateChangedEventPayloadSchema.parse(payload);

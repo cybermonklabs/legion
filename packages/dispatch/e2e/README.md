@@ -122,6 +122,20 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
+The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
+It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
+Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
+The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
+A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.
+A merge base's own web runs the row from the head's copy of that spec and of `conversation-kinds.frames.json`:
+
+```bash
+cd packages/dispatch
+CODEX_BROWSER_HOST_FRAMES="$TMPDIR/merge-base-codex-frames.json" \
+  bun run e2e -- e2e/agent-codex-kinds.e2e.ts --project=chromium --workers 1
+```
+
 `DISPATCH_E2E_GITHUB_READ_THROUGH_URL=http://127.0.0.1:<port>/graphql` sends the GraphQL read of a GitHub line link's snippet from `e2e/fake-github.ts` to that loopback endpoint, in place of the fixture's `source_files`, and answers the endpoint's status and body.
 It is how a run reads real GitHub through the App with the dev sign-in still on: the endpoint, which its runner starts, holds the App's credential, and the read names its repository in its `owner` and `name` variables, so the endpoint can refuse any repository but the one it allows.
 The fake forwards no credential, still answers the installation lookup, the token mint and every other route from its fixture, and counts each forwarded read in `GET /__fixture/requests` as it counts its own.
@@ -214,11 +228,14 @@ not claim those checks ran.
 For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
 of CI that run its Bazel target must pass at the head to prove the change.
 
-When you add, remove or rename a spec, or change the imports of a harness or web module, write
-the import manifest again from the repository root with `bun packages/dispatch/e2e/browser-imports.ts`
-and commit `e2e/browser-imports.bzl`. Each spec group target declares its specs' import closure
-from it; a spec it does not name yet runs in its group with the whole harness as inputs, and
-`e2e/__tests__/browser-imports.test.ts` fails until the manifest is current.
+Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
+(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
+read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
+modules (`:e2e_closure_srcs`) in the tree being built. A spec you add, remove or rename, or a
+module whose imports you change, needs no file written again. An import of a file outside
+`:e2e_closure_srcs` fails that build (a module under `e2e/__tests__/`, or a test file, is not in
+it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
+in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -339,11 +356,12 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. CI's visual, multiprocess, embedder and ask-card jobs also use it because
-they run on the runner. On a machine with a Postgres installation and no Docker,
-such as an issue pod or CI's shard and alone jobs, which run in a container
-carrying PostgreSQL 18 with `vector`, `DISPATCH_E2E_PG_BIN` is a directory
-holding `initdb` and `pg_ctl`.
+name. dispatch-browser.yaml's visual, multiprocess and embedder jobs, and the
+Playwright targets that ci.yaml's test-x86_64 legs run on the host, also use
+it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+`DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no

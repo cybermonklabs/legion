@@ -2,8 +2,8 @@
 
 The envoy-go-race-api job and its workflow are gone: the API's race tests are Bazel targets, which
 the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
-([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The api entry of
-.github/go-legs.yaml, which points here, keeps the record of the three legs the job ran.
+([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The section below keeps
+the record of the three legs the job ran.
 
 ## Why the API's tests run in three legs
 
@@ -44,8 +44,8 @@ in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4), and a
 `-test.run` on each part. Each group is a test target of its own, so the partition of its class
 can place each in a leg of its own.
 
-The package's `EXPECTED_SKIPS` lines name tests of all three targets. Each target runs the count
-the job's `envoy-go-race-api-database-skips` took over the legs' logs after its tests pass, as its
+The package's `EXPECTED_SKIPS` lines name tests of all three targets. Each target runs the
+database-skip count over its own log after its tests pass, as its
 `check` (bazel/go/defs.bzl): packages/envoy/scripts/database-skips-check.sh feeds the target's own
 `test.log` to `packages/envoy/scripts/database-skips.sh --report` with that target's own
 `-test.run` or `-test.skip`, so a database skip that `EXPECTED_SKIPS` does not name fails it.
