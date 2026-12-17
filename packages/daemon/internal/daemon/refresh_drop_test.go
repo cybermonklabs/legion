@@ -173,7 +173,7 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 	}{
 		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
 			// A suspension lets the process go (supervise's letGo), so the claim records none.
-			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByOperator, nil
+			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
 			return c
 		}},
 		{name: "in a turn since the snapshot", now: func(c supervise.Claim) supervise.Claim {

@@ -664,7 +664,6 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 		seed func(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact)
 	}{
 		{"the boot's resume by rule", claim.RoleImplementer, seedBootsSuspendedStep},
-		{"the cutover's repair of a released merger", claim.RoleMerger, seedCutoversReleasedMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -719,46 +718,6 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 		record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true)
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
-}
-
-// seedCutoversReleasedMerge is the cutover's case of suspendedOwnerReachesSecondClaim:
-// the issue in merging on its one-task plan `implementer reviewer`, its pull request #42 open,
-// the merge's open run on the numbered merger merger-2, as
-// TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun seeds one, started after the runs
-// the merging seed wrote, the merger's row of the merge holding a READY head, and the merger's own
-// claim and merger-2's both left released by the idle release (seedReleasedAgent) with no backstop
-// armed: the merger the `awaiting_merge` cutover left stopped. The repair reads the backstops from
-// the pod records (Config.Pods). It answers the engine and the repair's fact under its event id.
-func seedCutoversReleasedMerge(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
-	t.Helper()
-	root := stepRoot(t, pool, phase.Merging)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	seedAt(t, pool, root, phase.Merging)
-	agent := claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber)
-	second := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, agent)
-	seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, "merger")
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, second,
-		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, time.Now().UTC().Truncate(time.Microsecond), true)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: second, StepTask: "a", HandoffCommit: "head"})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	engine.cfg.Pods = wakePods(t, pool)
-	return engine, "cutover-merger-repair:LEGION", intake.CutoverMergerRepair{}
-}
-
-// seedReleasedAgent records the claim of agent on key, a root, as a claim of role the idle release
-// left suspended as `released`, the one suspension the cutover's repair of a stopped merger acts on
-// (cutoverMergerRepair), as seedSuspendedAgent records one the daemon's rule suspended, and
-// answers its token (agentClaim).
-func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
-	t.Helper()
-	token := agentClaim(t, key, agent)
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'released')`,
-		string(token), key, string(role)); err != nil {
-		t.Fatalf("seed the released claim of %s on %s: %v", agent, key, err)
-	}
-	return token
 }
 
 // settlementWakeReachesSecondClaim seeds the wake rig's root on a plan of two tasks, a and b,

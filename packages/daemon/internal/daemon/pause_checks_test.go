@@ -527,7 +527,7 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 // the machines (the daemon's waitingWakes, through api.WakesWaitingOf and api.PacedWakes), read
 // from memory alone.
 func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
-	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes()))
+	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
 }
 
 // sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes
