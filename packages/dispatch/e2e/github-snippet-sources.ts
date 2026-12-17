@@ -307,11 +307,13 @@ export function queryKey(blob: string, from: string, to: string): string {
 
 /** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
  *  order the page is given each. Each read goes through the test, which keeps its answer: the page
- *  reads an answer's body as a stream (`watchBody`, web/src/api/client.ts), and Chromium can then
- *  report the read as ended early (`net::ERR_ABORTED`) once the page has its whole body, and keep
- *  none of it, so a response listener's `json()` fails with "No data found for resource with
- *  given identifier". The read carries the page read's headers and the context's cookies. A read
- *  whose page has closed is not an answer. */
+ *  reads an answer's body as a stream (`watchBody`, web/src/api/client.ts), and the route answers
+ *  `Cache-Control: private, no-store`. For such an answer, which no cache keeps, Chromium can
+ *  report the read as ended early (`net::ERR_ABORTED`) once the page has its whole body, when the
+ *  body's end reaches the page apart from its headers, and keep none of it, so a response
+ *  listener's `json()` fails with "No data found for resource with given identifier". The read
+ *  carries the page read's headers and the context's cookies. A read whose page has closed is not
+ *  an answer. */
 export async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
   await page.route(
