@@ -64,7 +64,8 @@ For the spec:
   With no link, state the design.
 
 - Treat a stated preference as evidence of taste.
-  Follow a recorded decision while its underlying facts remain unchanged.
+  Follow a person's answer, on the question it answered and no other, while its underlying facts and factors remain unchanged.
+  Link the person's own words for it, never a spec's or a proxy's restatement of them, and never call them a rule.
 
 - In a spec, cite code by file and symbol, never a line number.
 
