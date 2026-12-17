@@ -87,7 +87,10 @@ printf '{"commit":"%s","runnerClass":%s,"image":%s,"gvisor":%s,"cpus":%s,"node":
   "$commit" "$(quoted "${RUNNER_CLASS:-}")" "$(quoted "${RUNNER_IMAGE:-}")" "$gvisor" "$(nproc)" \
   "$(quoted "$node")" "$(quoted "$pod")" >"$out/head.json"
 
-{ bun run build:contracts && bun run build:web; } >"$out/build.log" 2>&1 || {
+# The web bundle's build runs out of node's default heap in a build Job; the larger heap is the
+# build's alone, so no timed process runs with it.
+{ bun run build:contracts &&
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144" bun run build:web; } >"$out/build.log" 2>&1 || {
   tail -c 3000 "$out/build.log"
   exit 2
 }

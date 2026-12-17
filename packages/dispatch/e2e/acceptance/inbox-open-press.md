@@ -121,7 +121,7 @@ It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack 
 
 ```bash
 cd packages/dispatch
-bun run build:contracts && bun run build:web
+bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:web
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_ASK_MOVES=on \
   bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
   --retries=0 --output <directory> e2e/inbox-ask-view-moves.multiprocess.e2e.ts
@@ -547,7 +547,7 @@ The base records only completed results, while the candidate records both open s
 From `packages/dispatch`, after installing dependencies, run the base first and keep its output directory, then the candidate with that directory and the frozen base's commit:
 
 ```bash
-bun run build:contracts && bun run build:web &&
+bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:web &&
   DISPATCH_E2E_THREAD_PARITY_BUILD=candidate \
   DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS=<the base run's output directory> \
   DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE=<the commit the base run's checkout stood at> \
@@ -613,8 +613,10 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-resu
 For old-client compatibility and the frozen selected-conversation proof, build the frozen base and give both its binary and web bundle to the two-process harness.
 Run from the repository root in the same build Job, with the base's ancestor chain and the release-floor tag in the checkout.
 A checkout without that tag fetches it from the GitHub remote before the build: `git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
+In a build Job each web bundle's build needs more than node's default heap, so the commands set it.
 
 ```bash
+export NODE_OPTIONS=--max-old-space-size=6144
 packages/envoy/scripts/build-dispatch-build.sh \
   --commit 54033c70f4d0ac2b77c7eac13d843d382df5e46d --out /work/base-dispatch
 cd packages/dispatch
