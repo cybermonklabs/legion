@@ -41,6 +41,9 @@ const (
 
 // The statements of the protocol this package sends. The seal is sent from one place, the
 // commit path (trackedTx.sealGraphTransaction), which TestOnlyTheCommitPathsSealAGraphTransaction holds.
+// Just before it, the same path records the transaction's identity and time on the head of every
+// node the transaction holds (graphHeadsStatement): heads the open or a lazy lock already took, so
+// the update waits on no other writer.
 // The commit path reads the deferred constraint groups it flushes before the seal
 // (trackedTx.deferredGroups) with graphDeferredGroupsStatement, from pg_catalog alone, on the
 // transaction itself: each distinct (schema, constraint) of a deferrable constraint with a trigger
@@ -49,8 +52,11 @@ const (
 // group. The order is byte order (COLLATE "C"), schema then name, so the flush is one statement
 // whatever the database's collation.
 const (
-	graphOpenStatement           = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
-	graphLockStatement           = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
+	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
+	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
+	graphHeadsStatement = `update public.graph_node_heads h set last_transaction_id = $1::uuid, last_changed_at = pg_catalog.now()
+from rows from (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) as written(kind, id)
+where h.kind = written.kind and h.id = written.id`
 	graphSealStatement           = `select public.graph_tx_seal()`
 	graphDeferredGroupsStatement = `select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
 	c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
@@ -275,6 +281,18 @@ func (g *graphState) holds(node GraphNode) bool {
 	}
 	_, locked := g.lazy[node]
 	return locked
+}
+
+// written is every node whose head the transaction holds, in (kind, id) order: each node one of
+// its batches registered (WriteBatch.RegisterGraphNode), as a node row it writes or the from-end
+// of a tuple it appends, which the open declared or a later batch locked lazily.
+func (g *graphState) written() []GraphNode {
+	nodes := slices.Clone(g.nodes)
+	for node := range g.lazy {
+		nodes = append(nodes, node)
+	}
+	slices.SortFunc(nodes, compareGraphNodes)
+	return nodes
 }
 
 // open is the first statement of the transaction's first graph batch: graph_tx_open with every

@@ -1460,12 +1460,19 @@ func (t *trackedTx) deferredGroups(ctx context.Context) ([]deferredGroup, error)
 	})
 }
 
-// sealGraphTransaction sends graph_tx_seal for an opened graph transaction and marks it sealed, so no batch is
-// sent after it (graphPrefix). It is the one sender of the seal, which the commit path calls
-// before COMMIT and PrepareTransaction before PREPARE TRANSACTION.
+// sealGraphTransaction records an opened graph transaction's identity and time on the head of
+// every node it wrote (graphHeadsStatement), then sends graph_tx_seal and marks it sealed, so no
+// batch is sent after it (graphPrefix). It is the one sender of the seal, which the commit path
+// calls before COMMIT and PrepareTransaction before PREPARE TRANSACTION.
 func (t *trackedTx) sealGraphTransaction(ctx context.Context) error {
 	if t.graph.identity == "" {
 		return nil
+	}
+	if written := t.graph.written(); len(written) > 0 {
+		kinds, ids := graphNodeArrays(written)
+		if _, err := t.Tx.Exec(ctx, graphHeadsStatement, t.graph.identity, kinds, ids); err != nil {
+			return classifyGraphError(err)
+		}
 	}
 	if _, err := t.Tx.Exec(ctx, graphSealStatement); err != nil {
 		return classifyGraphError(err)
