@@ -111,7 +111,7 @@ async function answers(page: Page): Promise<{ id: string | null; text: string }[
 
 /** Presses "Load earlier turns" until every token shows in an assistant row, or no control is
  *  left, and gives how many presses it took. */
-async function loadEarlier(view: LiveView, tokens: string[]): Promise<number> {
+export async function loadEarlier(view: LiveView, tokens: string[]): Promise<number> {
   let presses = 0;
   for (let i = 0; i < 30; i++) {
     const shown = await answers(view.page);

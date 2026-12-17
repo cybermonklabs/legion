@@ -28,7 +28,7 @@ import {
 } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { loadStream } from "./lib/served-rows-load";
-import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
+import { goneNeverHanded, goneUndecided, undecidedLive } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
 import {
   unrecordedLocalStop,
@@ -132,8 +132,15 @@ const ROWS: Row[] = [
     name: "gone-never-handed",
     check: "c-not-lost-local",
     procedure: "(13) the no-resume G row",
-    hooks: "no: G waits in the bridge behind a running tool call until the kill",
+    hooks: "no: G waits in the bridge behind F's stalled answer until the kill",
     run: goneNeverHanded,
+  },
+  {
+    name: "undecided-live",
+    check: "c-not-lost-local",
+    procedure: "(12) L2: undecided at its bound, through a reload and past the deadline",
+    hooks: "no: Claude Code is frozen through every claim",
+    run: undecidedLive,
   },
   {
     name: "answer-idless",
@@ -199,6 +206,7 @@ const CONTROLS: Record<string, string[]> = {
   "stop-skips-unrecorded": ["unrecorded-stopped"],
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
+  "unwritten-offers-retry": ["undecided-live", "gone-undecided"],
   "idless-rejected": ["answer-idless"],
   "idless-new-identity": ["answer-idless"],
   "recovery-active-leaf": ["answer-idless"],

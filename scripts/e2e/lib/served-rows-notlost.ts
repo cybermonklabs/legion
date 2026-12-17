@@ -1,9 +1,11 @@
-// c-not-lost-local's served rows: step (13)'s gone-session group, under its named test "a gone
-// session preserves an unresolved or taken-but-unsaved handoff without Retry".
+// c-not-lost-local's served rows: step (12)'s L2 and step (13)'s gone-session group, under its
+// named test "a gone session preserves an unresolved or taken-but-unsaved handoff without Retry".
+import { loadEarlier } from "./served-rows-answer";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import type { RowContext } from "./served-rows-run";
 import { check, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
+import type { OwnedProcess } from "./session-recovery-host";
 
 export const NOT_DELIVERED =
   "Not delivered: the session ended without confirming a transcript write or storing a reply.";
@@ -159,4 +161,87 @@ export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   check(session.userRows(g).length === 0, "G reached no transcript row", {
     rows: session.userRows(g).length,
   });
+}
+
+/** Whether a row offers Retry. */
+function offersRetry(row: { controls: string[] } | undefined): boolean {
+  return (row?.controls ?? []).some((control) => /retry/i.test(control));
+}
+
+/**
+ * Step (12), L2, with the A3 fixture as the served stack gives it: Claude Code frozen with its
+ * transcript unreadable, so no take or non-take evidence decides F. At F's 30 s evidence bound the
+ * live view shows the undecided input's held line in place of the waiting line, offers no Retry,
+ * and shows F neither delivered, refused, nor withdrawn; a reload and a fetch of earlier history
+ * keep it; and past Dispatch's deadline for an accepted Send (this stack's gone horizon, an hour in
+ * production), with the session still live, F is still undecided, never not delivered, no Retry.
+ */
+export async function undecidedLive(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const readable = session.unreadableTranscript();
+  let claude: OwnedProcess | undefined;
+  try {
+    claude = session.freeze();
+    const f = token("F");
+    const sent = await view.send(`Undecided row F: reply with ${f}.`);
+    const held = await view
+      .until(
+        "F's row to show the undecided input's held line",
+        async () => {
+          const row = await view.rowOf(sent.id);
+          return (row?.notices ?? []).some((n) => n.includes(UNDECIDED_LINE)) ? row : undefined;
+        },
+        60_000
+      )
+      .catch(() => undefined);
+    const heldAttempt = await ctx.dispatch.latest(sent.id);
+    await view.shot("undecided");
+    await view.reload();
+    const presses = await loadEarlier(view, ["SRANCHOR"]);
+    const reloaded = await view.rowOf(sent.id);
+    await sleep(Number(ctx.stack.goneHorizon.replace(/s$/, "")) * 1000 + 30_000);
+    const past = { row: await view.rowOf(sent.id), attempt: await ctx.dispatch.latest(sent.id) };
+    await view.shot("undecided-past-deadline");
+    ctx.facts.held = held;
+    ctx.facts.heldAttempt = heldAttempt;
+    ctx.facts.presses = presses;
+    ctx.facts.reloaded = reloaded;
+    ctx.facts.past = past;
+    const undecided = (row: typeof held) =>
+      row !== undefined &&
+      row.notices.some((n) => n.includes(UNDECIDED_LINE)) &&
+      !row.notices.some((n) => /waiting for the session to confirm/i.test(n)) &&
+      !offersRetry(row);
+    check(
+      undecided(held),
+      "at its bound F shows the undecided held line in place of the waiting line, and no Retry",
+      { held }
+    );
+    check(
+      heldAttempt?.held_reason === "undecided_input" &&
+        heldAttempt.write_receipt !== "written" &&
+        heldAttempt.withdrawn_at == null &&
+        heldAttempt.state !== "failed",
+      "Dispatch holds F undecided: not delivered, refused, failed or withdrawn",
+      heldAttempt
+    );
+    check(
+      undecided(reloaded),
+      "a reload and a fetch of earlier history keep F undecided, with no Retry",
+      {
+        reloaded,
+        presses,
+      }
+    );
+    check(
+      undecided(past.row) &&
+        !(past.row?.notices ?? []).some((n) => n.startsWith("Not delivered")) &&
+        past.attempt?.state !== "failed",
+      "past the deadline for an accepted Send F is still undecided, never not delivered, with no Retry",
+      past
+    );
+  } finally {
+    readable();
+    if (claude) session.thaw(claude);
+  }
 }
