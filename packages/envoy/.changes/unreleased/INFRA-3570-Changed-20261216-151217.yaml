@@ -4,14 +4,16 @@ body: |-
   removal of the `legion` label. On a child Legion runs (the child, or an issue of its own project
   above it, carries `legion`), in a project the parent-status rule holds in, only a person, a
   credential that holds `person`, the project's registered controller on its own broker credential
-  and the project's Legion daemon move the child to backlog, icebox, triage or done; another agent
-  session sets it to todo only as the architect of an issue above it, on a broker credential that
-  proves its session, while the child is in triage. Any other such write is
-  `403 STATUS_WRITE_NOT_PERMITTED` under a challenge for `person`, on every route that writes a
-  status, a status change's dry run included, and writes nothing. A labels write that leaves out
-  the `legion` label an issue holds is `403 LEGION_LABEL_NOT_PERMITTED` from any agent session but
-  the controller, the daemon included. A status of work, a root's status and an issue Legion does
-  not run are judged by neither.
+  and the project's Legion daemon write the child's status; any other agent session, the child's
+  architect and implementer among them, writes no status there but todo, and that only as the
+  architect of an issue above it, on a broker credential that proves its session, while the child
+  is in triage. A status of work, a held status, done, and any reopen of a closed child from such a
+  session is `403 STATUS_WRITE_NOT_PERMITTED` under a challenge for `person`, on every route that
+  writes a status, a status change's dry run included, and writes nothing. The daemon's session
+  named on a credential that proves no session, such as the shared token, is the daemon only while
+  the project's proven-sessions setting is off. A labels write that leaves out the `legion` label
+  an issue holds is `403 LEGION_LABEL_NOT_PERMITTED` from any agent session but the controller, the
+  daemon included. A root's status and an issue Legion does not run are judged by neither.
 time: 2026-12-16T15:12:17Z
 custom:
     Issue: INFRA-3570
