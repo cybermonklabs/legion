@@ -944,15 +944,26 @@ class Carry {
       }
       const target = holds(container, element) ? element : liveDescendant(container, unitBlockId);
       if (target === undefined) continue;
-      const tokens = record.characters.map(({ content, id, length }) => ({
-        client: id.client,
-        clock: id.clock,
-        key:
-          content.kind === "text" ? content.text : inlineKey(content.nodeName, content.attributes),
-        length,
-        node: content,
-        own: this.own.has(id.client),
-      }));
+      let runMarks: Marks | undefined;
+      let runKey = "";
+      const tokens = record.characters.map(({ content, id, length }) => {
+        if (content.kind === "text" && content.marks !== runMarks) {
+          runMarks = content.marks;
+          runKey = marksKey(content.marks);
+        }
+        return {
+          client: id.client,
+          clock: id.clock,
+          key:
+            content.kind === "text"
+              ? content.text
+              : inlineKey(content.nodeName, content.attributes),
+          length,
+          marks: content.kind === "text" ? runKey : undefined,
+          node: content,
+          own: this.own.has(id.client),
+        };
+      });
       const logged = this.log.characters(unitBlockId);
       inputs.push(this.input(undefined, record, unitBlockId, tokens, target, logged, record.order));
     }
