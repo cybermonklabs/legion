@@ -8,7 +8,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )

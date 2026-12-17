@@ -169,7 +169,7 @@ const host = hostGate({ programs, never: ["python3"], reason: cgroupMemoryReason
 // The Arm1 rule's row on a tiny real module needs go and python3 alone.
 const goHost = hostGate({ programs: ["go"], never: ["python3"] });
 const tools = Object.fromEntries(programs.map((name) => [name, hostTool(name)]));
-const work = temporaryDirectory("carry-root-replay", { removeInBackground: true });
+const work = temporaryDirectory("carry-root-replay");
 
 function json(path: string): RecordValue {
   return object(JSON.parse(readFileSync(path, "utf8")));

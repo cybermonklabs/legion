@@ -289,10 +289,10 @@ def image_build(args: list[str]) -> tuple[str, str] | str:
 
 
 def image_targets() -> tuple[list[tuple[str, str, str, set[str], set[str]]], list[str]]:
-    """(label, Dockerfile, context, the source files of its data, the same with the Bazel pins) for
-    each image target, and the refusals of the targets and the queries this check could not read.
-    The data are read but the step's runner and the data of each other image target among them,
-    and the first set also but the Bazel pins."""
+    """(label, Dockerfile, context, the source files of its data, the same with the Bazel pins and
+    the step's runner) for each image target, and the refusals of the targets and the queries this
+    check could not read. The data are read but the data of each other image target among them,
+    and the first set also but the Bazel pins and the step's runner."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -325,11 +325,11 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str], set[str]]], lis
             continue
         # Forward coverage counts the pins: step_test in bazel/sh/defs.bzl and go_test in
         # bazel/go/defs.bzl hold //:bazel_pins in data, so a change to a pin reaches the image
-        # target. The query above still omits those automatic pins for reverse coverage: a pin no
-        # Dockerfile reads must not make that check fail.
-        covered, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps({RUNNER}))'
-        )
+        # target. It counts the step's runner too: a build that copies bazel/ (worker.Dockerfile's
+        # carry-native-inputs) reads bazel/sh/checkout.sh, and data that hold it start the target
+        # on its change. The query above still omits the automatic pins and the runner for reverse
+        # coverage: a pin or a runner no Dockerfile reads must not make that check fail.
+        covered, error = bazel_query(f'kind("source file", deps({data}))')
         if covered is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
             continue

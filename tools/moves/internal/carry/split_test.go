@@ -978,7 +978,7 @@ func newWholePatchSplit(t *testing.T, w wholeMap, patched string) (split, manife
 // steps it names, and commits it only by a separate command.
 func TestCarrySplitWholePatchRecovery(t *testing.T) {
 	testrepo.Isolate(t)
-	bin := legionCarryCommand(t)
+	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
 	t.Run("original entry merge attributes", func(t *testing.T) {
 		base := edited(t, wholeGuide, "  value 1b\n", "  value 1b\n"+
 			strings.Repeat("  spacer\n", 6)+"  clean base\n"+
@@ -1182,7 +1182,7 @@ func recoverFormattingPending(t *testing.T, s split, o outcome, m manifest.Manif
 // An unresolved whole-file result also retains the original entry conflict at a companion.
 func TestCarrySplitWholePatchConflict(t *testing.T) {
 	testrepo.Isolate(t)
-	bin := legionCarryCommand(t)
+	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
 	base := edited(t, wholeGuide, "  value 1b\n", "  value 1b\n"+
 		strings.Repeat("  spacer\n", 6)+"  clean base\n"+
 		strings.Repeat("  spacer\n", 6)+"  branch base\n"+strings.Repeat("  spacer\n", 6))
@@ -1336,7 +1336,7 @@ func checkWholePatchMarkers(t *testing.T, path, content, first, last string) {
 func TestApplyKindOnly(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
-	bin := legionCarryCommand(t)
+	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
 	// The shared file is a .bzl file, so the split changes a Bazel file: where an apply leaves
 	// bazel_format on, it then runs its tools rather than returning with nothing to format.
 	const shared = "docs/guide.bzl"
