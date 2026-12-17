@@ -47,7 +47,7 @@ func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Po
 }
 
 // invalidatedEvent is one github_repository.invalidated in the log: its payload, its actor,
-// whether it notifies anyone, and its seq (0 for an event of no issue).
+// whether it notifies anyone, and its seq (0 for an event of no owner).
 type invalidatedEvent struct {
 	payload model.GitHubRepositoryInvalidatedEventPayload
 	actor   model.Actor
@@ -86,13 +86,10 @@ func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []in
 }
 
 // requireInvalidatedEvent fails unless event is a github_repository.invalidated that the system
-// actor github-events appended on no issue, that notifies no one, and that names ids, or every
+// actor github-events appended with no owner, that notifies no one, and that names ids, or every
 // repository with no ids.
 func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, every bool, ids ...string) {
 	t.Helper()
-	if ids == nil {
-		ids = []string{}
-	}
 	if !slices.Equal(event.payload.RepositoryIDs, ids) || event.payload.RepositoryIDs == nil || event.payload.EveryRepository != every ||
 		event.actor != (model.Actor{Kind: "system", ID: "github-events"}) || event.notify || event.seq != 0 {
 		t.Fatalf("%s: %+v, want repository_ids %q and every_repository %t from the system actor github-events, notifying no one, at seq 0",
@@ -202,9 +199,10 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 }
 
 // An installation event appends one github_repository.invalidated naming the repositories it
-// lists, or every repository where the listener could not carry its list whole; an installation
-// event that lists none, such as a suspension, and an authorization revocation, which names a
-// person and no repository, append none.
+// lists, or every repository where the listener could not carry its list whole, with no ids even
+// where a payload lists some beside that mark; an installation event that lists none, such as a
+// suspension, and an authorization revocation, which names a person and no repository, append
+// none.
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -218,21 +216,29 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 	for _, row := range []struct {
 		name, event string
 		body        map[string]any
-		every       bool
-		ids         []string
+		// payload, where set, is the envelope's payload as is, in place of the listener's
+		// envelope of body.
+		payload string
+		every   bool
+		ids     []string
 	}{
 		{name: "removed repositories", event: "installation_repositories", body: map[string]any{"action": "removed", "installation": installation,
 			"repositories_removed": []any{map[string]any{"id": float64(3130), "full_name": "acme/widgets"}, map[string]any{"id": float64(7), "full_name": "acme/other"}}},
 			ids: []string{"3130", "7"}},
 		{name: "a deletion past the field bound", event: "installation", body: map[string]any{"action": "deleted", "installation": installation, "repositories": past},
 			every: true},
+		{name: "a list beside the truncation mark", payload: `{"kind":"installation","action":"deleted","installation_id":"2",` +
+			`"repositories_truncated":"true","repository_ids":"3130"}`, every: true},
 		{name: "a suspension", event: "installation", body: map[string]any{"action": "suspend", "installation": installation}},
 		{name: "a revocation", event: "github_app_authorization", body: map[string]any{"action": "revoked",
 			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"}}},
 	} {
 		before := len(invalidatedEvents(t, ctx, pool))
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
-			EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		items := []contracts.Envelope{{Source: "github", SourceEventID: row.name, Payload: row.payload}}
+		if row.payload == "" {
+			items = contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+				EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		}
 		if len(items) != 1 {
 			t.Fatalf("%s: normalizer published %d authority envelopes", row.name, len(items))
 		}
