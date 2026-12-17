@@ -49,12 +49,12 @@ func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsItsRequestWait(t *tes
 				t.Fatalf("open the bucket: %v", err)
 			}
 			got := kv.Streams().Options().DefaultTimeout
+			if bus.RequestTimeout == natsGosDefaultTimeout {
+				t.Fatalf("control: the client's request wait is nats.go's own %s, so no row here can tell the bus's default from nats.go's", natsGosDefaultTimeout)
+			}
 			if !row.held || !bounded {
 				if got != bus.RequestTimeout {
 					t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait %s", got, bus.RequestTimeout)
-				}
-				if got == natsGosDefaultTimeout {
-					t.Fatalf("control: the client's request wait is nats.go's own %s, so the row cannot tell the bus's default from nats.go's", natsGosDefaultTimeout)
 				}
 				return
 			}

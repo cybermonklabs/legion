@@ -132,11 +132,11 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)
 			}
-			if got := kv.Streams().Options().DefaultTimeout; got != want {
-				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
-			}
 			if want == natsGosDefaultTimeout {
 				t.Fatalf("control: the row's expected bound is nats.go's own %s, which the bus no longer leaves on a handle", natsGosDefaultTimeout)
+			}
+			if got := kv.Streams().Options().DefaultTimeout; got != want {
+				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
 			}
 		})
 	}

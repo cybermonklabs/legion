@@ -21,9 +21,11 @@ import (
 // 5 s: the write goes through the bucket's jetstream handle (bus.KeyValue.PutWithin, which the
 // session registry's PutWithin makes), and the bus opens that handle with the client's request wait
 // as its default timeout. The relay holds the write's publish to the session's key and passes it
-// on 7 s after it saw it, so the hub answers it then; the client and the session registry run on
-// their production defaults. The span is the row's subject, a hub slower than 5 s and quicker than
-// the wait, so it runs on the wall clock, timed from the send the relay saw.
+// on 7 s after the write began, so the hub answers it then; the client and the session registry run
+// on their production defaults. The span is the row's subject, a hub slower than 5 s and quicker
+// than the wait, so it runs on the wall clock: the bound starts within the send the relay then
+// holds, so the row times its hold from before that send and leaves the rest of the wait, about
+// 3 s, for the relay and the hub.
 //
 // The control is the handle opened with the jetstream package's defaults: the write ends at 5 s
 // with context deadline exceeded, and the row fails at its read of the answer.
@@ -34,6 +36,8 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 	release := make(chan struct{})
 	relay.HoldNext(release)
 	answered := make(chan error, 1)
+	began := time.Now()
+	time.AfterFunc(7*time.Second, func() { close(release) })
 	go func() {
 		_, err := sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
 		answered <- err
@@ -42,10 +46,8 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 		sent := relay.Sent()
 		return sent, sent == 1
 	})
-	sent := time.Now()
-	time.AfterFunc(7*time.Second, func() { close(release) })
 	if err := testwait.Receive(t, "the write's answer", answered); err != nil {
-		t.Fatalf("a registration write the hub answered 7 s after its send returned %v after %s, want it stored: a write with no deadline waits the client's request wait (%s)", err, time.Since(sent).Round(100*time.Millisecond), bus.RequestTimeout)
+		t.Fatalf("a registration write the hub answered 7 s after it began returned %v after %s, want it stored: a write with no deadline waits the client's request wait (%s)", err, time.Since(began).Round(100*time.Millisecond), bus.RequestTimeout)
 	}
 	if relay.Sent() != 1 {
 		t.Fatalf("control: the relay saw %d sends of the write, want the one it held", relay.Sent())

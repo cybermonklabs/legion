@@ -164,12 +164,11 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // no clock of the client's (WithClock) reaches. A handle opened with a wait of its own
 // (OpenKeyValueWaiting, the known-session store's serve wait) waits that wait instead: its option
 // comes after the client's and wins. A d of zero or less keeps the client's request wait, as a
-// client without the option does. It is for a test's client whose own clock the test holds
-// (bustest.Held), so a call the test needs answered ends at the test's give-up and not at a bound
-// of nats.go's that a loaded machine can pass. It is not WithRequestWait, which bounds the client's
-// legacy JetStream contexts and which test builds of cmd/listener set
-// (listenerRequestWaitOptions, natsStart.options). No build of a program sets this one, so it
-// changes no deployed client's waits.
+// client without the option does. It gives a caller a handle wait apart from the client's request
+// wait, which bounds the client's legacy JetStream contexts as well and which test builds of
+// cmd/listener set (listenerRequestWaitOptions, natsStart.options); a caller that wants the two
+// alike, as a test's held client does (bustest.Held), needs no option here. No build of a program
+// sets it, so it changes no deployed client's waits.
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.jetStreamDefaultTimeout = d })
 }
