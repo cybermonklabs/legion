@@ -213,7 +213,7 @@ holds waits for a measurement on a runner, so the fill stays the five packages' 
 go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
-runner: its readers are ci.yaml's pr-title job, for the quality report, on ubuntu-24.04-arm, and
+runner: its readers are ci.yaml's quality job, for the quality report, on ubuntu-24.04-arm, and
 dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's re-record job, on ubuntu-24.04.
 
 The envoy job builds the three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local: the

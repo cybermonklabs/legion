@@ -25,8 +25,8 @@
 # first attempt, carries its intent in the run's title, and is never cancelled. On every route that
 # writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
 # (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
-# Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
-# pr-title, independently of the text check's draft eligibility and verdict.
+# Pull-request fixtures also hold the quality producer and its setup, wait and artifact to the
+# quality job, which ci-ok does not need, and pr-title to its text check alone.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -311,10 +311,13 @@ def mismatches(document, case):
     if case.event == "pull_request" and case.draft:
         want = {"ci-ok"}
     # pr-title runs on every event but a dispatch, where none of its steps checks anything, so a
-    # release or named dispatch starts only its route's jobs. It admits drafts for their quality
-    # report; its text check has its own step condition.
+    # release or named dispatch starts only its route's jobs. It admits drafts, whose text check its
+    # step condition skips.
     if case.event != "workflow_dispatch":
         want.add("pr-title")
+    # quality runs on every pull request, a draft too, and on no other event.
+    if case.event == "pull_request":
+        want.add("quality")
     # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
     # and the merge bot's dispatch's first attempt.
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
@@ -598,14 +601,14 @@ def quality_kind(job, step):
     if action == "actions/upload-artifact" and (step.get("with") or {}).get("name") == "quality-report":
         return "upload"
     # The report's own native Go cache; the test legs restore go-envoy-test for their host-go tests.
-    if job in {"targets", "pr-title"} and action == "actions/cache/restore" and \
+    if job in {"targets", "pr-title", "quality"} and action == "actions/cache/restore" and \
             str((step.get("with") or {}).get("key", "")).startswith("go-envoy-"):
         return "restore"
-    if job in {"targets", "pr-title"} and "bun install" in command:
+    if job in {"targets", "pr-title", "quality"} and "bun install" in command:
         return "dependencies"
-    if job in {"targets", "pr-title"} and action == "./.github/actions/setup-bun":
+    if job in {"targets", "pr-title", "quality"} and action == "./.github/actions/setup-bun":
         return "setup-bun"
-    if job == "pr-title":
+    if job in {"pr-title", "quality"}:
         if "fetch-main-history.sh" in command:
             return "history"
         if "edited-migrations-base.sh" in command:
@@ -645,113 +648,112 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
 
 
 class QualityReport(unittest.TestCase):
-    REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
+    REPORT = ["history", "base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
 
-    def trace(self, document, case, **kwargs):
-        return [kind for _, kind, _ in walked_steps(document, case, "pr-title", **kwargs)[0] if kind]
+    def trace(self, document, case, name, **kwargs):
+        return [kind for _, kind, _ in walked_steps(document, case, name, **kwargs)[0] if kind]
 
     def assert_placement(self, document, case):
+        # The report's steps are the quality job's alone, and pr-title holds the text check and the
+        # history a merge group's check reads, so the required check waits for no report.
         for name, job in document["jobs"].items():
-            if name == "pr-title":
-                continue
-            self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
-                              if quality_kind(name, step)], [], name)
-        # The one fetch of history comes first wherever pr-title reads history: a pull request's
-        # report reads its base, and a merge group's text check reads the group's range.
-        if case.event == "pull_request":
-            expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
-        elif case.event in {"merge_group", "push"} and case.attempt == "1":
-            expected = ["history", "title"]
-        else:
-            expected = []
-        self.assertEqual(self.trace(document, case), expected, case.name)
-        self.assertEqual(needs_of(document["jobs"]["pr-title"]), [])
+            kinds = [quality_kind(name, step) for step in job.get("steps") or [] if quality_kind(name, step)]
+            self.assertEqual(kinds, {"quality": self.REPORT, "pr-title": ["history", "title"]}.get(name, []), name)
+        # The text check runs on every event but a dispatch, a schedule and a draft, and not on a
+        # merge group's re-run attempt, which pr-title refuses first; only a merge group's reads
+        # history. The report runs on every pull request, a draft's too.
+        title = case.event not in {"workflow_dispatch", "schedule"} and not case.draft and \
+            not (case.event == "merge_group" and case.attempt != "1")
+        history = ["history"] if case.event == "merge_group" else []
+        self.assertEqual(self.trace(document, case, "pr-title"), (history + ["title"]) if title else [], case.name)
+        self.assertEqual(self.trace(document, case, "quality"),
+                         self.REPORT if case.event == "pull_request" else [], case.name)
+        self.assertEqual(needs_of(document["jobs"]["quality"]), [])
+        self.assertNotIn("quality", needs_of(document["jobs"]["ci-ok"]))
 
-    def test_ready_title_precedes_one_report_and_draft_gets_only_one_report(self):
+    def test_the_title_and_the_report_run_in_their_own_jobs(self):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
                 self.assert_placement(document, case)
 
-    def test_failed_title_does_not_suppress_report(self):
+    def test_a_failed_history_fetch_fails_a_merge_groups_text_check_and_spares_the_report(self):
+        # A merge group's text check reads the group's range from the history, so a failed fetch
+        # fails pr-title before the check runs on a history it could not read. The report's fetch
+        # feeds the report alone, which never fails its job.
         document = load(CI_TEXT)
-        case = next(case for case in CASES if case.name == "pull request")
-        self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.REPORT])
-        self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
-
-    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
-        # On a pull request the fetch feeds the report alone, which never fails the job; on a
-        # merge group the text check reads the group's range from it, so a failed fetch fails the
-        # job before the check runs on a history it could not read.
-        document = load(CI_TEXT)
-        pull = next(case for case in CASES if case.name == "pull request")
-        active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
-        self.assertFalse(failure)
-        self.assertIn("title", [kind for _, kind, _ in active])
         group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
         active, failure = walked_steps(document, group, "pr-title", failed={"history"})
         self.assertTrue(failure)
         self.assertNotIn("title", [kind for _, kind, _ in active])
-        # The control: without its continue-on-error a pull request's failed fetch would fail it.
-        step = next(step for step in document["jobs"]["pr-title"]["steps"]
-                    if quality_kind("pr-title", step) == "history")
+        pull = next(case for case in CASES if case.name == "pull request")
+        active, failure = walked_steps(document, pull, "quality", failed={"history"})
+        self.assertFalse(failure)
+        self.assertEqual([kind for _, kind, _ in active if kind in {"wait", "provenance", "upload"}],
+                         ["wait", "provenance", "upload"])
+        # The control: without its continue-on-error the report's failed fetch would fail its job.
+        step = next(step for step in document["jobs"]["quality"]["steps"]
+                    if quality_kind("quality", step) == "history")
         step.pop("continue-on-error")
-        self.assertTrue(walked_steps(document, pull, "pr-title", failed={"history"})[1])
+        self.assertTrue(walked_steps(document, pull, "quality", failed={"history"})[1])
 
-    def test_report_and_setup_failures_do_not_fail_a_valid_title(self):
+    def test_report_and_setup_failures_do_not_fail_the_job(self):
         document = load(CI_TEXT)
         case = next(case for case in CASES if case.name == "pull request")
         for kind in self.REPORT:
             with self.subTest(failed=kind):
-                active, failure = walked_steps(document, case, "pr-title", failed={kind})
+                active, failure = walked_steps(document, case, "quality", failed={kind})
                 self.assertFalse(failure)
-                self.assertEqual([k for _, k, _ in active if k in {"title", "wait", "provenance", "upload"}],
-                                 ["title", "wait", "provenance", "upload"])
+                self.assertEqual([k for _, k, _ in active if k in {"wait", "provenance", "upload"}],
+                                 ["wait", "provenance", "upload"])
                 if kind in {"base", "setup-go", "dependencies"}:
                     self.assertNotIn("producer", [k for _, k, _ in active])
 
     def test_cancellation_starts_no_report_step(self):
         document = load(CI_TEXT)
         for case in CASES:
-            with self.subTest(case=case.name):
-                self.assertEqual(self.trace(document, case, cancelled=True), [])
+            for name in ("pr-title", "quality"):
+                with self.subTest(case=case.name, job=name):
+                    self.assertEqual(self.trace(document, case, name, cancelled=True), [])
 
-    def test_moved_skipped_draft_and_duplicate_producers_are_caught(self):
-        for mutation, case_name in (("back to targets", "pull request"),
-                                    ("skip draft", "draft pull request"), ("duplicate producer", "pull request")):
+    def test_moved_skipped_draft_waited_for_and_duplicate_producers_are_caught(self):
+        for mutation, case_name in (("back into pr-title", "pull request"), ("into targets", "pull request"),
+                                    ("skip draft", "draft pull request"), ("needed by ci-ok", "pull request"),
+                                    ("duplicate producer", "pull request")):
             with self.subTest(mutation=mutation):
                 document = load(CI_TEXT)
-                job = document["jobs"]["pr-title"]
-                if mutation == "back to targets":
-                    report = [step for step in job["steps"] if quality_kind("pr-title", step) in self.REPORT]
+                job = document["jobs"]["quality"]
+                report = [step for step in job["steps"] if quality_kind("quality", step) in self.REPORT[1:]]
+                if mutation == "back into pr-title":
+                    # The layout this replaced: the report in the required job, after its text check.
+                    job["steps"] = [step for step in job["steps"] if step not in report]
+                    document["jobs"]["pr-title"]["steps"].extend(report)
+                elif mutation == "into targets":
                     job["steps"] = [step for step in job["steps"] if step not in report]
                     document["jobs"]["targets"]["steps"].extend(report)
                 elif mutation == "skip draft":
-                    job["if"] = "${{ !github.event.pull_request.draft }}"
+                    job["if"] = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+                elif mutation == "needed by ci-ok":
+                    document["jobs"]["ci-ok"]["needs"].append("quality")
                 else:
-                    producer = next(step for step in job["steps"] if quality_kind("pr-title", step) == "producer")
+                    producer = next(step for step in job["steps"] if quality_kind("quality", step) == "producer")
                     job["steps"].insert(job["steps"].index(producer) + 1, dict(producer))
                 case = next(case for case in CASES if case.name == case_name)
                 with self.assertRaises(AssertionError):
                     self.assert_placement(document, case)
 
-    def test_implicit_success_and_blocking_report_controls_are_caught(self):
+    def test_a_blocking_report_control_is_caught(self):
         case = next(case for case in CASES if case.name == "pull request")
         document = load(CI_TEXT)
-        producer = next(step for step in document["jobs"]["pr-title"]["steps"]
-                        if quality_kind("pr-title", step) == "producer")
-        producer["if"] = producer["if"].replace("!cancelled() && ", "")
-        self.assertNotIn("producer", self.trace(document, case, failed={"title"}))
-        document = load(CI_TEXT)
-        producer = next(step for step in document["jobs"]["pr-title"]["steps"]
-                        if quality_kind("pr-title", step) == "producer")
+        producer = next(step for step in document["jobs"]["quality"]["steps"]
+                        if quality_kind("quality", step) == "producer")
         producer.pop("continue-on-error")
-        self.assertTrue(walked_steps(document, case, "pr-title", failed={"producer"})[1])
+        self.assertTrue(walked_steps(document, case, "quality", failed={"producer"})[1])
 
     def test_report_artifact_keeps_pr_head_provenance_and_upload_contract(self):
-        steps = load(CI_TEXT)["jobs"]["pr-title"]["steps"]
-        provenance = next(step for step in steps if quality_kind("pr-title", step) == "provenance")
+        steps = load(CI_TEXT)["jobs"]["quality"]["steps"]
+        provenance = next(step for step in steps if quality_kind("quality", step) == "provenance")
         self.assertEqual(provenance["env"], {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
         with tempfile.TemporaryDirectory(prefix="ci-route-quality-") as directory:
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": directory,
@@ -761,16 +763,17 @@ class QualityReport(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(json.loads((Path(directory) / "quality/provenance.json").read_text()),
                              {"run_id": "41", "run_attempt": "2", "head_sha": "a" * 40})
-        upload = next(step for step in steps if quality_kind("pr-title", step) == "upload")
+        upload = next(step for step in steps if quality_kind("quality", step) == "upload")
         self.assertEqual(upload["with"], {"name": "quality-report", "path": "${{ runner.temp }}/quality",
                                         "retention-days": 30, "if-no-files-found": "error", "overwrite": True})
-        checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
-        for event, sparse in (("pull_request", ""), ("merge_group", ".github")):
-            case = next(case for case in CASES if case.event == event)
-            self.assertEqual(interpolate(checkout["with"].get("sparse-checkout", ""),
-                                         Evaluator(case.context(load(CI_TEXT)))), sparse)
-        self.assertNotIn("ref", checkout["with"])
-        self.assertIs(checkout["with"]["persist-credentials"], False)
+        # The report reads the whole merge tree; pr-title's text check reads .github alone, on a
+        # pull request as on a merge group.
+        for name, sparse in (("quality", None), ("pr-title", ".github")):
+            checkout = next(step for step in load(CI_TEXT)["jobs"][name]["steps"]
+                            if str(step.get("uses", "")).startswith("actions/checkout@"))
+            self.assertEqual(checkout["with"].get("sparse-checkout"), sparse, name)
+            self.assertNotIn("ref", checkout["with"])
+            self.assertIs(checkout["with"]["persist-credentials"], False)
 
 
 class QualityGoCache(unittest.TestCase):
@@ -779,7 +782,7 @@ class QualityGoCache(unittest.TestCase):
                      if any(quality_kind(name, step) == "producer" for step in job.get("steps") or [])]
         self.assertEqual(len(producers), 1)
         name, job = producers[0]
-        self.assertEqual(name, "pr-title")
+        self.assertEqual(name, "quality")
         steps = job["steps"]
         active = []
         for index, _, step in walked_steps(document, case, name)[0]:
@@ -807,7 +810,7 @@ class QualityGoCache(unittest.TestCase):
                 self.assert_restore_before_quality_go(document, case)
 
     def test_quality_go_restore_reads_the_existing_producer(self):
-        steps = load(CI_TEXT)["jobs"]["pr-title"]["steps"]
+        steps = load(CI_TEXT)["jobs"]["quality"]["steps"]
         setup = next(step for step in steps if str(step.get("uses", "")).startswith("actions/setup-go@"))
         self.assertEqual(setup["id"], "setup-go")
         self.assertIs(setup["with"]["cache"], False)
@@ -828,7 +831,7 @@ class QualityGoCache(unittest.TestCase):
                                     ("also on merge groups", "merge group")):
             with self.subTest(mutation=mutation):
                 document = load(CI_TEXT)
-                steps = document["jobs"]["pr-title"]["steps"]
+                steps = document["jobs"]["quality"]["steps"]
                 restore = next(step for step in steps
                                if str(step.get("uses", "")).startswith("actions/cache/restore@"))
                 if mutation == "after build":
@@ -839,6 +842,9 @@ class QualityGoCache(unittest.TestCase):
                 elif mutation == "disabled on PR":
                     restore["if"] = "github.event_name != 'pull_request'"
                 else:
+                    # The job runs on pull requests alone, so the restore reaches a merge group
+                    # only where both conditions widen.
+                    document["jobs"]["quality"]["if"] = "github.event_name != 'workflow_dispatch'"
                     restore.pop("if")
                 case = next(case for case in CASES if case.name == case_name)
                 with self.assertRaises(AssertionError):
@@ -910,7 +916,7 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
+        "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
@@ -937,7 +943,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(started_jobs(document, case, {**MOST, "test-x86_64": MOST["test-x86_64"] + 1}),
                          self.STARTED["pull request"] + 1)
         # A tiny pull request: one leg a class, two of them empty.
-        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 6)
+        self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 7)
 
     def test_browser_container_allows_sandbox_namespaces(self):
         options = load(CI_TEXT)["jobs"]["test-browser"]["container"]["options"]
@@ -972,11 +978,11 @@ class Shape(unittest.TestCase):
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
-    def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
+    def test_ci_ok_needs_every_job_but_the_report_and_no_job_writes_checks(self):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", "quality"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
@@ -987,6 +993,8 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        "quality": "the advisory quality report, whose check quality-report-post.yaml posts after the run and "
+                   "no ruleset requires, so the verdict does not wait for it",
     }
 
     def verdict_faults(self, document):
@@ -1010,6 +1018,10 @@ class Shape(unittest.TestCase):
                 dropped = load(CI_TEXT)
                 dropped["jobs"]["ci-ok"]["needs"].remove(name)
                 self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
+        # The report put back on the verdict's clock is named.
+        waited = load(CI_TEXT)
+        waited["jobs"]["ci-ok"]["needs"].append("quality")
+        self.assertEqual(self.verdict_faults(waited), ["quality is exempt and in ci-ok's needs"])
 
 
 def leg_own(step):
