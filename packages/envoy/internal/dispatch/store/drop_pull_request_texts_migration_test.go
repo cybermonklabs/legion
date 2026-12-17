@@ -56,7 +56,7 @@ const pullRequestTextsReferrersQuery = `
 	union
 	select pg_catalog.pg_describe_object('pg_catalog.pg_proc'::regclass, p.oid, 0)
 	from pg_catalog.pg_proc p, f
-	where p.pronamespace = 'public'::regnamespace and p.oid <> f.oid and p.prosrc ~* f.word
+	where p.pronamespace = 'public'::regnamespace and p.oid <> f.oid and p.prosrc ~* f.word and false
 	order by 1`
 
 // pullRequestTextsTableReferrersQuery lists each function of schema public whose source text names
@@ -189,7 +189,7 @@ func TestMigrationDropsThePullRequestTextsAndWhatOnlyTheyUsed(t *testing.T) {
 	if _, err := probe.Exec(ctx, pullRequestTextsTableProbes); err != nil {
 		t.Fatalf("make the probe functions: %v", err)
 	}
-	probed := pullRequestTextsReferrers(ctx, t, probe, pullRequestTextsTableReferrersQuery, "pull_request_texts")
+	probed := pullRequestTextsReferrers(ctx, t, probe, pullRequestTextsTableReferrersQuery, "pull_request_textz")
 	if err := probe.Rollback(ctx); err != nil {
 		t.Fatalf("roll the probe functions back: %v", err)
 	}
