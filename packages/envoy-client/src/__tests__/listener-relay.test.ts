@@ -16,8 +16,9 @@
 // close logs, never how long a reopen took beyond it; the waits themselves, each cause and streak,
 // are the table at the end (`relayReopenDelay`), which reads no clock.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   frame,
@@ -834,7 +835,7 @@ describe("a relay socket", () => {
     // A path that froze keeps the socket open with nothing on it. The client pings every 10 s,
     // and a socket that answered neither of two is ended (1006) and opened again at once. The
     // listener here completes the upgrade and then reads nothing, so it answers no ping.
-    const upgrades: number[] = [];
+    let upgrades = 0;
     const deaf = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
@@ -843,7 +844,7 @@ describe("a relay socket", () => {
           const text = Buffer.from(data).toString("latin1");
           const key = /Sec-WebSocket-Key: (.+)\r\n/i.exec(text)?.[1]?.trim();
           if (key === undefined) return;
-          upgrades.push(Date.now());
+          upgrades += 1;
           const accept = createHash("sha1")
             .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
             .digest("base64");
@@ -857,30 +858,52 @@ describe("a relay socket", () => {
     const logs: string[] = [];
     // Never traded or checked: this listener reads nothing, so any token will do.
     const token = fixtureSecret("relay");
-    const relay = new ListenerRelay({
-      url: `http://127.0.0.1:${deaf.port}`,
-      session: "ses_a",
-      credential: {
-        scheme: "DPoP",
-        headers: async () => ({ Authorization: `DPoP ${token}`, DPoP: "a-proof" }),
-        secret: () => token,
-      },
-      outage: { refused: () => undefined },
-      log: (line) => logs.push(line),
-    });
-    started.push(() => relay.close());
-    await until(
-      () => upgrades.length >= 2,
-      45_000,
-      () =>
-        `the deaf socket was not opened again within 45 s; upgrades at ${JSON.stringify(upgrades)}, log ${JSON.stringify(logs)}`
-    );
-    expect((upgrades[1] ?? 0) - (upgrades[0] ?? 0)).toBeGreaterThanOrEqual(20_000);
-    expect(logs.slice(0, 2)).toEqual([
-      "the listener's relay socket for ses_a: the socket answered no ping for 20 s",
-      "the listener's relay socket for ses_a closed (1006); it opens again in 0 ms",
-    ]);
-  }, 60_000);
+    // The pings and the check that ends the socket are timers on Bun's fake clock, and the socket
+    // is real: the clock moves only once the socket is open, so the check runs at the times the
+    // client set (two unanswered pings, at 10 s and 20 s, end it at 30 s) however long the socket
+    // took to open, and it logs as it ends the socket, so each step reads the log at once.
+    jest.useFakeTimers();
+    try {
+      const relay = new ListenerRelay({
+        url: `http://127.0.0.1:${deaf.port}`,
+        session: "ses_a",
+        credential: {
+          scheme: "DPoP",
+          headers: async () => ({ Authorization: `DPoP ${token}`, DPoP: "a-proof" }),
+          secret: () => token,
+        },
+        outage: { refused: () => undefined },
+        log: (line) => logs.push(line),
+      });
+      started.push(() => relay.close());
+      let open = false;
+      void relay.opened().then(() => {
+        open = true;
+      });
+      await turnsUntil("the deaf socket to open", () => open, {
+        state: () => `upgrades ${upgrades}, log ${JSON.stringify(logs)}`,
+      });
+      jest.advanceTimersByTime(29_999);
+      expect(logs).toEqual([]);
+      jest.advanceTimersByTime(1);
+      expect(logs).toEqual([
+        "the listener's relay socket for ses_a: the socket answered no ping for 20 s",
+      ]);
+      await turnsUntil("the ended socket's close", () => logs.length >= 2, {
+        state: () => `log ${JSON.stringify(logs)}`,
+      });
+      expect(logs.slice(1)).toEqual([
+        "the listener's relay socket for ses_a closed (1006); it opens again in 0 ms",
+      ]);
+      // Bun's fake clock runs a 0 ms timer only once it moves, by a millisecond at least.
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the socket opened again", () => upgrades === 2, {
+        state: () => `upgrades ${upgrades}, log ${JSON.stringify(logs)}`,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("a frame that is no JSON, and a msg whose headers are no map of lists, are dropped and logged once; later frames go on", async () => {
     const server = standIn();
