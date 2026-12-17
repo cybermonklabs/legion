@@ -800,9 +800,9 @@ func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
 // own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
 // its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
 // least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
-// store wait under 10 s. A step whose editors sent under 90% of their target rate is UNKNOWN on
-// every judgment, one whose build serves no parts is UNKNOWN on the first, and one with too few
-// paired markers is UNKNOWN on the second.
+// store wait under 10 s. A step whose editors sent under 90% of their target rate cannot pass: a
+// judgment it passes is UNKNOWN, one it fails on what was measured is FAIL. One whose build serves
+// no parts is UNKNOWN on the first, and one with too few paired markers is UNKNOWN on the second.
 func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 	t.Parallel()
 	parts := func(released map[string]uint64) *roomsSummary {
@@ -842,6 +842,10 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 			Editors: editors(400, 44.9, 162, 324, 534, 165, stat{P95: 8, P99: 12}),
 			Rooms:   parts(map[string]uint64{"5": 100}),
 		}},
+		{name: "5x-short-control", sum: summary{
+			Editors: editors(200, 168.5, 6007, 6521, 9897, 567, stat{P95: 31, P99: 112}),
+			Rooms:   parts(map[string]uint64{"5": 10, "100": 90}),
+		}},
 		{name: "10x-f0", sum: summary{
 			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
 		}},
@@ -861,7 +865,11 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{"5x-s1-control", one, "FAIL (≤ 100 / ≤ 100)"},
 		{"5x-s1-control", three, "FAIL (6,000 / 7,122, store max 9,600)"},
 		{"10x-starved", "editors sent of target", "11%"},
+		{"10x-starved", one, "UNKNOWN (editors sent 11% of target)"},
 		{"10x-starved", three, "UNKNOWN (editors sent 11% of target)"},
+		{"5x-short-control", one, "FAIL (≤ 100 / ≤ 100; editors sent 84%)"},
+		{"5x-short-control", two, "UNKNOWN (567 paired markers)"},
+		{"5x-short-control", three, "FAIL (6,007 / 6,521, store max 9,897; editors sent 84%)"},
 		{"10x-f0", one, "UNKNOWN (no parts served)"},
 	} {
 		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {

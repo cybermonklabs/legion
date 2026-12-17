@@ -3791,9 +3791,10 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 ### Hold check
 
 c-hold-delay's judgments (dispatch://INFRA-9179, verification), for each step with editors. A
-step whose editors sent under 90% of their target rate is `UNKNOWN` on every judgment: its editors
-measured a fraction of the load. Which step each judgment binds at is the check's (10x for 1 and
-2, 5x for 3), not the table's.
+step whose editors sent under 90% of their target rate measured a fraction of the load, so it
+cannot pass: a judgment it passes is `UNKNOWN`, and one it fails on what was measured is `FAIL`,
+the cell ending with the share sent. Which step each judgment binds at is the check's (10x for 1
+and 2, 5x for 3), not the table's.
 
 | Column | Judgment | Source |
 | --- | --- | --- |
