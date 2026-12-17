@@ -6,9 +6,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch inbox` against a stub Dispatch: the four routes the Inbox page reads, answered as the
-// server answers them, so the test pins the lines the command prints rather than the renderer's
-// own idea of them.
+// `dispatch inbox` against a stub Dispatch: the one Inbox read, the credential list and whoami,
+// answered as the server answers them, so the test pins the lines the command prints rather than
+// the renderer's own idea of them.
 
 const makeDirectory = temporaryDirectories("dispatch-inbox");
 
