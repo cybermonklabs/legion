@@ -3852,14 +3852,21 @@ def main():
                                        modes={name: 'seam' if name in SEAM_ROWS else 'release' for name in names},
                                        fixture=manifest(Path(__file__).parent)))
     results = []
+
+    # A row that waits past its bound fails with the place it waited at, and the next row runs.
+    def overran(signum, frame):
+        raise TimeoutError(f'the row ran past {ROW_SECONDS} s')
+    signal.signal(signal.SIGALRM, overran)
     for name in names:
         c = Case(args, name)
         try:
+            signal.alarm(ROW_SECONDS)
             ROWS[name](c)
             c.result['outcome'] = 'pass'
         except Exception:
             c.result.update(outcome='fail', error=traceback.format_exc())
         finally:
+            signal.alarm(0)
             try:
                 c.close()
             except Exception:
