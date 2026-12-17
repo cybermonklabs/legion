@@ -3720,13 +3720,13 @@ func (c Claim) servedAnything() bool {
 // deliveredRun, deliveredEntry, deliveredCheckLook and deliveredRetroRun are what a delivery
 // carries of each: the values serving picks between, named so the accessors read as one order of
 // sources with a guard of their own rather than four rules.
-func deliveredRun(d Delivery) uint64          { return d.Generation }
+func deliveredRun(d Delivery) uint64 { return d.Generation }
 
-func deliveredEntry(d Delivery) int64         { return d.Entry }
+func deliveredEntry(d Delivery) int64 { return d.Entry }
 
 func deliveredCheckLook(d Delivery) CheckLook { return d.CheckLook }
 
-func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
+func deliveredRetroRun(d Delivery) RetroRun { return d.RetroRun }
 
 // serving picks what a claim's worker is on — the run for ServingRun, the phase entry for
 // ServingEntry, the production check look for ServingCheck, the retro of no phase for
@@ -8186,4 +8186,3 @@ func cloneLocator(loc *runtime.Locator) *runtime.Locator {
 	copied := *loc
 	return &copied
 }
-

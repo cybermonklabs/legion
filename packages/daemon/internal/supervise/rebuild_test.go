@@ -908,11 +908,11 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.deps.Store = s
 		first := h.podRole(claim.RoleImplementer, StateSuspended)
 		second := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: AskedByOperator}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator}); !errors.Is(err, s.err) {
+		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon}); !errors.Is(err, s.err) {
 			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
 		}
 

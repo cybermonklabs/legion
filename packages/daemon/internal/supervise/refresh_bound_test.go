@@ -506,7 +506,7 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		// Start the second role in u's issue pod first (operator resume is exempt from wake
 		// pacing and starts immediately), so it holds u's issue pod while loading.
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		// u's lane wake runs and parks its try at its issue pod's start gate (askPod).
@@ -731,7 +731,7 @@ func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
 		queueAhead(r.h, queueDepth)
 
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		r.advanceToTurn(u)
@@ -1034,7 +1034,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		queueAhead(r.h, queueDepth)
 
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		r.advanceToTurn(u)
@@ -1066,7 +1066,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r.wantEveryWaitingRefreshCredited("road A7 after admission")
 
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		r.advanceToTurn(u)
@@ -1287,7 +1287,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		// RequestForgetSession drops the processless held wake (dropWakeFor), is ignored on
 		// StateLaunching, and reparkWake puts the wake back in pauseGate.
 		const reparkLine = "supervise: the request launched nothing; the wake the pacing holds keeps its place"
-		if err := r.h.postTo(u, RequestForgetSession{Claim: u.View().Token, Session: u.View().Session, By: SuspendedByOperator}); err == nil {
+		if err := r.h.postTo(u, RequestForgetSession{Claim: u.View().Token, Session: u.View().Session, By: AskedByOperator}); err == nil {
 			t.Fatal("setup: A12 RequestForgetSession over StateLaunching succeeded, want refusal")
 		}
 		if got := len(r.h.records.of(reparkLine)); got != 1 {
@@ -1358,7 +1358,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		// -> runWake), where CheckLaunch fails and arms a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
-		if err := r.h.postTo(u, RequestAskedRetry{Claim: u.View().Token, By: SuspendedByOperator}); err == nil {
+		if err := r.h.postTo(u, RequestAskedRetry{Claim: u.View().Token, By: AskedByOperator}); err == nil {
 			t.Fatal("setup: A14 operator RequestAskedRetry with failing CheckLaunch succeeded, want error")
 		}
 		const droppedRetryLine = "supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now"
@@ -1420,7 +1420,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 
 		// On a launching claim with no process and no waiting wake, RequestSuspend is held by
 		// holdSuspendUntilReady until TimerRelaunch fires and calls suspendedFor.
-		err := r.h.postTo(u, RequestSuspend{Claim: u.View().Token, Reason: "operator drain", By: SuspendedByOperator})
+		err := r.h.postTo(u, RequestSuspend{Claim: u.View().Token, Reason: "operator drain", By: SuspendedByDaemon})
 		if !suspensionHeld(err) {
 			t.Fatalf("setup: G2 RequestSuspend while retry waits answered %v, want ErrSuspendHeld", err)
 		}
@@ -1430,9 +1430,9 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		}
 
 		r.advance(testProbe)
-		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
+		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon {
 			t.Fatalf("setup: G2 claim after TimerRelaunch = %s by %q, want %s by %q",
-				c.State, c.SuspendedBy, StateSuspended, SuspendedByOperator)
+				c.State, c.SuspendedBy, StateSuspended, SuspendedByDaemon)
 		}
 		if timerArmed(u, TimerRelaunch) {
 			t.Fatal("setup: G2 TimerRelaunch is still armed after suspension")
@@ -1453,7 +1453,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "G3 path 1 retry armed")
 
-		r.h.mustPostTo(u, RequestStop{Claim: u.View().Token, By: SuspendedByOperator})
+		r.h.mustPostTo(u, RequestStop{Claim: u.View().Token, By: AskedByOperator})
 		if u.View().State != StateRetired {
 			t.Fatalf("setup: G3 claim state after RequestStop = %s, want %s", u.View().State, StateRetired)
 		}
@@ -1524,7 +1524,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		wantWaitingKind(t, u, WakePluginRefresh, "G6 initial park")
 
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		r.advanceToTurn(u)
@@ -1534,10 +1534,10 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		r.h.mustPostTo(u, RequestSuspend{Claim: u.View().Token, Reason: "operator drain", By: SuspendedByOperator})
-		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
+		r.h.mustPostTo(u, RequestSuspend{Claim: u.View().Token, Reason: "operator drain", By: SuspendedByDaemon})
+		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon {
 			t.Fatalf("setup: G6 claim after suspend = %s by %q, want %s by %q",
-				c.State, c.SuspendedBy, StateSuspended, SuspendedByOperator)
+				c.State, c.SuspendedBy, StateSuspended, SuspendedByDaemon)
 		}
 		if ws := readWake(u); ws.held {
 			t.Fatalf("setup: G6 wake = %+v still held after suspend, want none", ws)
@@ -1737,7 +1737,7 @@ func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing
 		wantWaitingKind(t, u, WakePluginRefresh, "try_parked_at_pod_start_gate initial park")
 
 		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
+		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: AskedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
 		r.advanceToTurn(u)
