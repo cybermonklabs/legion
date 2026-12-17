@@ -5992,7 +5992,7 @@ It publishes to:
   Under a working grant, the store retries a missing bucket or an unanswered open in the
   background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (the machine's delivery lease and the delivery state its
-  listeners share, `packages/envoy/cmd/listener/README.md`), the nine subjects the listener's
+  listeners share, `packages/envoy/cmd/listener/README.md`), the eleven subjects the listener's
   own calls on it send and no wider one (`natsgrant.ListenerState`, whose doc names the function
   behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
@@ -6010,6 +6010,10 @@ It publishes to:
     `$KV.envoy_listener.handback.<u>.*`: the clean-hand-back mark a stopping pod writes (`Put`)
     and the pod that took its lease reads (`Get`), one token after the prefix, the revision the
     mark vouches for;
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.standby.<u>.*` and
+    `$KV.envoy_listener.standby.<u>.*`: the standby mark a pod that delivered without a lease
+    writes (`Put`) once its join stands by, and the holder it stood by for reads (`Get`), one
+    token after the prefix, that holder's boot;
   - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.<u>.*.*` and
     `$KV.envoy_listener.delivery.<u>.*.*`: its delivery ledger's attempt (`Create`, `Get`,
     `Update`), record (`Put`) and clear (`Delete`), two tokens after the prefix, the digest and
@@ -6019,7 +6023,7 @@ It publishes to:
   `Create` after a write that failed. The listener makes no other call on the bucket: no get by
   revision, history, key list or watch, so this bucket's entry holds no stream message get, no
   consumer create or delete and no flow-control reply, and one machine's user cannot write
-  another machine's lease, hand-back marks or ledger by a key write, nor request a read of one by
+  another machine's lease, marks or ledger by a key write, nor request a read of one by
   a direct get.
   That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
   subjects, not on headers or stream configuration. Every listener user of the fleet can purge

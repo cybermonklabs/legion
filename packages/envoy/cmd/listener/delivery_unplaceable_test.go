@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -159,5 +160,53 @@ func TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry(t *testing.T) {
 	clock = last.Add(expiry)
 	if !set.firstUnread(7) {
 		t.Fatal("an unanswered read of a message whose mark expired was not taken as a first one")
+	}
+}
+
+// The copies a settle hold counts as in hand (consumerHoldsWaiting) are exactly the copies this
+// listener holds for their sessions' consumers that are still outstanding in the durable: taken
+// at or after since (a NAK sent before the last reconnect may be lost), inside their hold, and not
+// delivered here again. A slot the agent wait took is no such copy, nor is a copy whose next
+// delivery gave its slot back (release), nor one whose hold has run out, since the server may have
+// sent it to another subscriber by then.
+func TestTheConsumerHoldsWaitingAreTheCopiesStillOutstanding(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_800_000_000, 0)
+	clock := start
+	set := newUnplaceableDeferrals(defaultUnplaceableRetryWindow)
+	set.now = func() time.Time { return clock }
+	const hold = 9 * time.Second
+	if !set.holdForConsumer(1) || !set.take(2) {
+		t.Fatal("the set refused a slot with none taken")
+	}
+	clock = start.Add(time.Second)
+	if !set.holdForConsumer(3) {
+		t.Fatal("the set refused a slot with two taken")
+	}
+	clock = start.Add(2 * time.Second)
+	waiting := func(since time.Time) []uint64 {
+		seqs := set.consumerHoldsWaiting(since, hold)
+		slices.Sort(seqs)
+		return seqs
+	}
+	if got := waiting(time.Time{}); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("the copies waiting are %v, want the two held for their consumers, [1 3], and not the agent wait's slot 2", got)
+	}
+	if got := waiting(start.Add(500 * time.Millisecond)); !slices.Equal(got, []uint64{3}) {
+		t.Fatalf("the copies waiting since 500 ms after the first hold are %v, want [3]: copy 1 was held before since", got)
+	}
+	if !set.release(3) {
+		t.Fatal("the delivery of copy 3 after its hold did not find its consumer-hold mark")
+	}
+	if got := waiting(time.Time{}); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("the copies waiting after copy 3 was delivered here again are %v, want [1]", got)
+	}
+	clock = start.Add(hold - time.Nanosecond)
+	if got := waiting(time.Time{}); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("the copies waiting one nanosecond before copy 1's hold runs out are %v, want [1]", got)
+	}
+	clock = start.Add(hold)
+	if got := waiting(time.Time{}); len(got) != 0 {
+		t.Fatalf("the copies waiting once copy 1's hold has run out are %v, want none", got)
 	}
 }

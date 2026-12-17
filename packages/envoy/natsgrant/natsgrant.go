@@ -86,7 +86,8 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     and no wider one (ListenerState): the bucket's stream info, create and update, and a direct
 //     get and a write of each key family it uses, which are the machine's own keys alone -
 //     its delivery lease (bus.ListenerLeaseKey), the clean-hand-back marks of its stopping pods
-//     (bus.ListenerHandBackPrefix) and its delivery ledger (bus.ListenerLedgerPrefix), so one
+//     (bus.ListenerHandBackPrefix), the standby marks of its pods that delivered without a lease
+//     (bus.ListenerStandbyPrefix) and its delivery ledger (bus.ListenerLedgerPrefix), so one
 //     machine's user cannot write another machine's lease, marks or ledger by a key write,
 //     nor request a read of one by a direct get. What every listener user of the fleet can
 //     still do to the whole bucket is ListenerState's to say. A listener whose grant lacks this
@@ -531,7 +532,7 @@ func KVRecordStore(bucket string) []string {
 }
 
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
-// nine subjects the listener's own calls on bus.ListenerStateBucket send, each no wider than its
+// eleven subjects the listener's own calls on bus.ListenerStateBucket send, each no wider than its
 // call. Below, <u> is the machine's durable (bus.ListenerDurable) as the bucket's keys spell it
 // (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
 // and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case
@@ -572,7 +573,7 @@ func KVRecordStore(bucket string) []string {
 //     the key's subject - nats.go's (*kvs).Put, Create and Update (both through (*kvs).update) and
 //     Delete, in nats.go's kv.go.
 //
-// The three key families, each the machine's own, and the calls made on each:
+// The four key families, each the machine's own, and the calls made on each:
 //   - lease.<u> (bus.ListenerLeaseKey), the machine's delivery lease: read by Get in
 //     cmd/listener/lease.go's lease.Successor, lease.ownRevision, lease.poll and lease.acquire
 //     (its read-back), and after a failed Create; written by Create in lease.acquire and by Update
@@ -580,6 +581,9 @@ func KVRecordStore(bucket string) []string {
 //   - handback.<u>.* (bus.ListenerHandBackPrefix), one token after the prefix, the revision a mark
 //     vouches for (cmd/listener/lease_handback.go, lease.handBackKey): written by Put in
 //     lease.MarkHandBack, read by Get in lease.HandBackMarked.
+//   - standby.<u>.* (bus.ListenerStandbyPrefix), one token after the prefix, the boot of the
+//     holder a pod without a lease stood by for (cmd/listener/lease_standby.go,
+//     lease.standbyKey): written by Put in lease.MarkStandby, read by Get in lease.StandbyMarked.
 //   - delivery.<u>.*.* (bus.ListenerLedgerPrefix), two tokens after the prefix, the digest and the
 //     session token (internal/dedupe/kv.go, dedupe.KV.Key): written by Create and Update in
 //     dedupe.KV.attempt, Put in dedupe.KV.Record and Delete in dedupe.KV.Clear, read by Get in
@@ -591,7 +595,7 @@ func KVRecordStore(bucket string) []string {
 // WatchKeys, WatchFilteredKeys and ReadHistory (a consumer create) or GetFromLeader (a
 // STREAM.MSG.GET with a request body) is among the calls above. So this set holds none of the
 // stream message get, consumer create and delete or flow-control replies KVWrite grants for every
-// bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
+// bucket of bus.ListenerBuckets, and no direct get of a key outside the four families: every
 // read it allows is of a key this machine's user may write. The two other calls the open needs
 // are listenerGrant's own: JetStream's account info, which a create sends first
 // (createBucketStream), and the reply inboxes every answer arrives on.
@@ -616,6 +620,7 @@ func ListenerState(machineID string) []string {
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
+		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
 	)
 }

@@ -41,7 +41,11 @@ import (
 // that reached no subscriber of this machine's needs. With nothing outstanding the hold ends at
 // its first read. A message a handler NAKed with a longer delay (a retry) stays outstanding until
 // its delay ends, so the hold runs to its cap, or to its mark, and the retry arrives after it, as
-// it would have on the previous holder.
+// it would have on the previous holder. A copy this pod itself holds for its session's own
+// consumer (consumerCopyHold, 9 s) is outstanding the same way but holds nothing up: the hold
+// counts it as in hand while its hold runs (receiveTerm.settle), since the durable path delivers it
+// to nobody when it comes back. One the previous holder held cannot be told from a message it had
+// in hand, and holds the hold to the rest of its 9 s or the cap.
 //
 // A pod that takes the lease from an absent or released record with neither stale_binding nor
 // unsettled and finds the durable push-bound finds a listener build from before the lease bound to
@@ -90,11 +94,15 @@ import (
 // a lease that took a dead holder's record too, which the first rounds wait out as any standby
 // does, and whose term then holds what it receives until every message outstanding is in this
 // pod's hands, as any term that must settle does. A lease another pod holds, one that took it
-// while this pod delivered without it and waits out this pod's binding as a pre-lease build's
-// (awaitUnbound), ends the term: from that instant nothing it takes is forwarded or acked, its
-// relays stop and get relayFormerSettle to settle the frames they forwarded, and then its
-// subscription goes, which ends that holder's wait at its next poll. Either way the pod goes on
-// under the lease, as the holder or a standby.
+// while this pod delivered without it, ends the term: from that instant nothing it takes is
+// forwarded or acked, its relays stop, settle the frames they forwarded and give back what that
+// leaves only inside a hand-over bound that ends before relayFormerSettle has passed, it writes its
+// standby mark for that holder (lease.MarkStandby), and then its subscription goes. That end ends
+// at its next poll the wait of a holder that waits out this pod's binding as a pre-lease build's
+// (awaitUnbound); a holder whose term must settle receives beside the binding from the start
+// instead, and its relays restart no session's consumer until it has read that mark and
+// relayFormerSettle has passed, or until besideCap after its acquisition (lease.BesideWait,
+// lease_standby.go). Either way the pod goes on under the lease, as the holder or a standby.
 //
 // The holder sends InProgress every inProgressEvery for every message it has received and not
 // settled, queued or in hand, so none waits out the ack wait while this pod is alive. On a
@@ -324,6 +332,11 @@ type durableReceiverOptions struct {
 	// so this is the one writer of that flag. Nil for a listener that relays nothing, and in a
 	// rig that has no relays.
 	relays *sessionRelays
+	// consumerHolds reports the stream sequences of the copies this listener holds back for their
+	// sessions' consumers, taken at or after since, that are still outstanding in the durable
+	// (unplaceableDeferrals.consumerHoldsWaiting), which a settle hold counts as in hand
+	// (receiveTerm.settle). Nil for a rig whose handler holds no such copy.
+	consumerHolds func(since time.Time) []uint64
 	// refused is called once the durable is refused (errListenerDurableRefused); the receive loop
 	// ends after it.
 	refused func(error)
@@ -391,6 +404,10 @@ type durableReceiver struct {
 	// does not settle. Any other acquisition is another pod's record, dead or handed back, and
 	// settles as that record says.
 	awaitedBinding bool
+	// reconnectedAt is when the reconnect hook last ran (reconnected), in Unix nanoseconds, zero
+	// before any: a hold's NAK sent before it may have been lost with the connection it went on
+	// (copiesHeld).
+	reconnectedAt atomic.Int64
 
 	mu    sync.Mutex
 	state receiveState
@@ -522,12 +539,24 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 // no lock of the receive loop's, so a hook that lands while a subscribe is in flight waits for
 // nothing (clientConn). It makes no request, so the run's context it is handed bounds nothing.
 func (r *durableReceiver) reconnected(_ context.Context, conn *nats.Conn) error {
+	r.reconnectedAt.Store(time.Now().UnixNano())
 	r.clientConn.Store(conn)
 	select {
 	case r.reconnects <- struct{}{}:
 	default:
 	}
 	return nil
+}
+
+// copiesHeld reports the stream sequences of the copies this pod holds for their sessions'
+// consumers that are still outstanding in the durable (consumerHolds), counted from the last
+// reconnect the receive loop heard of: a NAK the connection's drop lost came before it. It is nil
+// for a receiver given no consumerHolds.
+func (r *durableReceiver) copiesHeld() []uint64 {
+	if r.consumerHolds == nil {
+		return nil
+	}
+	return r.consumerHolds(time.Unix(0, r.reconnectedAt.Load()))
 }
 
 // holding reports whether this pod may deliver now: it holds the lease, or runs without one. A
@@ -809,6 +838,14 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 				beside = true
 				r.logger.Info("durable still push-bound by an earlier lease holder; receiving beside it", slog.String("consumer", r.consumer))
 			}
+			// The binding may be a pod that delivers without a lease, whose relays act on the
+			// session consumers until its join stands it by: this term's relays, which begin
+			// starts, wait for its standby mark or besideCap before they restart one
+			// (lease.BesideWait). A hand-back candidate's binding is the stopping pod's linger,
+			// whose relays stopped before its release (lease.FormerSettleWait covers them).
+			if !status.HandBack {
+				l.SubscribedBeside(status.Term)
+			}
 		}
 		err := r.begin(termCtx, info.Config.DeliverSubject, hold, status.Term)
 		if err == nil {
@@ -823,6 +860,9 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 		if waitUnlessDone(prepCtx, r.timing.bindPoll) != nil {
 			return false
 		}
+	}
+	if beside && !status.HandBack {
+		go r.watchStandbyMark(termCtx, l, status.Term)
 	}
 	taken := "unavailable"
 	if l != nil {
@@ -902,25 +942,38 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // before what reached this pod after the adopt (adopt).
 //
 // A lease another pod holds - one whose write of the record the first rounds read, a renewal or a
-// take: the pod that took the lease while this one delivered without it and waits for this pod's
-// binding to end (awaitUnbound) - ends the term, as a lost lease's end does. The rounds see such a
-// write once that pod's next renewal lands, within leaseRenewEvery and one standby poll of their
-// first read, and this pod delivers until then, while that pod waits for its binding. From the
-// store on, nothing the handler takes is forwarded or acked, so each such message comes
-// back to the holder at its ack wait and is delivered there once, while the message in hand
-// settles as normal, its ack included (endLost). The relays stop first, their term cleared, which
-// ends at once each act they started on a session's consumer under the term, a restart in flight
-// among them, while the term's context, the receive loop's own, stays live
-// (sessionRelays.termContext). The hand-back of their frames is held to the cleared term's
-// hand-over bound (sessionRelays.handOverLeft), which for this term no lease bounds lasts while
-// the receive loop's context does, and the settle and the hand-back are given relayFormerSettle,
-// the settle a former holder's successor waits out (lease.FormerSettleWait), before the durable's
-// subscription goes: that subscription's end is what lets the holder start, and its relays restart
-// each session's consumer at its ack floor (sessionRelays.restart), so each frame the session
-// answers done within relaySettleGrace (750 ms) is acked before that floor is read; a frame still
-// in doubt, one the session answered nak, and any frame above either is sent again
-// (sessionRelays.settleStoppedFrames). This pod then stands by under the lease, as any pod that
-// never held it.
+// take: the pod that took the lease while this one delivered without it - ends the term, as a lost
+// lease's end does. That holder waits for this pod's binding to end before it receives
+// (awaitUnbound), unless its term must settle (an expired record, or a released one carrying
+// unsettled or stale_binding): such a term receives beside the binding at once (serve), and its
+// relays wait, before they restart a session's consumer, for this pod's standby mark or besideCap
+// (lease.BesideWait). The rounds see such a write once that pod's next renewal lands, within
+// leaseRenewEvery and one standby poll of their first read, and this pod delivers until then. From
+// the store on, nothing the handler takes is forwarded or acked, so each such message comes back
+// to the holder at its ack wait and is delivered there once, while the message in hand settles as
+// normal, its ack included (endLost). The relays stop first, their term cleared, which ends at once
+// each act they started on a session's consumer under the term, a restart in flight among them,
+// while the term's context, the receive loop's own, stays live (sessionRelays.termContext). The
+// cleared term carries a hand-over bound of its own, which the term no lease bounds had none of:
+// lease.handOverWait from the decision, relayFormerSettle shortened by (ttl - margin) / ttl, 800 ms
+// on production timing. Each stopped relay's settle gives its frames relaySettleGrace (750 ms) and
+// acks each frame the session answers done, and its hand-back naks what the settle leaves, and
+// passes on a session's nak or progress, only inside that bound (sessionRelays.handOverLeft,
+// sessionRelays.settleStoppedFrames). Then this pod writes its standby mark for the holder
+// (lease.MarkStandby): a holder that received beside its binding waits relayFormerSettle from its
+// read of the mark, which comes after the decision, so past the bound. A holder whose record this
+// pod's first rounds already found receiving took the lease and subscribed before this pod could
+// read the bucket, so its relays may have restarted consumers this pod's relays were acting on,
+// which no mark covers: this pod logs leaseJoinedBesideReceiverLine at ERROR for that configuration,
+// which the README's grant rule excludes (lease.StoodByForAnEarlierReceiver). The durable's
+// subscription goes relayFormerSettle after the decision, once the bound has ended: that
+// subscription's end is what lets a holder waiting the binding out start, and its relays restart
+// each session's consumer at its ack floor at once (sessionRelays.restart), creating it again under
+// the same name in the fixed naming mode, where a nak of this pod's would name that relay's own
+// delivery of the message. So each frame the session answers done within the settle is acked
+// before that floor is read; a frame still in doubt, one the session answered nak, and any frame
+// above either is sent again. This pod then stands by under the lease, as any pod that never held
+// it.
 func (r *durableReceiver) joinTerm(ctx context.Context) {
 	l := r.joined.Load()
 	status := l.Status()
@@ -945,18 +998,62 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 		return
 	}
 	r.logger.Info(leaseJoinedStandbyLine, slog.String("consumer", r.consumer), slog.String("active_instance", status.ActiveInstance))
+	if l.StoodByForAnEarlierReceiver() {
+		r.logger.Error(leaseJoinedBesideReceiverLine, slog.String("consumer", r.consumer), slog.String("active_instance", status.ActiveInstance))
+	}
+	// The relays' term is replaced by one with a hand-over bound, then cleared, so the clear keeps
+	// that bound for the settle and the hand-back of each run it stops (sessionRelays.setOwned,
+	// sessionRelays.handOverLeft). A replace starts and stops nothing, and the term's context is the
+	// one the replaced term had.
+	decided := time.Now()
+	ends := decided.Add(l.handOverWait())
+	r.relays.setOwned(&relayTerm{ctx: ctx, handedOver: func() time.Duration { return max(0, time.Until(ends)) }})
 	r.relays.setOwned(nil)
-	_ = waitUnlessDone(ctx, relayFormerSettle)
+	markCtx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
+	if _, err := l.MarkStandby(markCtx); err != nil && ctx.Err() == nil {
+		r.logger.Warn("standby mark not written; a holder that received beside this pod's binding restarts the session consumers at its cap instead",
+			slog.String("consumer", r.consumer), slog.String("error", err.Error()))
+	}
+	cancel()
+	_ = waitUnlessDone(ctx, time.Until(decided.Add(relayFormerSettle)))
 	r.end(ctx)
 }
 
 // The lines a pod that received without a lease logs as the lease it joined decides its term
 // (joinTerm): it took the lease and keeps its subscription, or another pod holds the lease and it
-// stands by.
+// stands by. leaseJoinedBesideReceiverLine is the ERROR a pod that stands by logs beside the
+// second when the holder already held the lease and received at its join's first read: that holder
+// subscribed beside this pod while this pod delivered without a lease, before this pod could read
+// the bucket, so both pods' relays may have acted on the same session consumers, which the README's
+// grant rule excludes (lease.StoodByForAnEarlierReceiver).
 const (
-	leaseJoinedHolderLine  = "listener lease joined: this pod took it and goes on receiving the durable on its subscription"
-	leaseJoinedStandbyLine = "listener lease joined: another pod holds it, so this pod stops delivering and stands by"
+	leaseJoinedHolderLine         = "listener lease joined: this pod took it and goes on receiving the durable on its subscription"
+	leaseJoinedStandbyLine        = "listener lease joined: another pod holds it, so this pod stops delivering and stands by"
+	leaseJoinedBesideReceiverLine = "listener delivered without a lease beside another pod that held the lease and received: both pods' relays may have acted on the same session consumers; run one pod per machine id while its NATS grant lacks the listener state bucket"
 )
+
+// watchStandbyMark reads the standby mark for term every settlePoll while the term's relays wait on
+// it (lease.AwaitsStandbyMark): from the term's subscribe beside a binding it did not wait out
+// (serve) until it reads one, besideCap passes, or ctx, the term's, ends. A read that fails is
+// logged once and the reads go on; the relays then wait to besideCap.
+func (r *durableReceiver) watchStandbyMark(ctx context.Context, l *lease, term uint64) {
+	failing := false
+	for l.AwaitsStandbyMark(term) {
+		marked, err := l.StandbyMarked(ctx, term)
+		if marked {
+			r.logger.Info("standby mark read: the pod beside this term's subscription stood by, so its relays restart session consumers relayFormerSettle from now",
+				slog.String("consumer", r.consumer))
+			return
+		}
+		if err != nil && ctx.Err() == nil && !failing {
+			failing = true
+			r.logger.Warn("standby mark unread; the relays wait to their cap", slog.String("consumer", r.consumer), slog.String("error", err.Error()))
+		}
+		if waitUnlessDone(ctx, r.timing.settlePoll) != nil {
+			return
+		}
+	}
+}
 
 // adopt serves status's term on the subscription this pod received on without a lease, which the
 // lease that joined took over (joinTerm): it subscribes nothing and drops nothing. It records in
@@ -975,7 +1072,10 @@ const (
 // at their ack wait, and the hold delivers them before what reached this pod after the adopt. The
 // hold ends at its first read of the durable that finds every outstanding message in this pod's
 // hands, at once where no other subscriber holds any, and reports the term settled
-// (lease.Settled). A term that need not settle holds nothing.
+// (lease.Settled). A copy this pod NAKed for its session's own consumer counts as in hand while its
+// hold runs (durableReceiver.copiesHeld): this pod received on this subscription before the adopt,
+// so those copies are what it held there, and the durable path delivers them to nobody. A term
+// that need not settle holds nothing.
 func (r *durableReceiver) adopt(ctx, termCtx context.Context, status leaseStatus) bool {
 	l := r.lease.Load()
 	r.mu.Lock()

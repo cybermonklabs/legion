@@ -12,7 +12,8 @@ import (
 )
 
 // Every key of the listener state bucket, a machine's lease key (ListenerLeaseKey) and the keys
-// under its durable's ledger and hand-back prefixes (ListenerLedgerPrefix, ListenerHandBackPrefix),
+// under its durable's ledger, hand-back and standby prefixes (ListenerLedgerPrefix,
+// ListenerHandBackPrefix, ListenerStandbyPrefix),
 // is a key nats.go takes, whatever the machine id. A durable writes each dot of a dotted id as
 // %2E (ListenerDurable), and nats.go refuses a key holding a '%', so the bucket's spelling writes
 // that '%' as /25, and the dot's escape is /252E there: a token that kept the '%' would leave a
@@ -36,18 +37,19 @@ func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
-	for _, row := range []struct{ machineID, lease, ledger, handBack string }{
-		{"example-host", "lease.listener-example-host", "delivery.listener-example-host.", "handback.listener-example-host."},
-		{"host.internal.example", "lease.listener-host/252Einternal/252Eexample", "delivery.listener-host/252Einternal/252Eexample.", "handback.listener-host/252Einternal/252Eexample."},
-		{"box@corp", "lease.listener-box/40corp", "delivery.listener-box/40corp.", "handback.listener-box/40corp."},
+	for _, row := range []struct{ machineID, lease, ledger, handBack, standby string }{
+		{"example-host", "lease.listener-example-host", "delivery.listener-example-host.", "handback.listener-example-host.", "standby.listener-example-host."},
+		{"host.internal.example", "lease.listener-host/252Einternal/252Eexample", "delivery.listener-host/252Einternal/252Eexample.", "handback.listener-host/252Einternal/252Eexample.", "standby.listener-host/252Einternal/252Eexample."},
+		{"box@corp", "lease.listener-box/40corp", "delivery.listener-box/40corp.", "handback.listener-box/40corp.", "standby.listener-box/40corp."},
 	} {
 		t.Run(row.machineID, func(t *testing.T) {
 			durable := bus.ListenerDurable(row.machineID)
-			lease, ledger, handBack := bus.ListenerLeaseKey(row.machineID), bus.ListenerLedgerPrefix(durable), bus.ListenerHandBackPrefix(durable)
+			lease, ledger, handBack, standby := bus.ListenerLeaseKey(row.machineID), bus.ListenerLedgerPrefix(durable), bus.ListenerHandBackPrefix(durable), bus.ListenerStandbyPrefix(durable)
 			for _, key := range []struct{ call, got, want string }{
 				{"ListenerLeaseKey", lease, row.lease},
 				{"ListenerLedgerPrefix", ledger, row.ledger},
 				{"ListenerHandBackPrefix", handBack, row.handBack},
+				{"ListenerStandbyPrefix", standby, row.standby},
 			} {
 				if key.got != key.want {
 					t.Errorf("%s of %q = %q, want %q", key.call, row.machineID, key.got, key.want)
@@ -57,7 +59,7 @@ func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 				}
 			}
 
-			for _, key := range []string{lease, ledger + "abc123.ses_1", handBack + "7"} {
+			for _, key := range []string{lease, ledger + "abc123.ses_1", handBack + "7", standby + "0123456789abcdef"} {
 				value := "value of " + key
 				if _, err := kv.Put(key, []byte(value)); err != nil {
 					t.Errorf("put the key %q of %q: %v", key, row.machineID, err)

@@ -3339,13 +3339,11 @@ func main() {
 	// A relay of this pod restarts a session's consumer at its ack floor only once a former holder
 	// that released the lease has had its settle bound (lease.FormerSettleWait): until then that pod
 	// may still be acking a frame the session answered, which this one would otherwise publish
-	// again. A pod without a lease waits for nothing until it joins one.
-	relays.formerSettle = func() time.Duration {
-		if l := podLease.Load(); l != nil {
-			return l.FormerSettleWait()
-		}
-		return 0
-	}
+	// again. Nor, while a term that subscribed beside a binding has not read the standby mark of a
+	// pod that delivered without a lease there, or besideCap has not passed (lease.BesideWait): that
+	// pod's relays may still act on the consumer. A pod without a lease waits for nothing until it
+	// joins one.
+	relays.formerSettle = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	// The consumer naming mode's start steps run once the session consumers have connected and
 	// before any receive term creates, corrects or subscribes to the durable (startConsumerNaming):
 	// in the fixed mode they gate the session consumers' connection and the main client on the
@@ -3601,6 +3599,11 @@ func main() {
 		loops:    holderLoops,
 		// The term elects the pod that relays its machine's session consumers: that ends with it.
 		relays: relays,
+		// The copies the handler holds for their sessions' consumers, which a settle hold counts as
+		// in hand while their hold runs: the durable path delivers them to nobody.
+		consumerHolds: func(since time.Time) []uint64 {
+			return deliveryConfig.deferredUnplaceable.consumerHoldsWaiting(since, deliveryConfig.copyHold())
+		},
 		// A durable refused after the check above (an operator changed it since) can never be
 		// received from, so the listener stops, as that check stops a start.
 		refused: func(err error) {

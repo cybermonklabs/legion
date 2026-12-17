@@ -21,9 +21,14 @@ import (
 // cancels every run (sessionRelays.stopAll), whose settle acks what the session answers done and
 // whose hand-over naks only until another pod may act on a session's consumer
 // (sessionRelays.handOverLeft): to the lease's loss deadline, and after a graceful stop's release
-// for the settle wait the pod that takes the lease keeps (lease.UntilHandedOver). So no nak of
-// this pod's reaches a consumer the pod that takes over has created again, and each consumer's
-// position in the stream is left for it.
+// for the settle wait the pod that takes the lease keeps (lease.UntilHandedOver). A pod that
+// received without a lease and stands by for another pod's lease has cleared the term before this
+// end, with a bound that ends before this end drops its subscription (durableReceiver.joinTerm),
+// and the clear here changes nothing. So no nak of this pod's reaches a consumer the pod that takes
+// over has created again, and each consumer's position in the stream is left for it: a holder
+// whose term must settle and so received beside this pod's binding restarts a consumer only once it
+// has read this pod's standby mark and relayFormerSettle has passed, or its cap has
+// (lease.BesideWait); the README's grant rule excludes the case the cap does not cover.
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term

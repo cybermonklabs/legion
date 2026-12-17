@@ -1401,15 +1401,16 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision(t *
 	granted := row.grant.grant(t)
 	joined := mpJoined(t, row.a, leaseJoinedStandbyLine, granted)
 	// pod-b's restart at the ack floor deletes these consumers and creates them again, so each must
-	// be stored before it (awaitSessionConsumerStored), once pod-a's relay of it has handed its
-	// frames back, its last act on the consumer (relayNATS). The cut of pod-b's receive connection
-	// holds the restart until then. pod-b restarts the consumers as it subscribes
-	// (durableReceiver.begin), after the poll of the durable that reads its binding gone
-	// (awaitUnbound), and that poll is answered on this connection; the cut holds its bytes both
-	// ways, sockets open, until the heal below, while pod-b's lease renews on a connection of its
-	// own. The binding goes with pod-a's subscription, relayFormerSettle after the decision
-	// (joinTerm) and past the settle of pod-a's relays, so a cut made before then holds every
-	// answer that reads it gone.
+	// be stored before it (awaitSessionConsumerStored), once pod-a's relay of it has written its
+	// hand-over line, after its last act on the consumer (relayNATS): the whole or the failed line,
+	// or the line of a hand-over whose bound, 800 ms from the decision (lease.handOverWait), ran out
+	// before it gave everything back. The cut of pod-b's receive connection holds the restart until
+	// then. pod-b restarts the consumers as it subscribes (durableReceiver.begin), after the poll of
+	// the durable that reads its binding gone (awaitUnbound), and that poll is answered on this
+	// connection; the cut holds its bytes both ways, sockets open, until the heal below, while
+	// pod-b's lease renews on a connection of its own. The binding goes with pod-a's subscription,
+	// relayFormerSettle after the decision (joinTerm) and past the settle of pod-a's relays, so a
+	// cut made before then holds every answer that reads it gone.
 	heal := b.lanes.cut(mpReceiveConnection(b.instance))
 	cut := time.Now()
 	t.Cleanup(heal)
@@ -1421,7 +1422,7 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision(t *
 	for _, sessionID := range row.sessions {
 		mpEventually(t, 10*time.Second, row.a.instance+"'s relay of "+sessionID+" to hand its frames back", func() bool {
 			output := row.a.Output.String()
-			for _, record := range append(mpRecords(output, whole), mpRecords(output, failed)...) {
+			for _, record := range slices.Concat(mpRecords(output, whole), mpRecords(output, failed), mpRecords(output, relayHandOverPastBoundLine)) {
 				if record["session_id"] == sessionID && record["reason"] == relayCancelTermEnded.String() {
 					return true
 				}
@@ -1549,13 +1550,16 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantStoresARepeatedRoleForwardOnce(t *
 // leaseJoinedHolderLine and never leaseJoinedStandbyLine. So it holds the lease within the wait it
 // was in, one try of the grant, leaseTTL, a standby poll and a second. The term must settle, so it
 // holds what it receives on that subscription (durableReceiver.adopt); the dead holder never
-// received, so every outstanding message is already in this pod's hands and the hold ends settled,
-// not at its cap, within a second of the take. It subscribes to the durable once in all, its
-// relays never stop nor restart a session's consumer, and every message reaches its session
-// exactly once and within 3 s of its publish. Before, the join stood down at its first read of
-// that record: the pod ended the term it received on, and its lease took the record a leaseTTL
-// later and settled for up to an ack wait, so the messages the ended term held came back at their
-// ack wait, after newer ones.
+// received, so every outstanding message is already in this pod's hands or is a copy this pod
+// holds for its session's consumer (consumerCopyHold), which the hold counts as in hand
+// (durableReceiver.copiesHeld), and the hold ends settled, not at its cap, within a second of the
+// take. It subscribes to the durable once in all, its relays never stop nor restart a session's
+// consumer, and every message reaches its session exactly once and within 3 s of its publish.
+// Before, the join stood down at its first read of that record: the pod ended the term it received
+// on, and its lease took the record a leaseTTL later and settled for up to an ack wait, so the
+// messages the ended term held came back at their ack wait, after newer ones. And before the hold
+// counted the pod's own held copies, every copy it held in the 9 s before the take was outstanding
+// beyond its hands, and the hold ran to its 7 s cap.
 func TestTwoPodsLeaseHeldByADeadPodOnALateGrantIsTakenWhenItExpires(t *testing.T) {
 	// Not parallel: the join must take the dead holder's record within the wait between two of
 	// pod-a's tries, one try of the grant, leaseTTL, a standby poll and a second (mpJoinedWithin),

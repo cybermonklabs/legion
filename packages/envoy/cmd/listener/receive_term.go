@@ -181,33 +181,35 @@ func (t *receiveTerm) settled(m *nats.Msg) {
 }
 
 // gather moves everything queued into the held batch, sorted by stream sequence, and returns how
-// many distinct messages the batch holds; done ends the settle hold.
-func (t *receiveTerm) gather(done bool) int {
+// many distinct messages the batch and the stream sequences also name together; done ends the
+// settle hold.
+func (t *receiveTerm) gather(done bool, also ...uint64) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if done {
 		t.holding = false
 	}
-	return t.gatherLocked()
+	return t.gatherLocked(also...)
 }
 
-func (t *receiveTerm) gatherLocked() int {
+func (t *receiveTerm) gatherLocked(also ...uint64) int {
 	for {
 		select {
 		case m := <-t.queue:
 			t.held = append(t.held, m)
 		default:
 			sortByStreamSequence(t.held)
-			return distinctMessages(t.held)
+			return distinctMessages(t.held, also...)
 		}
 	}
 }
 
-// distinctMessages counts messages by stream sequence, so a message the durable redelivered while
-// this pod already held it counts once; a message whose JetStream metadata cannot be read counts
-// on its own.
-func distinctMessages(messages []*nats.Msg) int {
-	sequences := make(map[uint64]struct{}, len(messages))
+// distinctMessages counts messages, and the stream sequences also names beside them, by stream
+// sequence, so a message the durable redelivered while this pod already held it counts once, and
+// so does one also names that is in messages too; a message whose JetStream metadata cannot be
+// read counts on its own.
+func distinctMessages(messages []*nats.Msg, also ...uint64) int {
+	sequences := make(map[uint64]struct{}, len(messages)+len(also))
 	unreadable := 0
 	for _, m := range messages {
 		meta, err := m.Metadata()
@@ -216,6 +218,9 @@ func distinctMessages(messages []*nats.Msg) int {
 			continue
 		}
 		sequences[meta.Sequence.Stream] = struct{}{}
+	}
+	for _, seq := range also {
+		sequences[seq] = struct{}{}
 	}
 	return len(sequences) + unreadable
 }
@@ -331,6 +336,16 @@ func (t *receiveTerm) holdBack(m *nats.Msg) {
 // The hold ends at its cap regardless, and its end clears the lease term's unsettled and the ack
 // wait it owed.
 //
+// It counts as in hand, beside the batch, each copy this pod holds for its session's consumer
+// whose hold has not run out (durableReceiver.copiesHeld): such a copy stays outstanding for its
+// 9 s hold (consumerCopyHold), and the durable path delivers it to nobody when it comes back
+// (decideConsumerCopy), so where it falls among newer messages orders no session's events. The
+// copies are read before the batch is gathered, so each one the read counts was outstanding then
+// too, or is in the batch and counted once. A copy another pod holds cannot be told from a
+// delivery it had in hand, so a hold taken over from it waits for it as for any message, to the
+// rest of its hold or the cap; as does a message this pod NAKed for any other retry, which its
+// handler delivers once it comes back.
+//
 // A term taken from a hand-back candidate reads the stopping pod's mark beside the durable, and
 // ends the hold once that mark is there and handBackSettleCap has passed since the hold began, at
 // the subscribe or at the adopt (readHandBackMark): the mark says the stop NAKed what it held with
@@ -358,10 +373,12 @@ func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
 	defer limit.Stop()
 	poll := time.NewTicker(r.timing.settlePoll)
 	defer poll.Stop()
-	outcome, pending, failing, marked := "cap", -1, false, false
+	outcome, pending, failing, marked, copies := "cap", -1, false, false, 0
 read:
 	for {
-		held := t.gather(false)
+		holds := r.copiesHeld()
+		copies = len(holds)
+		inHand := t.gather(false, holds...)
 		marked = marked || t.readHandBackMark(ctx, r)
 		if marked && time.Since(start) >= r.timing.handBackSettleCap {
 			outcome = "handed back"
@@ -375,7 +392,7 @@ read:
 				r.logger.Info("settle hold: durable read recovered", slog.String("consumer", r.consumer))
 			}
 			pending = info.NumAckPending
-			if pending <= held {
+			if pending <= inHand {
 				outcome = "settled"
 				break read
 			}
@@ -406,6 +423,7 @@ read:
 		slog.Int("messages", held),
 		slog.Int("ack_pending", pending),
 		slog.Bool("hand_back_marked", marked),
+		slog.Int("copies_held", copies),
 	)
 	return true
 }

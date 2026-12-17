@@ -109,9 +109,11 @@ var listenerBasePublish = []string{
 	"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-host-a",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-host-a.*",
+	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.standby.listener-example-host-a.*",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-host-a.*.*",
 	"$KV.envoy_listener.lease.listener-example-host-a",
 	"$KV.envoy_listener.handback.listener-example-host-a.*",
+	"$KV.envoy_listener.standby.listener-example-host-a.*",
 	"$KV.envoy_listener.delivery.listener-example-host-a.*.*",
 	"$JS.API.STREAM.INFO.KV_envoy_refusals",
 	"$JS.API.STREAM.CREATE.KV_envoy_refusals",
@@ -214,7 +216,7 @@ func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) 
 
 // A space in the machine id is a hyphen in the durable and the queue, as the listener names them,
 // and in the listener state bucket's keys (bus.ListenerLeaseKey, bus.ListenerHandBackPrefix,
-// bus.ListenerLedgerPrefix).
+// bus.ListenerStandbyPrefix, bus.ListenerLedgerPrefix).
 func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *testing.T) {
 	t.Parallel()
 	p := core.ListenerPermissions("example host")
@@ -222,6 +224,7 @@ func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *test
 	require.Contains(t, p.Publish.Allow, "$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-host.>")
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.lease.listener-example-host")
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.handback.listener-example-host.*")
+	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.standby.listener-example-host.*")
 	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.delivery.listener-example-host.*.*")
 	require.Contains(t, p.Publish.Allow, "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-host")
 	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")

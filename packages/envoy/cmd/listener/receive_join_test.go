@@ -15,6 +15,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -500,6 +502,97 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	}
 }
 
+// A pod that delivered without a lease and stands by once its join reads another pod's live record
+// (joinTerm) gives back nothing its relays held, and passes on no nak or progress of a session's,
+// past the hand-over bound the decision gives their cleared term: relayFormerSettle from the
+// decision, shortened by (ttl - margin) / ttl as a release's bound is (lease.handOverWait), which
+// ends before the pod's subscription goes relayFormerSettle after the decision. A holder that waits
+// that binding out (awaitUnbound) receives once it reads it gone, and its relays then restart each
+// session's consumer at its ack floor at once, creating it again under the same name in the fixed
+// naming mode, where a nak of the deleted consumer's delivery names that relay's own delivery of
+// the message (processNak) and has it sent again, behind later ones. The row gives the receiver a
+// relay set whose session leaves four frames unanswered, joins the lease over pod-b's live record,
+// holds the stopped run's hand-back at its first nak (sessionRelays.beforeGiveBack) until the pod's
+// binding of the durable has ended, then lets it go and reads every answer to the session's
+// consumer on the wire. A cleared term bounded by the receive loop's context alone gave all four
+// back once the row let it go.
+func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
+	// Not parallel: its test leases lapse if one renewal is 300 ms late.
+	const machineID = "box-join-standby-hand-back"
+	relaying := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget its frames,
+	// before the decision. It and the hold are set before the first relay starts.
+	relaying.relays.receiptWait = 10 * time.Minute
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	relaying.relays.beforeGiveBack = func() {
+		holdOnce.Do(func() {
+			close(reached)
+			<-release
+		})
+	}
+	letGo := sync.OnceFunc(func() { close(release) })
+	// Registered after the relay rig, so it runs before that rig's cleanup stops the relays, a stop
+	// that waits for every run.
+	t.Cleanup(letGo)
+
+	conn := testnats.Connect(t, relaying.url)
+	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket for pod-b: %v", err)
+	}
+	holder := newLease(kv, machineID, "pod-b", testLeaseTiming(), time.Now, logging.NewWithWriter(machineID, io.Discard))
+	holder.Start(context.Background())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = holder.Release(ctx)
+	})
+	waitFor(t, "pod-b to take the absent lease record", holder.Holding)
+
+	rig := startJoiningReceiverRig(t, relaying.url, machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+		options.relays = relaying.relays
+	})
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	testwait.Eventually(t, "the relays to follow the term the receive loop began without a lease", func() bool {
+		term, _ := relaying.relays.currentTerm()
+		return term != nil
+	})
+	sessionID := "ses_standby_hand_back_" + id.New()
+	// A nil answer leaves the stand-in silent: every frame stays outstanding.
+	standIn := startSessionStandIn(t, relaying.url, sessionID, nil)
+	relaying.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const held = 4
+	agent := contracts.LegacyAgentSubject(sessionID)
+	items := make([]contracts.Envelope, 0, held)
+	for range held {
+		item, _ := relaying.storeEvent(t, agent)
+		items = append(items, item)
+	}
+	requireFrames(t, standIn.receive(t, held), items...)
+	awaitAckState(t, relaying.consumers, sessionID, held, 0)
+	naked := watchConsumerNaks(t, relaying, sessionID)
+
+	joinRigLease(rig)
+	if standby := rig.logRecord(t, leaseJoinedStandbyLine, 5*time.Second); standby["active_instance"] != "pod-b" {
+		t.Fatalf("the join stood by for %v, want pod-b, which renews the record: %v", standby["active_instance"], standby)
+	}
+	testwait.Receive(t, "the stopped run's hand-back to reach its first nak", reached)
+	awaitDurable(t, rig.client, rig.consumer, "pod-a's binding of the durable to end, which lets a holder waiting it out receive and restart each session's consumer", func(info *natsgo.ConsumerInfo) bool {
+		return !info.PushBound
+	})
+	letGo()
+
+	awaitLogLine(t, relaying, "session relay stopped;")
+	record := handOverLineNaming(t, relaying.harness.logs.String(), sessionID)
+	if naks := naked(); len(naks) != 0 {
+		t.Fatalf("the relay of the pod that stood by naked seq %v once its binding of the durable had ended, want nothing: a holder waiting that binding out restarts the session's consumer from then on", naks)
+	}
+	if record["msg"] != relayHandOverPastBoundLine || record["reason"] != relayCancelTermEnded.String() || record["returned"] != float64(0) {
+		t.Fatalf("the hand-over line of session %s is %v; want the line of a hand-over whose bound ran out, for %s, with nothing returned", sessionID, record, relayCancelTermEnded)
+	}
+}
+
 // deadHolderRecord is the lease record of a holder that died: another pod's name and boot,
 // written once and never renewed or released.
 const deadHolderRecord = `{"holder":"pod-dead","boot":"0123456789abcdef"}`
@@ -712,6 +805,73 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 			t.Fatalf("the lease record after the join is %+v (found %t), want pod-b's, held", record.leaseFields, found)
 		}
 	})
+}
+
+// A pod that delivered without a lease and holds a copy for its session's consumer - NAKed for the
+// consumer hold, consumerCopyHold, with its slot and mark in the deferral set (holdForConsumer,
+// decideConsumerCopy) - joins its machine's lease over a dead holder's record and settles on the
+// subscription it received on (durableReceiver.adopt). Its settle hold counts that copy as in hand
+// while its hold runs (durableReceiver.copiesHeld, receiveTerm.settle), since the durable path
+// delivers such a copy to nobody when it comes back, so the hold ends settled within a second of
+// the take although the copy stays outstanding in the durable for its 9 s hold. A message NAKed for
+// any other retry is no such copy: it is delivered once it comes back, so the hold waits for it,
+// to its cap here, as it waits for a message a dead holder had in hand.
+//
+// Before, the hold counted only what it had in hand against the durable's NumAckPending, so a pod
+// that held any copy for a session's consumer in the 9 s before the take held to its 7 s cap.
+func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	for _, row := range []struct {
+		name        string
+		machineID   string
+		forConsumer bool
+		outcome     string
+	}{
+		{"a copy held for its session's consumer", "box-join-held-copy", true, "settled"},
+		{"a message sent back for a retry", "box-join-retry", false, "cap"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			deferred := newUnplaceableDeferrals(0)
+			naked := make(chan struct{})
+			var nakOnce sync.Once
+			rig := startJoiningReceiverRig(t, uri, row.machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+				options.handle = func(_ context.Context, msg *natsgo.Msg) {
+					if meta, err := msg.Metadata(); err == nil && string(msg.Data) == "held" && meta.NumDelivered == 1 {
+						if row.forConsumer {
+							deferred.holdForConsumer(meta.Sequence.Stream)
+						}
+						_ = msg.NakWithDelay(consumerCopyHold)
+						nakOnce.Do(func() { close(naked) })
+						return
+					}
+					_ = msg.Ack()
+				}
+				options.consumerHolds = func(since time.Time) []uint64 {
+					return deferred.consumerHoldsWaiting(since, consumerCopyHold)
+				}
+			})
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			publishDurable(t, rig.client, "held")
+			testwait.Receive(t, "the handler's NAK of the held message", naked)
+
+			putLeaseRecord(t, uri, row.machineID, deadHolderRecord)
+			joinRigLease(rig)
+			if joined := rig.logRecord(t, leaseJoinedHolderLine, 5*time.Second); joined["lease"] != leaseTakenExpired.String() {
+				t.Fatalf("the join took the lease from a record it reads %v, want the dead holder's expired one: %v", joined["lease"], joined)
+			}
+			taken := rig.logRecord(t, "listener lease acquired", time.Second)
+			end := rig.settleHoldEnd(t, rig.receiver.timing.settleCap+5*time.Second)
+			after := logRecordTime(t, end).Sub(logRecordTime(t, taken))
+			if end["outcome"] != row.outcome || (row.outcome == "settled" && after > time.Second) {
+				t.Fatalf("the settle hold of the term taken over the dead holder's record ended %v, %s after the take, want %s (within a second when settled)",
+					end, after.Round(time.Millisecond), row.outcome)
+			}
+			if want := map[bool]float64{true: 1, false: 0}[row.forConsumer]; end["copies_held"] != want {
+				t.Fatalf("the settle hold's end counted %v copies held for their sessions' consumers, want %v: %v", end["copies_held"], want, end)
+			}
+		})
+	}
 }
 
 // A pod that delivered without a lease, whose binding broke while the holder of the record its

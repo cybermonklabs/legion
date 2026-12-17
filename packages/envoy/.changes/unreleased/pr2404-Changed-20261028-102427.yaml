@@ -45,7 +45,10 @@ body: |-
     it subscribed), then delivers it in stream order, so a session's events stay in order there
     too: messages arrive about 5 to 6 s after the dead holder's last renewal when nothing was
     outstanding and about 12 to 13 s after it otherwise; a NAK-delayed retry stays outstanding,
-    holds the hold to its cap and arrives after it. After a graceful stop the hold ends at the
+    holds the hold to its cap and arrives after it. A copy the pod itself holds for its session's
+    own consumer is outstanding for its 9 s hold too, but the hold counts it as in hand while that
+    hold runs, since it comes back only to be decided and is delivered to nobody; a copy another pod
+    held holds the hold until the rest of its 9 s or the cap. After a graceful stop the hold ends at the
     2 s hand-back delay and a second, 3 s, instead - but only once the mark for the lease revision
     the term replaced is there, read every settle poll inside the hold rather than at the
     subscribe, since the mark lands after this pod is receiving. No mark, an unreadable mark or a
@@ -63,9 +66,11 @@ body: |-
     `receiving` (its
     holder's subscription is up), and a pod that takes a
     released record carrying `stale_binding` or `unsettled` settles the same way, ending its hold
-    once its messages settle, and at the latest at the first 250 ms poll from 3 s for a record
-    carrying `unsettled` without `ack_wait_owed` and without `stale_binding` whose mark is there,
-    and at 7 s otherwise. A holder that
+    once its messages settle; for a record carrying `unsettled` without `ack_wait_owed` and without
+    `stale_binding` whose mark is there, at the first 250 ms poll from 3 s, which is by 3.25 s
+    while each poll's reads of the mark and of the durable answer within the poll; and otherwise
+    at its 7 s cap. A read still in flight at either point puts the end off until it answers. A
+    holder that
     takes an absent record, or a released one with neither flag, and finds the durable push-bound
     by a listener build from before the lease waits for that binding to end and subscribes within
     a second of it; past 135 s it logs `lease holder cannot deliver from the durable` at ERROR,

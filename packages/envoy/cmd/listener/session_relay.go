@@ -445,9 +445,12 @@ type sessionRelays struct {
 	// relay waits it out before it restarts a session's consumer at its ack floor, so the acks
 	// the stopping pod is still writing have moved that floor as far as it will go before the
 	// restart reads it. A restart sends again every frame left above the floor (the README's
-	// "When a session can see a message twice"). main reads it from the pod's lease, which answers
-	// zero while the pod has none and follows a lease it joins later; nil in a rig that takes
-	// nothing over, which waits for nothing.
+	// "When a session can see a message twice"). It also holds the wait of a term that subscribed
+	// beside a binding for the standby mark of a pod that delivered without a lease there
+	// (lease.BesideWait), which a mark read during the wait can shorten or lengthen, so the relay
+	// reads it again every settlePoll until it is zero. main reads it from the pod's lease, which
+	// answers zero while the pod has none and follows a lease it joins later; nil in a rig that
+	// takes nothing over, which waits for nothing.
 	formerSettle func() time.Duration
 	// clock times the consumer list and restart budgets, retry and pause waits, frame receipts,
 	// gap-mark writes and refused-reply log throttle; nil is the wall clock.
@@ -735,9 +738,11 @@ func (s *relayPassedSet) prune(sessionID string, start bus.SessionConsumerStart)
 // this pod's relays may still give back what they held under the term once it ends, and pass on a
 // session's nak or progress, before another pod may act on a session's consumer
 // (lease.UntilHandedOver): the loss deadline while the lease holds the term, and the successor's
-// settle wait after this pod's own release of it; nil for a term no lease bounds. What ends an act
-// on a session's consumer under a term is termContext's rule; what ends a stopped run's hand-back
-// is handOverLeft's.
+// settle wait after this pod's own release of it. The term the standby decision of a pod that
+// received without a lease clears carries one too, that same wait counted from the decision
+// (lease.handOverWait, durableReceiver.joinTerm); any other term no lease bounds has none. What
+// ends an act on a session's consumer under a term is termContext's rule; what ends a stopped
+// run's hand-back is handOverLeft's.
 type relayTerm struct {
 	ctx        context.Context
 	untilLoss  func() time.Duration
@@ -1138,10 +1143,11 @@ const (
 	// relayCancelNotOurs: the session is no longer this listener's to relay, because it
 	// registered again through another listener or its entry left consumer delivery; the end of
 	// this machine's receive term is relayCancelTermEnded. Its consumer is no longer this
-	// listener's to act on either, so the run gives back nothing it held: the relay that takes the
-	// session next, another machine's or this one's at the session's next registration on consumer
-	// delivery, restarts the consumer at its ack floor and sends each message once more
-	// (sessionRelays.handOver).
+	// listener's to act on either, so the run gives back nothing it held, and passes on no nak or
+	// progress of the session's from the moment this listener found the session gone elsewhere
+	// (relayRun.disowned): the relay that takes the session next, another machine's or this one's at
+	// the session's next registration on consumer delivery, restarts the consumer at its ack floor
+	// and sends each message once more (sessionRelays.handOver, sessionRelays.onReply).
 	relayCancelNotOurs
 	// relayCancelSessionGone: the session has no record in the cache, so no listener relays it
 	// (sessionRelays.wanted). A clean stop (sessionDelivery.deleteAfterAnswer,
@@ -1294,10 +1300,14 @@ type relayRun struct {
 	listed   *jetstream.ConsumerInfo
 	listedAt uint64
 	// outstanding holds the run's frames awaiting done or nak, by token; unanswered holds, in the
-	// order they were sent, its frames the session may not have answered yet. Both under
-	// sessionRelays.framesMu.
+	// order they were sent, its frames the session may not have answered yet. disowned is set once
+	// this listener found the run's session no longer its own because it moved to another listener
+	// or left consumer delivery (relayCancelNotOurs), at the loop's stop of the run (stopRun) or at
+	// the run's hand-over for that reason (handOver): from then a reply to one of its frames is
+	// passed on to the consumer only as a done (onReply). All three under sessionRelays.framesMu.
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
+	disowned    bool
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
 	// its connection (relayReconnected) or failed (relayRetry), or a frame publish on its
 	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it or a frame's
@@ -1916,11 +1926,25 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 }
 
 // stopRun cancels sessionID's run for reason and takes it out of relays with no run in its place,
-// keeping its done for the session's next run to wait for (stopped).
+// keeping its done for the session's next run to wait for (stopped). A run stopped because its
+// session is no longer this listener's (relayCancelNotOurs) is disowned before it is cancelled, so
+// no nak or progress of the session's reaches the consumer from this stop on, though the run's own
+// hand-over comes only once it has seen the cancellation (disown).
 func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) {
+	if reason == relayCancelNotOurs {
+		m.disown(run)
+	}
 	run.cancel(reason)
 	delete(m.relays, sessionID)
 	m.stopped[sessionID] = run.done
+}
+
+// disown marks run as one whose session this listener no longer holds (relayRun.disowned): from
+// here a reply to any of its frames passes on a done alone (onReply).
+func (m *sessionRelays) disown(run *relayRun) {
+	m.framesMu.Lock()
+	run.disowned = true
+	m.framesMu.Unlock()
 }
 
 // pruneStopped forgets each stopped run that has returned (stopped): a session's next run has
@@ -2090,10 +2114,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		// A pod that released this machine's lease has its stopped relays settling the frames
 		// they had unanswered (settleStoppedFrames); restarting the session's consumer at its
 		// ack floor before that is over would publish a frame it is still acking a second time.
+		// A pod that delivered without a lease beside this term's subscription may still be
+		// relaying the session until its standby mark is read (lease.BesideWait), so the wait is
+		// read again every settlePoll.
 		m.logger.LogEvent(slog.LevelDebug, "session relay waits out the former holder's settle bound before it restarts the session's consumer",
 			slog.String("session_id", run.sessionID), slog.String("wait", wait.String()))
-		if waitUnlessDone(ctx, wait) != nil {
-			return
+		for ; wait > 0; wait = m.formerSettleWait() {
+			if waitUnlessDone(ctx, min(wait, settlePoll)) != nil {
+				return
+			}
 		}
 	}
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
@@ -2450,20 +2479,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // successor's relayFormerSettle wait (below) covers its restarts only when that reply is prompt. A
 // graceful stop clears the term before it releases the record (durableReceiver.end, handBack); the
 // standby decision releases no record, and clears the term relayFormerSettle before the durable's
-// subscription goes, whose end is what lets the holder start (durableReceiver.joinTerm). The
-// deadline at the check is 3 to 4 s ahead on a holder whose renewals land, so it can also come
-// before the restart's call budget (relayRestartCallBudget). Each try of the dead letter of a
-// message the session answered undeliverable starts under the term too (storeUndeliverableLetter),
-// so a pod past its term stores none and leaves the message for the next pod. The session's
-// progress and nak (onReply), the progress that keeps an undeliverable message's ack wait while its
-// dead letter is tried again (storeUndeliverableLetter), and a hand-over's naks (release,
-// bus.SessionPull.Release) follow handOverLeft's bound instead, which the term's end does not end:
-// until another pod may act on the consumer. The session's done, which a stopped relay's settle
-// waits for (settleStoppedFrames), is acked whatever either bound says (onReply), and so is a
-// message the session answered undeliverable once its dead letter is stored or owed none
-// (markUndeliverable). A too-large message's ack (passTooLarge) and the edge's ack or give-back of
-// a withheld event (acknowledgeWithheld, giveBackWithheld), which answer a message the pull handed
-// out under the term, follow no term.
+// subscription goes, whose end is what lets a holder that waits that binding out start, with a
+// hand-over bound that ends before then (durableReceiver.joinTerm). The deadline at the check is 3
+// to 4 s ahead on a holder whose renewals land, so it can also come before the restart's call
+// budget (relayRestartCallBudget). Each try of the dead letter of a message the session answered
+// undeliverable starts under the term too (storeUndeliverableLetter), so a pod past its term stores
+// none and leaves the message for the next pod. The session's progress and nak (onReply), the
+// progress that keeps an undeliverable message's ack wait while its dead letter is tried again
+// (storeUndeliverableLetter), and a hand-over's naks (release, bus.SessionPull.Release) follow
+// handOverLeft's bound instead, which the term's end does not end: until another pod may act on the
+// consumer. The session's done, which a stopped relay's settle waits for (settleStoppedFrames), is
+// acked whatever either bound says (onReply), and so is a message the session answered
+// undeliverable once its dead letter is stored or owed none (markUndeliverable). A too-large
+// message's ack (passTooLarge) and the edge's ack or give-back of a withheld event
+// (acknowledgeWithheld, giveBackWithheld), which answer a message the pull handed out under the
+// term, follow no term.
 //
 // It answers false, and no context, when no term is current: this task serves none, the term's
 // context or its fence has ended, or the loss deadline has passed. The lease ends a term
@@ -2551,15 +2581,18 @@ func (m *sessionRelays) pullBound() time.Duration {
 // consumer: the hand-over bound of the term the relays serve, or of the one setOwned cleared last
 // (relayTerm.handOverLeft, lease.UntilHandedOver). That is the lease's loss deadline, and after
 // this pod's own release the settle wait the pod that takes the released record keeps before it
-// restarts a session's consumer. A nak past it can reach a consumer the pod that holds the lease
-// next has created again under the same name in the fixed naming mode, which counts its
-// deliveries from 1 again: a nak of the deleted consumer's delivery then names that pod's own
-// delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261, processNak) and has
-// it sent to the session again, behind later messages. So no nak or progress goes out past it:
-// the frames are left to the pod that relays the session next, whose restart at the ack floor
-// sends each once more. The session's done is acked past it all the same (onReply): the server
-// acks by stream sequence and ignores an ack above the delivery pointer, so such an ack can only
-// drop a redelivery of a message the session took.
+// restarts a session's consumer; after the standby decision of a pod that received without a
+// lease, that wait from the decision, which ends before the pod's subscription goes and so before
+// a holder that waits that binding out restarts a consumer (durableReceiver.joinTerm); and the
+// pod's own context alone for any other term no lease bounds. A nak past it can reach a consumer
+// the pod that holds the lease next has created again under the same name in the fixed naming
+// mode, which counts its deliveries from 1 again: a nak of the deleted consumer's delivery then
+// names that pod's own delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261,
+// processNak) and has it sent to the session again, behind later messages. So no nak or progress
+// goes out past it: the frames are left to the pod that relays the session next, whose restart at
+// the ack floor sends each once more. The session's done is acked past it all the same (onReply):
+// the server acks by stream sequence and ignores an ack above the delivery pointer, so such an ack
+// can only drop a redelivery of a message the session took.
 func (m *sessionRelays) handOverLeft() time.Duration {
 	m.eventsMu.Lock()
 	term := m.term
@@ -2805,14 +2838,22 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 // and the server goes on sharing messages between that request and the next holder's: measured,
 // each got every other message. So the unsubscribe is what leaves the next holder the only puller.
 //
-// Two limits of that unsubscribe, and what holds each. First, on a clustered hub the unsubscribe
+// Three limits of that unsubscribe, and what holds each. First, on a clustered hub the unsubscribe
 // crosses the routes before the server that holds the consumer sees it, and that delay was not
 // measured. Second, a pod cut off from the server whose connection the server still holds cannot
 // unsubscribe at all, so its waiting request stays until the server drops the connection or the
 // request's 30 s expire. In both cases the drop on arrival below keeps a message the server hands
 // this pod from being forwarded, so the session never gets it twice, and the message reaches the
 // next holder after the session consumer's ack wait (60 s) or at that holder's next restart of the
-// consumer at its ack floor, whichever comes first.
+// consumer at its ack floor, whichever comes first. Third, the drop of a request with no subscriber
+// holds only on a server with neither leaf nodes nor gateways enabled: with either on, the server
+// goes on handing messages to a request it took less than 2 s before whose inbox has no local
+// subscriber left, since a leaf node or a gateway may carry that interest
+// (defaultGatewayRecentSubExpiration, consumer.go:4522 and :5145-5149). A message it hands such a
+// request reaches no reader and comes to the next holder in the same two ways. No hub envoy-infra
+// renders enables either: the production render (infra/gcp/testdata/production-render.golden) sets
+// no leafnodes or gateway block, so the chart's defaults, off, stand, and its Service opens neither
+// port (clusteredhub_kube.go).
 //
 // A message the pull receives once the term is over, before that unsubscribe lands, is not
 // forwarded to the session and is not answered, with no done, nak or progress. The server
@@ -3148,6 +3189,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // settleStoppedFrames); any other loss returns them at once.
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
 	sessionID := run.sessionID
+	// A run whose own lookup found its session gone to another listener reaches here with no stop
+	// of the loop's before it (relay), so it is disowned here too, before it reads the replies its
+	// connection holds (readReplies): no nak or progress of the session's passes from here.
+	if reason == relayCancelNotOurs {
+		m.disown(run)
+	}
 	if m.handOverBegins != nil {
 		m.handOverBegins(sessionID, reason)
 	}
@@ -3209,7 +3256,8 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// that takes the session next sends each once more at its restart at the ack floor. That relay
 	// may be another machine's, whose restart can have created the consumer again under the same
 	// name before a nak of this run's would land, and the nak would then name its own delivery of
-	// the message, as above.
+	// the message, as above. The run is disowned (relayRun.disowned), so the replies read above
+	// passed on the session's done alone, not its nak or progress.
 	dropped := m.endFrames(run)
 	var returned int
 	var err error
@@ -3803,20 +3851,26 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // relayRefusedReplyLogEvery, each line counting the replies held back before it.
 //
 // A progress or a nak is passed on only while no other pod may act on the session's consumer
-// (handOverLeft): past that bound the reply sends the server nothing and the frame stays awaited,
-// so the run's settle leaves it in doubt and its hand-over gives it back no more, and the pod that
-// relays the session next sends it once more. A nak past the bound could reach a consumer that pod
-// created again under the same name and redeliver the message behind later ones (processNak, see
-// handOverLeft), and a progress would hold back that pod's own redelivery of it. A done is acked
-// whatever the bound: the session holds that message, and the server acks by stream sequence only
-// and ignores an ack above the consumer's delivery pointer (nats-server v2.15.1
-// server/consumer.go:3759-3803, processAckMsgLocked), so on a consumer created again the ack can
-// only drop a redelivery of a message the session already took; it cannot lose, repeat or reorder
-// one. A received sends the server nothing, so it too marks the frame answered whatever the bound.
-// An undeliverable ends the frame whatever the bound, so the done the client sends after it acks
-// nothing: its mark acks the message only once the dead letter is stored, each try of which starts
-// under the term (markUndeliverable), and past the bound the message stays for the next pod. The
-// measurement and the refusal ledger hear every reply, inside the bound or past it.
+// (handOverLeft), and only while the session is still this listener's: a frame of a run whose
+// session moved to another listener (relayRun.disowned) passes on neither, since that listener's
+// relay may already have restarted the consumer. Past either the reply sends the server nothing and
+// the frame stays awaited, so the run's settle leaves it in doubt and its hand-over gives it back no
+// more, and the pod that relays the session next sends it once more. A nak past the bound could
+// reach a consumer that pod created again under the same name and redeliver the message behind
+// later ones (processNak, see handOverLeft), and a progress would hold back that pod's own
+// redelivery of it. A done is acked whatever the bound and whoever holds the session: the session
+// holds that message, and the server acks by stream sequence only and ignores an ack above the
+// consumer's delivery pointer (nats-server v2.15.1 server/consumer.go:3759-3803,
+// processAckMsgLocked), so on a consumer created again the ack can only drop a redelivery of a
+// message the session already took; it cannot lose, repeat or reorder one. A received sends the
+// server nothing, so it too marks the frame answered whatever the bound. An undeliverable ends the
+// frame whatever the bound and whoever holds the session, so the done the client sends after it
+// acks nothing: its mark acks the message only once the dead letter is stored, each try of which
+// starts under the term and while the run lasts (markUndeliverable, storeUndeliverableLetter), so
+// past the term, or once the run is cancelled, as every disowned run is (stopRun, handOver), the
+// message stays for the next pod; the progress that keeps its ack wait between tries follows the
+// bound and the run's ownership as the session's own progress does. The measurement and the refusal
+// ledger hear every reply, inside the bound or past it.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if m.beforeReply != nil {
 		m.beforeReply()
@@ -3847,7 +3901,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			}
 		}
 	}
-	acts := reply == relayReplyReceived || reply == relayReplyDone || reply == relayReplyUndeliverable || m.handOverLeft() > 0
+	inBound := m.handOverLeft() > 0
 	m.framesMu.Lock()
 	frame := m.frames[token]
 	if frame == nil {
@@ -3900,6 +3954,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	acts := reply == relayReplyReceived || reply == relayReplyDone || reply == relayReplyUndeliverable || (inBound && !frame.run.disowned)
 	frame.answered = true
 	// takenLine is set when a done takes a message the session refused, whose line is then
 	// written, and takenEmit when that end is the message's first here, which emits its event;

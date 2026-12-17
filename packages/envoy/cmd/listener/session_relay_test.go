@@ -3561,12 +3561,18 @@ func TestARelayStoppedPastItsLeaseGivesBackNothingAndOneStoppedInsideItGivesBack
 	}
 }
 
-// watchConsumerNaks reads, on the wire, every answer to sessionID's consumer, through a
+// consumerAnswer is one answer a relay sent a session's consumer, as the wire carried it: its kind,
+// the body's first word (+ACK, -NAK, +WPI), and the stream sequence of the delivery it names.
+type consumerAnswer struct {
+	kind string
+	seq  uint64
+}
+
+// watchConsumerAnswers reads, on the wire, every answer to sessionID's consumer, through a
 // subscription of the row's own on rig's main connection. The function it returns flushes the
 // relay's session-consumer connection and then the row's own, so every answer the relay sent
-// before the call is in hand, and returns the stream sequences the relay naked, in order. An answer
-// that is no nak fails the row.
-func watchConsumerNaks(t *testing.T, rig *relayRig, sessionID string) func() []uint64 {
+// before the call is in hand, and returns the answers in the order the row's connection got them.
+func watchConsumerAnswers(t *testing.T, rig *relayRig, sessionID string) func() []consumerAnswer {
 	t.Helper()
 	acks := make(chan *natsgo.Msg, 64)
 	observer := rig.harness.client.Conn
@@ -3578,7 +3584,7 @@ func watchConsumerNaks(t *testing.T, rig *relayRig, sessionID string) func() []u
 	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start watching %s's consumer acknowledgements: %v", sessionID, err)
 	}
-	return func() []uint64 {
+	return func() []consumerAnswer {
 		t.Helper()
 		if err := rig.relays.delivery.consumers.ReadDelivered(testwait.Context(t)); err != nil {
 			t.Fatalf("flush the relay's session-consumer connection: %v", err)
@@ -3586,19 +3592,36 @@ func watchConsumerNaks(t *testing.T, rig *relayRig, sessionID string) func() []u
 		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the row's own connection: %v", err)
 		}
-		var naked []uint64
+		var answers []consumerAnswer
 		for len(acks) > 0 {
 			msg := <-acks
-			if kind, _, _ := bytes.Cut(msg.Data, []byte(" ")); string(kind) != "-NAK" {
-				t.Fatalf("the relay answered the consumer %q, want only naks or nothing", msg.Data)
-			}
+			kind, _, _ := bytes.Cut(msg.Data, []byte(" "))
 			ack := *msg
 			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
 			meta, err := ack.Metadata()
 			if err != nil {
-				t.Fatalf("read the delivery named by the nak %q: %v", msg.Subject, err)
+				t.Fatalf("read the delivery named by the answer %q to %q: %v", msg.Data, msg.Subject, err)
 			}
-			naked = append(naked, meta.Sequence.Stream)
+			answers = append(answers, consumerAnswer{kind: string(kind), seq: meta.Sequence.Stream})
+		}
+		return answers
+	}
+}
+
+// watchConsumerNaks is watchConsumerAnswers for a row whose relay may send the consumer naks alone:
+// the function it returns answers the stream sequences the relay naked, in order, and an answer
+// that is no nak fails the row.
+func watchConsumerNaks(t *testing.T, rig *relayRig, sessionID string) func() []uint64 {
+	t.Helper()
+	answers := watchConsumerAnswers(t, rig, sessionID)
+	return func() []uint64 {
+		t.Helper()
+		var naked []uint64
+		for _, answer := range answers() {
+			if answer.kind != "-NAK" {
+				t.Fatalf("the relay answered the consumer %s for seq %d, want only naks or nothing", answer.kind, answer.seq)
+			}
+			naked = append(naked, answer.seq)
 		}
 		slices.Sort(naked)
 		return naked
@@ -3633,5 +3656,123 @@ func TestARelayWhoseSessionMovedToAnotherMachineGivesBackNothing(t *testing.T) {
 	whole, _ := relayHandOverLines(relayCancelNotOurs)
 	if record["msg"] != whole || record["reason"] != relayCancelNotOurs.String() || record["returned"] != float64(0) {
 		t.Fatalf("the hand-over line of session %s is %v; want the line of a session no longer this listener's, for %s, with nothing returned", sessionID, record, relayCancelNotOurs)
+	}
+}
+
+// A relay whose session moved to another machine passes on none of the session's naks or progress,
+// only its done: from the move the session's consumer is the other machine's relay's to act on
+// (relayCancelNotOurs), and that relay's restart at the ack floor can have created the consumer
+// again under the same name, where a nak of the deleted consumer's delivery names that relay's own
+// delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261, processNak) and has it
+// sent to the session again, behind later messages; a progress would hold back that relay's
+// redelivery. A done is acked as it is past any bound (onReply). The relay holds three frames the
+// session has not answered when the row moves the session, by writing its entry for another
+// machine; the session answers the first nak, the second progress and the third done, and the row
+// reads every answer the relay sends the consumer on the wire.
+//
+// In the "stopped" case the session answers once the relay loop has stopped the run for the move
+// (stopRun) and before the run's hand-over begins: the row holds the run in a fourth frame's
+// publish (sessionRelays.publish) until that stop has cancelled it, and lets it go once the reply
+// handler has handled the answers. In the "handing over" case the answers reach the listener's
+// connection before the move and are held unread (holdReplies) until the run's hand-over reads them
+// (readReplies), before it forgets the run's frames (endFrames). A relay that judged the session's
+// nak and progress by its machine's receive term alone (handOverLeft) passed both on in either
+// case.
+func TestARelayWhoseSessionMovedToAnotherMachinePassesOnOnlyTheSessionsDone(t *testing.T) {
+	t.Parallel()
+	for _, answered := range []string{"stopped", "handing over"} {
+		t.Run(answered, func(t *testing.T) {
+			t.Parallel()
+			// The fake clock stands still, so no receipt wait passes and every frame stays held.
+			rig, _ := newRelayRigOnFakeClock(t)
+			sessionID := "ses_moved_answers_" + id.New()
+			// Set before the session registers, which starts its first run.
+			var arrived, reading <-chan struct{}
+			letReplies := func() {}
+			if answered == "handing over" {
+				arrived, reading, letReplies = holdReplies(t, rig)
+			}
+			// The publish of the frame after the row arms the hook waits for the run's cancellation,
+			// then for the row, and sends nothing.
+			var armed atomic.Bool
+			reached, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(letGo)
+			realPublish := rig.relays.delivery.consumers.Publish
+			rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+				if msg.Subject == bus.DeliverSubject(sessionID) && armed.CompareAndSwap(true, false) {
+					close(reached)
+					<-ctx.Done()
+					close(cancelled)
+					<-release
+					return ctx.Err()
+				}
+				return realPublish(ctx, msg, bound)
+			}
+			// A nil answer leaves the stand-in silent: the row answers the frames itself.
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+			answers := watchConsumerAnswers(t, rig, sessionID)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			agent := contracts.LegacyAgentSubject(sessionID)
+			items := make([]contracts.Envelope, 0, 3)
+			seqs := make([]uint64, 0, 3)
+			for range 3 {
+				item, seq := rig.storeEvent(t, agent)
+				items, seqs = append(items, item), append(seqs, seq)
+			}
+			frames := standIn.receive(t, 3)
+			requireFrames(t, frames, items...)
+			awaitAckState(t, rig.consumers, sessionID, 3, 0)
+			answer := func() {
+				standIn.reply(frames[0], relayReplyNak)
+				standIn.reply(frames[1], relayReplyProgress)
+				standIn.reply(frames[2], relayReplyDone)
+			}
+			moveAway := func() {
+				entry, err := rig.harness.sessions.Get(sessionID)
+				if err != nil {
+					t.Fatalf("read the entry of %s: %v", sessionID, err)
+				}
+				entry.MachineID = "another-machine"
+				if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+					t.Fatalf("move %s to another machine: %v", sessionID, err)
+				}
+			}
+
+			switch answered {
+			case "stopped":
+				armed.Store(true)
+				rig.storeEvent(t, agent)
+				testwait.Receive(t, "the relay of "+sessionID+" to reach its fourth frame's publish", reached)
+				moveAway()
+				testwait.Receive(t, "the relay loop to stop the run of "+sessionID+" for the move", cancelled)
+				answer()
+				// The stand-in flushed each answer, so the server has routed all three to the
+				// listener's connection, and this read returns once the reply handler handled them.
+				if err := rig.relays.delivery.consumers.ReadDelivered(testwait.Context(t)); err != nil {
+					t.Fatalf("read the session's answers on the relay's session-consumer connection: %v", err)
+				}
+				letGo()
+			case "handing over":
+				answer()
+				testwait.Receive(t, "the session's first answer to reach the relay's reply handler", arrived)
+				moveAway()
+				testwait.Receive(t, "the run's hand-over to read the answers its connection holds", reading)
+				letReplies()
+			}
+
+			awaitLogLine(t, rig, "session relay stopped;")
+			record := handOverLineNaming(t, rig.harness.logs.String(), sessionID)
+			got := answers()
+			t.Logf("the relay answered the consumer %v after the move", got)
+			want := []consumerAnswer{{kind: "+ACK", seq: seqs[2]}}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the relay of the session that moved to another machine answered the consumer %v, want %v: the session's done for seq %d acked, and neither its nak for seq %d nor its progress for seq %d passed on", got, want, seqs[2], seqs[0], seqs[1])
+			}
+			whole, _ := relayHandOverLines(relayCancelNotOurs)
+			if record["msg"] != whole || record["reason"] != relayCancelNotOurs.String() || record["returned"] != float64(0) {
+				t.Fatalf("the hand-over line of session %s is %v; want the line of a session no longer this listener's, for %s, with nothing returned", sessionID, record, relayCancelNotOurs)
+			}
+		})
 	}
 }

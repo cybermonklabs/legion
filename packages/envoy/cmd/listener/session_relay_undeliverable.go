@@ -174,7 +174,8 @@ func relayUndeliverableLetter(recipient string, storedAt time.Time, item contrac
 // that decided it. A publish that fails for a reason that can pass is tried again after
 // relayRetryFirst, doubling to relayRetryMax, and the message's ack wait is started again before
 // each wait (InProgress), since a wait can come near the consumer's ack wait, while no other pod may
-// act on the session's consumer (handOverLeft), as the session's own progress is; a refusal for good
+// act on the session's consumer (handOverLeft) and the session is still this listener's
+// (relayRun.disowned), as the session's own progress is (onReply); a refusal for good
 // (forwardRefused) is not tried again. It tries only while the run that sent frame lasts
 // (relayRun.ctx), which the end of the receive term, a new epoch, the session leaving, the run's
 // own return and the listener's stop all end, and each try starts under the receive term
@@ -203,7 +204,10 @@ func (m *sessionRelays) storeUndeliverableLetter(frame *relayFrame, letter contr
 		m.logger.Warn("session relay could not store the dead letter of a message its session answered undeliverable; trying again",
 			slog.String("session_id", frame.run.sessionID), slog.Uint64("stream_seq", frame.streamSeq),
 			slog.Duration("retry_in", wait), slog.String("error", err.Error()))
-		if m.handOverLeft() > 0 {
+		m.framesMu.Lock()
+		disowned := frame.run.disowned
+		m.framesMu.Unlock()
+		if !disowned && m.handOverLeft() > 0 {
 			if progress := frame.acker.InProgress(); progress != nil {
 				m.logger.Warn("session relay could not keep the ack wait of a message its session answered undeliverable while its dead letter is tried again",
 					slog.String("session_id", frame.run.sessionID), slog.Uint64("stream_seq", frame.streamSeq), slog.String("error", progress.Error()))

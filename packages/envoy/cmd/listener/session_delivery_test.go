@@ -1340,7 +1340,7 @@ func listenerGrantBeforeSessionConsumers() []string {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
 	// The listener state bucket and the last-seen bucket are part of every listener's grant,
-	// before session consumers as after, as the nine subjects natsgrant.ListenerState builds and
+	// before session consumers as after, as the eleven subjects natsgrant.ListenerState builds and
 	// the five natsgrant.LastSeen builds, so this grant is no wider there than a rendered one.
 	allow = append(allow, natsgrant.ListenerState("test-machine")...)
 	allow = append(allow, natsgrant.LastSeen()...)

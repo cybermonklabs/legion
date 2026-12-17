@@ -342,7 +342,7 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 
 // Every call a listener makes on its state bucket and on the last-seen bucket passes under its
 // machine's grant (testnats.ListenerGrant, whose entries for the two buckets are
-// natsgrant.ListenerState's nine subjects and natsgrant.LastSeen's five), and the server logs no
+// natsgrant.ListenerState's eleven subjects and natsgrant.LastSeen's five), and the server logs no
 // permission violation, each made by the listener's own code:
 //   - the open of each absent bucket (openListenerState, openLastSeen): its lookup, its create,
 //     the wait for its leader and the handle's open;
@@ -352,7 +352,8 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 //     updateStream), which a single server of one copy never needs;
 //   - the lease: its create of an absent record and the read back, its renewal and its release,
 //     the clean-hand-back mark the stop writes and the pod that took the record reads, that pod's
-//     poll and take-over, and the released pod's read of its successor;
+//     poll and take-over, the released pod's read of its successor, and the standby mark a pod
+//     without a lease writes for the holder it stood by for and that holder reads;
 //   - the delivery ledger (dedupe.KV): an attempt's create, a second attempt on the same pair,
 //     which nats.go's Create answers by reading the key after its failed write before the ledger
 //     reads it itself, a take-over's update, the record and the clear;
@@ -428,6 +429,17 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	}
 	if successor, _, err := a.Successor(); !successor || err != nil {
 		t.Fatalf("pod-a reads its successor %v (%v), want pod-b's record", successor, err)
+	}
+	// A pod that delivered without a lease reads pod-b's record, stands by, and marks it; pod-b,
+	// whose term subscribed beside that pod's binding, reads the mark.
+	c := testLease(kv, "pod-c", productionLeaseConfig(), clock.now)
+	c.step()
+	if marked, err := c.MarkStandby(t.Context()); !marked || err != nil {
+		t.Fatalf("pod-c marked its standby for pod-b %v (%v), want marked", marked, err)
+	}
+	b.SubscribedBeside(next.Term)
+	if marked, err := b.StandbyMarked(t.Context(), next.Term); !marked || err != nil {
+		t.Fatalf("pod-b reads pod-c's standby mark %v (%v), want the mark pod-c wrote", marked, err)
 	}
 
 	durable := bus.ListenerDurable(leaseTestMachine)
