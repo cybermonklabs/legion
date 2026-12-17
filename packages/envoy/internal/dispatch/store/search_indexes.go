@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -257,6 +258,16 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	return errors.Join(err, keyErr)
 }
 
+// BuildSearchIndexesOn runs BuildSearchIndexes on c and onBounds' copy of the store, without
+// changing s. lockTimeout bounds the builds' lock waits and their lock watch's pool wait.
+// statementTimeout is checked as a valid bound but does not bound the concurrent build:
+// that path sets statement_timeout and transaction_timeout to 0 (pgmigrate's indexBuildSettings).
+// Only storetest's template build calls it, under the same clock and bounds as its migrations.
+// Deployments call BuildSearchIndexes with the real clock and pgmigrate.IndexBuildLockTimeout.
+func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
+	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
+}
+
 // buildSearchIndexes builds each of indexes, each an index on search_items, that is not yet valid,
 // in order, and answers the names of those it built. It runs on one connection of the shared pool,
 // which it ends as the migration runner ends the connection it holds its key on: it frees the key,
@@ -278,8 +289,8 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // is built through the migration runner's own path for a concurrent build
 // (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
 // build settings, each stated with its reason beside pgmigrate's indexBuildSettings, bounds each
-// lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
-// on search_items with DROP INDEX CONCURRENTLY:
+// lock wait by the store's IndexBuildTimeout (pgmigrate.IndexBuildLockTimeout in production), and
+// first drops an INVALID index of the same name on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
 // start, and its end with how long it took. A build that fails releases the key and connection,
 // diagnoses any timed-out wait, then returns its error with the names built before it; the next call

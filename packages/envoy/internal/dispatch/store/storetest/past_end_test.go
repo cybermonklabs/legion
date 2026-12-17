@@ -101,8 +101,8 @@ func TestATestsAdminStatementPastTheConnectEndStillRunsChild(t *testing.T) {
 
 // stepRan ends the child where what, a step of it, failed (failure, its fatal, is not ""): a skip
 // where pastEndWait judges the failure the machine's, a fatal otherwise. A step that returned must
-// leave every connection of the admin pool let go: adminExec releases its connection before it
-// returns, the child makes its statements one at a time, and no drop is in flight, so a connection
+// leave every connection of the admin pool let go: createDatabase releases its connection before
+// it returns, the child makes its statements one at a time, and no drop is in flight, so a connection
 // still held is one a statement never let go.
 func stepRan(t *testing.T, what, failure string) {
 	t.Helper()
@@ -125,8 +125,8 @@ func stepRan(t *testing.T, what, failure string) {
 
 // pastEndWait judges failure, a fatal of Empty or OpenFrom. A failure is the machine's, and skips,
 // only where a wait the connect end (end) bounds ran out, as the wait itself shows it, whatever
-// the step's other statements took before it. Two waits are bounded so: adminExec's wait for one
-// of the admin pool's connections (its semaphore, pgxpool's ping of a connection idle more than a
+// the step's other statements took before it. Two waits are bounded so: createDatabase's wait for
+// one of the admin pool's connections (its semaphore, pgxpool's ping of a connection idle more than a
 // second, or a new connection's connect), and the connect of the store a clone opens
 // (testdb.WithConnectDeadline). Each bound is the whole seconds left until the end, before it, and
 // a second past it:
@@ -134,7 +134,7 @@ func stepRan(t *testing.T, what, failure string) {
 //     deadline on store.Open's context, which past the end has passed, fails its ping at once on
 //     the context's bare error, which says neither.
 //   - the acquire's: a wait that ran its whole bound and then failed with no admin connection held
-//     but the one a ping that ran out holds. adminExec's error says how long it waited and its
+//     but the one a ping that ran out holds. The error says how long createDatabase waited and its
 //     bound ("waited 1.001s of a 1s bound"); an acquire that failed at once, as one whose deadline
 //     is the connect end itself does past that end, says it waited less, and fails the row, as
 //     does an error that does not say. The child makes its statements one at a time with no drop
@@ -175,5 +175,6 @@ func pastEndWait(end time.Time, failure string) (why string, skip bool) {
 	return "", false
 }
 
-// adminWait reads how long a failed wait of adminExec's waited, and its bound.
+// adminWait reads the elapsed time and bound from a failed admin connection wait, as used by
+// createDatabase and adminExecUntil.
 var adminWait = regexp.MustCompile(`wait for an admin connection \(waited (\S+) of a (\S+) bound\): `)

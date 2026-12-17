@@ -24,3 +24,6 @@ ygo fires a transaction's update observers once the transaction has released the
 A test that sends a browser's edit and needs it stored first waits for the room to count it: `editAsBrowser` and `typeOverRecorded` do, on an observer of their own that runs after the room's for the same commit (`observeBrowserUpdate`), which needs an edit that inserts, since a deletion moves no clock.
 For any other update on a browser's socket, a deletion among them, the wait is the room's answer to that browser's next message (`requireRoomAnswers`): the room takes a connection's messages one at a time, and runs each one's observers before it reads the next.
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
+A browser's socket ending does not prove that its room has finished closing: the close ends the sockets, flushes persistence, then removes the room.
+`waitForRoomGone` (`packages/envoy/internal/dispatch/docs/issue_open_test.go`) waits for the original document instance to leave before a test reconnects against stored text.
+It permits a replacement room loaded by the departing browser's settlement, rather than waiting for every room to disappear.

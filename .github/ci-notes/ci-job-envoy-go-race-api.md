@@ -53,3 +53,25 @@ database-skip count over its own log after its tests pass, as its
 Every `packages/envoy` package lands in a test target, and `bazel/test-inventory.sh` holds every
 test file to one, so a package added later runs where its class and the partition place it with
 no hand edit.
+
+## Why the test login uses one SCRAM iteration
+
+The record of the step the legs above ran on their Postgres services; no job runs
+`.github/scripts/postgres-scram-one-iteration.sh` since those legs became Bazel targets.
+
+On each new Postgres connection, pgx derives a SCRAM-SHA-256 key with PBKDF2 using the iteration
+count stored with the login's password. Each `internal/dispatch/api` test opens three connections,
+plus those it opens during shutdown. With eight tests running at once under `-race`, a connection
+took 15–23 ms at the image's default 4,096 iterations and 3–4 ms at one iteration. Setup and
+cleanup for one measured iteration took 246 ms at 4,096, 186 ms at one, and 195 ms with `trust`.
+See the [build-cluster measurements](dispatch://INFRA-6408/artifact/setup-measure-md).
+
+The API race legs, `envoy-go-alone`, `envoy-go-race-impossible`, and `envoy-go-claim-model` use
+one iteration for the `postgres` login on their throwaway servers. `envoy-go-race-impossible`
+does this on both servers, including the one on port 5433. The login still uses SCRAM, not
+`trust`, so tests that need the server to ask for a password still have one. The setting changes
+only for the session that stores the CI password. Roles the tests create keep the server's
+default, and no test of `internal/dispatch/api` reads the login's iteration count.
+
+`envoy-go-skips` runs the package only to test `packages/envoy/scripts/database-skips.test.sh`,
+which checks the skip counter. Two of its runs open no database, so that job is unchanged.

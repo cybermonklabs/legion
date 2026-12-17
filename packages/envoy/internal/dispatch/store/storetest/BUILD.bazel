@@ -57,6 +57,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "template_clock.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
@@ -121,6 +122,9 @@ go_test(
         "teardown_bound_test.go",
         "teardown_end_test.go",
         "template_bound_test.go",
+        "template_clock_test.go",
+        "template_lock_timeout_test.go",
+        "template_restore_test.go",
         "xidwindow_alone_test.go",
         "xidwindow_gaps_test.go",
         "xidwindow_measure_test.go",
@@ -143,7 +147,9 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

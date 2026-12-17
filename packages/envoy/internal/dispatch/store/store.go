@@ -52,22 +52,24 @@ type Store struct {
 	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
 	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
 	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
-	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
-	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
-	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
+	// advisory-key polling and its unlock in freeKeyThenClose, the search index watch's pool wait
+	// and the fill timers. closeAndDrop instead uses the wall clock. A store returned by Open uses
+	// pgmigrate's zero Locking: LockTimeout, IndexBuildLockTimeout, retries within
+	// LockTimeoutRetryBudget and the real clock.
 	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
-	// takes decides nothing.
+	// takes decides nothing. MigrateOn and BuildSearchIndexesOn set the bounds and Clock on a copy
+	// for storetest's template build.
 	locking pgmigrate.Locking
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
 // index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
 // the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
-// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
-// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
-// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
-// timers, a nil Clock as clock.Real() too (locking's doc lists them).
+// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of the
+// advisory unlock in freeKeyThenClose: locking's Clock, which a test or onBounds set, or clock.Real where
+// none is set, as in every Store Open returns. pgmigrate reads the same field itself for the
+// runner's own timers, a nil Clock as clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
@@ -338,6 +340,36 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // check every file again at each, about 100 ms of each run on a database that owes no migration.
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
+}
+
+// MigrateOn runs Migrate with the store's lock discipline on c, lockTimeout and statementTimeout,
+// without changing s (onBounds): each bound and pause the runner arms on the store's clock
+// (locking, lockMigrations) runs on c; lockTimeout is the Timeout, IndexBuildTimeout and RetryBudget
+// pgmigrate.Locking takes, so transactional and concurrent-index lock waits share the template's
+// bound and the run's cut (pgmigrate.Locking.ForRun) falls where its lock_timeout ends;
+// statementTimeout is its StatementTimeout, the statement_timeout of each statement of a
+// transactional migration. Only storetest's template build calls it, with lock_timeout at the test
+// binary's give-up and statement_timeout after it (storetest's templateBounds). Deployments call
+// Migrate, on the real clock, pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout,
+// pgmigrate.MigrationStatementTimeout and pgmigrate.LockTimeoutRetryBudget.
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
+}
+
+// MigrateSetOn is MigrateSet under MigrateOn's clock and bounds: storetest's tests of the template
+// build apply a set of their own under the bounds that build takes.
+func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
+}
+
+func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
+	on := *s
+	on.locking.Clock = c
+	on.locking.Timeout = lockTimeout
+	on.locking.IndexBuildTimeout = lockTimeout
+	on.locking.StatementTimeout = statementTimeout
+	on.locking.RetryBudget = lockTimeout
+	return &on
 }
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
@@ -702,8 +734,10 @@ func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
 // The close follows whatever the unlock answers: the session state is unknown after it, and the
 // connection never goes back to the pool.
 //
-// The unlock runs under a duty.LeaseCall of its own, the bound unlockMigrations' unlock has, and
-// never on ctx, so a cancelled caller's key is freed too. It cannot free the key on a connection
+// The unlock runs under a duty.LeaseCallOn on the store's clock, the bound unlockMigrations'
+// unlock has, and never on ctx, so a cancelled caller's key is freed too. A template's clock
+// moves this returned-error bound to its give-up; production keeps LeaseCall's real-clock bound.
+// It cannot free the key on a connection
 // pgx has already closed, as it closes one whose context ended inside a statement, nor on a broken
 // transport, nor where it answers false. The key then goes with the session, once Postgres ends
 // it, and a caller can meet it held until then; the error says the key was not freed, for the
@@ -714,7 +748,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
-	unlock, cancel := duty.LeaseCall()
+	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
 	var freed bool
 	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {

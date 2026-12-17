@@ -95,6 +95,16 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the throwaway Postgres login's one-iteration SCRAM password.
+    harness_test(
+        name = "postgres_scram_one_iteration_test",
+        src = "postgres-scram-one-iteration.test.sh",
+        data = [
+            "postgres-scram-one-iteration.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
     # under scripts/e2e.
     harness_test(

@@ -146,9 +146,19 @@ A store of a template's build has no test, so it ends them at the moment a wait 
 Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
 Under `-timeout 0`, where the binary has no deadline, the runner arms none of the three.
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
-No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
+Setting this Deadline changes no other bound or timer of a store returned to a test: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
 A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+
+Open's template migrations and search-index builds run on store copies with the same clock and bounds (`Store.MigrateOn`, `Store.BuildSearchIndexesOn`, `onBounds`).
+Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take `templateBounds`' lock_timeout to `MainGiveUpAt`; transactional statements take statement_timeout to `CleanupShare` after it.
+Concurrent builds still disable statement_timeout and transaction_timeout through pgmigrate's existing build path.
+The copy keeps the store's Deadline, so the post-build restore keeps its existing `MainGiveUpAt` end.
+The search-index watch takes its pooled connection on that copy's clock and lock timeout too.
+The advisory unlock's error is part of the build's result, so its `LeaseCallOn` uses that clock too, not a five-second wall-clock bound.
+Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, which the template's search-index test reads back as 300000 ms on the original store.
+PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
+The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.

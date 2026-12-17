@@ -211,7 +211,7 @@ const poolHeldChildEnv = "STORETEST_POOL_HELD_CHILD"
 const poolHeldChildTimeout = 35 * time.Second
 
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs
-// for the bound on a test's wait for an admin connection (adminExec), with no superuser and no
+// for the bound on a test's wait for an admin connection (createDatabase), with no superuser and no
 // variable to set. The child, under -timeout 35s, holds every connection of its admin pool itself
 // (shared.admin.Acquire, MaxConns times) and asks for an empty database (Empty). Empty must end on
 // its wait's deadline, the connect end, before half the margin past that end. A wait on

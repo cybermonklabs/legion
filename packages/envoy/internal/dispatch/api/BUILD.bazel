@@ -925,9 +925,10 @@ go_library(
 # Bazel): readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads
 # every .go, .ts and .tsx file. Neither opens a database. They run in api_repository_walk_test,
 # whose data is //:tree; api_test skips them, so a change outside this package's data reaches that
-# part alone. The database tests beside them (TestAProjectionRowCommitsOnlyWithItsNode, and
+# target alone. The database tests beside them (TestAProjectionRowCommitsOnlyWithItsNode, and
 # TestTheStoreAddsNoReachAndNoReadChangesShape, which reads the contracts' documents api_test
 # declares) run in api_test.
+# Each name in REPOSITORY_WALKS needs its declaring file in api_repository_walk_test's srcs.
 REPOSITORY_WALKS = [
     "TestEveryGateNameACommentNamesExists",
     "TestNoProjectionRowIsWrittenWithoutTheStore",
@@ -1212,6 +1213,7 @@ go_test(
         "coverage_test.go",
         "covered_repositories_test.go",
         "credential_requests_test.go",
+        "cursor_fill_scan_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
         "decision_block_checks_test.go",
@@ -1265,6 +1267,7 @@ go_test(
         "document_search_oracle_test.go",
         "document_search_test.go",
         "document_search_trigger_test.go",
+        "document_settle_clock_test.go",
         "document_size_test.go",
         "document_socket_heartbeat_test.go",
         "document_window_tick_test.go",
@@ -1639,6 +1642,7 @@ go_test(
         "project_repositories_test.go",
         "project_scope_test.go",
         "projection_store_test.go",
+        "projection_walk_test.go",
         "projects_test.go",
         "publisher_shutdown_test.go",
         "put_unchanged_v2_test.go",
@@ -2389,22 +2393,36 @@ go_test_part(
     tags = [],
 )
 
-# The repository walks (REPOSITORY_WALKS), sandboxed over the whole tree in their data: every
-# change selects them, and they start no database, so keeping them in a part of their own keeps
+# The repository walks (REPOSITORY_WALKS), sandboxed over the whole tree in their data, compile
+# only their source readers and shared support, not the API's application and database-test
+# closure: every change selects them, and they start no database, so a target of their own keeps
 # unrelated changes off the api_test parts that do.
 # keep
-go_test_part(
+go_test(
     name = "api_repository_walk_test",
-    of = "api_test",
+    timeout = "eternal",
+    srcs = [
+        "comment_names_test.go",
+        "cursor_fill_scan_test.go",
+        "module_source_test.go",
+        "projection_walk_test.go",
+    ],
     args = [
         "-test.run",
         anchored(REPOSITORY_WALKS),
+        # Match apiTestParallelism without starting api_test's database harness.
+        "-test.parallel",
+        "8",
     ],
     data = ["//:tree"],
     deadline = 900,
-    env = {},
-    services = [],
     tags = [],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/testcheckout",
+    ],
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
