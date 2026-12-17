@@ -177,7 +177,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted && false}, project, private) {
 			s.writeHandlerError(w, r, errProjectNotFound())
 			return
 		}

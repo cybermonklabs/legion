@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -29,7 +30,7 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
