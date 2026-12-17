@@ -288,9 +288,6 @@ def ci_run_targets():
         src = "graph-inputs.test.sh",
         data = [
             "ci-targets/targets.py",
-            "go_build_tags.py",
-            "go_legs.py",
-            "go_name_lists.py",
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",

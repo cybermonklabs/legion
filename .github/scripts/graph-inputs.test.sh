@@ -37,6 +37,8 @@
 #   placed                each test the full route leaves out, beside what runs it, passes;
 #   unplaced              each planted test no CI unit runs fails, named with why, and only that
 #                         case fails;
+#   held image            an image that a built image holds in its data passes, and fails once that
+#                         image holds it no more;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
 #                         the query and Bazel's error; the two cases that read no graph still pass,
 #                         and bazel-diff's go.work answer that lost its test still fails;
@@ -64,9 +66,8 @@ NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
-    "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg" "$tree/packages/envoy/run"
-  cp "$script_dir/graph_inputs.py" "$script_dir/go_legs.py" "$script_dir/go_build_tags.py" "$script_dir/go_name_lists.py" \
-    "$tree/.github/scripts/"
+    "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
+  cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
   cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
   # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
@@ -74,36 +75,24 @@ make_tree() {
     > "$tree/bazel/tree-aggregates.sh"
   chmod +x "$tree/bazel/tree-aggregates.sh"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
-  cat > "$tree/.github/workflows/ci.yaml" <<'YAML'
-on: push
-jobs:
-  native:
-    steps:
-      # - run: python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race 1 1
-      - run: |
-          # python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race 1 1
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go 1 1 | xargs -r go test --skip '^(TestElsewhere'"${skip_storm}"')$|^TestKept$/^sub$'
-YAML
-  printf 'jobs:\n  race:\n    steps:\n      - run: python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race 1 1\n' \
-    > "$tree/.github/workflows/uncalled.yaml"
-  printf 'packages/envoy:\n  envoy-go:\n    1:\n      - run\n  envoy-go-race:\n    1:\n      - raced\n  elsewhere:\n    built: envoy-go-build\n  unlisted: envoy-go\n' \
-    > "$tree/.github/go-legs.yaml"
+  echo 'on: push' > "$tree/.github/workflows/ci.yaml"
   cat > "$tree/.github/scripts/ci-leg.sh" <<'SH'
 #!/usr/bin/env bash
 SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
+HELD_PORT_IMAGE_TARGET=//packages/envoy:heldport_image
 OTHER_IMAGE_TARGET=//packages/envoy:other_image
 LOST_IMAGE_TARGET=//packages/envoy:lost_image
     build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
       --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
+    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
+      --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
+      "$HELD_PORT_IMAGE_TARGET"
     build_image ENVOY_OTHER_IMAGE "other:$GITHUB_SHA" "$readers" "$OTHER_IMAGE_TARGET"
 SH
   # shellcheck disable=SC2016 # the stand-in's $rules is graph-checks.sh's
   printf '#!/usr/bin/env bash\ncheck "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"\n' \
     > "$tree/.github/scripts/graph-checks.sh"
   printf '#!/usr/bin/env bash\n' > "$tree/bazel/test-inventory.sh"
-  printf 'package run\n\nfunc TestElsewhere(t *testing.T) {}\n' > "$tree/packages/envoy/run/alone_test.go"
-  printf 'package run\n\nfunc TestElsewhere(t *testing.T) {}\n\nfunc TestKept(t *testing.T) {}\n' \
-    > "$tree/packages/envoy/run/kept_test.go"
   echo 'runs: {using: composite, steps: []}' > "$tree/.github/actions/a/action.yml"
   printf '#!/usr/bin/env bash\ncat .omp-pin\n' > "$tree/.github/scripts/s.sh"
   echo v1 > "$tree/.omp-pin"
@@ -194,28 +183,12 @@ placement_rules() {
     '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:rig_binary","value":"rig.test"}]}'
   pinned_test //pkg:rig_binary go_test ''
   pinned_test //pkg:rig_user_test sh_test '"//pkg:rig"'
-  pinned_test //packages/envoy/run:run_test go_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/new:new_test go_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/run:part_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr args '"-test.run=^(TestKept|TestElsewhere)$"')"
-  pinned_test //packages/envoy/run:wrapped_test sh_test '"//packages/envoy/run:wrapped_test_inner"' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr data '"//packages/envoy/run:wrapped_test_inner"')"
-  pinned_test //packages/envoy/run:wrapped_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
-  pinned_test //packages/envoy/run:svc_test service_test '"//packages/envoy/run:svc_test_run","//packages/envoy/run:svc_test_inner"' \
-    "$(list_attr tags '"native-envoy-go"'),$(one_attr test //packages/envoy/run:svc_test_run),$(list_attr data '"//packages/envoy/run:svc_test_inner"')"
-  pinned_test //packages/envoy/run:svc_test_run sh_test '"//packages/envoy/run:svc_test_inner"' \
-    "$(list_attr tags '"manual","ci-service-inner"'),$(list_attr data '"//packages/envoy/run:svc_test_inner"')"
-  pinned_test //packages/envoy/run:svc_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
   pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
   pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
   pinned_test //bazel:inventory_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"')"
   pinned_test //bazel:checkout_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","test-inventory.sh"')"
-  pinned_test //packages/envoy/run:kept_whole_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr srcs '"//packages/envoy/run:kept_test.go"')"
-  pinned_test //packages/envoy/run:alt_levels_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr srcs '"//packages/envoy/run:kept_test.go"'),$(list_attr args '"-test.run=^TestElsewhere$/^sub$|^TestKept$/^sub$"')"
   for tag in manual slow merge-group-placement merge-group-excluded; do
     pinned_test "//pkg:${tag//-/_}_test" sh_test '' "$(list_attr tags "\"$tag\"")"
   done
@@ -227,12 +200,10 @@ case_dir() {
   local dir=$work/$1
   mkdir -p "$dir"
   printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
-    "$GUARD //.github/workflows:uncalled.yaml" \
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
     "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
-    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:go_legs.py" \
-    "$GUARD //.github/scripts:go_build_tags.py" "$GUARD //.github/scripts:go_name_lists.py" \
-    "$GUARD //.github/scripts:ci-leg.sh" "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
+    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
+    "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
 }
@@ -410,12 +381,6 @@ echo "unplaced"
 dir=$(case_dir unplaced)
 {
   placement_rules
-  pinned_test //packages/envoy/raced:raced_test go_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/built:built_test go_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/daemon/x:x_test go_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/run:shell_test sh_test '' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/run:skipped_part_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr args '"-test.run","^(TestElsewhere)$"')"
   pinned_test //packages/envoy:other_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
   pinned_test //packages/envoy:lost_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
   pinned_test //bazel:other_audit sh_test '"//pkg:audit_inner"' \
@@ -430,16 +395,6 @@ dir=$(case_dir unplaced)
   graph_rule //pkg:lost_rig rig_binaries '["//pkg:lost_binary"]' \
     '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:lost_binary","value":"lost.test"}]}'
   pinned_test //pkg:lost_binary go_test ''
-  graph_rule //pkg:native_rig rig_binaries '["//pkg:native_rig_binary"]' \
-    '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:native_rig_binary","value":"native.test"}]}'
-  pinned_test //pkg:native_rig_binary go_test ''
-  pinned_test //packages/envoy/run:rig_holder_test go_test '"//pkg:native_rig"' "$(list_attr tags '"native-envoy-go"')"
-  pinned_test //packages/envoy/run:alone_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr srcs '"//packages/envoy/run:alone_test.go"'),$(list_attr args '"-test.run=^TestElse"')"
-  pinned_test //packages/envoy/run:alone_whole_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr srcs '"//packages/envoy/run:alone_test.go"')"
-  pinned_test //packages/envoy/run:alone_sub_test go_test '' \
-    "$(list_attr tags '"native-envoy-go"'),$(list_attr srcs '"//packages/envoy/run:alone_test.go"'),$(list_attr args '"-test.run=^TestElsewhere$/^sub$"')"
   pinned_test //bazel:checkout_wrong_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","bazel/test-inventory.sh"')"
   pinned_test //packages/envoy:smoke_image sh_test '"//pkg:image_inner"' \
@@ -450,28 +405,12 @@ run unplaced
 out=$(cat "$work/unplaced.out")
 check "it fails" "$(is "$(cat "$work/unplaced.status")" 1)"
 check "only the placement case fails" "$(is "$(grep '^FAIL: ' "$work/unplaced.out")" "FAIL: every-test-target-placed")"
-check "a native test whose package is in a job only a comment or an unexecuted workflow runs fails, naming the job" \
-  "$(contains "$out" "^::error:://packages/envoy/raced:raced_test: tagged native-envoy-go, which every route leaves to the native Go legs, and .github/go-legs.yaml gives packages/envoy/raced to envoy-go-race leg 1, and no run: step of a workflow CI executes runs that through go_legs.py, so no CI unit runs it$")"
-check "a native test whose package is elsewhere fails, naming its runner" \
-  "$(contains "$out" "^::error:://packages/envoy/built:built_test: .* gives packages/envoy/built to elsewhere (envoy-go-build), and no run: step of a workflow CI executes runs that through go_legs.py, so no CI unit runs it$")"
-check "a native test outside every module fails, saying so" \
-  "$(contains "$out" "^::error:://packages/daemon/x:x_test: .* and its package packages/daemon/x is in no module of .github/go-legs.yaml, so no CI unit runs it$")"
-check "a native test that is no Go test fails, naming its kind" \
-  "$(contains "$out" "^::error:://packages/envoy/run:shell_test: .* and it is a sh_test that holds no go_test, and a native leg runs only go test, so no CI unit runs it$")"
-check "a native part whose -test.run names only skipped tests fails, naming them" \
-  "$(contains "$out" "^::error:://packages/envoy/run:skipped_part_test: .* and each test it selects (TestElsewhere) is in the --skip of the native step that runs packages/envoy/run, so no CI unit runs it$")"
-check "a native part whose prefix -test.run selects only a skipped test fails" \
-  "$(contains "$out" "^::error:://packages/envoy/run:alone_test: .* and each test it selects (TestElsewhere) is in the --skip of the native step that runs packages/envoy/run, so no CI unit runs it$")"
-check "a native target with no -test.run whose only test is skipped fails" \
-  "$(contains "$out" "^::error:://packages/envoy/run:alone_whole_test: .* and each test it selects (TestElsewhere) is in the --skip of the native step that runs packages/envoy/run, so no CI unit runs it$")"
-check "a native part whose -test.run selects a subtest of a skipped test fails" \
-  "$(contains "$out" "^::error:://packages/envoy/run:alone_sub_test: .* and each test it selects (TestElsewhere) is in the --skip of the native step that runs packages/envoy/run, so no CI unit runs it$")"
 check "a checkout audit whose script is read from its --in directory fails, naming that path" \
   "$(contains "$out" "^::error:://bazel:checkout_wrong_audit: .* and its program bazel/bazel/test-inventory.sh is none that a check line there runs, so no CI unit runs it$")"
 check "an inner held only by an image target fails, naming the image" \
   "$(contains "$out" "^::error:://pkg:image_inner: tagged ci-inner, .* (only //packages/envoy:smoke_image holds it), so no CI unit runs it$")"
 check "an image built only for a variable no placed test inherits fails, naming the variable" \
-  "$(contains "$out" "^::error:://packages/envoy:other_image: tagged ci-shared-image, which every route leaves to the image leg's prepare, and .github/scripts/ci-leg.sh builds it only for a test that inherits ENVOY_OTHER_IMAGE, and the full route places none, so no CI unit runs it$")"
+  "$(contains "$out" "^::error:://packages/envoy:other_image: tagged ci-shared-image, which every route leaves to the image leg's prepare, and .github/scripts/ci-leg.sh builds it only for a test that inherits ENVOY_OTHER_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
 check "an image no build_image call builds fails, saying so" \
   "$(contains "$out" "^::error:://packages/envoy:lost_image: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
 check "an audit whose program no check runs fails, naming the program" \
@@ -486,9 +425,29 @@ check "an inner held only by an audit graph-checks.sh runs fails, naming the aud
   "$(contains "$out" "^::error:://pkg:script_inner: tagged ci-inner, .* (only //bazel:inventory_audit2 holds it), so no CI unit runs it$")"
 check "a rig executable whose collector no test holds fails, naming the collector" \
   "$(contains "$out" "^::error:://pkg:lost_binary: an executable of //pkg:lost_rig, which no route selects since the skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector, so no CI unit runs it$")"
-check "a rig executable whose collector only a native test holds fails" \
-  "$(contains "$out" "^::error:://pkg:native_rig_binary: an executable of //pkg:native_rig, .* holds that collector, so no CI unit runs it$")"
-check "it names nothing else" "$(is "$(errors unplaced)" 19)"
+check "it names nothing else" "$(is "$(errors unplaced)" 10)"
+
+echo "held image"
+held_image_rules() {
+  pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //pkg:heldport_reader_test sh_test '' \
+    "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_HELD_PORT_IMAGE"')"
+}
+{
+  held_image_rules
+  pinned_test //packages/envoy:heldport_image sh_test '"//packages/envoy:smoke_image"' \
+    "$(list_attr tags '"ci-shared-image","x86_64"'),$(list_attr data '"//packages/envoy:smoke_image"')"
+} > "$(case_dir held_image)/rules"
+run held_image
+check "an image that a built image holds in its data passes" "$(is "$(cat "$work/held_image.status")" 0)"
+{
+  held_image_rules
+  pinned_test //packages/envoy:heldport_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+} > "$(case_dir held_image_cut)/rules"
+run held_image_cut
+check "once the built image holds it no more, it fails, naming its variable" \
+  "$(contains "$(cat "$work/held_image_cut.out")" "^::error:://packages/envoy:smoke_image: .* builds it only for a test that inherits ENVOY_SMOKE_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors held_image_cut)" 1)"
 
 echo "query fails"
 touch "$(case_dir query)/query-fails"
