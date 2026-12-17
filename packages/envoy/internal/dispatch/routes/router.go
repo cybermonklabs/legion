@@ -532,9 +532,9 @@ type router struct {
 	// eventHead is what GET /auth/whoami answers as event_head: the context's own (AppContext's
 	// eventHead) when it names one, else the registered API server's (api.Background's EventHead).
 	eventHead func(context.Context) (int64, error)
-	// bearerLogin is the registered API server's resolution of a page's bearer (api.Background's
-	// BearerLogin), which GET /auth/whoami answers a request that presents one with.
-	bearerLogin func(http.ResponseWriter, *http.Request) (string, bool)
+	// pageLogin is the registered API server's admission of a page's credential (api.Background's
+	// PageLogin), which GET /auth/whoami answers.
+	pageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	// pagePolicies keeps the report-only policy of each page servePage served, by the page's
 	// pageTag.
 	pagePolicies pagePolicies
@@ -619,7 +619,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	r.bearerLogin = background.BearerLogin
+	r.pageLogin = background.PageLogin
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
@@ -846,9 +846,12 @@ type whoamiAnswer struct {
 	PrincipalKey string `json:"principal_key,omitempty"`
 }
 
-// authWhoami answers the signed-in person (pageLogin) and event_head, the decimal id at or below
-// which every event is final (api.Background's EventHead), read after the sign-in check and before
-// the answer is written. The page starts every read
+// authWhoami answers the person the page's credential signs in (api.Background's PageLogin) and
+// event_head, the decimal id at or below which every event is final (api.Background's EventHead),
+// read after the sign-in check and before the answer is written. A bearer is answered by the person
+// it acts for, a cookie beside it deciding nothing, and no answer sets a cookie, so a bearer stays
+// an agent's page's only credential. Only the browser's sign-in names a principal, whose key
+// partitions what the browser keeps (principalOf). The page starts every read
 // the event feed keeps current only once whoami has answered, and resumes its first events
 // subscription from event_head, so a change committed while it loads is replayed rather than
 // missed. A head it cannot answer is a 503, never a whoami without it: a page that took a missing
@@ -859,9 +862,21 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, principal, verified, ok := r.pageLogin(w, req)
+	email, signIn, ok := r.pageLogin(w, req)
 	if !ok {
 		return
+	}
+	answer := whoamiAnswer{Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if signIn {
+		principal, verified, err := r.principalOf(req, email)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		if verified {
+			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+		}
 	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
@@ -876,11 +891,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if verified {
-		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
-	}
+	answer.EventHead = strconv.FormatInt(head, 10)
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -890,27 +901,6 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
-}
-
-// pageLogin is the person a page is signed in as: for a request that presents a credential in its
-// Authorization header, which an agent's page sends as its bearer, the person that credential acts
-// for as the API resolves it (api.Background's BearerLogin), a cookie beside it deciding nothing;
-// for any other request, the person its sign-in names, with the verified browser principal it
-// names (browserPrincipal), named in the access log. Either writes the refusal of a request that
-// signs in no person and answers false, and neither sets a cookie, so a bearer stays the agent's
-// page's only credential.
-func (r *router) pageLogin(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool, bool) {
-	if _, present := auth.BearerToken(req); present {
-		login, ok := r.bearerLogin(w, req)
-		return login, auth.Principal{}, false, ok
-	}
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, err)
-		return "", auth.Principal{}, false, false
-	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	return email, principal, verified, true
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.

@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -21,10 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,8 +44,10 @@ import (
 // the API gives that token: the identity read names the token's owner, the document socket opens
 // read-write for a token that writes and read-only for a read-only one, a page write passes the
 // login check when the owner pressed it, a token without the person scope opens neither, a cookie
-// beside the bearer decides nothing, a revoked token's sockets close at their next heartbeat, and
-// a broker token's spent proof is refused as everywhere else. The people sign in as production
+// beside the bearer decides nothing, a revoked token's sockets close at their next heartbeat, a
+// broker token's spent proof is refused as everywhere else, a document of a project the owner
+// cannot see is refused to the bearer as to the owner's cookie, and a socket of either closes at
+// its next heartbeat once the owner loses the document's project. The people sign in as production
 // signs them in, through the sign-in issuer's code flow, and the tokens are minted through the
 // route a person mints one on.
 func TestAnAgentBearerInThePage(t *testing.T) {
@@ -326,6 +332,89 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Private project", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "the agent's page", "person")
+		private := rig.privateDocument(t)
+
+		if answer := whoamiOfBearer(t, rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil))); answer.Login != agentBearerOwner {
+			t.Fatalf("whoami under the owner's bearer answered %+v, want the owner %s: the identity read names no document", answer, agentBearerOwner)
+		}
+		for _, credential := range []struct {
+			name    string
+			header  http.Header
+			present func(*http.Request)
+		}{
+			{"the owner's bearer", bearerHeader(token.Token), func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token.Token) }},
+			{"the owner's cookie", cookieHeader(rig.owner), func(r *http.Request) {
+				r.AddCookie(rig.owner)
+				r.Header.Set("Sec-Fetch-Site", "same-origin")
+			}},
+		} {
+			read := rig.request(http.MethodGet, "/api/v1/artifacts/"+private+"/text", nil)
+			credential.present(read)
+			if refused := rig.serve(read); refused.Code != http.StatusNotFound {
+				t.Fatalf("a read of the private project's document under %s answered %d %s, want the API's 404", credential.name, refused.Code, refused.Body.String())
+			}
+			if status, body, accepted := rig.dialDocument(t, private, credential.header); accepted || status != http.StatusNotFound {
+				t.Errorf("the document socket of the private project's document under %s answered %d %q (accepted %t), want 404: the socket upgrade is refused as the API refuses the read",
+					credential.name, status, body, accepted)
+			}
+			mark := rig.request(http.MethodPut, "/api/v1/me/documents/"+private+"/read", map[string]int{"version": 1})
+			credential.present(mark)
+			mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
+			if refused := rig.serve(mark); refused.Code != http.StatusNotFound || refusalCode(refused) != "ARTIFACT_NOT_FOUND" {
+				t.Errorf("a page write to the private project's document under %s answered %d %s, want 404 ARTIFACT_NOT_FOUND as the API refuses the read",
+					credential.name, refused.Code, refused.Body.String())
+			}
+		}
+	})
+
+	t.Run("Project lost", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		opened := fake.Now()
+		rig := newAgentBearerRig(t, fake)
+		token := rig.mint(t, "the agent's page", "person")
+
+		sockets := []struct {
+			name string
+			peer *documentPeer
+		}{
+			{"the cookie's socket", nil},
+			{"the bearer's socket", nil},
+		}
+		for index, header := range []http.Header{cookieHeader(rig.owner), bearerHeader(token.Token)} {
+			peer, scope := rig.openDocument(t, header)
+			if scope != "read-write" {
+				t.Fatalf("%s answered %q, want read-write", sockets[index].name, scope)
+			}
+			rig.roomState(t, peer)
+			sockets[index].peer = peer
+		}
+		// The third heartbeat armed for both proves each found its person reading the project at
+		// the first (the Revoke row says why).
+		first := opened.Add(agentBearerHeartbeat)
+		awaitBothArmed(t, fake, first)
+		fake.Set(first)
+		awaitBothArmed(t, fake, first.Add(agentBearerHeartbeat))
+		fake.Set(first.Add(agentBearerHeartbeat))
+		next := first.Add(2 * agentBearerHeartbeat)
+		awaitBothArmed(t, fake, next)
+
+		rig.giveProjectAway(t)
+		closeByTheNextHeartbeat(t, fake, next, sockets[0].peer.Ended, sockets[1].peer.Ended)
+		for _, socket := range sockets {
+			// The socket is closed, so the write may fail; what counts is that nothing of it is
+			// applied.
+			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
+		}
+		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
+			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
+		}
+	})
 }
 
 const (
@@ -339,18 +428,25 @@ const (
 	// agentBearerHeartbeat is how often a socket resolves its caller again on a rig whose server
 	// clock the row moves; no other timer of the server is armed at its multiples.
 	agentBearerHeartbeat = 7 * time.Second
+	// agentBearerProject is the project the owner creates, public until a row gives it away
+	// (giveProjectAway), and agentBearerPrivate the private project the other person owns
+	// (privateDocument).
+	agentBearerProject = "TEST"
+	agentBearerPrivate = "PRIV"
 )
 
 // agentBearerRig is a Dispatch router over a database of its own, whose people sign in through
 // the sign-in issuer's code flow with the cookie identity production runs (cmd/dispatch's
 // signin.go), whose broker tokens a stub secrets broker answers for, and which serves its sockets
 // on a listener of its own. The owner and the other person are signed in, and the owner has
-// created an issue whose spec is artifactID.
+// created the project agentBearerProject and an issue in it whose spec is artifactID.
 type agentBearerRig struct {
 	handler    http.Handler
 	server     *httptest.Server
 	broker     *ciphertokentest.StubBroker
 	logged     *logtest.Buffer
+	database   *store.Store
+	events     *events.Broker
 	owner      *http.Cookie
 	other      *http.Cookie
 	artifactID string
@@ -415,7 +511,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
 
-	rig := &agentBearerRig{handler: handler, server: server, broker: broker, logged: logged}
+	rig := &agentBearerRig{handler: handler, server: server, broker: broker, logged: logged, database: database, events: ctx.apiDeps.Events}
 	signIn := &signInRig{handler: handler, ctx: ctx, issuer: issuer}
 	for _, person := range []struct {
 		subject, email string
@@ -432,20 +528,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 		}
 	}
 
-	if created := rig.cookieRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
-		t.Fatalf("create the project: %d %s", created.Code, created.Body.String())
-	}
-	created := rig.cookieRequest(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "The agent's page", "spec": "The spec."})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
-	}
-	var issue struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	if err := json.Unmarshal(created.Body.Bytes(), &issue); err != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("decode the issue %s: %v", created.Body.String(), err)
-	}
-	rig.artifactID = issue.PrimaryArtifactID
+	rig.artifactID = rig.createSpec(t, rig.owner, agentBearerProject, "The agent's page")
 	return rig
 }
 
@@ -485,10 +568,74 @@ func (rig *agentBearerRig) bearerRequest(method, path, token string, body any) *
 // same-origin request the cookie fence admits.
 func (rig *agentBearerRig) cookieRequest(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	return rig.cookieRequestAs(t, rig.owner, method, path, body)
+}
+
+// cookieRequestAs is cookieRequest from the page of the person cookie signs in.
+func (rig *agentBearerRig) cookieRequestAs(t *testing.T, cookie *http.Cookie, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
 	request := rig.request(method, path, body)
-	request.AddCookie(rig.owner)
+	request.AddCookie(cookie)
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	return rig.serve(request)
+}
+
+// createSpec creates project from the page of the person cookie signs in, and an issue in it
+// titled title with a spec, and answers the spec's id.
+func (rig *agentBearerRig) createSpec(t *testing.T, cookie *http.Cookie, project, title string) string {
+	t.Helper()
+	if created := rig.cookieRequestAs(t, cookie, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project %s: %d %s", project, created.Code, created.Body.String())
+	}
+	created := rig.cookieRequestAs(t, cookie, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": title, "spec": "The spec."})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue %q: %d %s", title, created.Code, created.Body.String())
+	}
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &issue); err != nil || issue.PrimaryArtifactID == "" {
+		t.Fatalf("decode the issue %s: %v", created.Body.String(), err)
+	}
+	return issue.PrimaryArtifactID
+}
+
+// privateDocument is the spec of an issue in agentBearerPrivate, which the other person creates
+// and makes private, so the owner cannot see it.
+func (rig *agentBearerRig) privateDocument(t *testing.T) string {
+	t.Helper()
+	document := rig.createSpec(t, rig.other, agentBearerPrivate, "A private issue")
+	rig.makePrivate(t, agentBearerPrivate, agentBearerOther)
+	return document
+}
+
+// giveProjectAway gives agentBearerProject to the other person and makes it private, so the owner
+// no longer sees it.
+func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
+	t.Helper()
+	rig.makePrivate(t, agentBearerProject, agentBearerOther)
+}
+
+// makePrivate gives project to owner and makes it private, in one transaction, as the project's
+// access writes do.
+func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access write of %s: %v", project, err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: owner}
+	if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
+		t.Fatalf("give %s to %s: %v", project, owner, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", project, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access write of %s: %v", project, err)
+	}
 }
 
 // mintedToken is the answer of POST /api/v1/me/agent-tokens: the token's id and its plaintext.
@@ -511,12 +658,18 @@ func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) min
 // documentText is the document's text as the owner's page reads it.
 func (rig *agentBearerRig) documentText(t *testing.T) string {
 	t.Helper()
-	response := rig.cookieRequest(t, http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", nil)
+	return rig.documentTextAs(t, rig.owner, rig.artifactID)
+}
+
+// documentTextAs is the text of document as the page of the person cookie signs in reads it.
+func (rig *agentBearerRig) documentTextAs(t *testing.T, cookie *http.Cookie, document string) string {
+	t.Helper()
+	response := rig.cookieRequestAs(t, cookie, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil)
 	var text struct {
 		Markdown string `json:"markdown"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
-		t.Fatalf("read the document's text: %d %s (%v)", response.Code, response.Body.String(), err)
+		t.Fatalf("read the text of %s: %d %s (%v)", document, response.Code, response.Body.String(), err)
 	}
 	return text.Markdown
 }
@@ -534,16 +687,16 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 	return read.Version
 }
 
-// documentURL is the document socket's address as the page's editor opens it.
-func (rig *agentBearerRig) documentURL() string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + rig.artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+// documentURL is the address of document's socket as the page's editor opens it.
+func (rig *agentBearerRig) documentURL(document string) string {
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
 // openDocument opens the document's socket with header on the upgrade and sends its token, and
 // answers the peer and the scope the room granted, "read-write" or "readonly".
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
 	t.Helper()
-	peer := &documentPeer{Peer: docstest.Dial(t, rig.documentURL(), header, rig.artifactID, crdt.New()), asked: 1}
+	peer := &documentPeer{Peer: docstest.Dial(t, rig.documentURL(rig.artifactID), header, rig.artifactID, crdt.New()), asked: 1}
 	scope, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 	if err != nil {
 		t.Fatalf("authenticate the document socket: %v", err)
@@ -551,22 +704,33 @@ func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*docu
 	return peer, scope
 }
 
-// refusedUpgrade dials the document socket with header and answers the status and body of the
+// refusedUpgrade dials the document's socket with header and answers the status and body of the
 // refused upgrade, failing the test when the upgrade is accepted.
 func (rig *agentBearerRig) refusedUpgrade(t *testing.T, header http.Header) (int, string) {
 	t.Helper()
-	connection, response, err := gws.DefaultDialer.Dial(rig.documentURL(), header)
-	if err == nil {
-		_ = connection.Close()
+	status, body, accepted := rig.dialDocument(t, rig.artifactID, header)
+	if accepted {
 		t.Fatal("the document socket's upgrade was accepted")
 	}
+	return status, body
+}
+
+// dialDocument dials document's socket with header and answers the upgrade's status, the body of a
+// refused upgrade, and whether the upgrade was accepted, closing an accepted socket at once.
+func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header http.Header) (int, string, bool) {
+	t.Helper()
+	connection, response, err := gws.DefaultDialer.Dial(rig.documentURL(document), header)
+	if err == nil {
+		_ = connection.Close()
+		return response.StatusCode, "", true
+	}
 	if response == nil {
-		t.Fatalf("the document socket's upgrade failed with no answer: %v", err)
+		t.Fatalf("the socket of %s failed with no answer: %v", document, err)
 	}
 	defer response.Body.Close()
 	var body bytes.Buffer
 	_, _ = body.ReadFrom(response.Body)
-	return response.StatusCode, body.String()
+	return response.StatusCode, body.String(), false
 }
 
 // documentPeer is a document socket a row opened, counting the answers to the room's document it
@@ -608,6 +772,15 @@ func (rig *agentBearerRig) roomState(t *testing.T, peer *documentPeer) string {
 // sends the update it made, as a keystroke does.
 func typeParagraph(t *testing.T, peer *documentPeer, text string) {
 	t.Helper()
+	if err := peer.Write(ygsync.EncodeUpdate(typedUpdate(t, peer, text))); err != nil {
+		t.Fatalf("send the typed paragraph: %v", err)
+	}
+}
+
+// typedUpdate appends a paragraph of text to peer's copy of the document in one transaction and
+// answers the update it made, unsent.
+func typedUpdate(t *testing.T, peer *documentPeer, text string) []byte {
+	t.Helper()
 	typed, err := pmdoc.Parse(text)
 	if err != nil {
 		t.Fatalf("parse %q: %v", text, err)
@@ -626,9 +799,7 @@ func typeParagraph(t *testing.T, peer *documentPeer, text string) {
 	if changeErr != nil || update == nil {
 		t.Fatalf("type %q: update of %d bytes (%v)", text, len(update), changeErr)
 	}
-	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the typed paragraph: %v", err)
-	}
+	return update
 }
 
 // renderDocument is the markdown document renders.
@@ -648,6 +819,11 @@ func renderDocument(t *testing.T, document *crdt.Doc) string {
 // bearerHeader is the upgrade header of an agent's page: its bearer, and no cookie.
 func bearerHeader(token string) http.Header {
 	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+// cookieHeader is the upgrade header of a person's own page: their session cookie, and no bearer.
+func cookieHeader(cookie *http.Cookie) http.Header {
+	return http.Header{"Cookie": {(&http.Cookie{Name: cookie.Name, Value: cookie.Value}).String()}}
 }
 
 // whoamiOfBearer decodes a whoami answer, failing the test unless it is a 200.
@@ -728,11 +904,11 @@ func armedAt(armed []time.Time, at time.Time) int {
 }
 
 // closeByTheNextHeartbeat moves the server's clock to next, the heartbeat armed when the row changed
-// the token, then to the heartbeat after it once each socket still open has armed that one, and
-// fails the test unless every socket closes before any arms the heartbeat after those. The server
-// arms a socket's next heartbeat as it takes one, takes it only once the check before it has
-// returned, and stops a closed socket's heartbeat, so that last heartbeat armed means a check at
-// next found the token still admitting its socket. A socket that stays open fails the row within
+// the token or the project, then to the heartbeat after it once each socket still open has armed
+// that one, and fails the test unless every socket closes before any arms the heartbeat after
+// those. The server arms a socket's next heartbeat as it takes one, takes it only once the check
+// before it has returned, and stops a closed socket's heartbeat, so that last heartbeat armed means
+// a check at next found its socket still admitted. A socket that stays open fails the row within
 // those heartbeats of the row's own clock, rather than at the test binary's deadline.
 func closeByTheNextHeartbeat(t *testing.T, fake *clocktest.Fake, next time.Time, ended ...<-chan struct{}) {
 	t.Helper()
@@ -764,6 +940,6 @@ func closeByTheNextHeartbeat(t *testing.T, fake *clocktest.Fake, next time.Time,
 		return armed, armedAt(armed, last) > 0 || open() == 0
 	})
 	if armedAt(armed, last) > 0 {
-		t.Fatalf("%d of %d sockets stayed open through the heartbeat after the token changed (deadlines armed: %v), want each closed at the first heartbeat after it", open(), len(ended), armed)
+		t.Fatalf("%d of %d sockets stayed open through the heartbeat after the row's change (deadlines armed: %v), want each closed at the first heartbeat after it", open(), len(ended), armed)
 	}
 }

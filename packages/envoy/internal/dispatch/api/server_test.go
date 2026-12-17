@@ -2546,10 +2546,6 @@ type socketStandIn func(http.ResponseWriter, *http.Request)
 
 func (serve socketStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) { serve(w, r) }
 
-func (serve socketStandIn) ServeSignedIn(w http.ResponseWriter, r *http.Request, _ string) {
-	serve(w, r)
-}
-
 func (socketStandIn) RefuseHiddenDocument(w http.ResponseWriter) {
 	http.Error(w, "document not found", http.StatusNotFound)
 }
@@ -2665,7 +2661,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and the socket admits a bearer only with the person scope (admitDocumentSocketCaller). The
+// person, and the socket admits a bearer only with the person scope (admitDocumentSocket). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {

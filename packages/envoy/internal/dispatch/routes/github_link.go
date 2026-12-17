@@ -564,23 +564,29 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 
 // browserPrincipal is the request's person, as the deployment's identity signs them in (Login),
 // and the verified browser principal the request's own credential names for that person
-// (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
-// principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
-// and none.
+// (principalOf).
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
 	email, err := r.ctx.Identity.Login(req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
-	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
-	if !ok {
-		return email, auth.Principal{}, false, nil
-	}
-	principal, found, err := principals.Principal(req, email)
+	principal, found, err := r.principalOf(req, email)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
 	return email, principal, found, nil
+}
+
+// principalOf is the verified browser principal req's own credential names for email, the person
+// the deployment's identity signed in for req (identity.PrincipalIdentity's Principal, which signs
+// nobody in again); an identity that names no principal (a header identity, a server nobody signs
+// in to) answers none.
+func (r *router) principalOf(req *http.Request, email string) (auth.Principal, bool, error) {
+	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
+	if !ok {
+		return auth.Principal{}, false, nil
+	}
+	return principals.Principal(req, email)
 }
 
 // sourceGeneration is the session generation of req's session cookie, which a cookie identity has

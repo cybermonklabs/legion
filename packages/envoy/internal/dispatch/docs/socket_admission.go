@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -280,21 +279,7 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	caller, err := s.resolveSocketCaller(r)
-	s.serveSocket(w, r, caller, err)
-}
-
-// ServeSignedIn serves a document socket request whose sign-in the caller has read already as
-// login, the person it admits, Proven as resolveSocketCaller admits one, and reads the sign-in no
-// second time: the API's check of the room's project reads it to judge the room and names the
-// person on the request's access-log line (api.seenDocumentSocket), then hands it here. It is
-// ServeHTTP in every other step.
-func (s *Service) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
-	s.serveSocket(w, r, SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}, nil)
-}
-
-// serveSocket is ServeHTTP for a request whose sign-in admitted caller, or failed with signIn.
-func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, caller SocketCaller, signIn error) {
+	caller, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
@@ -455,11 +440,11 @@ func documentNotFound(w http.ResponseWriter) {
 	http.Error(w, "document not found", http.StatusNotFound)
 }
 
-// RefuseHiddenDocument answers a document socket's request for a document whose project the person
+// RefuseHiddenDocument answers a document socket's request for a document whose project the caller
 // does not read as ServeHTTP answers a room no document has: 404 with the same body and the same
-// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its check of
-// the document's project refuses the person (seenDocumentSocket), before the service reads anything
-// of the room.
+// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its
+// admission's check of the document's project refuses the caller (api.admitDocumentSocket), before
+// the service reads anything of the room.
 func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
@@ -469,9 +454,9 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 
 // RefuseSignIn answers a document socket's request whose sign-in did not resolve as ServeHTTP
 // answers one: 503 SIGNIN_UNAVAILABLE where the issuer could not be asked (identity.WriteError),
-// else 401, with the process header (ProcessHeader). The API calls it when its own read of the
-// sign-in, made for its check of the document's project (seenDocumentSocket), fails, so the service
-// never reads the sign-in a second time and admits a socket the check never judged.
+// else 401, with the process header (ProcessHeader). The API calls it when its admission's read of
+// the sign-in fails (api.admitDocumentSocket), so the service never reads the sign-in a second time
+// and admits a socket the admission never judged.
 func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)

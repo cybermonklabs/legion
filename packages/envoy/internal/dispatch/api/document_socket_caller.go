@@ -10,117 +10,196 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// pageCaller is the credential of a request a page sends - a person's browser, or an agent's page
+// that presents a person's own token as its bearer - resolved once, as every route resolves its
+// caller (optionalActor): the sign-in, or the credential the Authorization header presents, which
+// a sign-in cookie beside it never replaces. It is the one admission of a page: the identity read
+// (pageLogin), the document socket's upgrade (admitDocumentSocket) and heartbeat
+// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
+// read it, so a cookie and a bearer get the same answer on each, and every route whose path names
+// a document holds it to the projects that credential reads (withinSeenDocument).
+type pageCaller struct {
+	// caller is the credential as optionalActor resolved it, with its own list of projects, which
+	// callerReads reads: a personal token reads what its list lets it read, never everything its
+	// person reads at a browser.
+	caller model.Actor
+	human  bool
+}
+
+// errNoPagePerson refuses a credential that acts for no person: a page signs in a person and
+// nobody else.
+var errNoPagePerson = errorf(apicode.Unauthorized,
+	"this request's credential does not hold the "+model.ScopePerson+" scope, so it signs no person in to the page")
+
+// pageCallerOf is r's credential as the page's admission reads it. A credential that does not
+// resolve is optionalActor's refusal, and one that resolves but acts for no person is
+// errNoPagePerson, with the caller it resolved.
+func (s *server) pageCallerOf(r *http.Request) (pageCaller, error) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		return pageCaller{}, err
+	}
+	page := pageCaller{caller: caller, human: human}
+	if !caller.Credential.Holds(model.ScopePerson) {
+		return page, errNoPagePerson
+	}
+	return page, nil
+}
+
+// person is the person page signs in, as actingPerson builds a person's actor. Its credential
+// holds the person scope (pageCallerOf).
+func (page pageCaller) person() model.Actor {
+	return personActor(page.caller, page.caller.Credential.Session)
+}
+
+// readsDocument answers whether page's credential reads the project of the document id names now
+// (callerReads). A document of no project, an agent's conversation file, and an id no document has
+// are the document service's to answer.
+func (s *server) readsDocument(ctx context.Context, page pageCaller, id string) (bool, error) {
+	project, _, err := artifactProject(asof.WithoutCut(ctx), s.deps.Store.Pool, id)
+	if err != nil || project == "" {
+		return err == nil, err
+	}
+	return s.callerReads(ctx, page.caller, project)
+}
+
+// pageLogin is the person GET /auth/whoami answers (Background.PageLogin), and whether r's
+// credential is the browser's sign-in, whose verified principal the routes package reads. A
+// refusal is written: a sign-in that does not resolve as the /auth routes refuse it
+// (identity.WriteError), and a bearer as every route refuses its credential; one that acts for no
+// person 401. The answer's event_head is the present, so it refuses what the limited-token gate
+// refuses on a read of the present (refuseLimitedToken): an approve-only token 403
+// APPROVE_ONLY_TOKEN, and a token that reads Dispatch as of a cut 403 AS_OF_TOKEN_NOT_SERVED. The
+// identity read names no document, so no project is read.
+func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string, signIn, ok bool) {
+	page, err := s.pageCallerOf(r)
+	switch {
+	case err != nil && presentsAuthorization(r):
+		s.writeAuthenticationError(w, r, err)
+	case err != nil:
+		identity.WriteError(w, err)
+	case page.caller.Credential.ApproveOnly:
+		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
+	case !page.caller.Credential.Cut.IsZero():
+		writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(page.caller.Credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
+	default:
+		return page.person().ID, page.human, true
+	}
+	return "", false, false
+}
+
+// authWhoamiRoute is the page's identity read as a refusal names it: the routes package mounts it,
+// and pageLogin answers it.
+const authWhoamiRoute = http.MethodGet + " /auth/whoami"
+
+// documentSocket is the document service as GET /ws/doc/{room} hands it a socket: the socket the
+// admission admitted, and the service's own answers to a room hidden from the caller and to a
+// sign-in that does not resolve, so a refusal here reads as the service's would.
+type documentSocket interface {
+	ServeHTTP(http.ResponseWriter, *http.Request)
+	RefuseHiddenDocument(http.ResponseWriter)
+	RefuseSignIn(http.ResponseWriter, error)
+}
 
 // documentSocketRoute is GET /ws/doc/{room} as the limited-token gate reads it
 // (refuseLimitedToken): a read of the present, since the socket serves the live document and holds
 // no past answer. A read-only token passes the gate and is admitted read-only
-// (admitDocumentSocketCaller). A token that carries a cut, a results token and an approve-only
-// token are each refused 403 there, as on GET /ws/live and on every API read of that kind, so the
-// socket gives no credential more than the API gives it.
+// (admitDocumentSocket). A token that carries a cut, a results token and an approve-only token are
+// each refused 403 there, as on GET /ws/live and on every API read of that kind, so the socket gives
+// no credential more than the API gives it.
 var documentSocketRoute = apiRoute{routeRow: routeRow{
 	Method:  http.MethodGet,
 	Pattern: documentSocketPath.Pattern(),
 	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 }}
 
-// admitDocumentSocketCaller hands the document service the caller of a document socket whose
-// upgrade presents a credential in its Authorization header, resolved as every route resolves its
-// caller (optionalActor): the bearer keeps the scopes, the read-only mark, the owner and the
-// access-log record the API gives it, and a sign-in cookie sent beside it decides nothing. The
-// credential is refused as bearerPerson refuses it, a read-only one joins its room read-only
-// (docs.SocketCaller.ReadOnly), and what admitted it is recorded for the socket's heartbeat
-// (admittedSocketCredential). An upgrade that presents none is held to the room's project by its
-// sign-in (seenDocumentSocket).
-func (s *server) admitDocumentSocketCaller(socket documentSocket) http.HandlerFunc {
-	signedIn := s.seenDocumentSocket(socket)
+// admitDocumentSocket hands socket a document socket whose page's admission admits it
+// (pageCallerOf), with the person it signs in and whether that credential reads only
+// (docs.WithSocketCaller), and records what admitted it for the socket's heartbeat
+// (socketAdmission). A sign-in that does not resolve is refused as the service refuses one
+// (docs.Service.RefuseSignIn); a bearer that does not resolve, or a credential that acts for no
+// person, as every route refuses it. A room of a document whose project the credential does not
+// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
+// so the two cannot be told apart; a project that cannot be read is refused the same way, so the
+// socket never opens on a check that did not run. A room the service refuses by its spelling (no id
+// as Dispatch writes it) reads no project and goes on to the service, which refuses it before it
+// reads anything.
+func (s *server) admitDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !presentsAuthorization(r) {
-			signedIn(w, r)
+		page, err := s.pageCallerOf(r)
+		switch {
+		case err != nil && presentsAuthorization(r):
+			s.writeAuthenticationError(w, r, err)
+			return
+		case err != nil:
+			socket.RefuseSignIn(w, err)
 			return
 		}
-		person, credential, ok := s.bearerPerson(w, r)
-		if !ok {
-			return
+		if room := r.PathValue("room"); canonicalUUID(room) {
+			reads, err := s.readsDocument(r.Context(), page, room)
+			if err != nil {
+				s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+			}
+			if !reads {
+				socket.RefuseHiddenDocument(w)
+				return
+			}
 		}
-		if admitted, held := r.Context().Value(admittedSocketCredentialKey{}).(*atomic.Pointer[admittedSocketCredential]); held {
-			admitted.Store(admittedOf(credential))
+		if admitted, held := r.Context().Value(socketAdmissionKey{}).(*atomic.Pointer[socketAdmission]); held {
+			admitted.Store(admissionOf(page))
 		}
-		socket.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: person, ReadOnly: credential.ReadOnly})))
+		socket.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly})))
 	}
 }
-
-// bearerPerson is the person the credential in r's Authorization header acts for, as actingPerson
-// builds a person's actor, and that credential. A page signs in a person and nobody else, so a
-// credential that does not resolve is refused as every route refuses it
-// (writeAuthenticationError), one that does not hold the person scope is refused 401 UNAUTHORIZED,
-// and either refusal answers ok false.
-func (s *server) bearerPerson(w http.ResponseWriter, r *http.Request) (person model.Actor, credential *model.Credential, ok bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
-	}
-	if !actor.Credential.Holds(model.ScopePerson) {
-		writeError(w, r, apicode.Unauthorized,
-			"this request's credential does not hold the "+model.ScopePerson+" scope, so it signs no person in to the page")
-		return model.Actor{}, nil, false
-	}
-	return personActor(actor, actor.Credential.Session), actor.Credential, true
-}
-
-// bearerLogin is the login of the person bearerPerson resolves, which GET /auth/whoami answers a
-// request that presents a credential in its Authorization header (Background.BearerLogin). Its
-// event_head is the present, so it refuses what the limited-token gate refuses on a read of the
-// present (refuseLimitedToken): an approve-only token 403 APPROVE_ONLY_TOKEN, and a token that
-// reads Dispatch as of a cut 403 AS_OF_TOKEN_NOT_SERVED.
-func (s *server) bearerLogin(w http.ResponseWriter, r *http.Request) (string, bool) {
-	person, credential, ok := s.bearerPerson(w, r)
-	switch {
-	case !ok:
-		return "", false
-	case credential.ApproveOnly:
-		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
-		return "", false
-	case !credential.Cut.IsZero():
-		writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
-		return "", false
-	}
-	return person.ID, true
-}
-
-// authWhoamiRoute is the page's identity read as a refusal names it: the routes package mounts it,
-// and bearerLogin answers its bearers.
-const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 // documentSocketStillResolves is what a document socket's heartbeat asks (whileCallerResolves):
-// whether the credential that admitted the socket still resolves to what admitted it. For an
-// upgrade that presented no Authorization header that is its sign-in alone, with that person's
-// read of the room's project (signInStillReadsRoom).
-// For a broker-issued token it is whether the broker still holds the token live
-// (callerStillResolves): the broker fixes a token's scopes for its whole life. A personal token is
-// resolved again and held to the scopes and the read-only mark that admitted it
-// (admittedSocketCredential), since its person can narrow it in place
-// (PATCH /api/v1/me/agent-tokens/{id}): one that changed closes the socket, and the page's reconnect
-// is admitted, or refused, as the token now stands. A revoked bearer closes its socket at the next
-// heartbeat, and a credential that admitted nothing keeps nothing open.
+// whether the page's admission still admits the socket as it admitted it. The credential is
+// resolved again (pageCallerOf) and held to the scopes and the read-only mark that admitted it,
+// since a person can narrow their token in place (PATCH /api/v1/me/agent-tokens/{id}): one that
+// changed closes the socket, and the page's reconnect is admitted, or refused, as the token now
+// stands. A broker-issued token is the exception: its proof is spent, so the broker is asked only
+// whether it still holds the token live (callerStillResolves), and the credential that admitted
+// the socket stands for it, since the broker fixes a token's scopes and list for its whole life.
+// Then the credential must still read the project of the room's document (readsDocument). A
+// revoked credential, and a person taken off a private project's list or whose project is made
+// private, close the socket at the next heartbeat, as a sign-in that no longer resolves does: with
+// no close frame. A socket no admission admitted keeps nothing open.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	if !presentsAuthorization(r) {
-		return s.signInStillReadsRoom(r)
+	admitted, _ := r.Context().Value(socketAdmissionKey{}).(*atomic.Pointer[socketAdmission])
+	var held *socketAdmission
+	if admitted != nil {
+		held = admitted.Load()
 	}
+	var page pageCaller
 	if _, presented := ciphertoken.Presented(r); presented {
-		return s.callerStillResolves(r)
+		if err := s.callerStillResolves(r); err != nil || held == nil {
+			return err
+		}
+		page = held.page
+	} else {
+		resolved, err := s.pageCallerOf(r)
+		if err != nil {
+			return err
+		}
+		if held != nil && admissionOf(resolved).credential != held.credential {
+			return errSocketCredentialChanged
+		}
+		page = resolved
 	}
-	actor, _, err := s.optionalActor(r)
+	room := r.PathValue("room")
+	reads, err := s.readsDocument(r.Context(), page, room)
 	if err != nil {
 		return err
 	}
-	admitted, _ := r.Context().Value(admittedSocketCredentialKey{}).(*atomic.Pointer[admittedSocketCredential])
-	if !actor.Credential.Holds(model.ScopePerson) || (admitted != nil && admitted.Load() != nil && *admitted.Load() != *admittedOf(actor.Credential)) {
-		return errSocketCredentialChanged
+	if !reads {
+		return errorf(apicode.ArtifactNotFound, "the credential this document socket was admitted with no longer reads the project of document %s", room)
 	}
 	return nil
 }
@@ -129,30 +208,36 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 // admitted it no longer holds what admitted it (documentSocketStillResolves).
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
-// admittedSocketCredential is what admitted a document socket's bearer, which its heartbeat holds
-// the token to (documentSocketStillResolves): its scopes, sorted and joined, and whether it reads
-// only. A comparable value, so the heartbeat compares two with ==.
-type admittedSocketCredential struct {
+// socketAdmission is what admitted a document socket, which its heartbeat holds it to
+// (documentSocketStillResolves): the page's credential, and its scopes and read-only mark as
+// admittedCredential records them.
+type socketAdmission struct {
+	page       pageCaller
+	credential admittedCredential
+}
+
+// admittedCredential is a credential's scopes, sorted and joined, and whether it reads only: a
+// comparable value, so the heartbeat compares two with !=.
+type admittedCredential struct {
 	scopes   string
 	readOnly bool
 }
 
-// admittedOf is credential as admittedSocketCredential records it.
-func admittedOf(credential *model.Credential) *admittedSocketCredential {
-	scopes := slices.Clone(credential.Scopes)
+// admissionOf is page as socketAdmission records it.
+func admissionOf(page pageCaller) *socketAdmission {
+	scopes := slices.Clone(page.caller.Credential.Scopes)
 	slices.Sort(scopes)
-	return &admittedSocketCredential{scopes: strings.Join(scopes, " "), readOnly: credential.ReadOnly}
+	return &socketAdmission{page: page, credential: admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}}
 }
 
-type admittedSocketCredentialKey struct{}
+type socketAdmissionKey struct{}
 
-// recordSocketCredential gives a document socket's request the place its admission records the
-// credential that admitted it (admitDocumentSocketCaller), outside whileCallerResolves, so the
-// heartbeat's copy of the request reads it too. It is an atomic pointer because the heartbeat runs
-// beside the admission.
-func recordSocketCredential(next http.HandlerFunc) http.HandlerFunc {
+// recordSocketAdmission gives a document socket's request the place its admission records what
+// admitted it (admitDocumentSocket), outside whileCallerResolves, so the heartbeat's copy of the
+// request reads it too. It is an atomic pointer because the heartbeat runs beside the admission.
+func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		next(w, r.WithContext(context.WithValue(r.Context(), admittedSocketCredentialKey{}, new(atomic.Pointer[admittedSocketCredential]))))
+		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, new(atomic.Pointer[socketAdmission]))))
 	}
 }
 

@@ -148,7 +148,7 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // (looked), those that return with the caller resolved (resolved) or refused (refused), and those
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose only caller once the setup's requests have answered is a socket's
-// heartbeat: the document socket's signInStillReadsRoom, and the live socket's callerStillResolves
+// heartbeat: the document socket's documentSocketStillResolves, and the live socket's callerStillResolves
 // for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
 // already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
@@ -327,8 +327,8 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 }
 
 // A document socket whose upgrade presents no Authorization header is admitted by its sign-in
-// cookie (docs.Service.resolveSocketCaller), so its heartbeat re-checks that cookie
-// (documentSocketStillResolves, signInStillReadsRoom). The socket stays open while the cookie
+// cookie (admitDocumentSocket), so its heartbeat re-checks that cookie
+// (documentSocketStillResolves). The socket stays open while the cookie
 // resolves, and closes at the first heartbeat after the session's end. The heartbeats are on the
 // server's clock, a fake the row moves one heartbeat at a time, and the order is read off it and
 // off the heartbeat's lookups of the cookie (countedLogins): each of the four heartbeats the row
@@ -410,7 +410,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 }
 
 // A document socket whose upgrade presents a token beside a sign-in cookie is the token's
-// (admitDocumentSocketCaller), and the cookie decides nothing: a token that does not resolve, and
+// (admitDocumentSocket), and the cookie decides nothing: a token that does not resolve, and
 // one that does but acts for no person, are each refused 401 before any upgrade, though the cookie
 // beside them resolves.
 func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testing.T) {
@@ -447,7 +447,7 @@ func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testi
 // A socket admitted by a broker-issued token resolves that token again on each heartbeat
 // (callerStillResolves), and never the cookie that may ride beside it: GET /ws/live opened with the
 // token and no cookie at all, and GET /ws/doc/{room} opened with a person's token beside a cookie
-// whose session ended before the upgrade, which the token admitted (admitDocumentSocketCaller) and
+// whose session ended before the upgrade, which the token admitted (admitDocumentSocket) and
 // which its heartbeats never look up (documentSocketStillResolves). The socket outlives several
 // heartbeats while the broker holds the token live, and closes once the broker stops holding it
 // live and the answer the verifier remembered from the upgrade's introspection has run out

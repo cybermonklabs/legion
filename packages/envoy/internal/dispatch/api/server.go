@@ -852,7 +852,7 @@ type RouteMux interface {
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. Both sockets take a bearer as well as a cookie, so both run under decideBrokerToken
 // and the limited-token gate: the live socket admits whichever credential optionalActor resolves,
-// and the document socket a credential that holds the person scope (admitDocumentSocketCaller).
+// and the document socket a credential that holds the person scope (admitDocumentSocket).
 // It also holds the event stream relay (INFRA-66), which every events subscription reads and which
 // starts its own listening connection on the first of them, also on lifetime. lifetime is the
 // process's own context, cancelled when the server is shutting down (server.lifetime says what else
@@ -882,7 +882,7 @@ func (s *server) background() Background {
 		ArmExit:                   s.natsExit.arm,
 		ResumeDeliveries:          s.resumeOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
-		BearerLogin:               s.bearerLogin,
+		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
@@ -909,11 +909,11 @@ type Background struct {
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
-	// BearerLogin is the person GET /auth/whoami answers a request that presents a credential in
-	// its Authorization header: the login of the person it acts for, resolved as every route
-	// resolves its caller (bearerPerson). A credential that does not resolve, or does not hold the
-	// person scope, is refused on the writer, and the answer is false.
-	BearerLogin func(http.ResponseWriter, *http.Request) (string, bool)
+	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
+	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
+	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
+	// A refusal is written, and ok is false.
+	PageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
@@ -1504,15 +1504,15 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 // It runs the live socket's layers in the live socket's order, and passes the gate the socket's own
 // route (documentSocketRoute), a read of the present: a read-only token reaches the socket and joins
 // its room read-only, and a token that carries a cut, a results token and an approve-only token are
-// answered 403 before any upgrade. Inside them the socket's caller is resolved
-// (admitDocumentSocketCaller): the credential its Authorization header presents, which must hold
-// the person scope, or else its sign-in, held to the room's project (seenDocumentSocket). Its
-// heartbeat resolves that same credential again (documentSocketStillResolves).
+// answered 403 before any upgrade. Inside them the page's admission admits the socket
+// (admitDocumentSocket): the credential its Authorization header presents, else its sign-in, which
+// must act for a person who reads the room's project. Its heartbeat asks that admission again
+// (documentSocketStillResolves).
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	pattern := documentSocketRoute.Pattern
-	return accesslog.HandlerOn(pattern, recordSocketCredential(s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(pattern, recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(documentSocketRoute,
-			trackTransactions(s.refuseUnstorableParameters(pattern, s.admitDocumentSocketCaller(socket))))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.admitDocumentSocket(socket))))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1563,11 +1563,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which resolves the
-// credential its upgrade presented in its Authorization header and, where it presented none, the
-// browser credential alone (a sign-in cookie, or an Identity-Aware Proxy assertion) with that
-// person's read of the document's project (signInStillReadsRoom), since that is what the socket was
-// admitted by (admitDocumentSocketCaller). A check that resolved anything else
+// admitted it, and the document socket's is documentSocketStillResolves, the page's admission
+// asked again of the credential that admitted it (admitDocumentSocket), with its read of the
+// document's project. A check that resolved anything else
 // the request carries would let a credential that admitted nothing keep the socket open once the
 // one that did had ended. The check runs beside the handler, which holds pooled connections of its
 // own while it admits the socket, so it marks a context of its own for the pool
@@ -1652,31 +1650,6 @@ func (credentialExpired) Error() string {
 // reconnect is admitted again (contracts.DocumentAdmissionRevokedCloseCode).
 func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
-}
-
-// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
-// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
-// and whether the person it names still reads the project of the room's document (roomReadBy), the
-// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on every
-// heartbeat of a socket whose upgrade presented no Authorization header
-// (documentSocketStillResolves). The document service admits such a socket by that credential and
-// nothing else (docs.Service.resolveSocketCaller, Identity.Login: the API names no caller in the
-// request's context for it), and this asks the API's Identity the same question; cmd/dispatch hands
-// the API and the document service one Identity, so the two read one credential the same way. A
-// person taken off a private project's access list, or whose project is made private, is refused as
-// a sign-in that no longer resolves is, so the socket closes as it does then, with no close frame.
-func (s *server) signInStillReadsRoom(r *http.Request) error {
-	if s.deps.Identity == nil {
-		return errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
-	if err != nil {
-		return err
-	}
-	if !s.roomReadBy(r, login) {
-		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
-	}
-	return nil
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
@@ -1766,15 +1739,15 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // refuseChangedLogin runs a write route's handler only for the person who pressed the write, when
 // the request names one in DispatchLoginHeader: the page sends the login of whoever was signed in
 // at the press with every write, retries included, and another tab may sign someone else in in
-// place, so a retry goes out on the new cookie before this tab knows. The person a caller is
-// (pressedBy) is a person at a browser, or the owner of a personal token, which an agent's page
-// presents as its bearer. A request whose caller is another person, or no person at all (any other
-// bearer), is answered 409 LOGIN_CHANGED before anything runs - before its Idempotency-Key is read,
-// so its key is untouched. A caller that resolves to nobody (a lapsed cookie, a revoked token) is
-// passed on to the 401 written further in - the keyed layer's for a keyed write, the handler's for
-// any other - so a write a session lapsed under waits for the sign-in that follows. A request
-// without the header - the dispatch command, an agent, a script - is not checked. Logins are
-// compared as model.CanonicalLogin compares them.
+// place, so a retry goes out on the new cookie before this tab knows. The person a caller is, is
+// the one the page's admission signs in (pageCallerOf): the person at a browser, or the person a
+// bearer acts for, as an agent's page presents a person's own token. A request whose caller is
+// another person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
+// its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
+// cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
+// keyed write, the handler's for any other - so a write a session lapsed under waits for the
+// sign-in that follows. A request without the header - the dispatch command, an agent, a script -
+// is not checked. Logins are compared as model.CanonicalLogin compares them.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1782,15 +1755,15 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
+		page, err := s.pageCallerOf(r)
+		if err != nil && !errors.Is(err, errNoPagePerson) {
 			handler(w, r)
 			return
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
 		login := strings.TrimSpace(pressed[0])
-		if len(pressed) == 1 && login != "" && model.CanonicalLogin(s.pressedBy(r, actor, human)) == model.CanonicalLogin(login) {
+		if err == nil && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
 			handler(w, r)
 			return
 		}
@@ -1798,23 +1771,6 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
 			login))
 	}
-}
-
-// pressedBy is the person caller is, as a page names the person who pressed a write: the person at
-// a browser, where human says caller is one, or the owner of the personal token r presents, which
-// an agent's page sends as its bearer. A broker token cannot serve a page, since each of its
-// requests needs a fresh proof (ciphertoken.Presented), and no other credential is a person's own,
-// so any other caller is "", which names no login.
-func (s *server) pressedBy(r *http.Request, caller model.Actor, human bool) string {
-	switch {
-	case human:
-		return caller.ID
-	case caller.Owner != nil:
-		if presented, _ := s.credentialOf(r); presented == credentialPersonalToken {
-			return *caller.Owner
-		}
-	}
-	return ""
 }
 
 // optionalActor resolves the request's caller. The authentication scheme decides the credential

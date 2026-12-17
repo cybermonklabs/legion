@@ -104,8 +104,9 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private
 // project's document answers the unlisted person exactly as it answers a room no document has, and
 // opens for the owner, for the listed person and, on the public project's document, for the
-// unlisted person. A personal token is refused 401 there as everywhere on the socket, which admits
-// a browser's sign-in alone.
+// unlisted person. A personal token is held to what the API lets it read: the owner's, which lists
+// no project, opens the public project's document and is answered on the private one as on a room
+// no document has.
 func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
@@ -149,10 +150,14 @@ func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 		}
 	}
 	token := http.Header{"Authorization": {"Bearer " + mintPersonalToken(t, rig.handler, brokerTestPerson, "socket", nil).Token}}
-	for _, room := range []string{rig.private.document, missingDocument} {
-		if status, body := open(t, room, token); status != http.StatusUnauthorized {
-			t.Errorf("the owner's personal token opens the socket of %s %d %q, want 401", room, status, body)
-		}
+	tokenHidden, hiddenByToken := open(t, rig.private.document, token)
+	tokenMissing, missingByToken := open(t, missingDocument, token)
+	if tokenHidden != http.StatusNotFound || tokenHidden != tokenMissing || hiddenByToken != missingByToken {
+		t.Errorf("the owner's personal token opens the socket of the private project's document %d %s, and of a room no document has %d %s, want one 404",
+			tokenHidden, hiddenByToken, tokenMissing, missingByToken)
+	}
+	if status, body := open(t, rig.public.document, token); status != http.StatusSwitchingProtocols {
+		t.Errorf("the owner's personal token opens the socket of the public project's document %d %q, want 101", status, body)
 	}
 }
 
@@ -161,7 +166,7 @@ func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 // the same request would succeed - the socket of the private project's document is refused as a
 // sign-in that does not resolve is refused, 401, and opens nothing: the socket never opens for a
 // person the check could not name, neither as nobody nor as the document's owner
-// (seenDocumentSocket). The same request sent again, the Identity reading it now, is the 404 of a
+// (admitDocumentSocket). The same request sent again, the Identity reading it now, is the 404 of a
 // room no document has.
 func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 	t.Parallel()
@@ -192,7 +197,7 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 // TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes: the access-log line of the document
 // socket's refusal of a private project's room names the unlisted person who asked, as the line of
 // its refusal of a room no document has does, so the log tells neither refusal from the other by
-// its caller (seenDocumentSocket). The owner's socket of the same room, which opens, names the owner.
+// its caller (admitDocumentSocket). The owner's socket of the same room, which opens, names the owner.
 func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()

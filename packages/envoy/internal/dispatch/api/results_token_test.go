@@ -173,7 +173,9 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		chain func(http.HandlerFunc) http.Handler
 	}{
 		{liveSocketPattern, rig.served.liveSocketHandler},
-		{room, func(serve http.HandlerFunc) http.Handler { return rig.served.documentSocketHandler(socketStandIn(serve)) }},
+		{room, func(serve http.HandlerFunc) http.Handler {
+			return rig.served.documentSocketHandler(socketStandIn(serve))
+		}},
 	} {
 		socketOpened := 0
 		response := httptest.NewRecorder()
