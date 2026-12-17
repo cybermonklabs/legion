@@ -332,3 +332,32 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 		})
 	}
 }
+
+// A pull whose caller's context has already ended sends no pull request: Pull answers that
+// context's error, and the consumer still holds its message for the next pull, as its first
+// delivery. Before, Pull sent its request whatever its context said (connForRequest reads only
+// whether the connection is up), so a relay whose run lost its session during its restart
+// (cmd/listener's sessionRelays.restart) still pulled every message the consumer held, into a pull
+// its hand-over then gave back, each as a further delivery.
+func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := sessionConsumersLogging(t)
+	const session = "ses_pull_context_ended"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "held")
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if pull, err := consumers.Pull(ended, session, fixedName(t, session)); !errors.Is(err, context.Canceled) {
+		if pull != nil {
+			pull.Stop()
+		}
+		t.Fatalf("a pull started on an ended context answered %v, want context.Canceled and no pull request sent", err)
+	}
+	msg := nextWithin(t, rowWait(t), pullSession(t, consumers, session))
+	if msg.StreamSeq != stored || msg.Delivered != 1 {
+		t.Fatalf("the next pull was handed message %d as delivery %d, want message %d as its first delivery: a request of the ended pull took it", msg.StreamSeq, msg.Delivered, stored)
+	}
+}

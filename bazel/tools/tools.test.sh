@@ -17,6 +17,8 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
+# - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
+#   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it.
@@ -168,6 +170,14 @@ case $tool in
       *"$LEGION_GO_PROXY"*) echo "tools.test.sh $tool: a module the tree lacks is refused: $out" ;;
       *) fail "a module the tree lacks failed without naming the tree: $out" ;;
     esac
+    ;;
+  gofmt)
+    declared gofmt >/dev/null
+    printf 'package p\nfunc f(){return}\n' >"$TEST_TMPDIR/unformatted.go"
+    printf 'package p\n\nfunc f() { return }\n' >"$TEST_TMPDIR/formatted.go"
+    listed=$(cd "$TEST_TMPDIR" && gofmt -l unformatted.go formatted.go) || fail "gofmt -l failed: $listed"
+    [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
+    echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
     ;;
   *) fail "no control for this tool" ;;
 esac

@@ -627,8 +627,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	// Not parallel: rows 5a and 5b must read their records before ciShortTTL.
-	// Every child calls t.Parallel() first and runs only beside this parent's other children.
+	t.Parallel()
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -877,27 +876,28 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		wantCISuccess(t, "k3 at H1", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		settleOwed(t, rig)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		wantEvents(t, "the former head H1 once its record expired", eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	})
 	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
-		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 71, eachHeadH1, "other-job", 702, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		pushHead(t, rig.database, ciJobRepository, 71, "", eachHeadH1, rig.issue, formerSecond(20))
 		wantCISuccess(t, "k3 at H1 from #70's key", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		at := eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1)
 		if len(at) != 1 || at[0].state() == "yes" {
 			t.Fatalf("k3 at H1 once #70's key expired: %v, want one event that is not yes", eventLines(at))

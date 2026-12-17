@@ -12,7 +12,7 @@
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
-#   good                  the pair, with daily-compare on the wrapper, passes, and so do the graph
+#   good                  the pair passes, and so do the graph
 #                         checks; the script calls Bazel once, for one query of every rule (//...),
 #                         which asks for each select() flattened, the shape the script reads;
 #   shared answer         with --rules naming a file not there yet, the script asks Bazel and
@@ -30,7 +30,6 @@
 #     inner               manual alone, which no test holds in its data, passes: that manual test
 #                         is outside the rules rdeps(tests(//...), inners, 1) read, so no leak;
 #   held by an inner      an inner only another ci-inner test holds fails the same way;
-#   daily-compare         daily-compare on the inner fails, naming it and its wrapper;
 #   <attribute> left      for each attribute the script compares (tags, target_compatible_with,
 #                         env, env_inherit, args, data, size, timeout), the wrapper without the
 #                         inner's value fails, naming the inner, the attribute, the value and the
@@ -164,7 +163,7 @@ INNER[args]=$(set_attr args '"stringListValue":["-test.run","^TestA$$"]')
 INNER[data]=$(set_attr data '"stringListValue":["//pkg:all_files","//:bazel_pins"]')
 INNER[size]=$(set_attr size '"stringValue":"large"')
 INNER[timeout]=$(set_attr timeout '"stringValue":"long"')
-WRAPPER[tags]=$(set_attr tags '"stringListValue":["daily-compare","deadline:900","external","no-sandbox","x86_64"]')
+WRAPPER[tags]=$(set_attr tags '"stringListValue":["deadline:900","external","no-sandbox","x86_64"]')
 WRAPPER[target_compatible_with]=${INNER[target_compatible_with]}
 WRAPPER[env]=${INNER[env]}
 WRAPPER[env_inherit]=${INNER[env_inherit]}
@@ -438,19 +437,9 @@ run inner_held
 check "it fails" "$(is "$(cat "$work/inner_held.status")" 1)"
 check "an inner's data does not count" "$(contains "$(cat "$work/inner_held.out")" "::error:://pkg:x_test_inner is tagged ci-inner, and no test that is not ci-inner holds it in its data")"
 
-echo "daily-compare"
-{
-  wrapper
-  inner tags="$(set_attr tags '"stringListValue":["ci-inner","daily-compare","manual","no-sandbox","x86_64"]')"
-} > "$(case_dir daily)/rules.jsonl"
-run daily
-check "it fails" "$(is "$(cat "$work/daily.status")" 1)"
-check "it names the inner and its wrapper" "$(contains "$(cat "$work/daily.out")" "::error:://pkg:x_test_inner is tagged ci-inner and daily-compare: .* (//pkg:x_test), never on its inner")"
-check "it names nothing else, the wrapper carrying daily-compare too" "$(is "$(grep -c '^::error:://pkg:' "$work/daily.out")" 1)"
-
 # For each attribute: the wrapper's value without the inner's, and the value the error names.
 declare -A LEFT=(
-  [tags]="$(set_attr tags '"stringListValue":["daily-compare","deadline:900","external","x86_64"]')|no-sandbox"
+  [tags]="$(set_attr tags '"stringListValue":["deadline:900","external","x86_64"]')|no-sandbox"
   [target_compatible_with]="|@platforms//os:linux"
   [env]="$(set_attr env '"stringDictValue":[{"key":"MODE","value":"local"}]')|MODE=ci"
   [env_inherit]="|HOME"

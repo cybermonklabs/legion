@@ -320,11 +320,8 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
+    # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -383,7 +380,7 @@ go_tagged_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
@@ -393,10 +390,7 @@ go_test_part(
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

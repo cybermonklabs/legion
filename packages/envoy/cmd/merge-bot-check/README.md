@@ -21,7 +21,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks a push run's SHA, two-level staging ref, selection, job set,
   shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
-  the staging gates, every selected leg and the native jobs must pass. Each
+  the staging gates and every selected leg must pass. Each
   non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
   The archive's `attempt.json` must identify the same run, attempt, job, leg,
   check run and head; the checker reads invocation options only from

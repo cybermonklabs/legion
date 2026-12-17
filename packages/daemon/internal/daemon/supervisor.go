@@ -37,11 +37,12 @@ type supervisor struct {
 	// reviewHolds is the supervision's record of the deliveries held for review roles
 	// (reviewRolePods), whose waits deps.DeliveryWaits is: the outbox ends the hold of one of its
 	// rows there when that row ends undelivered (outbox.releaseReviewHold). Nil holds nothing.
-	reviewHolds *reviewRolePods
-	store       *store.Store
-	project     string
-	stateDir    string
-	log         *slog.Logger
+	reviewHolds     *reviewRolePods
+	store           *store.Store
+	project         string
+	dispatchProject string
+	stateDir        string
+	log             *slog.Logger
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
 	// claim already supervised, and the boot settles with no hello's traffic beside it. Nothing that
@@ -92,9 +93,9 @@ type member struct {
 	issue   string
 }
 
-func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
+func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
-		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
+		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
 		restored: make(chan struct{}),
 	}
 }
@@ -296,12 +297,9 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, true, nil
 }
 
-// EveryClaimOfProject is every claim of this daemon's project, as the store holds them, read in
-// one statement (store.EveryClaimOfProject): the forwarder of the operator's list asked with no
-// parameter, one of the three answers that may read every claim of the project. Every other
-// reader reads the claims its answer names.
-func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.EveryClaimOfProject(ctx, s.project)
+// ShownClaims is the set shown by the operator's unfiltered list.
+func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
 // LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
@@ -333,10 +331,9 @@ func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string
 	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
 }
 
-// ClaimsPage is one page of this daemon's project's claims in byte order of their tokens
-// (store.ClaimsPage).
-func (s *supervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return s.store.ClaimsPage(ctx, s.project, after, limit)
+// ShownClaimsPage is one page of the claims shown by the operator's list.
+func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
 }
 
 // ReadClaim is the claim of token in any state, and false where no claim holds it
