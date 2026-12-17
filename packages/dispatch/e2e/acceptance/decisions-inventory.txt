@@ -59,6 +59,7 @@ docs/kubernetes/probing-a-configuration-before-the-daemon-boots-on-it.md	no
 docs/kubernetes/rbac-the-go-daemon-needs.md	no
 docs/kubernetes/reaching-the-daemons-database-by-hand.md	no
 docs/kubernetes/reviewing-the-controllers-requests-for-new-work.md	no
+docs/kubernetes/rolling-out-the-release-that-requires-a-credential-of-each-state-read.md	no
 docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md	no
 docs/kubernetes/selecting-the-store.md	no
 docs/kubernetes/session-store.md	no
@@ -85,6 +86,7 @@ docs/kubernetes/the-ways-back-a-rollback-runs.md	no
 docs/kubernetes/trust-model-the-provisioning-token.md	no
 docs/kubernetes/upgrading-a-deployment-with-running-trees.md	no
 docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md	no
+docs/kubernetes/who-reads-the-state.md	no
 docs/kubernetes/worker-image.md	no
 docs/plans/2026-03-01-proactive-memory-injection-impl.md	no
 docs/plans/2026-03-03-fix-daemon-worker-state-persistence-plan.md	no

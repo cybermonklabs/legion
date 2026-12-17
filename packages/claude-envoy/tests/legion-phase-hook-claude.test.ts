@@ -147,12 +147,13 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 // name, which a skill loads its siblings by, scripts a skill runs by their path that run, and no
 // question tool.
 //
-// LEGION_TEST_CLAUDE names the binary: in CI, the `node_modules/.bin/claude` of the release
-// .claude-code-pin pins, which .github/actions/install-claude-code installs. A run without one
-// skips the whole file,
-// except on GitHub Actions, where CI installs the pinned Claude Code
-// (.github/actions/install-claude-code) and only the targets that run it inherit
-// LEGION_TEST_CLAUDE: there a skip would hide the only run of the check, so the file fails
+// LEGION_TEST_CLAUDE names the binary: on a dev box, the one the worker image installs from this
+// branch's `packages/daemon/docker/claude-code/package-lock.json`
+// (`node_modules/@anthropic-ai/claude-code-linux-x64/claude`; the `node_modules/.bin/claude`
+// symlink is a `.exe` shim that does not exec on Linux); in CI, the declared claude tool of
+// bun_test_alone (bazel/tools/defs.bzl), the release .claude-code-pin names. A run without one
+// skips the whole file, except on GitHub Actions, where only the targets that declare the tool
+// set LEGION_TEST_CLAUDE: there a skip would hide the only run of the check, so the file fails
 // instead (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export CI=true).
 //
 // What runs is real: a fresh `scripts/build.ts --out` build of this tree, whose generated `legion/`
