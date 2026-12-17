@@ -46,16 +46,15 @@ _COMPILED = [
     "//scripts/sessions:archive_reader",
 ]
 
-# The Go the suite runs with the host go, declared by the
+# The Go bun_test's files run with the declared go (bazel/tools/defs.bzl's go tool), declared by the
 # go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
 # (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
 # label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
 # (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
 # through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
-# packages/dispatch/e2e/run-server.sh, also built by the controller-start open-records cases;
-# dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
-# (//packages/envoy:pi_legion_go_srcs).
+# packages/dispatch/e2e/run-server.sh; dispatch-blocks.ts's `go build -overlay` of its parser in
+# packages/envoy (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon:legion_go_srcs",
@@ -65,51 +64,109 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job test-x86_64: the package's test script, two `bun run`s, each a lane below: `test:main`
-# (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the script to those two,
-# so a command the script gains fails here rather than running in no target; then it commits its
-# copy (below).
+# Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in three lanes below,
+# each a copy that holds only its own test files: bun_test_plugin, the files that run no Go;
+# bun_test, the files that build or run Go (the rig and the Dispatch server); and
+# bun_test_external, the files that need the runner's Docker or GitHub. `test:score` is
+# bun_test_score. Each lane's `before` holds the script to those two `bun run`s, so a command the
+# script gains fails here rather than running in no target; then it commits its copy (below).
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
     "bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# What both lanes read and how they run, the same for both (the test files a lane does not run
-# stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP, which both lanes
-# inherit), jj, the job's NATS service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh
-# judge-omp's container) and the host
-# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
-# what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
-# judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
-# HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
-# whose index holds what the checkout's does (git_index), committed once before the tests. Its git
-# ignores what the checkout's does: label-texts.sh keys a label's built test binaries by the tree's
-# commit and its untracked files, and between its build and its world the cell's Dispatch writes
-# packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the
-# two .gitignore files below keep out of that key.
-_LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test.ts"]) + [
+# The test files of `test:main` that read what no sandbox reaches. Two start containers on the
+# runner's Docker: rig.sh judge-omp's judges (rig-judge-omp.test.ts), and the controller-p0 runs'
+# Postgres and NATS (controller-p0-run.test.ts), which the rig starts in Docker unless the NATS it
+# is given runs JetStream (controller-p0-services.ts), and the nats service does not. Three build
+# Dispatch's parser at the commit Dispatch served their cases, 36267ca7, which no checkout of
+# depth 1 holds: they fetch it from github.com (dispatch-fixtures.ts checkoutServed) and build its
+# packages/envoy with its own go.sum's modules, which the declared module tree does not hold.
+# bun_test_external runs them, and no other lane's copy holds them.
+_EXTERNAL_TESTS = [
+    "scripts/skill-scenarios/captured-asks.test.ts",
+    "scripts/skill-scenarios/controller-p0-run.test.ts",
+    "scripts/skill-scenarios/replay-write-contracts.test.ts",
+    "scripts/skill-scenarios/replay-writes.test.ts",
+    "scripts/skill-scenarios/rig-judge-omp.test.ts",
+]
+
+# The test files of `test:main` that build or run Go: the skill scenarios (the rig's Go programs,
+# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the two
+# controller-start files whose rows run on a real Dispatch server (useControllerDispatchServer).
+# bun_test runs them, and no other lane's copy holds them.
+_GO_TESTS = glob(
+    ["scripts/skill-scenarios/**/*.test.ts"],
+    exclude = ["scripts/skill-scenarios/score.test.ts"] + _EXTERNAL_TESTS,
+) + [
+    "extensions/controller-start-omp-handover.test.ts",
+    "extensions/controller-start-omp-records.test.ts",
+]
+
+# The test files of `test:main` that run no Go: the plugin's units and its panes on the real Oh My
+# Pi against stand-in daemons, the pack and the forward count. bun_test_plugin runs them.
+_PLUGIN_TESTS = glob(
+    ["**/*.test.ts"],
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+)
+
+# What every lane reads beside its test files: the plugin's pack and its sources, the skills'
+# guard, the test helpers of pi-shared, envoy-client and test-fixtures, pi-envoy's extensions
+# (extensions/legion.test.ts imports them), the e2e pack (scripts/prepack.test.ts runs
+# scripts/e2e/lib/pack-plugin.sh), the contracts' fixtures the capability report reads, and the
+# Dispatch CLI (bin/dispatch.ts), which the phase-stall rows run and rig.sh's pack of pi-envoy
+# bundles. Each lane but the scorer runs the pinned Oh My Pi (LEGION_TEST_OMP) and jj, each a
+# declared tool.
+# rig.sh records the commit of the checkout it runs from (checkout_commit: jj's, else git's HEAD),
+# and CI's checkout is a git repository: each copy is one too, whose index holds the declared source
+# files it holds (git_index), committed once before the tests, and whose git ignores what the
+# checkout's does (//:.gitignore).
+_PLUGIN_DATA = _PACK_DATA + _GUARD_DATA + [
     "//:.gitignore",
-    "//:go_work",
+    "//packages/contracts:reads_pi_legion",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:test_support",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-shared:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:all_files",
+]
+
+_PLUGIN_TOOLS = [
+    "jj",
+    "omp",
+]
+
+# What rig.sh and the skill scenarios read beside that: the Dispatch e2e harness and the session
+# archive's reader the skill scenarios import, the worker image's Oh My Pi pin, and the files the
+# rig's checks and worlds read. label-texts.sh keys a label's built test binaries by the tree's
+# commit and its untracked files, and between its build and its world the cell's Dispatch writes
+# packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the two
+# .gitignore files keep out of that key. The scorer reads these and runs no Go.
+_RIG_DATA = _PLUGIN_DATA + [
     "//:reads_pi_legion",
     "//docs/site:src/content/docs/legion/concepts.md",
-    "//packages/contracts:reads_pi_legion",
+    "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
-    # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
-    # pi-envoy bundles it.
-    "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
+    "//scripts/sessions:archive_reader",
 ]
 
-# scripts/skill-scenarios/controller-p0-run.test.ts's rig runs the Go programs below for its own
-# checkout, built here rather than by the host go at test time: the label's test binaries
-# (label-texts.sh) and rig.sh's listener, Dispatch server, NATS fixture tool, connections reader
-# and loopback host. Each SKILL_SCENARIOS_PREBUILT_ variable names one, and its
-# BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree (bazel/bun/runner.sh),
-# so label-texts.sh's tree key never reads it. A label checkout of another commit builds its own.
+# What the lanes that build or run Go read beside that: the Go they run with go (_SUITE_GO, go's
+# modules from the declared module tree, its caches the test's own: bazel/tools/defs.bzl).
+_GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
+
+_GO_TOOLS = ["go"] + _PLUGIN_TOOLS
+
+# The rig runs the Go programs below for its own checkout, built here rather than by go at test
+# time: the label's test binaries (label-texts.sh) and rig.sh's listener, Dispatch server, NATS
+# fixture tool, connections reader and loopback host. Each SKILL_SCENARIOS_PREBUILT_ variable names
+# one, and its BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree
+# (bazel/bun/runner.sh), so label-texts.sh's tree key never reads it. A label checkout of another
+# commit builds its own.
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -130,70 +187,136 @@ _RIG_ENV = dict(
     ) for key, label in _RIG_BINARIES.items()],
 )
 
-# The test script's first command (`bun run test:main`: every test file but
-# scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
-# timings, which the runner keeps as an undeclared output for updating the committed entries.
-# scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
-# (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
-# from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
-# both).
-# The four rows of extensions/controller-start-omp-records.test.ts and -handover.test.ts that run on a real Dispatch server build
-# it with the host go and make its database on the Postgres DISPATCH_TEST_DATABASE_URL names, and
-# run only where LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`): the target sets it, since
-# every leg that runs the target (test-x86_64) starts that Postgres and the NATS server and names
-# them in DISPATCH_TEST_DATABASE_URL and LEGION_TEST_NATS_URL; the target inherits the latter. Bun
-# passes a run whose rows skipped, so the check reads the run's report and fails, naming each, when
-# one of the four is absent, failed or, in CI, did not run (scripts/dispatch-stack-rows-check.py);
-# it is spelt as _PACKAGE's glob spells it, so data names the file once.
+# Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
+# with go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
+# controller-start records rows (test/controller-start-omp-records-support.ts). Linked at test time,
+# it compiled from the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE) and
+# passed the rows' 300 s guard. Each BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy
+# of the tree, as _RIG_ENV's do. The rig's own programs (_RIG_BINARIES) are bun_test_external's:
+# rig.sh runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone
+# sets, so bun_test's rig rows build theirs with go.
+_ROW_PROGRAMS = {
+    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
+}
+
+_ROW_PROGRAMS_ENV = dict(
+    [(
+        key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _ROW_PROGRAMS.items()] +
+    [(
+        "BUN_RUNNER_RUNFILE_ONLY_" + key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _ROW_PROGRAMS.items()],
+)
+
+# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go, in four workers ordered by the
+# committed test-timings.json (timeouts and preloads from bunfig.toml), in a copy that holds no other
+# test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
+# an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
+# service, nats-server 2.15.1 with no JetStream as CI's job service was, which the panes' Envoy
+# extension and the relay rows read as LEGION_TEST_NATS_URL. Its inputs leave out the daemon's and
+# Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
 bun_test(
-    name = "bun_test",
+    name = "bun_test_plugin",
     timeout = "eternal",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = ["scripts/skill-scenarios/score.test.ts"],
-    ),
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    srcs = _PLUGIN_TESTS,
+    before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
-    check = "scripts/dispatch-stack-rows-check.py",
-    data = _LANE_DATA + _RIG_BINARIES.values(),
-    deadline = 3600,
-    env = dict(
-        _RIG_ENV,
-        LEGION_E2E_DISPATCH_STACK = "1",
-    ),
-    env_inherit = [
-        "LEGION_TEST_NATS_URL",
-        "LEGION_TEST_OMP",
-    ],
+    data = _PLUGIN_DATA,
+    deadline = 1800,
     git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
+    services = ["nats"],
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS,
+)
+
+# `bun run test:main` over _GO_TESTS, as bun_test_plugin runs its own, in a copy that holds no other
+# test file. The same run refreshes the copy's timings, which the runner keeps as an undeclared
+# output for updating the committed entries. scripts/skill-scenarios/controller-p0.test.ts reads
+# both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
+# install's postinstall assembles from the committed entries, so the copy assembles them after its
+# commit (GEN_API; git ignores both).
+# It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
+# postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
+# the four rows of extensions/controller-start-omp-records.test.ts and
+# -handover.test.ts that run on a real Dispatch server, the one Bazel builds (_ROW_PROGRAMS), make
+# its database (DISPATCH_TEST_DATABASE_URL). Those four run only where LEGION_E2E_DISPATCH_STACK is
+# 1 (`dispatchStackEnabled`), which the target sets. Bun passes a run whose rows skipped, so the
+# check reads the run's report and fails, naming each, when one of the four is absent, failed or, in
+# CI, did not run (scripts/dispatch-stack-rows-check.py); it is spelt as _PACKAGE's glob spells it,
+# so data names the file once.
+bun_test(
+    name = "bun_test",
+    timeout = "eternal",
+    srcs = _GO_TESTS,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    bun_args = ["--update-timings"],
+    check = "scripts/dispatch-stack-rows-check.py",
+    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    deadline = 3600,
+    env = dict(
+        _ROW_PROGRAMS_ENV,
+        LEGION_E2E_DISPATCH_STACK = "1",
+    ),
+    git_index = True,
+    output_files = ["test-timings.json"],
+    script = "test:main",
+    services = [
+        "nats",
+        "postgres_bun",
+    ],
+    tags = [
+        "cpu:4",
         "slow",
         "x86_64",
     ],
+    tools = _GO_TOOLS,
+)
+
+# The rest of `test:main`: _EXTERNAL_TESTS, outside the sandbox, in four workers as `test:main` runs
+# them, on the runner's Docker and github.com, reading the job's Postgres (LEGION_TEST_PG_DSN) and
+# NATS (LEGION_TEST_NATS_URL) as controller-p0-run.test.ts names them. Its go is the job's (PATH,
+# GOPROXY), not the declared one: the served commit's go.sum names modules the declared module tree
+# does not hold. None of its files is in another lane's copy.
+bun_test(
+    name = "bun_test_external",
+    srcs = _EXTERNAL_TESTS,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    bun_args = ["--parallel=4"] + _EXTERNAL_TESTS,
+    data = _GO_DATA + _RIG_BINARIES.values(),
+    deadline = 1200,
+    env = _RIG_ENV,
+    git_index = True,
+    script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS,
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
-# alone, no --parallel, at --timeout 1000000, which the package's `"//"` note sizes). Its Bazel
-# timeout is above that guard, so a hung row ends at the guard the note sizes.
+# alone, no --parallel, at --timeout 1000000, which the package's `"//"` note sizes), in the sandbox
+# under block-network. Its Bazel timeout is above that guard, so a hung row ends at the guard the
+# note sizes.
 bun_test(
     name = "bun_test_score",
     timeout = "eternal",
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
-    data = _LANE_DATA,
+    data = _RIG_DATA,
     deadline = 3600,
-    env_inherit = ["LEGION_TEST_OMP"],
     git_index = True,
     script = "test:score",
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "block-network",
         "x86_64",
     ],
 )
