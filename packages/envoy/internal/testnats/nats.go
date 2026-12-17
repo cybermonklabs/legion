@@ -61,23 +61,24 @@ import (
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage,
 // VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
-// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
-// declaration and pulls the image before its first test step, so no test reaches the registry
-// mid-run; keep it a single-line string constant.
+// (.github/ci-images.yaml), the release the VM hub runs. CI's test-arm64 and test-x86_64 jobs read
+// this declaration and pull the image before each leg's bazel test (.github/workflows/ci.yaml,
+// "Pull the test container images"), so no test reaches the registry mid-run; keep it a
+// single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
-// this declaration and pull the image before their tests run; keep it a single-line string
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
+// this declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
 // VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
 // nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
 // $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
-// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
-// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
-// single-line string constant.
+// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. CI's
+// test-arm64 job reads this declaration and pulls the image before each leg's bazel test; keep it
+// a single-line string constant.
 const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
@@ -86,8 +87,8 @@ const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fec
 // of that server itself: the listener's refusal of it and that refusal's control
 // (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
 // consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step; keep it a single-line string constant.
+// change of MaxConsumers on a stream it already holds. CI's test-arm64 job reads this declaration
+// and pulls the image before each leg's bazel test; keep it a single-line string constant.
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
@@ -983,15 +984,14 @@ const unbounded = time.Duration(math.MaxInt64)
 // package on a server's own fact gives up (testDeadline), so a server that never gets there fails
 // its test, naming the wait, rather than the binary panicking with every goroutine's stack. With
 // less than twice that left, the wait gives up halfway to the deadline instead, so a short
-// -timeout still leaves it half of what remains. It is main's end for these waits, kept so that
-// every caller of main's names waits as long as it did on main: the shared wait
-// (testwait.GiveUpAt) gives up 30 s before the deadline however little is left, so with less than
-// a minute left it gives up sooner, and under a -timeout of 30 s or less it asks once and fails.
+// -timeout still leaves it half of what remains. The shared wait (testwait.GiveUpAt) gives up 30 s
+// before the deadline however little is left, so with less than a minute left it gives up sooner
+// than these waits.
 const startMargin = 30 * time.Second
 
 // testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
 // deadline, or halfway to it, as startMargin says, and never when t names no deadline (bounded
-// false), so the wait lasts as long as the binary does. It reads the wall clock, as main's did.
+// false), so the wait lasts as long as the binary does. It reads the wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
 // seed the server admits (awaitSeed). A server can take longer than a fixed wait
@@ -1904,16 +1904,29 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 			conn.Close()
 		}
 	}()
+	AwaitJetStream(t, conn)
+	returned = true
+	return conn
+}
+
+// AwaitJetStream returns once JetStream answers an account info on conn, the readiness Connect
+// waits for: a relay, or a server whose JetStream is still starting, can complete the handshake
+// before JetStream answers, and only the leader of a cluster's meta group answers an account info,
+// so a member asked while that group has no leader answers nothing. Each probe is bounded by
+// readWait and every failed one is sent again (waitForJetStream), until the end of a wait on a
+// server's own fact (until, testDeadline): an account info nats.go reads as no responders
+// (nats.ErrJetStreamNotEnabled, for a subscription not yet routed) is sent again as well. conn may
+// be any connection, a bus client's among them.
+func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
 	js, err := conn.JetStream(natsgo.MaxWait(readWait))
 	if err != nil {
-		t.Fatalf("open JetStream on the connection to %s: %v", uri, err)
+		t.Fatalf("open JetStream on the connection to %s: %v", conn.ConnectedUrlRedacted(), err)
 	}
 	waitForJetStream(t, func() error {
 		_, err := js.AccountInfo()
 		return err
 	})
-	returned = true
-	return conn
 }
 
 // RequestTimeout is the option every JetStream client a test makes takes

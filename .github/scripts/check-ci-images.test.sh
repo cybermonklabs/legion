@@ -395,7 +395,7 @@ YAML
 # .github/docker/browser.Dockerfile where a case gives none: a case naming another file of
 # that directory is what proves the hash tells two Dockerfiles of one context apart.
 recipe() {
-  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts \
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
     DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
     WORKFLOW="$BUILT_WORKFLOW" python3 -c '
 import os
@@ -1248,8 +1248,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
-# which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
+# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
@@ -1358,7 +1358,7 @@ echo "case: the repository's own tree, in the package mode"
 # it, and the label the stand-in answers with is the hash the build stamps into what it
 # pushes: each row passes here for the reason it passes in CI.
 repository=$(cd "$script_dir/../.." && pwd)
-built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
 from pathlib import Path
 
 import yaml
