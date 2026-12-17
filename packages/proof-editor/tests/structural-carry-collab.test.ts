@@ -2767,7 +2767,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   // the eighth, where it came in one merged frame with that edit, equals a letter Bob deleted,
   // and its visible neighbours when she typed it were her copy of that letter and her copy of its
   // neighbour on the other side when Bob deleted it, or her copies of both those neighbours; then
-  // exactly one of it and her copy of that letter stands. Every case is read from the trace.
+  // exactly one of it and her copy of that letter stands, but where a letter of its look, her own,
+  // stands beside the place, both stand. Every case is read from the trace.
   // Bob's page may carry again a kept letter a hard break he inserted wrote again (c), and a hard
   // break he inserted, anywhere; and a page may carry again, between those around it in its
   // writer's view, a letter that writer wrote which Alice copied, where her copy holds its look
@@ -2937,24 +2938,45 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const carolSawBob =
       carolSees === "Bob" && order === "the typing first" && via !== "a reconnect" && pick(2) === 0;
     const undoes = pick(3) === 0;
-    const edits = bobsEdits(pick, word, split, undoes);
+    // Drawn apart from `pick`, so each seed's other choices stay as they were: the replacing
+    // writer's own letters, which carry her authorship as her later typing does, as the seed's
+    // text, and letters she types that reach Bob before his edits, which can take them.
+    const extra = seeded(run + 1_000_003);
+    const author = extra(3) === 0 ? "human:alice" : SEED_AUTHOR;
+    const pretyped = Array.from({ length: extra(3) === 0 ? 1 + extra(2) : 0 }, () => ({
+      at: extra(length + 1),
+      letter: ALPHABET[extra(size)],
+    }));
+    // The text Bob edits: the seed's, with her earlier letters where she typed them.
+    const tokens = [...unitText];
+    for (const { at, letter } of pretyped) tokens.splice(at, 0, letter);
+    const edited = tokens.filter((token) => token !== "\n").join("");
+    const edits = bobsEdits(pick, edited, Math.max(0, tokens.indexOf("\n")), undoes);
     const merged = via === "one merged frame";
     const markdown = `- first\n- ${unitText.replace("\n", "\\\n  ")}\n`;
     const options = {
-      author: SEED_AUTHOR,
+      author,
       carol: carolSees !== undefined,
       clients,
       relay,
       ...(undoes ? { undo: "local" as const } : {}),
     };
     const steps = [
-      `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}`,
+      `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}${author === SEED_AUTHOR ? "" : `, written by ${author}`}`,
     ];
     let played: Played | undefined;
     await withRoom(markdown, options, async (room) => {
       if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const { alice, bob, carol } = room;
       const unitId = textblockId(bob.view.state.doc, unitText);
+      for (const { at, letter } of pretyped) {
+        typesAs(alice.view, unitId, at, letter, "human:alice");
+        steps.push(`Alice types ${letter} at ${at}, and every page has it`);
+      }
+      if (pretyped.length > 0) {
+        room.sync();
+        await room.settle();
+      }
       const records = room.pages.map((page) => recordCarryRewrites(page.doc));
       const sources = seedSources(bob.doc, unitId);
       const seed = liveTokens(bob.doc, unitId);
@@ -3262,13 +3284,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       };
       // v34's family of an equal neighbour, for Bob and Alice alone: a letter Bob deleted may come
       // back where a letter of its look stands beside its place, or between its place and the
-      // nearest letter he kept on either side, among the letters he kept and Alice's letters that
-      // reached him before her structural edit, in Alice's order.
+      // nearest letter he kept on either side, among the letters he kept, Alice's letters that
+      // reached him before her structural edit, and the letters of her own authorship in her
+      // copy, in Alice's order.
       const equalNeighbour = (source: string): boolean => {
         if (carolSees !== undefined || edits.some(({ kind }) => kind === "undo")) return false;
         const reached = (each: string) =>
           keptByBob.has(each) ||
-          (via === "separate frames" && each.startsWith("a") && typedAfterOf(each) === undefined);
+          (via === "separate frames" && each.startsWith("a") && typedAfterOf(each) === undefined) ||
+          (typedAfterOf(each) === undefined &&
+            (looks.get(each) ?? "").includes('"by":"human:alice"'));
         const at = aliceModel.indexOf(source);
         const look = looks.get(source);
         for (const step of [-1, 1]) {
@@ -3354,10 +3379,20 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       };
       const eighths = new Set<number>();
       const pairOf = new Map<number, Slot["pair"]>();
+      // v34's exception to the eighth case: where a letter of the new character's look, the
+      // replacer's own, stands beside the place, her copy of the letter Bob deleted among them,
+      // the page deletes nothing; both stand, and the deleted one comes back, as at main.
+      const bothStand = new Set<string>();
       for (const [index, source] of aliceModel.entries()) {
         const typed = typedAfterOf(source);
         const partner = typed === undefined ? undefined : eighthOf(typed);
         if (partner === undefined) continue;
+        const look = looks.get(source);
+        const beside = [aliceModel[index - 1], aliceModel[index + 1], partner];
+        if (beside.some((each) => each !== undefined && looks.get(each) === look)) {
+          bothStand.add(partner);
+          continue;
+        }
         eighths.add(index);
         const other = aliceModel.indexOf(partner);
         if (other < 0 || pairOf.has(other) || caseOf(partner, other) !== undefined) continue;
@@ -3373,6 +3408,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           return { look, named: eighth ? "eighth" : undefined, needed: !eighth, pair };
         }
         if (pair !== undefined) return { look, needed: false, pair };
+        if (bothStand.has(source)) return { look, named: "eighth", needed: false };
         const named = caseOf(source, index);
         return named === undefined ? undefined : { look, named, needed: false };
       });
@@ -4715,6 +4751,33 @@ describe("typing restored after a reload into a replaced element is not carried"
         }
       });
     });
+  }
+});
+
+describe("a page that rebuilt keeps no log and owns none of its earlier writes, as at main", () => {
+  // A refused update makes the page throw away its document, its editor and its carry, and read
+  // the room again with a new client; the reload is that rebuild. A replacement Alice made before
+  // Bob's typing and his deliberate delete then finds no log and no text of the new client.
+  for (const relay of ["sender", "room"] as const) {
+    for (const rebuilt of [false, true]) {
+      const text = rebuilt ? "abcq" : "abcxyz";
+      test(`in abcq Bob types xyz after c and deletes q${rebuilt ? ", his page rebuilds with a new client," : ""} then Alice's stale Tab arrives, through the ${relay} relay: ${text}`, async () => {
+        await withRoom("- first\n- abcq\n- last\n", { relay }, async (room) => {
+          const { alice, bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "abcq");
+          room.disconnect(alice);
+          alicePresses("Tab")(room, unitId);
+          typesAs(bob.view, unitId, 3, "xyz", "human:bob");
+          deletesAt(bob.view, unitId, 6);
+          room.sync();
+          await room.settle();
+          if (rebuilt) await room.reload(bob);
+          room.reconnect(alice);
+          await room.settle();
+          expectHeld(room, unitId, { text });
+        });
+      });
+    }
   }
 });
 
