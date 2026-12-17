@@ -79,36 +79,54 @@ export function placingNeighbour(place: Pick<LoggedPlace, "before" | "after">): 
 /**
  * A run of a unit's characters that were not visible before the transaction, deleted earlier or
  * by a compensating delete the page has not written yet: `length` code units from `client` at
- * `clock`, standing after `at` tokens of the unit.
+ * `clock`, standing after `at` tokens of the unit, in the unit's child at `child`.
  */
 export interface HiddenRun {
   readonly client: number;
   readonly clock: number;
   readonly length: number;
   readonly at: number;
+  readonly child: number;
 }
 
-/** The items a unit token was written between, as Yjs keeps them: its left and right origins. */
+/**
+ * The items a unit token was written between, as Yjs keeps them: its left and right origins; and
+ * the unit's child at `child` that holds it, a text, or the inline node itself.
+ */
 export interface Origins {
   readonly origin: ItemId | null;
   readonly rightOrigin: ItemId | null;
+  readonly child: number;
+}
+
+/**
+ * The unit's children that a child of the unit was written between: the places, among all the
+ * unit's children, deleted ones included, of those its left and right origins name, or undefined
+ * for a list's start or end.
+ */
+export interface ChildOrigins {
+  readonly origin: number | undefined;
+  readonly rightOrigin: number | undefined;
 }
 
 /**
  * What tells where an item that was not visible stands among a unit's tokens: the unit's hidden
- * runs, and each token's origins, index for index. Both are empty where the planner read none.
+ * runs, each token's origins, index for index, and each child's, place for place. All are empty
+ * where the planner read none.
  */
 export interface UnitOrder {
   readonly hidden: readonly HiddenRun[];
   readonly origins: readonly Origins[];
+  readonly children: readonly ChildOrigins[];
 }
 
 /**
  * The replacer's characters the page's logged deletes in a unit explain, aligned once every
  * visible character is. A logged character stands only where its place is certain: at the gap
  * its own item gives it where Yjs origins order every token between its neighbours against that
- * item (`ownGap`), or between its two neighbours where they stand next to each other
- * (`adjacentGap`). One whose place is not certain explains nothing and comes back, as at `main`.
+ * item (`ownGap`), or between its two neighbours where no token between them has a counterpart
+ * in the target (`unmatchedSpan`). One whose place is not certain explains nothing and comes
+ * back, as at `main`.
  * It explains one live character the replacer inserted that the first alignment left over,
  * equal to it in content and marks, between the counterparts of the nearest matched characters
  * on either side, and that character is deleted by its id (case 8). A character the update kept
@@ -143,23 +161,26 @@ export function explainLogged<Logged extends LoggedPlace>(
   }
   const placed = logged
     .flatMap((character, rank) => {
-      const gap = ownGap(character, index, count, order) ?? adjacentGap(character, index, count);
-      return gap === undefined ? [] : [{ character, gap, rank }];
+      const gap = ownGap(character, index, count, order);
+      if (gap !== undefined) return [{ character, gap, hi: gap, lo: gap - 1, rank }];
+      const span = unmatchedSpan(character, index, count, matches);
+      if (span === undefined) return [];
+      return [{ character, gap: span.right, hi: span.right, lo: span.left, rank }];
     })
     .sort((a, b) => a.gap - b.gap || a.rank - b.rank);
   // The logged characters that share a window, a content and marks pair with the replacer's fresh
   // characters equal to them there only where the two counts agree: equal fresh characters carry
   // no sign of which one copies a logged character, so one the replacer typed beside its copy of
-  // it leaves the window to explain nothing. So does a character beside the place with the logged
+  // it leaves the window to explain nothing. So does a character around the place with the logged
   // one's content: the alignment may have paired it with the copy of the logged character, and
   // the equal character it leaves over may be another's.
   const windows = new Map<
     string,
     { from: number; to: number; content: string; marks: string; logged: Logged[] }
   >();
-  for (const { character, gap } of placed) {
+  for (const { character, gap, hi, lo } of placed) {
     const { content, marks } = character;
-    if (unit[gap - 1]?.key === content || unit[gap]?.key === content) continue;
+    if (unit.slice(Math.max(lo, 0), hi + 1).some(({ key: each }) => each === content)) continue;
     const from = before[gap] + 1;
     const to = after[gap];
     const id = `${from} ${to} ${content} ${marks}`;
@@ -200,19 +221,24 @@ function indexOf(
 }
 
 /**
- * The gap between a logged character's two neighbours where they stand next to each other in the
- * unit, with no token between them: the only place it can stand. The log's neighbours are
- * visible items, or rewrites it paired within one transaction, so new content or a restore at
- * the character's place, which origins cannot order against it, leaves no such pair.
+ * The tokens around a logged character's place, its two neighbours, where every token between
+ * them has no counterpart in the target: every gap between them then names the same window of the
+ * target, so where among them it stands does not matter, and with no token between them it can
+ * stand nowhere else. The log's neighbours are visible items, or rewrites it paired within one
+ * transaction, so a token between them is new content or a restore at the character's place,
+ * which origins cannot order against it, and only its counterpart could split the window.
  */
-function adjacentGap(
+function unmatchedSpan(
   character: LoggedPlace,
   index: ReadonlyMap<string, number>,
-  count: number
-): number | undefined {
+  count: number,
+  matches: Int32Array
+): { readonly left: number; readonly right: number } | undefined {
   const left = indexOf(index, character.before, -1);
   const right = indexOf(index, character.after, count);
-  return left !== undefined && right === left + 1 ? right : undefined;
+  if (left === undefined || right === undefined || right <= left) return undefined;
+  for (let token = left + 1; token < right; token++) if (matches[token] >= 0) return undefined;
+  return { left, right };
 }
 
 /**
@@ -230,16 +256,18 @@ interface UnitPlace {
  * The gap among a unit's tokens that a logged character's own item gives, where `order.hidden`
  * holds that item, it lies between the character's neighbours, and each token between them
  * stands on its side of the item for certain: a token stands before an item its right origin
- * names, or one before it, and after one its left origin names, or one after it. Text written at
- * the same place by a writer that did not have the item is ordered by client id, which says
- * nothing of the character's place, so such a token leaves the place uncertain, and so does an
- * inline node, whose origins name its paragraph's children rather than the unit's items.
+ * names, or one before it, and after one its left origin names, or one after it. A token of
+ * another of the unit's children, the text after an inline node or the node itself, stands on its
+ * side where its child's right origin, or left origin, names the child that holds the item or one
+ * on that side of it. Text written at the same place by a writer that did not have the item is
+ * ordered by client id, which says nothing of the character's place, so such a token leaves the
+ * place uncertain.
  */
 function ownGap(
   character: LoggedPlace,
   index: ReadonlyMap<string, number>,
   count: number,
-  { hidden, origins }: UnitOrder
+  { children, hidden, origins }: UnitOrder
 ): number | undefined {
   if (hidden.length === 0) return undefined;
   const placeOf = (id: ItemId | null): UnitPlace | undefined => {
@@ -261,8 +289,15 @@ function ownGap(
     return undefined;
   }
   if (own.at <= left || own.at > right) return undefined;
+  const ownChild = hidden[own.run].child;
   for (let token = left + 1; token < right; token++) {
-    const { origin, rightOrigin } = origins[token];
+    const { child, origin, rightOrigin } = origins[token];
+    if (child !== ownChild) {
+      const named = token < own.at ? children[child]?.rightOrigin : children[child]?.origin;
+      if (named === undefined) return undefined;
+      if (token < own.at ? named > ownChild : named < ownChild) return undefined;
+      continue;
+    }
     const named = placeOf(token < own.at ? rightOrigin : origin);
     if (named === undefined) return undefined;
     if (token < own.at ? compare(named, own) > 0 : compare(named, own) < 0) return undefined;

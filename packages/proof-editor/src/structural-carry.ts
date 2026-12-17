@@ -27,6 +27,7 @@ import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
+  type ChildOrigins,
   explainLogged,
   type HiddenRun,
   type Origins,
@@ -426,6 +427,7 @@ interface UnitCharacter extends UnitToken {
 interface OrderReading {
   readonly hidden: HiddenRun[];
   readonly origins: Origins[];
+  readonly children: ChildOrigins[];
 }
 
 /** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */
@@ -761,7 +763,7 @@ class Carry {
     const target = this.twin(targetBlockId, element);
     if (target === undefined) return undefined;
     const logged = this.log.characters(targetBlockId);
-    const order: OrderReading = { hidden: [], origins: [] };
+    const order: OrderReading = { children: [], hidden: [], origins: [] };
     const tokens = this.unitTokens(element, logged.length > 0 ? order : undefined);
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
     return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
@@ -892,7 +894,7 @@ class Carry {
     }
     const containerBlockId = container === undefined ? undefined : this.blockIdBefore(container);
     const logged = this.log.characters(unitBlockId).length > 0;
-    const order: OrderReading = { hidden: [], origins: [] };
+    const order: OrderReading = { children: [], hidden: [], origins: [] };
     const tokens = this.unitTokens(element, logged ? order : undefined);
     if (containerBlockId === undefined || tokens === undefined) return undefined;
     if (!tokens.some(({ own }) => own) && !logged) return;
@@ -1065,15 +1067,40 @@ class Carry {
    * `element`'s characters and inline nodes as they stood before the transaction, or undefined
    * for an element that holds a block (every block holds a block id), which is no textblock. With
    * `order`, each run of characters of a text visible before the transaction that was not goes
-   * there with the count of tokens read before it, and each token's origins, index for index.
+   * there with the count of tokens read before it, each token's origins, index for index, and the
+   * place of each of `element`'s children, deleted ones included, that each child's origins name.
    */
   private unitTokens(element: Y.XmlElement, order?: OrderReading): UnitCharacter[] | undefined {
     const tokens: UnitCharacter[] = [];
+    const places = new Map<Y.Item, number>();
+    if (order !== undefined) {
+      const items: Y.Item[] = [];
+      for (let child = element._start; child !== null; child = child.right) {
+        places.set(child, items.length);
+        items.push(child);
+      }
+      const placeOf = (id: Y.ID | null) => {
+        if (id === null) return undefined;
+        const place = items.findIndex(
+          ({ id: { client, clock }, length }) =>
+            client === id.client && id.clock >= clock && id.clock < clock + length
+        );
+        return place < 0 ? undefined : place;
+      };
+      for (const item of items) {
+        order.children.push({
+          origin: placeOf(item.origin),
+          rightOrigin: placeOf(item.rightOrigin),
+        });
+      }
+    }
+    const childOf = (item: Y.Item) =>
+      places.get((item.parent as Y.AbstractType<unknown>)._item as Y.Item) ?? -1;
     const skip =
       order === undefined
         ? undefined
-        : (client: number, clock: number, length: number) => {
-            order.hidden.push({ at: tokens.length, client, clock, length });
+        : (client: number, clock: number, length: number, item: Y.Item) => {
+            order.hidden.push({ at: tokens.length, child: childOf(item), client, clock, length });
           };
     const read = this.contentBefore(
       element,
@@ -1087,6 +1114,7 @@ class Carry {
           own: this.own.has(client),
         });
         order?.origins.push({
+          child: childOf(item),
           origin: clock > item.id.clock ? { client, clock: clock - 1 } : item.origin,
           rightOrigin: item.rightOrigin,
         });
@@ -1103,7 +1131,11 @@ class Carry {
           node,
           own: this.own.has(id.client),
         });
-        order?.origins.push({ origin: item.origin, rightOrigin: item.rightOrigin });
+        order?.origins.push({
+          child: places.get(item) ?? -1,
+          origin: item.origin,
+          rightOrigin: item.rightOrigin,
+        });
         return true;
       },
       skip
@@ -1153,7 +1185,7 @@ class Carry {
       const content = item.content;
       if (!this.visibleBefore(item)) {
         if (!(content instanceof Y.ContentFormat))
-          skip?.(item.id.client, item.id.clock, item.length);
+          skip?.(item.id.client, item.id.clock, item.length, item);
         continue;
       }
       if (content instanceof Y.ContentFormat) {
@@ -1166,7 +1198,7 @@ class Carry {
         let offset = 0;
         for (const character of content.str) {
           if (this.unwritten.has(client, clock + offset)) {
-            skip?.(client, clock + offset, character.length);
+            skip?.(client, clock + offset, character.length, item);
           } else {
             visit(character, client, clock + offset, marks, item);
           }
@@ -1499,8 +1531,8 @@ class Carry {
   }
 }
 
-/** Takes a run of a unit's characters that were not visible before a transaction. */
-type Skip = (client: number, clock: number, length: number) => void;
+/** Takes a run of a unit's characters that were not visible before a transaction, and its item. */
+type Skip = (client: number, clock: number, length: number, item: Y.Item) => void;
 
 /** Takes a character of a unit's text, with its id, its marks and the item that holds it. */
 type TextVisit = (
