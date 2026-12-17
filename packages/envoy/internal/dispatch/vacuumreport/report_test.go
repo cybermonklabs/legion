@@ -36,11 +36,15 @@ system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s`
 )
 
 // TestRemovableCutoffReadsTheHeapSummary: the heap's summary gives its removable cutoff and that
-// cutoff's age, also where the TOAST summary, whose cutoff differs, comes first in the same text;
-// a TOAST summary alone, a report with no cutoff line, and an empty report are errors.
+// cutoff's age, also where the TOAST summary, whose cutoff differs, comes first in the same text,
+// and also for a relation whose quoted name holds a space and double quotes, as PostgreSQL prints
+// "freeze schema"."heap ""quoted""" unescaped between its own quotes; a TOAST summary alone, a
+// report with no cutoff line, and an empty report are errors.
 func TestRemovableCutoffReadsTheHeapSummary(t *testing.T) {
 	t.Parallel()
-	for _, report := range []string{heapSummary, toastSummary + "\n" + heapSummary, heapSummary + "\n" + toastSummary} {
+	quoted := strings.Replace(heapSummary, `"postgres.public.vr"`, `"db.freeze schema.heap "quoted""`, 1)
+	for _, report := range []string{heapSummary, toastSummary + "\n" + heapSummary, heapSummary + "\n" + toastSummary,
+		quoted, toastSummary + "\n" + quoted, quoted + "\n" + toastSummary} {
 		cutoff, age, err := RemovableCutoff(report)
 		if err != nil || cutoff != 767 || age != 7 {
 			t.Errorf("RemovableCutoff = %d, %d, %v, want 767, 7 and no error, from:\n%s", cutoff, age, err, report)
