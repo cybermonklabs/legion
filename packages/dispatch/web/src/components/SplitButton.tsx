@@ -60,11 +60,20 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
+  /** The key as `KeyboardEvent.key` names it: an upper-case letter is that letter with Shift. */
   hotkey: string;
   /** Why the item cannot run now; set, the item is refused and says this as its tooltip, or
    *  inside `NoTooltips` as its accessible description. */
   refused?: string;
   run: () => void;
+}
+
+/** A shifted letter (`SplitButtonItem.hotkey` "R"), as the keyboard's keys are drawn ("⇧R") and
+ *  as `aria-keyshortcuts` names it ("Shift+R"); any other key as it is. */
+function shownKey(hotkey: string): { drawn: string; named: string } {
+  return /^[A-Z]$/.test(hotkey)
+    ? { drawn: `⇧${hotkey}`, named: `Shift+${hotkey}` }
+    : { drawn: hotkey, named: hotkey };
 }
 
 /** Each half is 42 px inside the frame's 1 px border: the 44 px tap target. */
@@ -250,7 +259,7 @@ export function SplitButton({
       {menuOpen ? (
         <AnchoredPanel
           anchorRef={groupRef}
-          className={`z-50 w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
+          className={`z-50 w-68 max-w-[calc(100vw-1rem)] rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
           label="More actions"
           onDismiss={close}
           returnFocusRef={chevronRef}
@@ -299,13 +308,14 @@ export function SplitButton({
                   // Inside `NoTooltips` why a refused item cannot run is its description, said
                   // after its name, in place of its tooltip.
                   const described = !tooltips && item.refused !== undefined;
+                  const key = shownKey(item.hotkey);
                   return (
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
                       // The key is drawn beside the label and told to a screen reader as the
                       // item's shortcut, so the item's name is its label alone.
-                      aria-keyshortcuts={item.hotkey}
+                      aria-keyshortcuts={key.named}
                       aria-label={item.label}
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
@@ -319,7 +329,7 @@ export function SplitButton({
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
-                        {item.hotkey}
+                        {key.drawn}
                       </kbd>
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>
