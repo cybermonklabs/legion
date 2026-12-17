@@ -2,6 +2,7 @@ package embedqueue
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,8 +62,9 @@ const statementDeadline = 5 * time.Second
 // short of statementDeadline, so PostgreSQL's own timer ends the transaction before the 5 s the
 // client waits, at which it gives up and closes the connection, which PostgreSQL notices only when
 // it next writes to it. Neither timer ends an HNSW insert in progress (statementBound says why),
-// so the inserts of the one row holding a vector a statement carries (statementInserts) are the
-// floor of its time.
+// so the inserts of the one row holding a vector an owed write or a coverage change carries
+// (statementInserts) are the floor of its time; a claim and a renewal write no row holding a
+// vector.
 const transactionBound = 4500 * time.Millisecond
 
 // boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
@@ -81,22 +83,32 @@ const transactionBound = 4500 * time.Millisecond
 // transactionBoundSetting is writeBoundSetting with transactionBound beside it
 // (serverBound.transaction), set to 0 first, since PostgreSQL arms the timer at the begin from the
 // session's default and arms one anew only from 0.
+//
+// owedWriteBoundSetting is transactionBoundSetting with dispatch.meaning_vectors_copy set to
+// 'repair' for the transaction (serverBound.copyLater). The vector triggers' sync
+// (meaning_vectors_sync, migration 20261217104501) reads it and queues the owner's repair in place
+// of the copy it would write into the owner's partition of meaning_vectors, an insert into that
+// partition's HNSW graph, which no timer ends; the maintenance pass's owner repair writes the copy
+// once the transaction has committed (store.RepairMeaningVectorOwners).
 const (
 	boundSetting            = `select set_config('statement_timeout', $1, true)`
 	writeBoundSetting       = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true)`
 	transactionBoundSetting = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true),
 		set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $2, true)`
+	owedWriteBoundSetting = transactionBoundSetting + `, set_config('dispatch.meaning_vectors_copy', 'repair', true)`
 )
 
 // serverBound is the bound runWithin puts on a statement: the statement_timeout PostgreSQL ends it
 // at, as boundSetting takes it (a bare number of milliseconds), the transaction_timeout of its
-// whole transaction where it has one (transactionBoundSetting), the client's deadline on it, and
-// whether each of its lock waits is a try (writeBoundSetting).
+// whole transaction where it has one (transactionBoundSetting), the client's deadline on it,
+// whether each of its lock waits is a try (writeBoundSetting), and whether its transaction leaves
+// the meaning vector copies of the rows it writes to the owner repair (owedWriteBoundSetting).
 type serverBound struct {
 	timeout     string
 	transaction string
 	deadline    time.Duration
 	lockTry     bool
+	copyLater   bool
 }
 
 // boundOf is the serverBound of a statement PostgreSQL ends at server, whose client waits deadline.
@@ -113,10 +125,21 @@ var writeBound = func() serverBound {
 }()
 
 // transactionWriteBound is writeBound with transactionBound on its transaction: the bound of a
-// claim statement, an owed write, a coverage repair's change and a claim renewal.
+// claim statement, a coverage repair's change and a claim renewal.
 var transactionWriteBound = func() serverBound {
 	bound := writeBound
 	bound.transaction = strconv.FormatInt(transactionBound.Milliseconds(), 10)
+	return bound
+}()
+
+// owedWriteBound is transactionWriteBound with the meaning vector copy left to the owner repair
+// (owedWriteBoundSetting): the bound of an owed write (writeOwed), whose statement writes an
+// issue's row with its vector. Its own HNSW inserts, embeddings_cosine's and
+// embeddings_cosine_issue's, are its floor; the copy's, into the issue's project's graph, would
+// be a third.
+var owedWriteBound = func() serverBound {
+	bound := transactionWriteBound
+	bound.copyLater = true
 	return bound
 }()
 
@@ -162,6 +185,8 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 	defer cancel()
 	batch := &pgx.Batch{}
 	switch {
+	case bound.copyLater:
+		batch.Queue(owedWriteBoundSetting, bound.timeout, bound.transaction)
 	case bound.transaction != "":
 		batch.Queue(transactionBoundSetting, bound.timeout, bound.transaction)
 	case bound.lockTry:
@@ -250,24 +275,21 @@ const renewClaimInterval = claimWindow / 2
 // bisection, a single wait on the token budget or the pace, a call that runs to callBound, or a
 // commit of many rows; see renewClaimInterval, reserveTokens', embedDocuments' and
 // commitEmbeddings' own doc comments) never loses its claim to a concurrent scanner partway
-// through, but for a row that holds a vector, which keeps the claim its claim statement made
-// (extendClaim says why). Best-effort: a failed renewal is logged and never aborts anything, since
-// a row a concurrent scanner reclaims is merely processed twice, not corrupted - commitEmbeddings'
-// own content_hash-matched update already makes a doubly-claimed row safe, just not free. A nil
+// through. Best-effort: a failed renewal is logged and never aborts anything, since a row a
+// concurrent scanner reclaims is merely processed twice, not corrupted - commitEmbeddings' own
+// content_hash-matched update already makes a doubly-claimed row safe, just not free. A nil
 // *claimRenewal (a caller with no claim to protect, such as a test exercising reserveTokens alone)
 // is a safe no-op. rows is the renewal's own copy of the rows it still protects, which resolve
-// shortens in place. claimed is when the claim statement made the claim, the claim a row holding a
-// vector keeps; last is when the claim was last made or renewed. Both are read before the statement
-// that made them, so the claim never reads younger than it is; clock is the one they and the
-// claim's age are read on, the queue's (Deps.Clock). extend makes each renewal: extendClaim on the
-// store of the Deps newClaimRenewal was given, or, in a test on a synctest fake clock, where no
-// Postgres statement may run (duty.ExclusiveFunc says why), a record of the renewal.
+// shortens in place. last is when the claim was last made or renewed, read before the statement
+// that did so, so the claim never reads younger than it is; clock is the one it and the claim's
+// age are read on, the queue's (Deps.Clock). extend makes each renewal: extendClaim on the store of
+// the Deps newClaimRenewal was given, or, in a test on a synctest fake clock, where no Postgres
+// statement may run (duty.ExclusiveFunc says why), a record of the renewal.
 type claimRenewal struct {
-	rows    []pendingRow
-	clock   clock.Clock
-	claimed time.Time
-	last    time.Time
-	extend  func(ctx context.Context, rows []pendingRow) error
+	rows   []pendingRow
+	clock  clock.Clock
+	last   time.Time
+	extend func(ctx context.Context, rows []pendingRow) error
 }
 
 // newClaimRenewal renews deps' claim on rows, made at claimed: read before the statement that
@@ -277,7 +299,7 @@ type claimRenewal struct {
 // rows is the top-level batch, whose backing array bisectSplit's recursion slices (rows[:mid],
 // rows[mid:]) and reads for as long as the renewal lives.
 func newClaimRenewal(deps Deps, rows []pendingRow, claimed time.Time) *claimRenewal {
-	return &claimRenewal{rows: slices.Clone(rows), clock: deps.clock(), claimed: claimed, last: claimed, extend: func(ctx context.Context, rows []pendingRow) error {
+	return &claimRenewal{rows: slices.Clone(rows), clock: deps.clock(), last: claimed, extend: func(ctx context.Context, rows []pendingRow) error {
 		return extendClaim(ctx, deps, rows)
 	}}
 }
@@ -310,48 +332,17 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 	return max(min(claimWindow-need, renewClaimInterval)-c.clock.Now().Sub(c.last), 0)
 }
 
-// lapsed reports whether the claim c's claim statement made, the claim a row holding a vector
-// keeps (extendClaim), is claimWindow old or older on c's clock. A nil *claimRenewal holds no
-// claim, and none of its has lapsed.
-func (c *claimRenewal) lapsed() bool {
-	return c != nil && c.clock.Now().Sub(c.claimed) >= claimWindow
-}
-
-// extendClaim pushes next_attempt_at claimWindow past now on each of rows that holds no vector,
-// keeping scanPending's claim on them, in one statement that is its whole implicit transaction
-// under the claim statement's bound (transactionWriteBound, extendClaimStatement). The owed issues
-// among rows (pendingRow.owed) are renewed on their owed rows, which hold no vector, in a
-// statement of their own under the same bound (extendOwedClaimStatement).
-//
-// A row that holds a vector, the vector of an earlier text that embeddings_enqueue leaves in place,
-// is not renewed. next_attempt_at is a key of embeddings_pending, so the update is never HOT, and
-// PostgreSQL would insert the row's unchanged vector into embeddings_cosine and its kind's own graph
-// again: a graph search that no timer ends (statementBound says why), made again for each such row
-// every renewClaimInterval. Through a cold window such renewals, one row a transaction, read 1,522
-// pages each on average (pg_stat_statements), 1.0 s at the 0.687 ms Cloud SQL took in production for
-// each page read, and two ran 3.8 s and 4.6 s; on the recipe's fixture with the shared buffers
-// emptied, a renewal of 111 rows, 15 of them holding a vector, is one statement of 251 to 327 pages
-// (0.2 s). Such a row keeps the claim its claim statement made, claimWindow from then
-// (claimRenewal.claimed). Another process's scan can claim it once a batch outlives that claim, and
-// embed it again, which costs a model call. The later of the two commits writes the same text's
-// vector over the first, matched by content_hash, so the row is processed twice and never
-// corrupted; commitEmbeddings logs each such commit (lapsedClaimMessage, embeddedAgainMessage). One
-// process alone claims no row again during its own batch. Renewing such a row again brings back
-// its insert.
+// extendClaim pushes claimed_until claimWindow past now on the claim of each of rows
+// (extendClaimStatement), keeping scanPending's claim on them, in one statement that is its whole
+// implicit transaction under the claim statement's bound (transactionWriteBound). The owed issues
+// among rows (pendingRow.owed) are renewed on their owed rows in a statement of their own under the
+// same bound (extendOwedClaimStatement). Neither writes a row of embeddings, so a row that holds
+// the vector of an earlier text is renewed as any other, and no renewal makes an HNSW insert.
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	rows, owed := splitOwed(rows)
 	if len(rows) > 0 {
-		kinds := make([]string, len(rows))
-		ids := make([]string, len(rows))
-		hashes := make([]string, len(rows))
-		for i, row := range rows {
-			kinds[i], ids[i], hashes[i] = row.kind, row.id, row.contentHash
-		}
-		var heldKinds, heldIDs []string
-		err := runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
-			return results.QueryRow().Scan(&heldKinds, &heldIDs)
-		}, extendClaimStatement, kinds, ids, hashes, claimWindow)
-		logHeldRows("renew", heldKinds, heldIDs)
+		kinds, ids, hashes, claimers := claimColumns(rows)
+		err := runWithin(ctx, deps.Store.Pool, transactionWriteBound, execResult, extendClaimStatement, kinds, ids, hashes, claimers, claimWindow)
 		if err != nil {
 			warnRolledBackRows(err, "renewal", rows)
 			return err
@@ -368,45 +359,51 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	return err
 }
 
-// extendClaimStatement pushes next_attempt_at claimWindow ($4) past now on each row of
-// unnest($1 kinds, $2 ids, $3 content_hashes) that still holds its content_hash and holds no
-// vector (extendClaim says why), as commitEmbeddings and retryRows match a row: a row a concurrent
-// write already changed is no longer this claim's to protect, and touching it would delay that
-// write's own, fresher embeddings_enqueue up to claimWindow, where its new content_hash makes it
-// eligible at once. It takes its rows FOR UPDATE SKIP LOCKED and answers, as heldRows does, the
-// rows holding no vector that another transaction held, which it wrote nothing to.
+// newClaimer is the token of one claim statement (claimSome), which each claim it writes holds:
+// a renewal, a retry and a commit of the batch match the claims they act on by it, so none acts on
+// a claim another scan made once this one lapsed.
+func newClaimer() string {
+	return rand.Text()
+}
+
+// claimColumns is each of rows' kind, id, content_hash and claimer, the columns a statement over
+// the claims of rows matches them by (extendClaimStatement, retryClaimStatement).
+func claimColumns(rows []pendingRow) (kinds, ids, hashes, claimers []string) {
+	kinds, ids, hashes, claimers = make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	for i, row := range rows {
+		kinds[i], ids[i], hashes[i], claimers[i] = row.kind, row.id, row.contentHash, row.claimer
+	}
+	return kinds, ids, hashes, claimers
+}
+
+// extendClaimStatement pushes claimed_until claimWindow ($5) past now on the claim of each row of
+// unnest($1 kinds, $2 ids, $3 content_hashes, $4 claimers) that still holds it: the claim of the
+// same text by the same claimer. A claim another scan made since this one lapsed is that scan's,
+// and a claim of another text holds nothing, so neither is touched. It takes the claims FOR UPDATE
+// SKIP LOCKED, so it waits for no other transaction's.
 const extendClaimStatement = `
-	with v as (
-		select * from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-	),
-	locked as materialized (
-		select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		where e.embedding is null
-		for update of e skip locked
-	),
-	changed as (
-		update embeddings e set next_attempt_at = now() + $4
-		from locked l where e.kind = l.kind and e.id = l.id
-	)
-	select coalesce(array_agg(v.kind order by v.kind, v.id), '{}'), coalesce(array_agg(v.id order by v.kind, v.id), '{}') from v
-	where (v.kind, v.id) not in (select kind, id from locked)
-	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash and e.embedding is null)`
+	update embeddings_claims c set claimed_until = now() + $5
+	where (c.kind, c.id) in (
+		select l.kind, l.id
+		from embeddings_claims l
+		join unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, claimer)
+		  on l.kind = v.kind and l.id = v.id and l.content_hash = v.content_hash and l.claimer = v.claimer
+		for update of l skip locked)`
 
 // extendOwedClaimStatement pushes next_attempt_at of the owed rows of the issues $1 claimWindow
 // ($3) past now, matched by the owed_at their claim read ($2), as the pending rows' renewal is
 // matched by content_hash: a version written since moved owed_at and made the row due at once,
 // and the renewal leaves it so. It skips a row an open version insert holds, which will move it
-// too.
+// too. An owed row holds no vector.
 const extendOwedClaimStatement = `
 	update embeddings_issue_owed o set next_attempt_at = now() + $3` + owedRowsAsClaimed
 
 // resolve removes committed rows from the set a claimRenewal still protects, matched by (kind,
 // id) and whether the row is owed (pendingRow.owed), since an issue's pending row and its owed row
 // can both be in one batch: once a row commits (embedded_hash = content_hash), scanPending's own
-// predicate no longer selects it, so renewing its claim further touches nothing a concurrent
-// scanner could ever reclaim, and would insert the row's new vector into its HNSW indexes again.
-// commitEmbeddings resolves each statement's row as the statement commits, so the search over
-// committed stays short.
+// predicate no longer selects it and the commit has deleted its claim, so renewing it further
+// touches nothing. commitEmbeddings resolves each statement's row as the statement commits, so the
+// search over committed stays short.
 func (c *claimRenewal) resolve(committed []pendingRow) {
 	if c == nil || len(committed) == 0 {
 		return

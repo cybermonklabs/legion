@@ -843,9 +843,10 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
-	// The outage put every row into retry backoff; bring their next attempt to now rather than
-	// wait it out, as the queue's own scan would once the backoff passed.
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	// The outage put every row into retry backoff, which each row's claim holds until its retry
+	// falls due (embeddings_claims); bring it to now rather than wait it out, as the queue's own
+	// scan would once the backoff passed.
+	if _, err := database.Pool.Exec(ctx, "update embeddings_claims set claimed_until = now()"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)
