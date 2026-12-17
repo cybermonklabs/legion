@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -270,9 +271,27 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// on /search/issues (goalSearchBudget), and the core budget's on every other GitHub read, with a
 	// reset an hour on.
 	var search goalSearchBudget
+	// tokenLife, when set, is how many GitHub requests each token from --github-token-command serves
+	// before it expires: a request with an expired token, or with none, draws a 401, which expired
+	// counts.
+	var tokenLife, expired atomic.Int64
+	var tokenMu sync.Mutex
+	tokenUses := map[string]int64{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
+		if life := tokenLife.Load(); life > 0 && !strings.HasPrefix(path, "/api/v2/") {
+			token := r.Header.Get("Authorization")
+			tokenMu.Lock()
+			tokenUses[token]++
+			uses := tokenUses[token]
+			tokenMu.Unlock()
+			if !strings.HasPrefix(token, "Bearer token-") || uses > life {
+				expired.Add(1)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
 		switch {
 		case path == "/search/issues":
 			if !search.serve(w) {
@@ -499,6 +518,24 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s%s", tc.name, code, refused, tc.wantRefused, &stdout, &stderr)
 		}
 	}
+	// With --github-token-command every GitHub request carries the token the command gave, and a
+	// token that has served 400 requests expires with a 401: the run takes a new token from the
+	// command each time, sends the refused request again, and finishes with both weeks'
+	// job-minutes, and neither its output nor its record holds a token.
+	command, tokenRuns := goalTokenScript(t)
+	tokenLife.Store(400)
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	tokenRecord := filepath.Join(t.TempDir(), "goal-token.json")
+	code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--github-token-command", command, "--record", tokenRecord}, &stdout, &stderr)
+	recorded, err := os.ReadFile(tokenRecord)
+	if output := stdout.String() + stderr.String(); code != 0 || err != nil || expired.Load() == 0 || int64(tokenRuns()) != expired.Load()+1 ||
+		goalTokenValue.Match(recorded) || goalTokenValue.MatchString(output) || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
+		t.Errorf("token command: exit=%d (want 0), record read %v, %d tokens for %d expiries (want one more), record holds a token %t; output %s",
+			code, err, tokenRuns(), expired.Load(), goalTokenValue.Match(recorded), output)
+	}
+	tokenLife.Store(0)
 }
 
 func TestGithubGroupsRefusesProductionBeforeAnyWrite(t *testing.T) {

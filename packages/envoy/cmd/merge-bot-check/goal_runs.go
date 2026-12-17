@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -231,29 +232,30 @@ func goalReset(headers http.Header, window time.Duration) time.Time {
 
 // pace holds a request to path while a budget it spends is spent: a core read while the core budget
 // is at goalBudgetFloor or under it, and a search while the search budget is spent, each until a
-// second after that budget's reset (goalWait). A token whose core limit is the floor or less never
-// has calls above the floor, so its next request is refused rather than held for ever.
-func (b *goalBudget) pace(ctx context.Context, path string) error {
+// second after that budget's reset (goalWait); held reports a hold. A token whose core limit is the
+// floor or less never has calls above the floor, so its next request is refused rather than held for
+// ever.
+func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err error) {
 	if b == nil {
-		return nil
+		return false, nil
 	}
 	if b.limit > 0 && b.limit <= goalBudgetFloor {
-		return fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
+		return false, fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
 	}
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return goalWait(ctx, b.coreReset)
+			return true, goalWait(ctx, b.coreReset)
 		}
-		return nil
+		return false, nil
 	}
 	if b.searchReset.IsZero() {
-		return nil
+		return false, nil
 	}
 	if err := goalWait(ctx, b.searchReset); err != nil {
-		return err
+		return true, err
 	}
 	b.searchReset = time.Time{}
-	return nil
+	return true, nil
 }
 
 // goalWait waits until a second after reset, and a second at least: GitHub names a reset in whole
@@ -283,6 +285,30 @@ func (b *goalBudget) refused(resp *http.Response) bool {
 		return true
 	}
 	return false
+}
+
+// renewToken runs the token command (apiClient.tokenCommand, goal's --github-token-command) and
+// takes what it prints, trimmed, as the GitHub token of the next requests. What it prints is never
+// logged, recorded or shown: a command that fails, or prints no single token, is an error naming its
+// exit alone, and the token stays as it was.
+func (c *apiClient) renewToken(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "sh", "-c", c.tokenCommand).Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Errorf("--github-token-command exited %d", exit.ExitCode())
+		}
+		return errors.New("--github-token-command did not start")
+	}
+	token := strings.TrimSpace(string(out))
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("--github-token-command printed no token")
+	}
+	c.githubToken = token
+	return nil
 }
 
 // goalRunJobs reads the jobs of every attempt of each run, for job-minutes. A run whose jobs cannot

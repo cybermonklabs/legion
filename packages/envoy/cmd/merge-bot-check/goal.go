@@ -101,6 +101,12 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	end := r.end()
 	c.budget = &goalBudget{remaining: -1}
+	if o.githubTokenCommand != "" {
+		c.tokenCommand = o.githubTokenCommand
+		if err := c.renewToken(ctx); err != nil {
+			return err
+		}
+	}
 	merged, err := c.mergedPullRequests(ctx, o.repo, r.From, end)
 	if err != nil {
 		return err

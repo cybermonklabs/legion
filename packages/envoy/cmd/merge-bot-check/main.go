@@ -37,6 +37,8 @@ type options struct {
 	lastGroupDiffers, staging                                     bool
 	// order is the control order handover plays, empty for the handover itself.
 	order string
+	// githubTokenCommand is goal's --github-token-command, empty for GH_TOKEN.
+	githubTokenCommand string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -167,6 +169,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
 		fs.IntVar(&o.days, "days", 7, "number of days")
+		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token and again after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
 	case "untouched":
 		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
 		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")

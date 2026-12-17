@@ -101,9 +101,20 @@ Both help forms accept `-h` and exit successfully without reading an API.
   2,000 `ci.yaml` runs a day, and their jobs take about 30,000 calls for both weeks, so a run takes
   about three hours. A core read GitHub refuses because the budget is spent (403 or 429, none left)
   is sent again after the reset. A token whose core limit is 5,000 an hour or less never rises above
-  the floor, so the collection stops at once and is UNKNOWN. The job-minutes stay UNKNOWN only when
-  a job cannot be read. The GitHub token must stay valid for the whole run, so a GitHub App
-  installation token, which lasts an hour, does not do for the job-minutes of a busy repository.
+  the floor, so the collection stops at once and is UNKNOWN: a person's token is such a token. The
+  job-minutes stay UNKNOWN only when a job cannot be read.
+  A GitHub App installation token lasts an hour, so `--github-token-command` gives goal its token:
+  goal runs the command, in place of reading `GH_TOKEN`, for the first token, again after each wait
+  for a reset, and once on a 401, when it sends the refused request again. A command that fails, or
+  a second 401, makes the collection UNKNOWN, naming the command's exit. goal never logs, records or
+  prints the token or anything else the command prints. c-goal runs with the cybermonklabs App
+  installation, and may take about three hours:
+
+  ```
+  go run ./cmd/merge-bot-check goal --repo cybermonklabs/legion --from <cutover> --days 7 \
+    --github-token-command 'gh-app-token agent --owner cybermonklabs --repo legion' --record <file>
+  ```
+
   The merged searches spend GitHub's search budget instead, 30 calls a minute that every session on
   the identity shares, whose calls left never hold the core reads. Each search page carries the
   search's total, so no count request is sent. A search waits for that budget's reset when the last

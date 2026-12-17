@@ -8,6 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -570,6 +574,127 @@ func TestGoalBudgetHoldEndsWithItsContext(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the held read did not end with its context")
+	}
+}
+
+// goalTokenValue matches a token goalTokenScript prints, so a test can show no output or record
+// holds one.
+var goalTokenValue = regexp.MustCompile(`token-[0-9]`)
+
+// goalTokenScript writes a token command into a temporary directory: each run prints token-N, N
+// one more than the run before, which runs reads back.
+func goalTokenScript(t *testing.T) (command string, runs func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	script, count := filepath.Join(dir, "token.sh"), filepath.Join(dir, "count")
+	body := "n=$(cat \"$1\" 2>/dev/null || echo 0)\nn=$((n + 1))\necho \"$n\" > \"$1\"\necho \"token-$n\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "sh '" + script + "' '" + count + "'", func() int {
+		b, _ := os.ReadFile(count)
+		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return n
+	}
+}
+
+// goal's --github-token-command gives the GitHub token, since an App installation token lasts an
+// hour and a run that waits for the core budget's reset takes hours. The command runs for the first
+// token, again after a hold for a reset, and once on a 401, after which the request is sent once
+// more with the new token; a second 401 is an error, and no more requests follow it.
+func TestGoalTokenCommandRenewsTheToken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reads int
+		// answer is the status and the calls left of the nth request, from 1, which carried token.
+		answer func(n int, token string) (int, string)
+		sent   []string
+		err    string
+	}{
+		{"a hold", 2, func(n int, _ string) (int, string) {
+			if n == 1 {
+				return http.StatusOK, "4999"
+			}
+			return http.StatusOK, "14000"
+		}, []string{"token-1", "token-2"}, ""},
+		{"a 401", 1, func(_ int, token string) (int, string) {
+			if token == "token-1" {
+				return http.StatusUnauthorized, "14000"
+			}
+			return http.StatusOK, "14000"
+		}, []string{"token-1", "token-2"}, ""},
+		{"a second 401", 1, func(n int, _ string) (int, string) {
+			if n <= 3 {
+				return http.StatusUnauthorized, "14000"
+			}
+			return http.StatusOK, "14000"
+		}, []string{"token-1", "token-2"}, "HTTP 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
+			var mu sync.Mutex
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				sent = append(sent, token)
+				status, left := tc.answer(len(sent), token)
+				w.Header().Set("X-RateLimit-Resource", "core")
+				w.Header().Set("X-RateLimit-Limit", "15000")
+				w.Header().Set("X-RateLimit-Remaining", left)
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+				w.WriteHeader(status)
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			command, _ := goalTokenScript(t)
+			client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}, tokenCommand: command}
+			if err := client.renewToken(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var answer struct{}
+			var err error
+			for range tc.reads {
+				if err = client.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+					break
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if (err == nil) != (tc.err == "") || (err != nil && (!strings.Contains(err.Error(), tc.err) || goalTokenValue.MatchString(err.Error()))) || !slices.Equal(sent, tc.sent) {
+				t.Errorf("requests carried %q and gave %v; want %q and %q", sent, err, tc.sent, tc.err)
+			}
+		})
+	}
+}
+
+// A token command that fails, or prints no token, is an error naming its exit alone, never what it
+// printed; a client with no token command never renews its token and reads a 401 as an error.
+func TestGoalTokenCommandFailsByItsExitAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ command, err string }{
+		{"echo secret-out; echo secret-err >&2; exit 3", "--github-token-command exited 3"},
+		{"true", "--github-token-command printed no token"},
+	} {
+		client := apiClient{tokenCommand: tc.command}
+		err := client.renewToken(t.Context())
+		if err == nil || !strings.Contains(err.Error(), tc.err) || strings.Contains(err.Error(), "secret") || client.githubToken != "" {
+			t.Errorf("%q gave %v and a token of %d bytes; want %q, naming nothing it printed, and no token", tc.command, err, len(client.githubToken), tc.err)
+		}
+	}
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}, githubToken: "fixed"}
+	var answer struct{}
+	if err := client.get(t.Context(), "/repos/acme/widgets", &answer); err == nil || !strings.Contains(err.Error(), "HTTP 401") || requests.Load() != 1 {
+		t.Errorf("a client with no token command gave %v after %d requests; want HTTP 401 after 1", err, requests.Load())
 	}
 }
 
