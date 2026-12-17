@@ -1,0 +1,39 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:21:11.072760535 +0000
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:21:11.077760532 +0000
+@@ -4105,11 +4105,36 @@
+       const before = await farQuestionOffset(page);
+       const scrolls = await recordScroll(page);
+ 
++      await paneScroller(page).evaluate((scroller) => {
++        const frames: unknown[] = [];
++        Reflect.set(window, "__w24frames", frames);
++        const top = () => scroller.getBoundingClientRect().top;
++        const read = () => {
++          const early = scroller.querySelector("[data-inbox-pane-early] [data-ask-question]");
++          const block = scroller.querySelector('[data-dispatch-ask-block="far-order"]');
++          const p = block?.querySelector(":scope > [data-proof-block-content] > p");
++          const row = JSON.stringify([
++            scroller.scrollTop,
++            early === null ? null : Math.round((early.getBoundingClientRect().top - top()) * 100) / 100,
++            p == null ? null : Math.round((p.getBoundingClientRect().top - top()) * 100) / 100,
++            scroller.firstElementChild?.getBoundingClientRect().height,
++            scroller.querySelector("[data-inbox-decision-footer]")?.closest("[data-dispatch-ask-block]") !== null,
++          ]);
++          if (frames.at(-1) !== row) frames.push(row);
++          if (frames.length < 400) requestAnimationFrame(read);
++        };
++        read();
++      });
+       release();
+       await expect(placedDecision(pane, "far-order", seeded.far)).toBeVisible();
+       await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+       await expect
+         .poll(async () => Math.abs((await farQuestionOffset(page)) - before))
++        .toBeLessThan(1)
++        .catch(() => undefined);
++      console.log("W24FRAMES", before, JSON.stringify(await page.evaluate(() => Reflect.get(window, "__w24frames"))));
++      await expect
++        .poll(async () => Math.abs((await farQuestionOffset(page)) - before))
+         .toBeLessThan(1);
+       expect((await scrolls()).length).toBeLessThanOrEqual(2);
+       await expect(field).toHaveValue("Ledger first, the mirrors after.");
