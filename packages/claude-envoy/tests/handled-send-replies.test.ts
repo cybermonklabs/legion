@@ -27,13 +27,15 @@ describe("handledAttemptOutcome reads contracts' fixtures/handled-send-replies.j
           author: { kind: "user", id: "person" },
           body: "the person's words",
           created_at: now,
-          deliveries: [{ ...fixture.base_attempt, created_at: now, accepted_at: now, ...row.attempt }],
+          deliveries: [
+            { ...fixture.base_attempt, created_at: now, accepted_at: now, ...row.attempt },
+          ],
         },
         replies: row.replies,
       } as unknown as MessageRead
-      expect(handledAttemptOutcome(thread, { id: fixture.message, attempt: 1 }, fixture.session)).toBe(
-        (row.want ?? undefined) as "turn" | "cannot-tell" | undefined
-      )
+      expect(
+        handledAttemptOutcome(thread, { id: fixture.message, attempt: 1 }, fixture.session),
+      ).toBe((row.want ?? undefined) as "turn" | "cannot-tell" | undefined)
     })
   }
 })

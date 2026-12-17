@@ -1408,7 +1408,12 @@ for (const source of ["a held frame", "a restored hold", "no hold or reservation
       await mkdir(dirname(file), { recursive: true })
       await writeFile(
         file,
-        JSON.stringify({ inbox_holds: [["other", "other-row"]], handled: [], commands: [], rows: [] }),
+        JSON.stringify({
+          inbox_holds: [["other", "other-row"]],
+          handled: [],
+          commands: [],
+          rows: [],
+        }),
       )
       acceptedAtDispatch.add(directory)
     }
@@ -1460,9 +1465,7 @@ for (const source of ["a held frame", "a restored hold", "no hold or reservation
       )
       await actOnAttempt(KEY, () => undefined)
       await second.router().recover()
-      expect(second.posts.filter(([call]) => call === "written")).toEqual([
-        ["written", MESSAGE, 1],
-      ])
+      expect(second.posts.filter(([call]) => call === "written")).toEqual([["written", MESSAGE, 1]])
       expect((await readUserTurnState(file)).receipt_states).toContainEqual([KEY, "confirmed"])
       if (row !== undefined) expect((await readUserTurnState(file)).row_uuids).toEqual([[KEY, row]])
       expect(restartedInbox.sends()).toEqual([])
@@ -1506,9 +1509,11 @@ test("a receipt posted before a plugin dies with its retry uncleared is not post
     first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
     await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
     await inbox.settle()
-    await until("the posted receipt and the settled ack", () =>
-      first.posts.some(([call]) => call === "written") &&
-      inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
+    await until(
+      "the posted receipt and the settled ack",
+      () =>
+        first.posts.some(([call]) => call === "written") &&
+        inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
     )
     const file = userTurnStateFile(directory, SESSION)
     expect((await readUserTurnState(file)).receipt_states).toContainEqual([KEY, "written"])
@@ -1551,7 +1556,9 @@ test("a settled line with no hold and no attempt identity is not acked or saved 
       "66666666-6666-4666-8666-666666666666",
     )
     await until("the missing attempt identity reported", () =>
-      session.warnings.some((line) => line.includes("settled") && line.includes("names no attempt")),
+      session.warnings.some(
+        (line) => line.includes("settled") && line.includes("names no attempt"),
+      ),
     )
     expect(inbox.lines.filter((line) => line.kind === "ack" && line.of === "settled")).toEqual([])
     const saved = await readUserTurnState(file)

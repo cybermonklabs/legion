@@ -648,7 +648,8 @@ export function createInboxNotifier(
   }
 
   const settleUnheld = async (line: Extract<ReceiptLine, { kind: "settled" }>): Promise<void> => {
-    if (host === undefined) throw new Error("the settled line has no host to save its receipt retry")
+    if (host === undefined)
+      throw new Error("the settled line has no host to save its receipt retry")
     const id: InboxHold = [line.id, line.uuid]
     const row = rehandedRow(line.row_uuid, line.uuid)
     if (row !== undefined) await host.saveRow(id, row)
@@ -736,7 +737,9 @@ export function createInboxNotifier(
       acknowledgeAfter(
         socket,
         line,
-        hold === undefined ? settleUnheld(line) : settle(hold, rehandedRow(line.row_uuid, line.uuid)),
+        hold === undefined
+          ? settleUnheld(line)
+          : settle(hold, rehandedRow(line.row_uuid, line.uuid)),
       )
       return
     }
