@@ -835,10 +835,14 @@ type rehandWait struct {
 	bound   <-chan time.Time
 }
 
-// seen is whether the bridge wrote this Claude Code a line of d's uuid (wrote). Claude Code skips
-// such a line if it comes again, answering it with its echo alone, and runs the first one unless it
+// seen is whether the bridge wrote this Claude Code a line of d's uuid, or of the row id its saved
+// line carries, under which the next write of that line would go (wrote). Claude Code skips such
+// a line if it comes again, answering it with its echo alone, and runs the first one unless it
 // dropped it, so nothing of d is written under that uuid again (announceRehand).
 func (b *bridge) seen(d delivery) bool {
+	if _, wrote := b.wrote[d.row]; d.line != nil && d.row != "" && wrote {
+		return true
+	}
 	_, wrote := b.wrote[d.uuid]
 	return d.uuid != "" && wrote
 }
@@ -953,9 +957,20 @@ func (b *bridge) announceRehand() {
 	}
 	d := &b.queue[0]
 	if _, wrote := b.wrote[d.row]; d.row == "" || wrote {
+		old := d.row
 		d.row = uuid.NewString()
 		if !d.mark {
 			b.log.Printf("Envoy delivery %s, whose line is not marked rehand_uuid and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row %s, which no client is told of", d.id, d.row)
+		}
+		// A saved line under the old row, as a restart's replay holds it, carries that row, not
+		// d's uuid, so sendNext would write it under the row Claude Code read.
+		if d.line != nil && old != "" {
+			line, err := rowLine(d.line, d.row)
+			if err != nil {
+				b.log.Printf("could not move Envoy delivery %s's saved line to row %s: %v", d.id, d.row, err)
+			} else {
+				d.line = line
+			}
 		}
 	}
 	if !d.mark {
