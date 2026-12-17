@@ -242,8 +242,8 @@ func ageXIDs(t *testing.T, ctx context.Context, db *store.Store, count int) {
 // TestAPassFreezesATableWithNoHNSWIndexAMaterializedViewAndPgType: the freeze covers every relation
 // the login may vacuum, not only the HNSW tables (R5). One pass freezes a table with no HNSW index,
 // a materialized view and pg_catalog.pg_type, each to the removable cutoff its run line names.
-// pg_database, a shared catalog, is past the threshold too (the control), and keeps its
-// relfrozenxid and gets no line.
+// Each is past the threshold before the pass (the first control), and pg_database, a shared
+// catalog, is past it too (the second), and keeps its relfrozenxid and gets no line.
 func TestAPassFreezesATableWithNoHNSWIndexAMaterializedViewAndPgType(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -256,6 +256,22 @@ func TestAPassFreezesATableWithNoHNSWIndexAMaterializedViewAndPgType(t *testing.
 	} {
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	// A relation's age counts the transaction IDs assigned since its relfrozenxid, which its
+	// creation set from the transactions running then. The materialized view is made last, so where
+	// no other session of the server takes an ID before the pass, its age is at most 1, the
+	// threshold, and the pass rightly skips it. Two more IDs put each fixture past the threshold,
+	// whatever the server's other sessions do.
+	ageXIDs(t, ctx, db, 2)
+	for _, name := range []string{"public.every_plain", "public.every_view", "pg_catalog.pg_type"} {
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select `+Age+` from pg_class c left join pg_class t on t.oid = c.reltoastrelid
+			where c.oid = $1::regclass`, name).Scan(&age); err != nil {
+			t.Fatal(err)
+		}
+		if age <= 1 {
+			t.Fatalf("control: %s's age is %d, want past the threshold 1, so a pass that skips it fails", name, age)
 		}
 	}
 	var sharedBefore string
