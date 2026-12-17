@@ -672,11 +672,11 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission.page = schemaPageOf(query)
 	admission.writable = open && !connection.readOnly && fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
-	// A socket that comes to a room instance that has failed is refused: the failure closed the
-	// instance's sockets, and the close of its room that follows would end this one with no close
-	// frame. The admission is recorded before the instance is read, so a failure after the read
-	// finds this socket among those its room's close waits for (awaitCloseFrames), and the socket
-	// is closed with 4412 as it joins (bindSocketLocked).
+	// A socket that comes to a room instance that has failed is refused: the close of its room,
+	// which the failure started, would end this one with no close frame. The admission is recorded
+	// before the instance is read, so a failure after the read finds this socket among those its
+	// room's close waits for (awaitCloseFrames), and the socket is closed with 4412 as it joins
+	// (bindSocketLocked).
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}

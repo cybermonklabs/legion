@@ -3292,9 +3292,10 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // name now - a room a browser loaded since among them. The record is read for the log line
 // otherwise, a record that read the issue open being the only one that is news.
 //
-// The refused instance fails first, on the caller's goroutine (failDelivery): its sockets are
-// closed with the store hold's code before the close below ends them, and a socket that joins it
-// meanwhile is too.
+// The refused instance fails first, on the caller's goroutine (failDelivery): it sends no
+// document message from then on, and the close below closes its sockets with the store hold's
+// code before it closes the room (awaitCloseFrames); a socket that joins it meanwhile is closed
+// as it joins.
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	instance.failDelivery(fmt.Errorf("%w: the document's issue is closed", errStoreDropped))
 	if instance != nil && !instance.issueCloseStarted.CompareAndSwap(false, true) {
@@ -4000,12 +4001,12 @@ func (s *Service) failRoom(room string, cause error) {
 	s.failRoomLocked(room, state, cause)
 }
 
-// failRoomLocked fails room: it drops the room's settlement, fails the instance the room holds,
-// which closes that instance's sockets with the store hold's code (failDelivery), and starts the
-// room's eviction (evictFailed), which ends every socket of the room and waits for those close
-// frames first (awaitCloseFrames). It logs the failure and its cause once, whichever of its
-// callers made it; some of them log a cause of their own first, as livewrite.go and the
-// settlement retry above do.
+// failRoomLocked fails room: it drops the room's settlement, fails the instance the room holds
+// (failDelivery), so it sends no document message again, and starts the room's eviction, which
+// closes that instance's sockets with the store hold's code and waits for their close frames
+// (awaitCloseFrames) before it ends every socket of the room (evictFailed). It logs the failure
+// and its cause once, whichever of its callers made it; some of them log a cause of their own
+// first, as livewrite.go and the settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return

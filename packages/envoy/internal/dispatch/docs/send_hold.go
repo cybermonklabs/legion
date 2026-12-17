@@ -41,11 +41,15 @@ import (
 // instance's repair slots until their transaction commits.
 //
 // An instance fails once the store will never hold, or has not held within the delivery limit, an
-// edit it took (failDelivery). Every socket of it is closed with 4412 at once, and so is every
-// socket that joins it after: a closed socket drops what it holds, so none of them receives that
-// edit, and the page reconnects and reads what the store holds. The room is then evicted, or closed
-// for a refusal, which ends every socket of the room with no close frame; that close first waits,
-// bounded, for the failed instance's sockets to have sent theirs (awaitCloseFrames).
+// edit it took (failDelivery). From then on it sends no document message: the ones it holds are
+// dropped and every later one is held for good, so no socket receives that edit, while the 0
+// answering the dropped edit, awareness and Pongs still go out. Every failure starts the close of
+// the instance's room in the same call (failInstance, failRoomLocked, the refusals' closes), and
+// that close first closes every socket of the instance with 4412 and waits, bounded, for their
+// close frames (awaitCloseFrames), then evicts or closes the room, which ends every socket of the
+// room with no close frame. A socket that joins the failed instance is closed with 4412 as it
+// joins, and one that comes to it is refused at its upgrade (authorize). On 4412 the page
+// reconnects and reads what the store holds.
 
 // documentStoreDeliveryLimit is how long a document message may wait for the store to hold the
 // edits it carries: two of the 5 s bounds one server transaction may take, since a settlement can

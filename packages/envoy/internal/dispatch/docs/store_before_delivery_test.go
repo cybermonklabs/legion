@@ -238,6 +238,14 @@ func (f *heldFrames) counts() (awareness, pongs int) {
 	return f.awareness, f.pongs
 }
 
+// syncMessages is how many sync messages carrying an update - every SyncStep2 and Update - the
+// socket has read.
+func (f *heldFrames) syncMessages() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.received)
+}
+
 // carried reports whether a message holding update has reached the socket, and whether one did
 // while the row held a settlement open.
 func (f *heldFrames) carried(update []byte) (any, whileSettling bool) {
@@ -1112,9 +1120,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 
 	// A room fails with whatever its instance has queued: here only a settlement's repair, which no
 	// list of unstored updates names. The failure fails the room's instance before its eviction
-	// starts, so its sockets are closed with 4412 while the eviction is held back, and none receives
-	// the repair.
-	t.Run("a room's failure closes its instance's sockets while the instance holds only a repair", func(t *testing.T) {
+	// starts, while the eviction is held back, and the eviction, let go, closes the instance's
+	// sockets with 4412; none receives the repair.
+	t.Run("a room's failure fails its instance and its eviction closes the sockets while the instance holds only a repair", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
 		readers := map[string]*heldFrames{}
@@ -1208,8 +1216,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	// A refusal of the gate - for the closed issue or for the delete, whichever path met it: the
 	// room's append, its batch's cut, a settlement's store write, a writer that found the instance
 	// outlived a delete - closes the room on a goroutine of its own, which ends every socket with no
-	// close frame. The refusal fails the refused instance first, on its caller's goroutine, so its
-	// sockets are closed with 4412 before that close runs; the row holds the close back to see it.
+	// close frame. The refusal fails the refused instance first, on its caller's goroutine, so the
+	// close, once let go, closes its sockets with 4412 before it closes the room; the row holds the
+	// close back to see the failure come first.
 	for _, refusal := range []struct {
 		name   string
 		refuse func(service *Service, room string, instance *roomInstance)
@@ -1247,11 +1256,60 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		})
 	}
 
+	// From an instance's failure to its room's close, the instance sends no document message to any
+	// socket (heldForGood). The row's reader is not the writer and holds nothing: every edit was
+	// stored before the room failed, so no relay waits for it. It asks for the document after the
+	// failure, while the eviction is held back, and reads its Pong, which the room answers after
+	// the request, with no document message before it. A socket that does hold a message of the
+	// instance - the relay of an edit the store dropped - would show nothing here, because ygo
+	// keeps every later message behind that one until the socket closes.
+	t.Run("a socket holding nothing reads no document message between the failure and the close", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRig(t)
+		writer := rig.writerSocket(t)
+		reader := rig.readerSocket(t, true)
+		frames := rig.watch("the reading socket", reader, anEdit(heldEdit))
+		awaitJoined(t, frames, "the reading socket")
+		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
+		awaitEveryReader(t, map[string]*heldFrames{"the reading socket": frames}, heldEdit)
+		waitForPersistedProofTextHolding(t, rig.database, rig.artifactID, heldEdit)
+
+		evicting, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		rig.service.beforeFailedEviction = func(room string) {
+			if room == rig.artifactID {
+				once.Do(func() { close(evicting) })
+				<-release
+			}
+		}
+		testcleanup.Add(t, func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		})
+		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+		testwait.Receive(t, "the failed room's eviction to start", evicting)
+		before := frames.syncMessages()
+		_, pongs := frames.counts()
+		sendSyncStep1(t, reader, rig.artifactID)
+		writeHocuspocusFrame(t, reader, rig.artifactID, hocuspocusPing, nil)
+		testwait.Until(t, "the reading socket's Pong after its request for the document", func() (int, bool) {
+			_, read := frames.counts()
+			return read, read > pongs
+		})
+		if read := frames.syncMessages() - before; read != 0 {
+			t.Fatalf("the reading socket read %d document messages from the failed instance before its room's close", read)
+		}
+		close(release)
+		requireClosedWith(t, frames, "the reading socket", contracts.DocumentAdmissionRevokedCloseCode)
+	})
+
 	// A socket can come to an instance after the instance failed and before its room closes: the
-	// failure closes the sockets it holds, and the close of its room comes after (appendFailed's
-	// refusal close, the room's eviction), and that close would end a socket that joined meanwhile
-	// with no close frame. Here the instance fails and nothing closes the room: the socket that comes
-	// is refused before it joins.
+	// close of its room, which the failure started, would end a socket that joined meanwhile with no
+	// close frame. Here the instance fails and nothing closes the room: the socket that comes is
+	// refused before it joins.
 	t.Run("a socket that comes to a failed instance is refused before it joins", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)

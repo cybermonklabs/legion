@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -633,11 +634,45 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			requireClosedBeforeAnySync(t, stale, documentAdmissionRevokedCloseCode)
 
 			release()
-			_ = awaitServerClose(t, socket, "the refusal's close of the room ending the socket")
+			// Every frame the socket reads until the close is read, and none may answer the seeded
+			// row 1: the gate refused it, and a 1 would tell the page the row is stored.
+			if positive := readSyncStatusesUntilClose(t, socket); positive > 0 {
+				t.Fatalf("the room answered %d of the socket's updates with SyncStatus 1 before the refusal's close, the seeded row the gate refused among them", positive)
+			}
 			waitForRefusedAppendClose(t, service)
 			if rowStored(t, database, artifactID, seeded) {
 				t.Fatalf("a stored update holds an item of the seeded row's client %d, sent to an instance that dropped a refused update", seeded.client)
 			}
 		})
+	}
+}
+
+// readSyncStatusesUntilClose reads the room's messages on connection until the server ends it, and
+// answers how many of them were a SyncStatus (Hocuspocus message type 8) of 1.
+func readSyncStatusesUntilClose(t *testing.T, connection *gws.Conn) (positive int) {
+	t.Helper()
+	_ = connection.SetReadDeadline(socketDeadline(t))
+	for {
+		_, message, err := connection.ReadMessage()
+		if err != nil {
+			if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatalf("the server never ended the socket: %v", err)
+			}
+			return positive
+		}
+		decoder := encoding.NewDecoder(message)
+		if _, err := decoder.ReadVarString(); err != nil {
+			t.Fatalf("read the Hocuspocus document name: %v", err)
+		}
+		kind, err := decoder.ReadVarUint()
+		if err != nil {
+			t.Fatalf("read the Hocuspocus message type: %v", err)
+		}
+		if kind != 8 {
+			continue
+		}
+		if flag, err := decoder.ReadVarUint(); err == nil && flag == 1 {
+			positive++
+		}
 	}
 }
