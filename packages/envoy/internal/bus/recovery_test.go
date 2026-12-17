@@ -709,11 +709,12 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // run, the fact the row tests, the row answers the lookup as a server that could not serve it
 // would, and the bind returns that error at once rather than at the end of its wait; a restore
 // that waited for the bind would have run the hooks only after that. While the test's give-up is
-// still ahead, the client's request wait, which every request of the client takes, is the time left
-// to that give-up (bus.Answered), since the row needs the others answered and answers the lost
-// lookup itself. nats.go waits shortReconnectWait, not the bus's second, before it redials in place
-// (WithReconnectWait): the row waits for the reconnect and reads no duration. The recovery's
-// back-off runs on the client's clock (WithClock), a fake the row moves past it once it is armed.
+// still ahead, the client's request wait, which each JetStream request it runs under a context
+// with no deadline takes, is the time left to that give-up (bus.Answered), read once as the client
+// is made, since the row needs the others answered and answers the lost lookup itself. nats.go
+// waits shortReconnectWait, not the bus's second, before it redials in place (WithReconnectWait):
+// the row waits for the reconnect and reads no duration. The recovery's back-off runs on the
+// client's clock (WithClock), a fake the row moves past it once it is armed.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)

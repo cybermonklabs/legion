@@ -67,11 +67,13 @@ func answerOf(t *testing.T, outcome <-chan error) error {
 }
 
 // answeredTimeout is the Timeout of a Request whose answer the row needs: the time left to the
-// test's give-up (testwait.GiveUpAt), so an acknowledgement a loaded machine delays still answers
-// it, and a Request nobody answers ends where the row's own wait for it gives up. A span of the
-// row's own, or the bus's five seconds that a zero Timeout takes (publishAcknowledgementTimeout),
-// is a margin a loaded runner can pass. Under -timeout 0, whose waits have no end, it is a day in
-// place of none. The span is read once, at the call.
+// test's give-up (testwait.GiveUpAt), read once, at the call. The Request arms it as it begins
+// (window.request), so an acknowledgement a loaded machine delays still answers it, and a Request
+// nobody answers ends that span after it began, about where the row's own wait for it gives up
+// for a Request made at once and past it by as long for one made later. A span of the row's own,
+// or the bus's five seconds that a zero Timeout takes (publishAcknowledgementTimeout), is a margin
+// a loaded runner can pass. Under -timeout 0, whose waits have no end, it is a day in place of
+// none.
 func answeredTimeout(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)

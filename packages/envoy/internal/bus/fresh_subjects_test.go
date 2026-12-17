@@ -270,8 +270,9 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	r1 := make(chan struct{})
 	go func() {
 		defer close(r1)
-		// R1 runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go reads
-		// the request wait R1 is given (jetStreamWait) only for a context that names no deadline.
+		// R1 runs under ctx, whose deadline is the test's give-up (testwait.Context) while the test
+		// binary has a deadline: nats.go reads the request wait R1 is given (jetStreamWait) only
+		// for a context that names none, as ctx does under -timeout 0.
 		client.readDeployedSubjects(ctx, conn, client.jetStreamWait())
 	}()
 	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
@@ -310,8 +311,9 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 		t.Fatal("the client is not connected")
 	}
 	ctx := testwait.Context(t)
-	// Each read runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go
-	// reads the request wait a read is given (jetStreamWait) only for a context with no deadline.
+	// Each read runs under ctx, whose deadline is the test's give-up (testwait.Context) while the
+	// test binary has a deadline: nats.go reads the request wait a read is given (jetStreamWait)
+	// only for a context that names none, as ctx does under -timeout 0.
 	if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 		t.Fatal("the first read of the stream's subjects was refused")
 	}
@@ -630,8 +632,9 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	var r *subjectsRead
 	ctx := testwait.Context(t)
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		// R runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go reads
-		// the request wait R is given (jetStreamWait) only for a context that names no deadline.
+		// R runs under ctx, whose deadline is the test's give-up (testwait.Context) while the test
+		// binary has a deadline: nats.go reads the request wait R is given (jetStreamWait) only
+		// for a context that names none, as ctx does under -timeout 0.
 		if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 			t.Fatal("the read inside the ensure was refused")
 		}

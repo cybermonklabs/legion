@@ -886,9 +886,9 @@ const (
 // for the server's answers to the relay's PINGs) end at testDeadline as the Reload begins
 // (relay.await), with no cap of their own, so the step is a hang guard, not a proof that an answer
 // was lost: the hold also lasts while the server reloads, and a request can wait through more than
-// one reload in a row. Requests the holds only delay are answered far sooner: of 32,520 runs of a
-// copy of this row with a 15 s wait per request, plain, under -race and beside up to 16 busy loops,
-// only the one run whose answers nats-server had dropped (below) ran out of that wait.
+// one reload in a row. Requests the holds only delay are answered far sooner: a copy of this row
+// with a 15 s wait per request, run 32,520 times plain, under -race and beside up to 16 busy loops,
+// runs out of that wait only where nats-server drops the answers (below).
 const reloadRequestStep = time.Minute
 
 // A reload under clients' JetStream requests answers every request and keeps every connection, and
@@ -920,9 +920,9 @@ const reloadRequestStep = time.Minute
 // published before the subscription exists, matches nothing and is dropped; nothing sends it again.
 // The global account's $JS.API.INFO requests go through the system account's $JS.API.> export,
 // and the requesters start 32 first requests from four connections at once, so without that one
-// answer, which reaches the client only through the subscription, a run could lose a connection's
-// first answers: in a build Job at GOMAXPROCS=2 under load, one run in 3,200 lost all eight of a
-// connection's first requests, sent before the first reload, and the system account still held
+// answer, which reaches the client only through the subscription, a run can lose a connection's
+// first answers: at GOMAXPROCS=2 under load, about one run in 3,200 loses all eight of a
+// connection's first requests, sent before the first reload, while the system account still holds
 // their eight response mappings. The awaited request can go once nats-server subscribes to the
 // prefix before it hands the prefix out.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {

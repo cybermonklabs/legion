@@ -90,16 +90,18 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 // process's, so rows that each start their own server run in parallel, and while the test's
 // give-up is still ahead its request wait, which the bucket's create takes, is the time left to
 // that give-up (answered) unless options set a wait of their own. The bucket's ensure and the
-// watch both run under testwait.Context(t), whose deadline is the test's give-up, and not under
-// t.Context(), which has none: the watch sends its consumer create through the legacy JetStream
-// context of the jetstream handle wrapKeyValue opens (jetstream.New(conn)), and nats.go gives a
-// request whose context has no deadline that context's own wait, its default five seconds
-// (nats.go@v1.55.0 js.go:318, jsm.go:1845-1846), which a loaded machine can outlast with nothing
-// wrong. A row that lets the create go needs it answered before that wait ends: by the server
-// where the grant allows it, and by the refusal's signal where the grant refuses it, which a row
-// reads as the answer only when it came before the wait ran out. Its wait for the hold reads the
-// answer channel too: a watch that answered never reaches the hold, and the wait fails at once
-// with its answer, where a wait for the hold alone would run on to the test binary's deadline.
+// watch both run under testwait.Context(t), whose deadline is the test's give-up while the test
+// binary has a deadline, and not under t.Context(), which has none: the watch sends its consumer
+// create through the jetstream handle wrapKeyValue opens (jetstream.New(conn), kv.go), and
+// jetstream gives a request whose context has no deadline the client's default timeout
+// (nats.go@v1.55.0 jetstream/jetstream.go:1281), five seconds for a client that sets none
+// (bus.WithJetStreamDefaultTimeout), which a loaded machine can outlast with nothing wrong. Under
+// -timeout 0 testwait.Context(t) names no deadline either, and the create takes that default. A
+// row that lets the create go needs it answered before that wait ends: by the server where the
+// grant allows it, and by the refusal's signal where the grant refuses it, which a row reads as the
+// answer only when it came before the wait ran out. Its wait for the hold reads the answer channel
+// too: a watch that answered never reaches the hold, and the wait fails at once with its answer,
+// where a wait for the hold alone would run on to the test binary's deadline.
 func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchAnswer) {
 	t.Helper()
 	seed, public := testnats.User(t)

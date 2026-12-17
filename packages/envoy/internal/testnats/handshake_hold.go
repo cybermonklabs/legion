@@ -636,10 +636,10 @@ func Answers(t testing.TB, what string, calls ...func() error) []error {
 	return got
 }
 
-// AnswersWithin is Answers with a span of its own, for callers not yet moved onto Answers. It runs
-// each call at once, each on a goroutine of its own, and returns their answers in order. It fails
-// the test, naming what, when any call has not answered within within of the start: a span on the
-// wall clock, its own timer, where Answers takes no span and waits through testwait.
+// AnswersWithin is Answers with a span of its own. It runs each call at once, each on a goroutine of
+// its own, and returns their answers in order. It fails the test, naming what, when any call has
+// not answered within within of the start: a span on the wall clock, its own timer, where Answers
+// takes no span and waits through testwait.
 func AnswersWithin(t testing.TB, within time.Duration, what string, calls ...func() error) []error {
 	t.Helper()
 	answers := make([]chan error, len(calls))
@@ -660,10 +660,11 @@ func AnswersWithin(t testing.TB, within time.Duration, what string, calls ...fun
 	return got
 }
 
-// AwaitLockFree waits until nats.go lets conn's connection lock go: a read of conn's status begun
-// now (lockLetGo) is handed the lock at its holder's Unlock, ahead of the next writer, so the wait
-// sees the lock let go however briefly nats.go leaves it free. It waits until the end of a wait on
-// a server's own fact (receive, testDeadline). A handshake held through HoldReconnect ends at the
+// AwaitLockFree waits until nats.go lets conn's connection lock go: a read of conn's status
+// (lockLetGo), once it waits on the lock, is handed it at its holder's Unlock, ahead of the next
+// writer. Its goroutine can first run after a let-go so brief that the next writer has already
+// taken the lock, and the wait then ends at that writer's Unlock. It waits until the end of a wait
+// on a server's own fact (receive, testDeadline). A handshake held through HoldReconnect ends at the
 // client's connect timeout; one held through HoldReconnectUntilEnded ends only when the row ends
 // it, and once Cut has dropped its connection each attempt nats.go makes while the proxy is cut
 // ends at once. Either way nats.go then reads the connection as reconnecting and waits between

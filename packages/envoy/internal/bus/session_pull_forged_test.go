@@ -339,8 +339,9 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 // context's error, and the consumer still holds its message for the next pull, as its first
 // delivery. The defect this row catches is a Pull that sends its request whatever its context
 // says (connForRequest reads only whether the connection is up): then a relay whose run lost its
-// session during its restart (cmd/listener's sessionRelays.restart) pulls every message the
-// consumer holds, into a pull its hand-over gives back, each as a further delivery.
+// session during its restart (cmd/listener's sessionRelays.restart) pulls up to one batch of the
+// messages the consumer holds (sessionPullBatch, 1,024), and Next can pull more, into a pull its
+// hand-over gives back, each as a further delivery.
 func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)

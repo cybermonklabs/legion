@@ -445,13 +445,13 @@ func unansweredUntil(sends int, last, ended error) error {
 // STREAM.INFO) before it takes that read as lost and reads again (readAgain, awaitStream). A read
 // a member answers takes milliseconds, and a read it loses never gets an answer at all, so the
 // caller's own JetStream wait, ten seconds, would hold the start that long after the fact it waits
-// for is already true. It is three times the slowest answer measured, the sizing docs/testing.md
-// gives a bound of this kind: on 2026-11-17, on a dev box with 288 CPUs at a one-minute load of 566
-// to 685, 448 fresh three-member clusters of nats-server v2.15.1, 64 and then 128 at a time, each
-// had another start's three-copy create land with its first leader election held 11 s, and a start
-// on another member read the stream every 25 ms until it had had a leader for 2 s. Of 167,230
-// reads, the slowest answered took 209 ms, and 153 drew no answer within ten seconds, in 150 of the
-// 448 rounds. Three times 209 ms is 627 ms.
+// for is already true. It is three times 209 ms, the slowest answer a read draws in this
+// measurement, the sizing docs/testing.md gives a bound of this kind: 448 fresh three-member
+// clusters of nats-server v2.15.1, 64 and then 128 at a time on a machine of 288 CPUs at a
+// one-minute load of 566 to 685, each with another start's three-copy create landing while its
+// first leader election is held 11 s, and a start on another member reading the stream every 25
+// ms until it has had a leader for 2 s. Of the 167,230 reads that makes, 153 draw no answer within
+// ten seconds, in 150 of the 448 rounds. Three times 209 ms is 627 ms.
 //
 // The limit decides no result. Each read the server leaves unanswered doubles the next one's
 // limit, up to RequestTimeout (readLimit.lost), so a server that answers slower than the

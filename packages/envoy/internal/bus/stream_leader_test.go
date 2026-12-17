@@ -579,12 +579,13 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	// The poll below reads the stream again after a read the lone member leaves unanswered, as one
-	// that does not yet see the stream's group leaderless does, so the client keeps the bus's own
+	// The poll below reads the stream until the lone member answers it with no leader. A read that
+	// member leaves unanswered, as one that does not yet see the stream's group leaderless does,
+	// ends at the client's request wait and the poll asks again, so the client keeps the bus's own
 	// request wait (sendsAgain), and only its start hang guard is answered's, the time left to the
 	// test's give-up while that give-up is still ahead.
-	// No shared wait: the poll reads again, and the start sends a create or an update again, only
-	// once nats.go ends an unanswered send at the request wait (sentAgain, updateStream).
+	// No shared wait: a read of the poll, and a create or an update of the start, that the server
+	// leaves unanswered each ends at the bus's own request wait and is sent again.
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)

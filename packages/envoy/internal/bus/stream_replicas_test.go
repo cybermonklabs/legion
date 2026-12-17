@@ -33,18 +33,19 @@ const testStreamMaxBytes = 8 << 20
 // startClusterJetStream starts a three-server cluster and returns it with a JetStream context
 // connected to whichever running member answers (testnats.Cluster.JetStream), each request of
 // which nats.go ends at ten seconds (jetStreamWait). Its rows hand the context to a start or a
-// keeper's pass (ensureStreamWithConfig, EnsureKeyValue, keepStream), which sends a create or an
-// update the server leaves unanswered again only once nats.go ends that send at that wait
-// (sentAgain, updateStream); to a poll that asks a read again only once nats.go ends the read
-// before it there (awaitKept, answeredRead); or count a publish nats.go ends at that wait as one
-// that failed (TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage, whose
-// publish would otherwise wait out the run). A row whose requests are positive setup alone takes
+// keeper's pass (ensureStreamWithConfig, EnsureKeyValue, keepStream) and to polls that read the
+// stream until it holds what they wait for (awaitKept, answeredRead): a create, an update or a
+// poll's read that the server leaves unanswered ends at that wait and is sent again (sentAgain,
+// updateStream, the poll's next ask) rather than holding its caller to the test's give-up. Other
+// rows count a publish nats.go ends at that wait as one that failed
+// (TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage, whose publish would
+// otherwise wait out the run). A row whose requests are positive setup alone takes
 // clusterJetStream instead.
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	// No shared wait: the rows' starts send a create or an update, and their polls a read, again
-	// only once nats.go ends an unanswered send at this wait.
+	// No shared wait: a create, an update or a poll's read that the server leaves unanswered ends
+	// at this wait and is sent again, rather than holding the row to its give-up.
 	return cluster, cluster.JetStream(t)
 }
 

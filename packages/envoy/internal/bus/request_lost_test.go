@@ -1378,17 +1378,19 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // PendingForward.Wait for a stored forward, whose acknowledgement wins over the loss). Each row
 // holds the request at its flush (pausedFlushClock), waits until the server's answer has reached a
 // subscription on every inbox of the client's connection and flushes that connection once more,
-// so the request's own inbox holds the answer too, then cuts the link, waits for RECONNECTING and
-// for the watch of the request's connection to end the request's context at the loss, restores
-// the link, waits for the reconnect, and lets the flush go. The flush then runs under a context the
-// loss has ended, the case the row is about: let go before the watch has read the loss, it would
-// run on the connection that came back, confirm nothing (ErrPublishUnconfirmed) and take its
-// reply as any request does. The request must answer before its own window, flushAfterDropWindow,
-// ends; every other wait is the test's own deadline (testwait).
+// so the request's own inbox holds the answer too, then cuts the link and refuses every redial
+// (ReplyHold.Cut), waits for RECONNECTING and for the watch of the request's connection to end the
+// request's context at the loss, and lets the flush go with the link still cut. The flush then
+// runs under a context the loss has ended, with no server to answer its PING, so it ends only at
+// that context: the case the row is about. A flush that drew the server's PONG would confirm
+// nothing (ErrPublishUnconfirmed) and take its reply as any request does. The request must answer
+// before its own window, flushAfterDropWindow, ends; every other wait is the test's own deadline
+// (testwait).
 //
 // The negative control is a request whose flush the loss ended answering that loss without
 // reading its inbox (requestConfirmedOn, requestCoreOn, startStoredForward), where each row fails,
-// as it does too when the watch reads the loss seconds after the connection is back.
+// as it does too when the watch reads the loss seconds after the cut, and when the flush is handed
+// a context the loss does not end.
 func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T) {
 	t.Parallel()
 	for _, form := range confirmedRequestForms("ses_answer_in_inbox") {
@@ -1426,7 +1428,6 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 				t.Fatalf("subscribe to every inbox of the client's connection: %v", err)
 			}
 			flushConn(t, "the client's subscription to its inboxes", conn)
-			reconnects := conn.Stats().Reconnects
 			// No shared wait: the request's own window is the row's subject (flushAfterDropWindow): an answer before it is the inbox's.
 			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
 			defer cancel()
@@ -1440,6 +1441,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			// PONG, the copy for the request's own inbox among them.
 			flushConn(t, "the client's connection once the answer came", conn)
 			hold.Cut()
+			t.Cleanup(hold.Restore)
 			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
 				status := conn.Status()
 				return status, status == nats.RECONNECTING
@@ -1448,11 +1450,6 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			if !lostWithConnection(requestCtx) {
 				t.Fatalf("control: the request's context ended with %v, not at the loss of its connection, so this row says nothing", context.Cause(requestCtx))
 			}
-			hold.Restore()
-			testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
-				count := conn.Stats().Reconnects
-				return count, count > reconnects && conn.IsConnected()
-			})
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
 			if got != nil || ctx.Err() != nil {
