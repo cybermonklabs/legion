@@ -463,11 +463,12 @@ function comparableRoom(answer: RoomAnswer): ComparableRoom {
  * Two concurrent body-row deletions through two pages' real providers: from a table with one
  * header row and two body rows, the page on `placement[0]` deletes the first body row and the page
  * on `placement[1]` the second, each from the same base state, with each page's frames held until
- * both deletions are made. The pages' frames after the deletions, the editors' repairs among them,
- * are held while the merge is read. `observe` reads the rooms, a fresh load and the API read:
- * through the yjs-state hook on this tree's build, which then releases the held frames and reads
- * the repairs in each room, a fresh load and the API read, and only through a socket and the API
- * on a build that predates the hook.
+ * both deletions are made. The second deletion goes out once its process's room holds the first, so
+ * that process judges it on a room that lost the first body row already. The pages' frames after
+ * the deletions, the editors' repairs among them, are held while the merge is read. `observe` reads
+ * the rooms, a fresh load and the API read: through the yjs-state hook on this tree's build, which
+ * then releases the held frames and reads the repairs in each room, a fresh load and the API read,
+ * and only through a socket and the API on a build that predates the hook.
  */
 async function deletions(
   browser: Browser,
@@ -599,19 +600,29 @@ async function deletions(
     // deletion: one threshold for both lets a repair of the page whose numbers run lower through.
     const repairsAfter = (deletion: DocumentFrame) => (frame: DocumentFrame) =>
       (frame.sync === "update" || frame.sync === "step2") && frame.index > deletion.index;
-    await first.transport.releaseClientFrames(repairsAfter(deletionOne));
-    await second.transport.releaseClientFrames(repairsAfter(deletionTwo));
-    for (const [page, deletion] of [
-      [first, deletionOne],
-      [second, deletionTwo],
-    ] as const) {
-      await expect
+    const answered = async (page: OnePage, deletion: DocumentFrame) =>
+      expect
         .poll(() => answerStatus(page.transport, deletion.socket, deletion), {
           message: `the server answered the deletion from ${page.process}`,
           timeout: 30_000,
         })
         .toBe(1);
-    }
+    await first.transport.releaseClientFrames(repairsAfter(deletionOne));
+    await answered(first, deletionOne);
+    await expect
+      .poll(
+        async () => {
+          const state = await stateOf(placement[1]);
+          return state === null ? undefined : tableOf(state)?.rows;
+        },
+        {
+          message: `Dispatch ${placement[1].toUpperCase()}'s room holds the first deletion`,
+          timeout: 30_000,
+        }
+      )
+      .toEqual(["table_header_row", "table_row"]);
+    await second.transport.releaseClientFrames(repairsAfter(deletionTwo));
+    await answered(second, deletionTwo);
     // Each page's editor builds the merged table, a header row with no body row, as it stands
     // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
     // packages/proof-editor's `src/table-repair.ts`) then inserts a body row of empty cells after

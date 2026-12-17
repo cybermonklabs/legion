@@ -722,9 +722,11 @@ func TestACalloutInsideAnAskAppliesOnBothProcesses(t *testing.T) {
 // From a table with one header row and two body rows, two clients build from one base state one
 // update that deletes the first body row and one that deletes the second; each alone leaves the
 // document valid, and merged they leave a table with no body row, which the read refuses. Two pages
-// send them, both on A and then one on A and one on B: neither is refused and no page closes, and
-// each room, the real stored load and the API read agree across both processes with the Yjs merge
-// of the two updates (equality against an earlier build runs in twobuild_page_update_check_test.go).
+// send them, both on A and then one on A and one on B, the second once its page holds the first,
+// so its process judges it on a room that lost the first body row already: neither is refused and
+// no page closes, and each room, the real stored load and the API read agree across both processes
+// with the Yjs merge of the two updates (equality against an earlier build runs in
+// twobuild_page_update_check_test.go).
 func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 	t.Parallel()
 	// Each variant runs on a document of its own, so both run on the one stack.
@@ -743,8 +745,13 @@ func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 			rooms := []*docstest.Peer{checkedPageRoom(t, s.pair.a, id), checkedPageRoom(t, s.pair.b, id)}
 			state := crdt.EncodeStateAsUpdateV1(first.doc, nil)
 			updates, want := checkedPageBuildRowDeletions(t, state)
+			afterFirst := checkedPageCopy(t, state, checkedPageControlClient)
+			checkedPageApply(t, afterFirst, updates[0])
 			rows := logCheckedPageRows(t, s.pair.database, id, "before the deletions")
 			for i, page := range []*statusPeer{first, second} {
+				if i == 1 {
+					awaitCheckedPageDoc(t, second.doc, afterFirst, "bob's page before his deletion")
+				}
 				if answer := page.answer(t, sendCheckedPageUpdate(t, page, fmt.Sprintf("deletion of body row %d", i+1), updates[i], true)); answer != editAcknowledged {
 					t.Fatalf("the room answered the deletion of body row %d %s, want acknowledged", i+1, answer)
 				}
