@@ -83,6 +83,20 @@ The other 5 minutes allow for report setup, whose individual steps have no exist
 This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
 Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
 
+Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
+A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
+golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
+On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
+The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
+With 9 minutes, the report over that merge, run as `pr-title` runs it, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
+At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
+The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
+Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
+
+When the job waited longer than 5 minutes for its runner (the report's `--busy-limit`), or the report cannot read when the job started, the report runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
+Each of them that the change selects is a FAILED row that names why, for example "could not run: the job waited 7m12s for a runner, above the 5m limit" or "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
+Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean: 3 of the 113 reports above skipped golangci-lint after their job waited 5m13s to 6m42s, and so did #9736's reports at aca4c178 and cac9d330 (runs 49668399160 and 49698531027, waits 5m26s and 5m51s).
+
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
 Base and head roots have separate discoveries, a new plan clears them, and a new report gets a new adapter.
