@@ -7,9 +7,15 @@ import { BrowserRouter, type NavigateFunction } from "react-router-dom";
 
 import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, Ask, Comment, IssueDecisions, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
-import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
+import {
+  artifact,
+  decisionsRead,
+  issueDetails,
+  SPEC_SLUG,
+  specRef,
+} from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES, STATE_LINES } from "../page-words";
@@ -783,6 +789,10 @@ test("a Spec address whose absent line arrives after the reader's act and a live
   }
 });
 
+// The address waits for every read of its view, and the row it names takes the focus in the frame
+// after the last of them answers (the held frame), which the reader's act or an unrelated loss of
+// focus before that frame ends. The decisions read answers last here, once every other read has
+// answered and the row is drawn from them, so the address is still waiting when the row draws.
 test.each([
   ["conversation", "reader stays"],
   ["conversation", "unrelated focus loss"],
@@ -792,6 +802,8 @@ test.each([
   ["verification", "unrelated focus loss"],
 ] as const)("a %s address's held row frame respects a %s", async (preset, after) => {
   answerVerificationReads();
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  spyOn(api, "getIssueDecisions").mockReturnValue(decisions.promise);
   act(() => (document.activeElement as HTMLElement | null)?.blur());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const frames = framesByHand();
@@ -810,6 +822,14 @@ test.each([
       if (found === null) throw new Error("the held address drew no comment row");
       return found;
     });
+    // Every other read has answered, and the decisions read alone is out.
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    expect(
+      client.getQueryState(["decisions", KEY])?.fetchStatus,
+      "the read still out is not the decisions read"
+    ).toBe("fetching");
+    expect(row, "the address took its row before the decisions read answered").not.toHaveFocus();
+    await act(async () => decisions.resolve(decisionsRead([])));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(row, "the address took its row before the held frame").not.toHaveFocus();
     expect(frames.asked(), "the address queued no held frame").not.toHaveLength(0);

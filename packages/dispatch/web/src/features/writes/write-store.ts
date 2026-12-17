@@ -1090,22 +1090,31 @@ export class Writes {
     this.#advanceEvery();
   }
 
-  /** Lets every write go, out or refused, and everything kept with them, every kept file
-   *  included: what a sign-out of this page's that landed does (`signedOut`), and the unit-test
-   *  preload after each test. */
+  /** Lets every write go, out or refused, and everything kept with them, every kept file and every
+   *  entry the tab keeps included: the unit-test preload after each test, and a test's page that
+   *  goes. */
   clear(): void {
+    this.#letGoEvery();
+    this.#kept.clear();
+  }
+
+  /** This page's sign-out of `login` landed: every write goes, with every kept file, and every
+   *  entry the tab keeps that names `login`, one this page cannot read or left as it stands
+   *  included (`WriteStorage.dropLogin`), and every listener is told (`onSignedOut`). */
+  signedOut(login: string): void {
+    this.#letGoEvery();
+    this.#kept.dropLogin(login);
+    for (const listener of this.#signedOut) listener(login);
+  }
+
+  /** Lets every write go, out or refused, its trying stopped and its entry forgotten, ends every
+   *  hold this page's sign-out put on writes, lets each kind forget the person, and lets every
+   *  kept file go. */
+  #letGoEvery(): void {
     this.#take([...this.#entries.values()]);
     this.#signingOut.clear();
     this.#resetKinds();
     void this.#files.keepOnly(undefined);
-    this.#kept.clear();
-  }
-
-  /** This page's sign-out of `login` landed: every write goes (`clear`), and every listener is
-   *  told (`onSignedOut`). */
-  signedOut(login: string): void {
-    this.clear();
-    for (const listener of this.#signedOut) listener(login);
   }
 
   /** Drops every write `login` pressed, out or refused, its trying stopped and everything kept

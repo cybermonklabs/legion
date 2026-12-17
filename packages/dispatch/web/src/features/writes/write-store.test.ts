@@ -1226,6 +1226,33 @@ test("another person's sign-in drops every entry naming the person before, reada
   });
 });
 
+// Alice's sign-out in this page goes by the same rule as one landed elsewhere
+// (`WriteStorage.dropLogin`): every entry the tab keeps that names her goes, readable or not, and
+// Bob's entry and one that names nobody stay byte for byte.
+test("this page's sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const { kept, resumed, tab, writes, written } = await alicesTab();
+    try {
+      writes.signedOut("alice");
+      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
+        kept: {
+          bobs: written.bobs,
+          "later-kind": null,
+          newer: null,
+          nobodys: written.nobodys,
+          readable: null,
+        },
+        resumed: ["readable"],
+        rows: 0,
+      });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 /** Alice's writes when her session lapses: one being tried (an upload, its file kept), and one
  *  Dispatch refused, holding her draft. */
 async function lapsedWrites() {

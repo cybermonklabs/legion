@@ -74,11 +74,7 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
  *  before by its address (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
-  // Awaited rather than handed on, so the read settles a microtask after its request answers,
-  // as it did while it was converted here: the Spec and Verification views' address rows
-  // (`slots/view-address.test.tsx`, "held row frame") take their focus in a frame only while
-  // this read is that late.
-  queryFn: async (): Promise<IssueDecisions> => await api.getIssueDecisions(issueKey),
+  queryFn: (): Promise<IssueDecisions> => api.getIssueDecisions(issueKey),
   queryKey: ["decisions", issueKey] as const,
   structuralSharing: shareEntriesByRef,
 });

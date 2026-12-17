@@ -155,22 +155,30 @@ test("a write kept under the key of an entry the page cannot read leaves that en
   }
 });
 
-// A sign-out lets every kept write go: every entry of the page's format goes, every one whose text
-// does not parse, and of the entries the page cannot read every one that names a person; one that
-// names nobody stays byte for byte.
-test("a sign-out drops every entry that names a person, and leaves one the page cannot read that names nobody", () => {
+// A sign-out of Alice lets every kept write of hers go: every entry that names her goes, of the
+// page's format or one it cannot read, and every one whose text does not parse; one that names
+// nobody stays byte for byte, and so does one that names another person.
+test("a sign-out drops every entry that names the person, and leaves one that names nobody or another person", () => {
   const tab = keptTab();
   const page = tab.page();
   const nobodys = JSON.stringify({ format: "a later build's", key: "nobodys" });
+  const bobs = JSON.stringify({ ...kept("bobs", { login: "bob" }), version: 2 });
   try {
     page.keep(kept("own"));
     tab.storage.setItem("dispatch.write:newer", JSON.stringify({ ...kept("newer"), version: 2 }));
     tab.storage.setItem("dispatch.write:damaged", "{");
     tab.storage.setItem("dispatch.write:nobodys", nobodys);
-    page.clear();
-    expect({ left: tab.storage.getItem("dispatch.write:nobodys"), names: namesIn(tab) }).toEqual({
-      left: nobodys,
-      names: ["dispatch.write:nobodys"],
+    tab.storage.setItem("dispatch.write:bobs", bobs);
+    page.dropLogin("alice");
+    expect({
+      left: [
+        tab.storage.getItem("dispatch.write:bobs"),
+        tab.storage.getItem("dispatch.write:nobodys"),
+      ],
+      names: namesIn(tab),
+    }).toEqual({
+      left: [bobs, nobodys],
+      names: ["dispatch.write:bobs", "dispatch.write:nobodys"],
     });
   } finally {
     tab.close();
@@ -446,8 +454,8 @@ test("a write resumes on its own only within five minutes of its press", () => {
   expect(KEPT_SEND_RESUME_MS).toBe(5 * 60_000);
 });
 
-// Signing out ends the kept writes with the session that made them: nothing of the person who has
-// gone is left for the next one to resume, and the page stops asking to confirm leaving.
+// Clearing - the unit-test preload, and a test's page that goes - lets every kept write go, and the
+// page stops asking to confirm leaving.
 test("clearing drops every kept write and the leave prompt with it", () => {
   const tab = keptTab();
   const unload = new EventTarget();

@@ -20,7 +20,6 @@ import {
   judgeEntry,
   loginOf,
   pageStorage,
-  readEntry,
   removeEntry,
   type Shape,
   shape,
@@ -458,32 +457,29 @@ export class WriteStorage {
   }
 
   /** Drops every entry that names `login`, of whatever format, one this page cannot read or left
-   *  as it stands (`leave`) included: that person's sign-out landed (`Writes.dropLogin`). */
+   *  as it stands (`leave`) included, and every one whose text does not parse, which no build can
+   *  read; one that names nobody, or another person, stays as it stands. That person's sign-out
+   *  landed: in this page (`Writes.signedOut`), or in another tab of the browser or under a lapse
+   *  here (`Writes.dropLogin`). */
   dropLogin(login: string): void {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      if (loginOf(readEntry(storage, name)) !== login) continue;
+      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), undefined);
+      const goes =
+        judged.verdict === "damaged" || ("value" in judged && loginOf(judged.value) === login);
+      if (!goes) continue;
       removeEntry(storage, name);
       this.#left.delete(name);
     }
   }
 
-  /** Lets every kept write go, and stops asking to confirm leaving: the person who pressed them
-   *  signed out. Every entry of this format goes, and every one whose text does not parse, and of
-   *  the entries this page cannot read, every one that names a person; one that names nobody
-   *  stays as it stands. */
+  /** Lets every kept write go, every entry of this format with it, and stops asking to confirm
+   *  leaving: the unit-test preload, and a test's page that goes (`Writes.clear`). A sign-out goes
+   *  by `dropLogin`. */
   clear(): void {
     if (this.#retired) return;
-    this.#forgetUnconfirmed();
-    const storage = this.#storage;
-    if (storage === undefined) return;
-    for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), undefined);
-      if (judged.verdict === "unreadable" && loginOf(judged.value) === undefined) continue;
-      removeEntry(storage, name);
-      this.#left.delete(name);
-    }
+    this.#dropAll();
   }
 
   /** Ends this storage, for the unit-test preload between tests: what it kept goes, and it keeps
