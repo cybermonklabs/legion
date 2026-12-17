@@ -295,7 +295,6 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
-	titleScore, groupScore := ", null::float8 as score", ", min(score) as score"
 	var scans, named, scored []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
@@ -307,11 +306,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, titleScore))
+			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, searchBM25Filters(projects, 0, p), nameQuery, few, titleScore))
+		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, searchBM25Filters(projects, 0, p), nameQuery, few))
 	}
 	var lists []string
 	if len(scans) > 0 {
@@ -332,13 +331,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		}
 		lists = append(lists, fmt.Sprintf(`select v.list, c.kind, c.id, c.written_at, v.first, v.second
           from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
-                       any_value(item) as item%[5]s
+                       any_value(item) as item, min(score) as score
                   from (%[1]s) candidates
                  group by kind, id) c
          cross join lateral (select %[2]s as score offset 0) cs
          cross join lateral (select %[3]s as list, cs.score as first, null::float8 as second
                               where c.body%[4]s) v`,
-			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title, groupScore))
+			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
 	}
 	if !missing.Has(searchBM25NewestIndex) {
 		lists = append(lists, searchBM25NewestSQL(kinds, label, filters))
@@ -385,7 +384,8 @@ func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 //	'stack request' in AHXV6           5,335 ms   16,352    2,468     44,546
 //	'stack request' in JASON           15,189 ms  22,921    3,798     537
 //
-// where before is the read with no label test, each kind on its own index.
+// where before is the read with no label test, each kind on its own index. These are single reads
+// of one run; searchBM25WideShare's ranges come from another run of more searches.
 type searchBM25Path int
 
 const (
@@ -548,15 +548,15 @@ func searchBM25TextScoreOf(text, index string) string {
 // where the query's name holds more lexemes than a Boolean scan answers.
 // pg_textsearch 1.5.1 refuses a scan that both filters by a Boolean query and orders by the score,
 // and so the few names come from a Boolean scan of their own.
-func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, scoreColumn string) string {
-	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body%[8]s
+func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and %[3]s
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
   limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
-		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, scoreColumn)
+		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth)
 }
 
 // searchBM25FewTitlesScan is the title scan of the kinds named, the kinds with a name the search
@@ -578,7 +578,7 @@ func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, scoreC
 // only those kinds' items have a name (store.searchItemSources), and the read of a search that
 // names no kind carries no kind filter, as every statement of such a search carries none
 // (TestSearchKindFilterIsLiteralSQLThatBindsNothing).
-func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few, scoreColumn string) string {
+func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few string) string {
 	kinds := ""
 	if len(named) < searchBM25NamedKinds {
 		quoted := make([]string, len(named))
@@ -587,13 +587,13 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few, s
 		}
 		kinds = "(s.kind in (" + strings.Join(quoted, ", ") + ")) is true and "
 	}
-	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body%[7]s
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.ctid = any(array(%[1]s))
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters, scoreColumn)
+		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters)
 }
 
 // searchBM25NamedKinds is how many of searchIndexedKinds have a name (searchBM25Named).
@@ -1136,9 +1136,9 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 // that names an author, an issue status or a date window (searchParameters.filtered), or whose
 // query writes a condition (engine.conditions, an operator query's), reads narrow, and so does a
 // restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees (searchBM25OwnerFilter). Of a project of 4.4% of the
-// items on production the wide read took 5.6 to 17.6 s against the narrow read's 1.0 to 2.3 s
-// (searchBM25WideShare); a narrowing other than the project, which no measurement took apart, holds
+// tests keep only the few that member sees (searchBM25OwnerFilter). A project of 4.4% of the items
+// read wide several times slower than narrow on production (searchBM25WideShare holds the
+// measurement); a narrowing other than the project, which no measurement took apart, holds
 // back the rows the scan hands back as that project's test does. While the index over every kind is
 // missing, every search reads narrow: each kind's scan then reads its own index on either path
 // (searchBM25BodyScan), and the path the read names (searchStep.Path) is the one it took.
