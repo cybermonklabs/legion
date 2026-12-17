@@ -23,8 +23,8 @@ import (
 // Load builds the State of issue subject in tx: the issue's row and what the tree, the owner and
 // the deployment hold of it, the plan of its generation with each task's line, standing, counts,
 // attestation and pull request, its phases rows, the runs whose start raised each place's latest
-// entry and the latest run of each owner's acceptance, the evidence and the marks of what the
-// attestation told, the open children, the work
+// entry and each run of no entry that is the latest of its task's own place, the evidence and the
+// marks of what the attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
 // request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
@@ -110,7 +110,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Runs, err = c.runs(ctx, tx, *issue, lines, e.Report.Claim); err != nil {
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
@@ -508,38 +508,41 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its
-// place (record.Store.EntryRuns); the latest run of each place of the owner's acceptance, which
-// raises no entry, so EntryRuns holds none of its runs, while the core keeps that run with no entry
-// (its enter at an accepting place): the read of the task's head at its acceptance names that run,
-// and without it the core reads the task there as one the current generation cannot read
-// (unreadable); and, for a report of claim, the claim's run as the engine's completion reads it
+// place (record.Store.EntryRuns); each run of issue's generation whose start raised no entry (entry
+// 0, which R20 keeps) where it is the latest run (record.Store.Runs) of the place one of tasks
+// stands at, in place of a run of the same task, place and role EntryRuns gives, which is then an
+// earlier one (LEGION's loader contract of 2026-12-17 11:08Z: such a run is its place's current run
+// where it is the only run of that task, place and role in the generation, and where a later run
+// stands the later run is current; read at the task's own place alone, so a claim's entry-0 runs at
+// its task's earlier places do not stand beside it, which rule 9's run of a report would read); and,
+// for a report of claim, the claim's run as the engine's completion reads it
 // (record.Store.RunOfClaim: its open run, else its latest, whatever its entry, entry 0 of a run no
 // start raised among them), at a place of its task's line, in the order of task, place, role and
 // entry.
-func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, token string) ([]workflow.Run, error) {
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
 	}
 	var runs []workflow.Run
 	for _, run := range entries {
-		if read, ok := c.runOf(issue, lines, run); ok && run.Entry.Entry > 0 {
+		if read, ok := c.runOf(issue, lines, run); ok {
 			runs = append(runs, read)
 		}
 	}
-	for _, l := range lines {
-		for i, p := range l.phases {
-			if p != phase.Accepting {
-				continue
-			}
-			run, ran, err := c.store.LatestRun(ctx, tx, issue.Key, l.taskPlace(int64(i+1)).StepPlace(l.runTask()))
-			if err != nil {
-				return nil, err
-			}
-			if read, ok := c.runOf(issue, lines, run); ran && ok && run.Entry.Entry == 0 {
-				runs = append(runs, read)
-			}
+	latest, err := c.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range latest {
+		read, ok := c.runOf(issue, lines, run)
+		if !ok || run.Entry.Entry != 0 || !slices.ContainsFunc(tasks, func(t workflow.Task) bool { return t.ID == read.Task && t.At == read.Place }) {
+			continue
 		}
+		runs = slices.DeleteFunc(runs, func(held workflow.Run) bool {
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role
+		})
+		runs = append(runs, read)
 	}
 	if token != "" {
 		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))

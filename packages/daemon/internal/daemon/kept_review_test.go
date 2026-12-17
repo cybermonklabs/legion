@@ -158,7 +158,7 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 		t.Fatalf("apply the opened of #86: %v", err)
 	}
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "CAPTURE-1's round decided approved by the kept review", func() bool {
-		decision, _ := reviewerDecision(t, pool)
+		decision := reviewerDecision(t, pool)
 		return decision == "approved"
 	})
 	if got := keptFactRows(t, pool); len(got) != 0 {
@@ -269,7 +269,7 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				if got := keptFactRows(t, pool); len(got) != 4 {
 					t.Fatalf("kept facts of #86 after the failed attempts = %v, want the four reviews still kept", got)
 				}
-				if decision, _ := reviewerDecision(t, pool); decision != "" {
+				if decision := reviewerDecision(t, pool); decision != "" {
 					t.Fatalf("the round's decision after the failed attempts = %q, want none", decision)
 				}
 				// The recorder's own retry: the consumer's redelivery, with no review coming in.
@@ -285,7 +285,7 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != last {
 				t.Fatalf("#86's newest deciding review = %+v, want review %d, the last kept in a window", pr, last)
 			}
-			if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+			if decision := reviewerDecision(t, pool); decision != "approved" {
 				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
 			}
 		})

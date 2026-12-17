@@ -95,10 +95,14 @@
 //     agent of the issue (the agent wait, below). An
 //     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
-//     above the highest entry its role held on the issue, whether the move that raised it moved the
-//     task back (MovedBack), whether the entry's task was written on it (Given), Phase, the phase
-//     its start recorded (record.Run.Phase), which a later version of the plan does not change, and
-//     ReviewType, whether the step record its start kept names the type review (record.Run.Kept.Type).
+//     above the highest entry its role held on the issue, or 0 where it raised none (R20 keeps it),
+//     whether the move that raised it moved the task back (MovedBack), whether the entry's task was
+//     written on it (Given), Phase, the phase its start recorded (record.Run.Phase), which a later
+//     version of the plan does not change, and ReviewType, whether the step record its start kept
+//     names the type review (record.Run.Kept.Type). A place's current run is its run of the highest
+//     Entry: an Entry-0 run stands only at the place its task stands, as that place's latest run, its
+//     current run (LEGION's loader contract of 2026-12-17 11:08Z), and beside it only the reported
+//     claim's own earlier run.
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
