@@ -25,6 +25,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -80,8 +81,6 @@ type specs struct {
 	// the owner's addressing lists in this order (DeploymentRolesFragment). Nil is a deployment that
 	// defines none.
 	roles []config.Role
-	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
-	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// models are the models a role of an owner's plan can name (config.Config.ListedModels), in
 	// their order, which every architect's addressing lists (ModelsFragment). Nil is a deployment
 	// that lists none.
@@ -504,6 +503,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
 	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
+	// A role that is none of Legion's is told the type of its step, the plan's or the
+	// deployment's, which picks the skills it loads (pi-legion's sessionSkills, claudelaunch's
+	// generic step). Each of Legion's own roles loads its own row, so it is told none.
+	if resolved.source != stepplan.SourceLegion && resolved.def.Type != "" {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
 }
 
@@ -675,6 +680,21 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 		return "", err
 	}
 	return pr.HeadSHA, nil
+}
+
+// reviewLinked is each pull request the task of the claim token, a reviewer of issue, names beside
+// its own, at the head the local record holds for it (workflow.Engine.ReviewLinked), read in one
+// read-only transaction: the footers each prompt to the reviewer gives (supervise.Deps.ReviewLinked)
+// and each message the daemon holds for it ends with (deliverHeld). It does not call GitHub.
+func (w *workflowRuntime) reviewLinked(ctx context.Context, issue string, role claim.Role, token claim.Token) (linked []reviewround.Linked, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		linked, err = w.engine.ReviewLinked(ctx, tx, issue, role, token)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
+	}
+	return linked, nil
 }
 
 // reviewCommits is the head selected by recordedReviewPR and the base tip GitHub answers for it
@@ -1002,43 +1022,28 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 // ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
 // and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
-// whole text under prompts.Overlay, and under prompts.Replace only its Working with Legion
-// section, which the file takes the rest's place of. `legion controller start` reads it too.
+// whole text under prompts.Overlay, and under prompts.Replace the parts the controller shares, the
+// common part and the part that says how it runs (prompts.Composer.ControllerReplacedPromptPaths),
+// the file taking the place of the controller's own part. `legion controller start` reads it too.
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
 
-// rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole), as
-// mode, the mode of its repository's role file (repositoryRole), says. It keeps an explicit
-// operator prompt as a narrow test override, which replaces the prompt alone. Every ordinary claim
-// uses role prompts below the daemon's state directory: Legion's roles the parts boot snapshotted
-// (prompts.New), composed for it (prompts.Composer.Compose), and a built-in step role that
-// `role_prompt_files` configures the daemon's copy of that file in place of its job text
-// (prompts.Composer.ComposeStepWithPrompt); a role the plan of c's issue defines the claim's own
-// copy of the plan's prompt (writePlanRolePrompt) between the shared pod and common guidance
-// (prompts.Composer.ComposeStep); and a role the deployment defines the daemon's copy of its
-// prompt file (config.RolePromptCopy, which boot writes and each launch reads again first:
-// instructionsCopies) in that same place. A role of Legion's whose repository role file says
-// `mode: replace` keeps only its composition's Working with Legion section
-// (prompts.Composer.WorkingWithLegion), configured or not: the file takes the place of the job
-// text, `role_prompt_files`' included. Whose definition the name takes is the resolution's: a
-// deployment that took the name of a role a plan in force defines leaves that issue the plan's
-// role, until a version of the plan changes it. A role nobody defines is refused, naming the issue
-// and the role, with no prompt.
+// rolePromptPaths keeps Legion's shared parts when a repository replaces a built-in role's own
+// text (prompts.Composer.ComposeReplaced). A plan role instead keeps the issue's stored prompt,
+// copied for this claim (writePlanRolePrompt), even when the deployment defines the same name.
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
 			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+				parts, err := s.prompts.ComposeReplaced(c.Role)
+				return parts.RolePromptPaths, err
 			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+			parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
 		})
 	case stepplan.SourcePlan:
@@ -1186,7 +1191,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		return fragment
 	}
 	fragment += " " + fmt.Sprintf("The daemon changed your issue's repository from %s at %s. "+
-		"Your issue's branch and your issue's pull request are on %s. "+
+		"Your task's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
 	switch len(corrected.PullRequests) {

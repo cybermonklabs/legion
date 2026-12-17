@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each registration names, as `role_topics`, the topics it carries that the session follows only
+  for its held role: a notice subject a plugin opened for the role, and a topic `ENVOY_ROLE_TOPICS`
+  names for the role that the session does not also follow itself. The listener keeps a workflow
+  run's default-branch subject from a Legion controller only where this list names it, so a
+  controller is delivered each such subject it subscribed to itself.
+time: 2026-12-17T07:32:45Z
+custom:
+  Issue: pr9118

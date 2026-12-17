@@ -16,9 +16,8 @@ import (
 // undelivered: the tree it is in (lingers), the architects' claims, the telling (of role on issue
 // in ph, as the teller queues it, then as asTold makes it), what the listener answers before the
 // run (answer), how the row is driven to its ending (run, which by default runs it once with its
-// finish lost and then drains the outbox), how many times the owner was told before that ending
-// (told), and whether no architect will hold the owner's role there (diskToo), which hands a
-// notice of the issue pod's disk over as well.
+// finish lost and then drains the outbox), and how many times the owner was told before that
+// ending (told).
 type heldCopyEnding struct {
 	name    string
 	lingers bool
@@ -30,7 +29,6 @@ type heldCopyEnding struct {
 	answer  func(r *heldCopyRig)
 	run     func(r *heldCopyRig, row record.OutboxRow, told record.Notice)
 	told    int
-	diskToo bool
 }
 
 // rootWorking is the architect of the tree's root, working on its session; rootRefusing is the
@@ -59,15 +57,15 @@ func heldCopyEndings() []heldCopyEnding {
 		{name: "L4f an owner the finished tree suspended", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
 			claims: func(r *heldCopyRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)}
-			}, answer: rootUnheld, diskToo: true},
+			}, answer: rootUnheld},
 		{name: "L4g a root architect that failed", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: func(r *heldCopyRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateFailed, "")}
-			}, answer: rootUnheld, diskToo: true},
+			}, answer: rootUnheld},
 		{name: "L4g a root architect that retired", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: func(r *heldCopyRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateRetired, "")}
-			}, answer: rootUnheld, diskToo: true},
+			}, answer: rootUnheld},
 		{name: "L4h no architect for the issue", issue: "LEGION-9", role: claim.RoleImplementer, ph: phase.Implementing},
 		{name: "L4i a holder that does not take the delivery mode", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: rootWorking, answer: rootRefusing(notify.ErrRefusedByHolder{Holder: "ses_architect_legion-1"})},
@@ -83,7 +81,7 @@ func heldCopyEndings() []heldCopyEnding {
 		{name: "L4i a message the listener refuses", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: rootWorking, answer: rootRefusing(notify.ErrMessageRefused{Status: 413, Message: "nats: maximum payload exceeded"})},
 		{name: "L4i the finished-tree check at a re-hold", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
-			claims: rootWorking, told: 1, diskToo: true,
+			claims: rootWorking, told: 1,
 			run: func(r *heldCopyRig, row record.OutboxRow, told record.Notice) {
 				r.drain(1)
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
@@ -175,12 +173,11 @@ func TestAHeldRefreshTellsItsOwnerThroughTheControllerWhereItsDeliveryEndsUndeli
 	}
 }
 
-// The kind gate of the hand-off: a notice of an issue pod's disk is handed to the controller where
-// no architect will hold the owner's role again (a finished tree's suspended architect, a root
-// architect that will not hold its role again and the finished-tree check at a re-hold), and at
-// none of the endings that hand over the telling of a held refresh alone, where it ends with
-// nobody told.
-func TestADiskNoticeIsHandedToTheControllerOnlyWhereNoArchitectWillHoldTheRole(t *testing.T) {
+// The kind gate of the hand-off: a notice of an issue pod's disk is never handed to the controller
+// (its unheard words go on the issue, writeUnheardPodNotice), at none of the endings that hand over
+// the telling of a held refresh, those where no architect will hold the owner's role again among
+// them.
+func TestADiskNoticeIsNotHandedToTheControllerAtAnEndingOfAHeldRefreshsTelling(t *testing.T) {
 	t.Parallel()
 	for _, tc := range heldCopyEndings() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,16 +186,8 @@ func TestADiskNoticeIsHandedToTheControllerOnlyWhereNoArchitectWillHoldTheRole(t
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of " + tc.issue + " (pod pod-a)."}
 			r.endAt(tc, kept)
-			want := 0
-			if tc.diskToo {
-				want = 1
-			}
-			taken := r.listener.taken(controllerRoleTopic, record.WorkspaceKeptNotice)
-			if len(taken) != want {
-				t.Fatalf("the controller's role topic took %d copies of the workspace-kept notice, want %d", len(taken), want)
-			}
-			if want == 1 && taken[0].Reason != kept.Reason {
-				t.Errorf("the controller's copy says %q, want the notice's words %q", taken[0].Reason, kept.Reason)
+			if taken := r.listener.taken(controllerRoleTopic, record.WorkspaceKeptNotice); len(taken) != 0 {
+				t.Fatalf("the controller's role topic took %d copies of the workspace-kept notice, want none", len(taken))
 			}
 		})
 	}

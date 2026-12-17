@@ -1,7 +1,7 @@
 # Check results
 
 Read it before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Also read it before a tester's, reviewer's or accepting architect's neutral cleanup, and before you mark or record a live check.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
@@ -41,8 +41,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
    Run it in the tree that the check used.
    If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
-   Read observed values from the tested head's own output, never an external expected list or file.
-   Expected values can come from outside the head.
+   Read observed values from the tested head's own output; only expected values may come from outside it.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
    Merely wrong, empty or missing input is insufficient.
 
@@ -56,7 +55,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    A quick or sanity run is still a new run, not a carry.
    For a base merge, follow the impact procedure in `skill://legion-pr-state/references/merge-the-base.md`.
 
-5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
+5. **Use this neutral-cleanup procedure for tester, reviewer and accepting-architect fixes.**
    Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
    A reviewer's deletion of the comment, doc and prompt lines that its prompt names (false, or restating the code, narrating the change, recording history or an incident, quoting a Dispatch issue or leaving a TODO) is a second commit that holds only those deletions.
@@ -66,15 +65,16 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    For the deletion commit, ask whether it deletes anything else; that a reader or a role no longer reads a deleted line is no behaviour change.
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
-   If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
+   Keep each uncertain, disputed or behaviour-changing hunk out of the cleanup commits.
+   Uncertainty or disagreement alone returns no work and fails no round.
+   Return a demonstrated behaviour defect to implementation.
    The tester fails the round, and the reviewer requests changes; in the one pass after the third round, they give the change to the implementer on Envoy instead.
-   Run no check on that rejected own commit as a substitute for returning it.
+   Run no check on your own behaviour change as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.
-   With no preceding tester, the reviewer runs its non-CI checks at the resulting head instead of borrowing implementation passes.
-   The next deciding role that did not create the cleanup head assesses the carries.
-   This is the reviewer after tester cleanup, or the architect after reviewer cleanup or when no reviewer precedes acceptance.
+   With no preceding tester, the reviewer runs its non-CI checks at the resulting head, not borrowing implementation passes.
+   The next deciding role that did not create the cleanup head assesses its carries: the reviewer after a tester's cleanup, the architect after a reviewer's or its own, or when no reviewer precedes acceptance.
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.

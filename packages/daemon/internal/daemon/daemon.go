@@ -501,7 +501,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.enqueueOnceWith, plan.processed, plan.leaveKeeps = workflow.enqueueOutboxOnceWith, workflow.processed, workflow.engine.LeaveKeeps
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.prepareReview, plan.reviewHead, plan.reviewLinked = workflow.ensureReviewObjects, workflow.reviewHead, workflow.reviewLinked
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller

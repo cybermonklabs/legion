@@ -18,7 +18,7 @@
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   A change to one of those updates its package's `ARCHITECTURE.md` in the same pull request, and a change to the code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
-  A missing update is a finding, and so is a line that lists a file or restates what code does.
+  A missing update is a finding; a line that the change adds and that lists a file or restates what code does is prose you delete yourself, as your role says.
 
 - **A change to the daemon API** adds one contract entry and edits no contract number.
 
@@ -26,7 +26,6 @@
 
 - **No test of a prompt's words.**
   A test that compares the words of a role prompt, a skill or a task agent is a circular test.
-  A change that grows a composed role text raises its ceiling in the size test of `packages/daemon/internal/prompts`, in the same change.
 
 - **This repository is public.**
   A name of the private infrastructure that Legion deploys into, in a file, a path or a commit, is a finding.

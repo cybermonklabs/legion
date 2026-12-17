@@ -245,6 +245,13 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case errors.As(published, &refused):
+		// The refusal repeats until another session holds the role, so a pod notice, which must
+		// not finish with nobody told, goes on the issue (writeUnheardPodNotice); so does one whose
+		// forward the listener's grant denies, below.
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect,
+			"its session does not take the delivery mode of the notice"); err != nil {
+			return err
+		}
 		if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, architect,
 			"its architect's session does not take the notice's delivery mode"); err != nil {
 			return err
@@ -254,6 +261,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			"not delivered: its architect's session does not take the notice's delivery mode")
 	case errors.As(published, &denied):
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect,
+			"the NATS grant of the listener denied the forward to it"); err != nil {
+			return err
+		}
 		if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, architect,
 			"the listener's NATS grant denied the forward to its architect"); err != nil {
 			return err
@@ -288,7 +299,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.handToController(ctx, noArchitectWillHear, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, "it will not hold its role again: "+ended); err != nil {
+			return err
+		}
+		if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -444,11 +458,13 @@ func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue str
 }
 
 // noReaderUnrecorded is the line of a write of how issue's notice row observed of a pod no path can
-// read ended for recipient, as outcome, that found no record naming the row: the way back's delete
-// of the records leaves none (store.EndNoReaderNoticeTx).
+// read ended for recipient, as outcome, that found no record naming the row: a later notice of the
+// same pod took the row's place on the record, since a read with new evidence tells the architect
+// again while the row waits (store's recordNoReader), or the way back's delete of the records left
+// none (store.EndNoReaderNoticeTx). The first is routine, so the line is Info.
 func (r *outbox) noReaderUnrecorded(issue string, observed int64, recipient store.NoReaderRecipient, outcome string) {
-	r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
-		"recipient", recipient, "outcome", outcome)
+	r.log.Info("outbox notice of a pod that no path can read names no record of that read: a later notice of the pod took its place, or the records were deleted",
+		"row", observed, "issue", issue, "recipient", recipient, "outcome", outcome)
 }
 
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row
@@ -509,8 +525,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as do a notice of the issue pod's disk and the telling of a held refresh
-// (handToController), which also goes there once its copies are spent. Those checks
+// (parkDecision), and a notice of the issue's pod is written on the issue (writeUnheardPodNotice). The
+// telling of a held refresh goes to the controller there too (handToController), which also
+// gets it once its copies are spent. Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -542,7 +559,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
-			if err := r.handToController(ctx, noArchitectWillHear, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+			if err := r.writeUnheardPodNotice(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+				return err
+			}
+			if err := r.handToController(ctx, tellsHeldRefresh, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
@@ -564,6 +584,12 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 			return r.spentKept(ctx, issue, reported.claims, key)
+		}
+		// No copy carries a pod notice on now, so it goes on the issue rather than finish with
+		// nobody told (writeUnheardPodNotice), once under the key every copy of it shares.
+		if err := r.writeUnheardPodNotice(ctx, issue, reported.row, notice, key, reported.architect,
+			fmt.Sprintf("the listener could not give it to its session (%s), and the daemon sent the notice again the most times it sends a notice", reason)); err != nil {
+			return err
 		}
 		return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark,
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The generated `dispatch_plan_approve` description no longer says that a later plan version makes the approval stale and the review runs again.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

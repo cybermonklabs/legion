@@ -13,7 +13,7 @@ import (
 // answered anything, and nobody has decided anything on it while it waited. The start admission
 // queues for such a root carries the root's own first task, of the shape of a tree nobody has
 // architected (workflow.ArchitectStartTask): it asks the architect to claim the tree, have its
-// spec written, file every child of its decomposition and register its design gate. Without that
+// spec written, divide its work and register its design gate. Without that
 // task the first thing the architect would be given is the catch-up its ready writes, which
 // states the tree and leaves the first act to the agent.
 //

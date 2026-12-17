@@ -92,12 +92,14 @@ type Options struct {
 	// record, which says the daemon has not swept yet: a deployment that serves the route with no
 	// sweep behind it says so rather than read as a sweep that held no issue back.
 	PodUpdateRounds func() PodUpdateRounds
-	// RequestPodUpdate opens the update round over one issue's pod on the project's controller's
-	// request (POST /legion/v1/issues/pod-update; the daemon's requestPodUpdate), through the
-	// opening the sweep makes of a drift's round and under the same project limits. It answers the
-	// round, a *PodUpdateRefused for a request it refused, or another error for a read that failed.
-	// Nil refuses every such request: a deployment with no sweep replaces no pod.
-	RequestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	// RequestPodUpdate opens the update round over one issue's pod on the request of the
+	// project's controller, or of the architect that owns the issue (POST
+	// /legion/v1/issues/pod-update; the daemon's requestPodUpdate), through the opening the sweep
+	// makes of a drift's round and under the same project limits. architect is the claim of the
+	// architect that asked, empty where the controller asked. It answers the round, a
+	// *PodUpdateRefused for a request it refused, or another error for a read that failed. Nil
+	// refuses every such request: a deployment with no sweep replaces no pod.
+	RequestPodUpdate func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
 	// RaiseStaleRefresh raises the automatic stale-plugin refresh of the claim token, for the pass
 	// or the request trigger names (the daemon's raiseStaleRefresh, which raises it only for a
 	// claim its stale-plugin lane takes by the lane's own rule, and posts it to the claim's
@@ -463,7 +465,7 @@ type server struct {
 	// podUpdateRounds is Options.PodUpdateRounds.
 	podUpdateRounds func() PodUpdateRounds
 	// requestPodUpdate is Options.RequestPodUpdate.
-	requestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	requestPodUpdate func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
 	// raiseStaleRefresh is Options.RaiseStaleRefresh (activity).
 	raiseStaleRefresh func(ctx context.Context, token claim.Token, trigger string)
 	bootTokens        *BootTokens

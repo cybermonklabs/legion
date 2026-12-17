@@ -19,13 +19,14 @@
  * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
  * of a role of the rig's deployment starts with.
  */
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { withGoOverlay } from "./go-overlay";
 import { RIG_WORLD } from "./rig-world";
 
@@ -33,6 +34,41 @@ import { RIG_WORLD } from "./rig-world";
 export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
+
+/** The test file daemon-pane.test.ts builds the program with (`goInDaemonModule`'s `test`). */
+export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
+
+/**
+ * What Bazel built of the program in this checkout's daemon module, for `command`, where the run
+ * names that build (SKILL_SCENARIOS_DAEMON_PANE: //packages/pi-legion:bun_test names
+ * //packages/pi-legion:daemon_pane_programs, read through `prebuiltProgram`) and the call asks for
+ * that very build: `module` is this checkout's daemon module, and `files` stands the program alone
+ * for a run, or the program and PROGRAM_TEST for a test. Undefined for any other call, which builds
+ * its own: another checkout's module, or an overlay of another file.
+ */
+function prebuiltFor(
+  module: string,
+  files: Readonly<Record<string, string>>,
+  command: "run" | "test"
+): string | undefined {
+  const programs = prebuiltProgram("SKILL_SCENARIOS_DAEMON_PANE");
+  if (programs === undefined || realpathSync(module) !== realpathSync(DAEMON_MODULE)) {
+    return undefined;
+  }
+  // `string | undefined`: a name of `files` the table does not hold reads as undefined.
+  const wanted: Record<string, string | undefined> =
+    command === "run"
+      ? { "cmd/daemon-pane/main.go": PROGRAM }
+      : { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST };
+  const given = Object.entries(files);
+  if (
+    given.length !== Object.keys(wanted).length ||
+    !given.every(([name, file]) => wanted[name] === path.resolve(file))
+  ) {
+    return undefined;
+  }
+  return path.join(programs, command === "run" ? "daemon-pane" : "daemon-pane.test");
+}
 
 /** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
  * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
@@ -43,7 +79,9 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
  * that differs from this checkout's in that file alone. The
  * `cmd/daemon-pane` directory is the overlay's alone, never made in the checkout, and `go test`
  * runs a test binary and its vet in the package's directory on disk, so a test is built with vet
- * off and its binary run in the run's scratch directory, which holds the overlay file too. */
+ * off and its binary run in the run's scratch directory, which holds the overlay file too. Where
+ * Bazel built that very program or test binary (`prebuiltFor`), it runs that build, in the same
+ * directory, and builds nothing. */
 export function goInDaemonModule(
   module: string,
   files: Record<string, string>,
@@ -52,10 +90,14 @@ export function goInDaemonModule(
   input?: string
 ): string {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
+  const prebuilt = prebuiltFor(module, files, command);
   const replace = Object.fromEntries(
     Object.entries(files).map(([name, file]) => [path.join(module, name), file])
   );
   try {
+    if (prebuilt !== undefined) {
+      return spawnOrThrow([prebuilt, ...args], command === "run" ? module : scratch, input);
+    }
     return withGoOverlay(
       replace,
       (overlay) => {
