@@ -55,7 +55,23 @@ interface PrNode {
   url: string;
   title: string;
   headRefOid: string;
+  isDraft: boolean;
+  isInMergeQueue: boolean;
+  reviewDecision: string | null;
+  mergeStateStatus: string;
   commits: { nodes: { commit: { message: string } }[] };
+}
+
+/** One pull request of a pair as it stood at this run, for the record of each notice. `state` is
+ * read from GitHub alone: `ready` means approved with a merge state GitHub can merge, which is
+ * not the merge window's own readiness (its R1 also reads Dispatch's facts). */
+interface Side {
+  number: number;
+  head: string;
+  rank: WindowPr["rank"] | null;
+  state: "queued" | "draft" | "ready" | "not ready";
+  review: string | null;
+  merge_state: string;
 }
 
 interface Pair {
@@ -65,6 +81,7 @@ interface Pair {
   /** The held pull request: it merges main after the first merges. */
   held: number;
   files: string[];
+  sides: { first: Side; held: Side };
 }
 
 const TRAILER = /^Omp-Session:\s*([0-9a-f-]{36})\s*$/gm;
@@ -87,7 +104,10 @@ query($owner:String!, $name:String!, $after:String) {
   repository(owner:$owner, name:$name) {
     pullRequests(states:OPEN, first:50, after:$after) {
       pageInfo { hasNextPage endCursor }
-      nodes { number url title headRefOid commits(last:5) { nodes { commit { message } } } }
+      nodes {
+        number url title headRefOid isDraft isInMergeQueue reviewDecision mergeStateStatus
+        commits(last:5) { nodes { commit { message } } }
+      }
     }
   }
 }`;
@@ -162,6 +182,7 @@ async function main() {
   // Owner and link of every open pull request of the window's repositories, by "repo#number".
   const owners = new Map<string, string>();
   const links = new Map<string, string>();
+  const facts = new Map<string, PrNode>();
   const unowned: Record<string, number> = {};
   for (const repo of Object.keys(window.repos)) {
     const nodes = await openPullRequests(repo);
@@ -170,6 +191,7 @@ async function main() {
     for (const node of nodes) {
       const key = `${repo}#${node.number}`;
       links.set(key, `[${repo.split("/")[1]}#${node.number}](${node.url})`);
+      facts.set(key, node);
       const session = owner(node, names);
       if (session) owners.set(key, session);
       else unowned[repo]++;
@@ -189,6 +211,28 @@ async function main() {
   let mine = 0;
   for (const [repo, r] of Object.entries(window.repos)) {
     if (r.status !== "ok") continue;
+    const byNumber = new Map(r.prs.map((p) => [p.number, p]));
+    const side = (n: number, head: string): Side => {
+      const g = facts.get(`${repo}#${n}`);
+      const state = !g
+        ? "not ready"
+        : g.isInMergeQueue
+          ? "queued"
+          : g.isDraft
+            ? "draft"
+            : g.reviewDecision === "APPROVED" &&
+                ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(g.mergeStateStatus)
+              ? "ready"
+              : "not ready";
+      return {
+        number: n,
+        head,
+        rank: byNumber.get(n)?.rank ?? null,
+        state,
+        review: g?.reviewDecision ?? null,
+        merge_state: g?.mergeStateStatus ?? "unread",
+      };
+    };
     for (const pr of r.prs) {
       if (!sessionOf(repo, pr.number)) continue;
       mine++;
@@ -198,7 +242,13 @@ async function main() {
         continue;
       }
       for (const h of pr.holders) {
-        const pair = { repo, first: h.number, held: pr.number, files: h.files };
+        const pair: Pair = {
+          repo,
+          first: h.number,
+          held: pr.number,
+          files: h.files,
+          sides: { first: side(h.number, h.head), held: side(pr.number, pr.head) },
+        };
         (sessionOf(repo, h.number) ? pairs : outside).push(pair);
       }
     }
