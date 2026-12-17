@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,6 +51,11 @@ type Upkeep struct {
 	// retired is whether an index's schema-qualified name is retired, so no rebuild or cycle
 	// counts it.
 	retired func(qualifiedName string) bool
+	// progressEvery is how often a cycle cleanup's goroutine samples pg_stat_progress_vacuum:
+	// progressInterval, which a test shortens.
+	progressEvery time.Duration
+	// noGaugeLogged is whether this process logged that it has no gauge, which it logs once.
+	noGaugeLogged atomic.Bool
 }
 
 // ErrNotBuilt is what every method of an Upkeep that New did not build answers.
@@ -120,6 +126,7 @@ func New(o Options) (*Upkeep, error) {
 		retired: func(name string) bool {
 			return store.IndexRetired(name) || slices.Contains(extra, name)
 		},
+		progressEvery: progressInterval,
 	}, nil
 }
 
