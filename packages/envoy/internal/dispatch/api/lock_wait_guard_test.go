@@ -86,7 +86,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/store/search_items.go":   {"lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 
-	"internal/dispatch/delivery/stored_attribution.go":              {"lockStoredPullRequests"},
+	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequests"},
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"StartStaging"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"RetireStagingHalf"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
