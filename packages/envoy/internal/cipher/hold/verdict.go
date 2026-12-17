@@ -34,9 +34,9 @@ const (
 	// BrokerRefused is a Dispatch refusal of the broker's own account, a misconfiguration that the
 	// token endpoint answers with refusedByDispatch rather than an ordinary HOLD_UNCHECKABLE error.
 	BrokerRefused
-	// NotEntitled is a person the broker's entitlement view refuses: one of the Workspace's
-	// domains whom no roster group lists, or whose every membership of one has ended. Dispatch is
-	// not asked.
+	// NotEntitled is a person the broker's entitlement view refuses: one, of the Workspace or
+	// outside it, whom no roster group lists, or whose every membership of one has ended.
+	// Dispatch is not asked.
 	NotEntitled
 	// EntitlementUnknown is a person the entitlement view cannot tell of, for the view's own
 	// reason: a check that decides nothing, which Dispatch is not asked about either.

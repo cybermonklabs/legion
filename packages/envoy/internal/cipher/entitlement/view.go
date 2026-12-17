@@ -510,7 +510,7 @@ func (v *View) nextChangeLocked(now time.Time) time.Time {
 
 // publishLocked reads the view at now. Where the list or whether the view can tell changed since
 // the last reading, it wakes every Wait and logs a change of whether it can tell. It answers each
-// person of the Workspace a live membership listed at the last reading and lists no longer, and
+// person a live membership listed at the last reading and lists no longer, and
 // arms the timer for the next moment the view changes by itself.
 func (v *View) publishLocked(now time.Time) []string {
 	people := v.peopleLocked(now)

@@ -22,7 +22,7 @@ import (
 )
 
 // entitlementFirstReadWait bounds how long the boot waits for the entitlement view's first full
-// read before it serves: until that read ends every person of the Workspace's domains is refused,
+// read before it serves: until that read ends every person is refused,
 // so a moment's wait spares the first callers a refusal, and a Workspace that does not answer holds
 // the boot no longer than this.
 const entitlementFirstReadWait = 15 * time.Second

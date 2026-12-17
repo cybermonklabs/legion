@@ -260,8 +260,8 @@ func TestATrialMemberWithNoExpiryEndsAtTheEndAttribute(t *testing.T) {
 }
 
 // TestServiceAccountsAreNeverListed: a SERVICE_ACCOUNT member, and a USER member whose address
-// is a service account's, an owner of trial@ among them, are never listed, so they entitle nobody
-// of the Workspace's domains.
+// is a service account's, an owner of trial@ among them, are never listed, so they entitle
+// nobody.
 func TestServiceAccountsAreNeverListed(t *testing.T) {
 	t.Parallel()
 	owner := person("root-ci@example-root.iam.gserviceaccount.com")
@@ -421,7 +421,7 @@ func TestTheFirstGoodReadEndsWhatEveryHolderNotEntitledHolds(t *testing.T) {
 }
 
 // TestAFailedReadIsLoggedWithGooglesStatusAndReasonAlone: a full read Google refuses leaves every
-// person of the Workspace Unknown, logs Google's status and reason and never its message, and is
+// person Unknown, logs Google's status and reason and never its message, and is
 // tried again a minute later rather than an hour.
 func TestAFailedReadIsLoggedWithGooglesStatusAndReasonAlone(t *testing.T) {
 	t.Parallel()
