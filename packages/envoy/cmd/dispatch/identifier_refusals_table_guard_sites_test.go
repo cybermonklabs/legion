@@ -2217,6 +2217,14 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
 		}
 	}
+	if len(problems) > 0 {
+		diagRaw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+		var all []string
+		for i := range rows {
+			all = append(all, fmt.Sprintf("%s %s own=%v before=%s after=%s", rows[i].table, rows[i].key, own[i], diagRaw(rows[i].before), diagRaw(rows[i].after)))
+		}
+		problems = append(problems, "diag window rows: "+strings.Join(all, " | "))
+	}
 	return append(problems, identifierDecisionKeepProblems(rows, own, delta)...)
 }
 
