@@ -478,7 +478,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 // no answer to its token.
 func TestADeleteMarkReturnsWhileATokenStepIsParked(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, documentTestHooks: true, documentSocket: true})
 	marking, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which serves no document socket", deps.Docs)

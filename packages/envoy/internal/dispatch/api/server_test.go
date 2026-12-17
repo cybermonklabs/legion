@@ -148,6 +148,9 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// documentTestHooks is the document service's Deps.TestHooks, which a test that parks a
+	// socket's token step through the API's socket-pause routes needs.
+	documentTestHooks bool
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
 	// reads alone. False, the default, drains it, so a search reads every write the test made.
@@ -592,7 +595,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake

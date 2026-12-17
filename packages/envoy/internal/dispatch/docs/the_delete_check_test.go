@@ -275,7 +275,9 @@ func TestTheDeleteCheck(t *testing.T) {
 	// A delete and a restore commit while a socket's token step waits before it reads the count
 	// again: the step closes the socket before any answer to its token, 4410 for a page with the
 	// capability and 4412 for an earlier page, and the socket has read only the room's sync step 1,
-	// awareness and the stored document. What it sent while the step waited is stored nowhere.
+	// awareness and the stored document: the answer to its sync step 1 and any update the room
+	// relayed, which the store hold lets out only once stored (TestNoSocketReceivesAnUnstoredEdit).
+	// What it sent while the step waited is in none of them and stored nowhere.
 	for _, row := range []struct {
 		name  string
 		query url.Values
@@ -313,8 +315,8 @@ func TestTheDeleteCheck(t *testing.T) {
 			for _, frame := range log.frames {
 				switch frame.kind {
 				case "SyncStep1", "Awareness":
-				case "SyncStep2":
-					answered = true
+				case "SyncStep2", "Update":
+					answered = answered || frame.kind == "SyncStep2"
 					if strings.Contains(string(frame.update), pausedEdit) {
 						t.Fatalf("the socket read its own edit back in the room's state: %v", log.kinds())
 					}
