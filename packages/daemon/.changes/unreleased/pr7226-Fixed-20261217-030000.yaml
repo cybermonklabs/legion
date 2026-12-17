@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge restart decides that a Send a UserPromptSubmit hook removed from Claude Code's queue was not taken, where the restored transcript names the Send's uuid in that removal and nothing descends from it, and leaves the Send to its client's next offer. Before, the output of the turn the Send waited behind left it undecided, so its next offer was held and never written.

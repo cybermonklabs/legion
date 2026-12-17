@@ -227,13 +227,15 @@ func handoverRow(h *JournalRecord) string {
 
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
 // UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
-// where those rows lie in each file (found), and the UUIDs a row names as its parent (parented).
+// where those rows lie in each file (found), the UUIDs a row names as its parent (parented), and
+// the UUIDs whose input a UserPromptSubmit hook removed from the session's queue (dropped).
 // sidechainTimes is the time each row of a sidechain file carries, and sidechainUndated whether
 // one of them carries a uuid and no time the read can parse.
 type recoveryRead struct {
 	taken            map[string]struct{}
 	found            []transcriptFile
 	parented         map[string]struct{}
+	dropped          map[string]struct{}
 	sidechainTimes   []time.Time
 	sidechainUndated bool
 }
@@ -250,6 +252,14 @@ func (r recoveryRead) holds(uuid string) bool {
 func (r recoveryRead) descends(uuid string) bool {
 	_, parented := r.parented[uuid]
 	return parented || r.holds(uuid)
+}
+
+// hookDropped answers whether the session's transcript holds a hook's removal of the input
+// whose uuid is uuid. The removal names the input by its uuid alone; a removal of another input
+// with the same words is no evidence of this one.
+func (r recoveryRead) hookDropped(uuid string) bool {
+	_, ok := r.dropped[uuid]
+	return ok
 }
 
 // sidechainBetween answers whether a sidechain file holds a row written at or after from and
@@ -269,7 +279,7 @@ func (r recoveryRead) sidechainBetween(from, until time.Time) bool {
 // a subagents directory's among them, since a file the read skipped could hold the delivery's row
 // or a descendant. A project that is gone, or no directory, holds no transcript file.
 func (cfg Config) readForRecovery() (recoveryRead, error) {
-	read := recoveryRead{taken: make(map[string]struct{}), parented: make(map[string]struct{})}
+	read := recoveryRead{taken: make(map[string]struct{}), parented: make(map[string]struct{}), dropped: make(map[string]struct{})}
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
 		return read, err
@@ -379,6 +389,11 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 		}
 		if row.UUID != "" && row.ParentUUID != "" {
 			r.parented[row.ParentUUID] = struct{}{}
+		}
+		// As the live read does (readNativeWrites), a hook's drop names the input by commandUuid; a
+		// removal for any other reason says nothing of a refusal.
+		if !sidechain && row.Type == "queue-operation" && row.Operation == "remove" && row.RemovalCode == "dropped_by_hook" && row.CommandUUID != "" {
+			r.dropped[row.CommandUUID] = struct{}{}
 		}
 	}
 }
@@ -702,6 +717,14 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
 		found := read.holds(handoverRow(h))
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
+	// A UserPromptSubmit hook removed the frame from Claude Code's queue, so it never ran, whatever
+	// output of another turn follows its handover. Its client offers a line of it again after the
+	// restart, as it does after a live drop, and that line goes to Claude Code as a new frame does.
+	// A stop that targeted it and a Send given up keep their own decisions below.
+	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < 3 && !s.refusedUnread && !b.givenUp(d):
+		b.log.Printf("the restart leaves attempt %s to its next offer: the restored transcript holds a hook's removal of it, and nothing descends from it", a.UUID)
+		s.notTaken = true
+		b.recordNotTaken(d, nil, func() {})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
 	// The stop's intent names the Send, also of a card of claude-envoy 7.3.0 to 10.0.6, whose
