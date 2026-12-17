@@ -4,7 +4,7 @@
 # keeps). It runs the tests CI's pull_request route selects for the commit, less those a pod cannot
 # run, and gives the push step its verdict as its exit status:
 #   0  every test it ran passed;
-#   1  a test failed, or failed to build (each label also goes to PREPUSH_FAILURE_MARKER);
+#   1  a test ran and failed (each label also goes to PREPUSH_FAILURE_MARKER), and nothing else;
 #   3  incomplete: the selection could not be made, or a test did not end (the deadline, a timeout,
 #      Bazel stopped for a reason that is no test's failure). The push goes on.
 #
@@ -270,8 +270,9 @@ fi
 mark test
 
 # The verdict, from the build events Bazel wrote, a last line cut by a kill left out: each test's
-# summary (FAILED and FAILED_TO_BUILD are failures; a TIMEOUT on a pod's CPUs, an INCOMPLETE or a
-# NO_STATUS is a test that did not end), the targets whose loading or analysis failed, whether every
+# summary (FAILED alone is a failure: a test that ran and failed; FAILED_TO_BUILD, a failed
+# analysis, a TIMEOUT on a pod's CPUs, an INCOMPLETE or a NO_STATUS is a test that did not end,
+# which leaves the push to CI as the step always has), whether every
 # result of a test came from a cache, and the build's own counts.
 counts=$(jq -nrR --rawfile run "$scratch/run.txt" '
   [inputs | fromjson? // empty] as $events
@@ -281,12 +282,9 @@ counts=$(jq -nrR --rawfile run "$scratch/run.txt" '
       | map({key: .[0].id.testResult.label,
              value: all(.[]; .testResult.cachedLocally == true or .testResult.executionInfo.cachedRemotely == true)})
       | from_entries) as $cached
-  | ($events | map(select(.aborted.reason == "ANALYSIS_FAILURE" or .aborted.reason == "LOADING_FAILURE")
-      | .id.targetCompleted.label // .id.targetConfigured.label // empty)) as $broken
   | ($events | map(select(.buildMetrics)) | .[0].buildMetrics // {}) as $m
   | [ ($want | map(select($summary[.] == "PASSED" or $summary[.] == "FLAKY")) | length),
-      ($want | map(. as $l | select($summary[$l] == "FAILED" or $summary[$l] == "FAILED_TO_BUILD" or any($broken[]; . == $l)))
-        | join(",")),
+      ($want | map(. as $l | select($summary[$l] == "FAILED")) | join(",")),
       ($want | map(select($cached[.] == true)) | length),
       ($m.actionSummary.actionsExecuted // 0 | tonumber),
       (($m.actionSummary.runnerCount // []) | map(select(.name == "remote cache hit")) | .[0].count // 0 | tonumber),

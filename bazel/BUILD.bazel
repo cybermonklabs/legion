@@ -106,10 +106,10 @@ harness_test(
 
 # Job test-arm64: bazel/prepush.sh, the pod push step's check of a pushed commit, over a scratch
 # clone of stand-ins and a stand-in Bazel: a pass that leaves out what a pod cannot run, by reason;
-# a failed test and a failed analysis refusing the push and recorded as native failures; a timeout,
-# a missing status, a failed selection and a held lock incomplete; the deadline's SIGINT; a second
-# push in the same worktree; and a granted cache key starting bazel-remote through setup-bazel's
-# remote-cache.sh with the remote cache read-only.
+# a test that ran and failed refusing the push, recorded as a native failure; a failed build or
+# analysis, a timeout, a missing status, a failed selection and a held lock incomplete; the
+# deadline's SIGINT; a second push in the same worktree; and a granted cache key starting
+# bazel-remote through setup-bazel's remote-cache.sh with the remote cache read-only.
 harness_test(
     name = "prepush_test",
     src = "prepush.test.sh",

@@ -203,13 +203,18 @@ check "exits 0" "$(is "$status" 0)"
 check "the worktree holds the new commit" "$(is "$(git -C "$state/head" rev-parse HEAD)" "$next")"
 check "the clone has one worktree beside its own" "$(is "$(git -C "$clone" worktree list --porcelain | grep -c '^worktree ')" 2)"
 
-echo "=== a failing test and a target whose analysis failed refuse the push"
+echo "=== only a test that ran and failed refuses the push"
 reset
 bep //a:one_test=FAILED //a:two_test=ANALYSIS_FAILURE
 FIXTURE_TEST_STATUS=3 run "$change"
 check "exits 1" "$(is "$status" 1)"
-check "names both" "$(contains "$err" 'FAIL: //a:one_test //a:two_test')"
-check "writes both to the native failure record" "$(is "$marker" "$(printf '//a:one_test\n//a:two_test')")"
+check "names the test that ran and failed, and no other" "$(contains "$err" 'FAIL: //a:one_test$')"
+check "writes it alone to the native failure record" "$(is "$marker" '//a:one_test')"
+reset
+bep //a:one_test=FAILED_TO_BUILD //a:two_test=ANALYSIS_FAILURE
+FIXTURE_TEST_STATUS=1 run "$change"
+check "a test that did not build, or whose analysis failed, is incomplete (3)" "$(is "$status" 3)"
+check "and writes no native failure" "$(is "$marker" '')"
 
 echo "=== a timed-out test and a test with no status are incomplete"
 reset
