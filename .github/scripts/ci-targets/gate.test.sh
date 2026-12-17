@@ -102,11 +102,15 @@ class Decide(unittest.TestCase):
          NOT_TESTED["held"], None),
         ("a hold over a head whose draft run has not ended", event("labeled", HELD), state(labels=[HELD]),
          head_runs((), (8, "in_progress", "draft")), "held", NOT_TESTED["held"], None),
+        # An unknown decision counts at any review state: a run can still decide `test` on an
+        # unapproved head, since decide_run tests where it cannot read the state, before it reads
+        # the approval, and the approval's workflow starts no re-run under a hold.
         ("a hold over a head whose run has not decided, approved", event("labeled", HELD), state(labels=[HELD]),
          head_runs((), (8, "in_progress", None)), "held", "ci-ok", 8),
         ("a hold over a head whose run has not decided, unapproved", event("labeled", HELD),
-         state(labels=[HELD], review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", None)), "held",
-         NOT_TESTED["held"], None),
+         state(labels=[HELD], review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", None)), "held", "ci-ok", 8),
+        ("a hold over a head whose run's record could not be read", event("labeled", HELD),
+         state(labels=[HELD], review="CHANGES_REQUESTED"), head_runs((), (8, "in_progress", None)), "held", "ci-ok", 8),
         ("a hold the event's copy does not show", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
         ("a hold that ended after the event", event(copied=[HELD]), state(), None, "test", "ci-ok", None),
@@ -266,13 +270,14 @@ class Decide(unittest.TestCase):
                 ("        going = could_pass(head_runs, state)\n", "        going = []\n",
                  "a hold over a head whose test run has not ended"),
                 # The line before the fix: every unfinished run counted, whatever it decided.
-                ('            and (run["decision"] in CAN_PASS or run["decision"] is None and approved)]',
+                ('            and (run["decision"] in CAN_PASS or run["decision"] is None)]',
                  "            ]", "a hold over a head whose unapproved run has not ended"),
-                ('and (run["decision"] in CAN_PASS or run["decision"] is None and approved)]', "and True]",
+                ('and (run["decision"] in CAN_PASS or run["decision"] is None)]', "and True]",
                  "a hold over a head whose draft run has not ended"),
-                ('run["decision"] is None and approved)]', "run[\"decision\"] is None)]",
+                # The rule before W-1: an undecided run counted only while an approving review stood.
+                ('run["decision"] is None)]', 'run["decision"] is None and state["review_decision"] == APPROVED)]',
                  "a hold over a head whose run has not decided, unapproved"),
-                ('run["decision"] in CAN_PASS or run["decision"] is None and approved)]',
+                ('run["decision"] in CAN_PASS or run["decision"] is None)]',
                  'run["decision"] in CAN_PASS)]', "a hold over a head whose run has not decided, approved"),
                 ('CAN_PASS = ("test", "tested-before")', 'CAN_PASS = ("test",)',
                  "a hold over a head whose tested-before run has not ended"),
