@@ -1598,8 +1598,8 @@ function seededRandom(seed: number): () => number {
 }
 
 /** The mark family, the generated texts of splits inside nested marks (README.md, The mark
- *  family): nestings of depth 1 to 6, literal delimiter runs, reference forms and footnote calls
- *  with their definitions, and the same nestings with a line break, or a no-break space and a
+ *  family): nestings of depth 1 to 6 and one of depth 7, literal delimiter runs, reference forms
+ *  and footnote calls with their definitions, and the same nestings with a line break, or a no-break space and a
  *  line break, after each word inside the marks, in a bullet, a numbered item, a task, a quote's
  *  item and a footnote definition's item. Every combination would outgrow the comparison's Job,
  *  so all but depth 1 and the levels of depth 2 are sampled with a fixed seed. Each text has Enter
@@ -1711,6 +1711,11 @@ export function markFamilyTexts(): TextSpec[] {
     const nesting = { glues: levels.map(() => "w" as const), levels };
     add(rotation++, `call-footnote-inside-${levels.join(".")}`, markWords({ ...nesting, between: `${MARK_CALLS.footnote} ` }), true);
   }
+  // Emphasis and strong alternating seven deep, their closers glued: on the right of a cut in the
+  // innermost words no spelling keeps every mark and no mark stands right inside its own kind, so
+  // the split drops marks whose kind an outer mark still gives (A″).
+  for (let holder = 0; holder < MARK_HOLDERS.length; holder++)
+    add(holder, "nest-star.under2.star.under2.star.under2.star-wrrrrrr", "a *w0 __w1 *w2 __w3 *w4 __w5 *w6 k*__*__*__* b");
   return texts;
 }
 

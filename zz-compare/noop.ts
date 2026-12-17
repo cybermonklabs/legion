@@ -2531,28 +2531,31 @@ function splitCandidate(
 }
 
 /** A strong, emphasis or strikethrough mark of a paragraph: its kind, its opening and closing
- *  delimiters, and whether it stands right inside a mark of its own kind. */
+ *  delimiters, and whether a split may drop it on a side with no spelling, where another mark over
+ *  its characters still gives them its kind: a strong or emphasis inside one of its own kind at any
+ *  depth (A″), a strikethrough right inside a strikethrough (A). */
 interface WordMark {
   readonly type: string;
   readonly open: MarkRun;
   readonly close: MarkRun;
-  readonly nested: boolean;
+  readonly droppable: boolean;
 }
 
 function wordMarks(paragraph: MdNode): WordMark[] {
   const marks: WordMark[] = [];
-  const visit = (node: MdNode, parent: string) => {
+  const visit = (node: MdNode, outer: readonly string[]) => {
     const children = node.children ?? [];
     const start = node.position?.start.offset;
     const end = node.position?.end?.offset;
     if (["strong", "emphasis", "delete"].includes(node.type) && children.length > 0 && start !== undefined && end !== undefined) {
       const first = children[0].position?.start.offset ?? start;
       const last = children[children.length - 1].position?.end?.offset ?? end;
-      marks.push({ close: { from: last, to: end, type: node.type }, nested: parent === node.type, open: { from: start, to: first, type: node.type }, type: node.type });
+      const droppable = node.type === "delete" ? outer.at(-1) === "delete" : outer.includes(node.type);
+      marks.push({ close: { from: last, to: end, type: node.type }, droppable, open: { from: start, to: first, type: node.type }, type: node.type });
     }
-    for (const child of children) visit(child, node.type);
+    for (const child of children) visit(child, [...outer, node.type]);
   };
-  visit(paragraph, paragraph.type);
+  visit(paragraph, []);
   return marks;
 }
 
@@ -2621,9 +2624,10 @@ interface SplitText {
  *  touch the cut, its person's delimiters on that side included; backslashes before each run of
  *  literal `*`, `_` or `~` there, before a literal backtick string that opens the new item's words,
  *  and before the earlier literal string that one that ends the split item's words would close;
- *  and, only where no such spelling keeps every mark, the drop of strongs and emphases right inside
- *  a mark of their own kind and of a strikethrough right inside a strikethrough, whose characters
- *  are then read with that mark once (rulings A and A′). Each choice is read back from the split's
+ *  and, only where no such spelling keeps every mark, the drop of strongs and emphases whose kind a
+ *  mark over the same characters still gives them and of a strikethrough right inside a
+ *  strikethrough (`WordMark.droppable`), each dropped mark then left off the characters it covers
+ *  (rulings A and A″), so no character loses a kind of mark. Each choice is read back from the split's
  *  own text, the other side written as the person did, and the first with the fewest drops, then
  *  respellings, then escapes is taken, the innermost mark first among equals. A side with no such
  *  choice keeps the person's spelling. Undefined where both sides keep it. */
@@ -2765,7 +2769,7 @@ function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) =>
   const search = (side: 0 | 1) => {
     if (plainRead[side] === wanted(side, [])) return undefined;
     const { escapes, unknowns } = sides[side];
-    const droppable = unknowns.filter(({ mark }) => mark.nested);
+    const droppable = unknowns.filter(({ mark }) => mark.droppable);
     for (let dropCount = 0; dropCount <= droppable.length; dropCount++) {
       for (const drops of combinations(droppable, dropCount)) {
         const free = unknowns.filter((unknown) => unknown.mark.type !== "delete" && !drops.includes(unknown));

@@ -8357,14 +8357,15 @@ export async function markLostControls(root: string) {
   ], [MARK_LOST_ON_LOAD, "differs", "differs"]);
 }
 
-// The newline key's split inside nested marks (R7, with the architect's rulings A and A′): the
+// The newline key's split inside nested marks (R7, with the architect's rulings A and A″): the
 // model writes a cut mark, or one that closes or opens in the delimiters at the cut, with the
 // other emphasis character on a side where the person's would join, pair otherwise or not pair,
 // escapes a literal run of delimiters there, and only where no such spelling keeps every mark
-// drops the fewest emphases or strongs right inside one of their own kind, or a strikethrough
-// right inside a strikethrough. Without that spelling the model throws on every row's text and
-// caret, so each form row is its own control; the controls beside them read the person's own
-// spelling of the same split, which loses a mark, and the marks each character keeps.
+// drops the fewest emphases or strongs whose kind a mark over the same characters still gives
+// them, or a strikethrough right inside a strikethrough. Without that spelling the model throws
+// on every row's text and caret, so each form row is its own control; the controls beside them
+// read the person's own spelling of the same split, which loses a mark, and the marks each
+// character keeps.
 export async function markFamilyModelControls(root: string) {
   const { isReference, leaves, parse } = await fixtureHelpers(root);
   const enterAt = (text: string, caret: number) => {
@@ -8433,6 +8434,15 @@ export async function markFamilyModelControls(root: string) {
     ["after a run of hard breaks the marks closed before it are respelled too", "- **x *  \n  a* y** b", 12, O2,
       { caret: 23, text: "- *_x *_*  \n  []()\n- **a* y** b" }],
   ];
+  const alternating = "- a *w0 __w1 *w2 __w3 *w4 __w5 *w6 k*__*__*__* b";
+  want("mark family: emphasis and strong alternating seven deep, their closers glued: the right side respells its runs into one that keeps all seven marks, so nothing drops though A″ would allow it", enter(alternating, 34), [O2,
+    { caret: 47, text: "- a *w0 __w1 *w2 __w3 *w4 __w5 *w6*__*__*__*\n-  *___*****_k_*****___* b" }, null]);
+  const spelled = "- a *w0 __w1 *w2 __w3 *w4 __w5 *w6 k* v5__ v4* v3__ v2* v1__ v0* b";
+  want("mark family control (A″): a drop is taken only where no spelling keeps every mark: the person's spelling of the glued split loses marks, the model's keeps every mark of every character, glued and with words between the closers", [
+    characters("- a *w0 __w1 *w2 __w3 *w4 __w5 *w6*__*__*__*\n-  *__*__*__*k*__*__*__* b") === characters(alternating),
+    characters(split(alternating, 34)) === characters(alternating),
+    characters(split(spelled, 34)) === characters(spelled),
+  ], [false, true, true]);
   for (const [name, text, caret, intent, plain] of rows) want(`mark family: ${name}`, enter(text, caret), [intent, plain, null]);
   want("mark family control: the person's spelling of the depth-5 split reads fewer emphases over y than the model's, and the model's keeps every mark of every character", [
     characters("- *a _b *c _d *e x*_*_*\n- *_*_*y* d_ c* b_ a*") === characters(v4),
