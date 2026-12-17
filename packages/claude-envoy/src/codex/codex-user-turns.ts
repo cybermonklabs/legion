@@ -2,6 +2,7 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import type { ChannelQueued } from "../envoy-channel-server"
 import {
   acceptLanded,
   answerBtw,
@@ -38,7 +39,9 @@ export interface CodexUserTurnOptions {
    *  configured, and a rejection when its configuration cannot be read. */
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
-  readonly deliver: (item: CodexInboxItem) => Promise<void>
+  /** Puts a line into the session (`./codex-delivery`), calling `queued` once the session's own
+   *  queue has it. */
+  readonly deliver: (item: CodexInboxItem, queued?: ChannelQueued) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
@@ -114,16 +117,19 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       }
       return {
         acceptedKind: "plain",
-        handoff: () => {
+        handoff: (queued) => {
           startHandoff()
-          return options.deliver({
-            content: turn.body,
-            dispatchMessageId: turn.messageId,
-            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
-            ...(rendered.envelope?.event_id === undefined
-              ? {}
-              : { eventId: rendered.envelope.event_id }),
-          })
+          return options.deliver(
+            {
+              content: turn.body,
+              dispatchMessageId: turn.messageId,
+              take: { sessionId: acceptingSessionId, messageId: turn.messageId },
+              ...(rendered.envelope?.event_id === undefined
+                ? {}
+                : { eventId: rendered.envelope.event_id }),
+            },
+            queued,
+          )
         },
       }
     },

@@ -161,9 +161,10 @@ then the frame is answered `undeliverable` and `done` on each of its reply subje
 predates the word acks it on that `done`), the host gets the next frame, and only then, off the
 queue, the delivery ledger's `liveFailed` shows the session its notice (logged if it does not end
 within `UNDELIVERABLE_STEP_LIMIT_MS`) and the host's optional `undeliverable(frame)` answers the
-sender (a Dispatch delivery's attempt gets an error reply). The host answers `done` once the
-answer went or was refused for good, and `again` otherwise; the delivery asks again on the
-relay's steps while the relay is open, and a process that restores the snapshot asks again, so
+sender (a Dispatch delivery's attempt gets an error reply; a frame that is no Dispatch delivery has
+no sender to answer, so it is owed nothing and its bytes stay out of the snapshot). The host answers
+`done` once the answer went or was refused for good, and `again` otherwise; the delivery asks again
+on the relay's steps while the relay is open, and a process that restores the snapshot asks again, so
 the answer is owed until it goes (the latest `OWED_ANSWERS_KEPT`, 64, are kept, and one dropped
 is logged). No frame waits for either. A copy of such a frame, also in a process that restored
 the snapshot, is answered `undeliverable` and `done` and never handed over; the snapshot keeps the

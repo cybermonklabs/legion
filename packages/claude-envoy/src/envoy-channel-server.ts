@@ -19,6 +19,7 @@ import {
   type ConsumerGapNotice,
   createConsumerDelivery,
   gapNoticeText,
+  relayRetryDelay,
   type UndeliverableAnswer,
 } from "@legion/envoy-client/consumer-delivery"
 import {
@@ -321,11 +322,37 @@ export interface ChannelWithdrawal {
 
 export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
 
+/**
+ * Called once a line is in the host's own ordered queue, from which the host takes its lines in
+ * the order they came: the Legion bridge's inbox once the line is written to its socket, a Codex
+ * session's inbox or `codex queue` once either has it. The frame the line carries is placed then
+ * (`ConsumerFrame.release`), so the client hands the session its next frame; the rest of the
+ * write is the take, which settles the frame.
+ */
+export type ChannelQueued = () => void
+
 export interface ChannelNotifier {
-  /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
+  /**
+   * Notifiers that cannot withdraw a delivery may resolve without an outcome. A notifier whose
+   * host has an ordered queue calls `queued` once the line is in it; one that never calls it is
+   * placed when its write resolves. A terminal session's mod is such a host: it answers each
+   * request as it comes (`../hooks/mod.ts`, the poll loop), so a request it holds orders nothing
+   * behind it.
+   */
   notification(
     notification: ChannelNotification,
+    queued?: ChannelQueued,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
+  /**
+   * Whether the host's queue takes this session's next line before it took the one before it.
+   * A Codex session's inbox does: its hook takes the lines in order, and a `/new` hands the ones
+   * still waiting to the session that follows (`./codex/codex-delivery`). Omitted, the next line
+   * waits in this server's own queue until the one before it is taken: the Legion bridge is
+   * given one line of this session at a time, so a Stop withdraws the rest here
+   * (`markWaitingPersonMessages`) and a `/clear` returns them to the stream (`closeRelay`), and
+   * none reaches the conversation the session moved to.
+   */
+  readonly queuesAhead?: boolean
 }
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
@@ -357,6 +384,11 @@ interface ChannelDeliveryLifetime {
   readonly started: () => void
   /** Work to settle if the relay closes before `started`. It does not wait for a host write. */
   readonly replyOnClose: (reply: ReplyOnClose) => void
+  /** The host has the frame's line in its own ordered queue (`ChannelQueued`): it is placed. */
+  readonly queued?: ChannelQueued
+  /** Aborted when the frame's relay closes, so a wait before work after the placement is tried
+   *  again ends with it (`isOpen` then answers false). */
+  readonly left?: AbortSignal
 }
 
 type ChannelReply = (
@@ -762,8 +794,10 @@ interface WaitingPersonDelivery {
  * step; in a terminal session, once the mod stored the row.
  *
  * Dispatch accepts one frame at a time in arrival order, without waiting for earlier host writes.
- * A separate queue keeps the writes in arrival order. A frame whose write the session never
- * confirmed is left unanswered, so Envoy sends it again and the mod writes it once.
+ * A separate queue keeps the writes in arrival order: the next write starts once the one before it
+ * ends, or, where the host's own queue takes lines ahead (`ChannelNotifier.queuesAhead`), once the
+ * line before it is in that queue. A frame whose write the session never confirmed is left
+ * unanswered, so it comes again and the mod writes it once.
  */
 export function createChannelDelivery(input: {
   readonly identity: SessionIdentity
@@ -816,15 +850,33 @@ export function createChannelDelivery(input: {
     return entry.withdrawn ? "withdrawn" : work()
   }
 
-  const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
+  /**
+   * Runs `work` behind every write queued before it. `work` hands its notifier `lineQueued`
+   * (`ChannelQueued`), which tells `onQueued` that the line is in the host's own ordered queue.
+   * The next write starts once this one ends, or, for a host whose queue takes the next line
+   * before this one is taken (`ChannelNotifier.queuesAhead`), once this one's line is queued.
+   */
+  const queued = <T>(
+    work: (lineQueued: ChannelQueued) => Promise<T>,
+    onQueued?: ChannelQueued,
+  ): Promise<T> => {
+    const inHostQueue = Promise.withResolvers<void>()
+    let told = false
+    const lineQueued = (): void => {
+      if (told) return
+      told = true
+      inHostQueue.resolve()
+      onQueued?.()
+    }
+    const run = tail.then(() => work(lineQueued))
+    const ended = run.then(
       () => undefined,
       (error: unknown) => {
         if (error instanceof ClosedRelayError) return
         input.stderr(`${DELIVERY_FAILED_LINE}${messageFor(error)}\n`)
       },
     )
+    tail = input.notifier.queuesAhead === true ? Promise.race([inHostQueue.promise, ended]) : ended
     return run
   }
 
@@ -977,7 +1029,11 @@ export function createChannelDelivery(input: {
     return undefined
   }
 
-  /** A second POST for this attempt returns the stored reply. It never asks for a follow-up. */
+  /**
+   * A second POST for this attempt returns the stored reply. It never asks for a follow-up. A
+   * refusal Dispatch made for good (`dispatchRefusedForGood`: the attempt is answered or gone)
+   * settles it too, since asking again cannot change it.
+   */
   const movedReply = async (
     target: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -988,18 +1044,34 @@ export function createChannelDelivery(input: {
       return true
     } catch (error) {
       input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
-      return error instanceof DispatchWriteLandedError
+      return error instanceof DispatchWriteLandedError || dispatchRefusedForGood(error)
     }
   }
 
-  const settleReturnedCommand = async (
+  /** Waits `ms` while the frame's relay stays open: true when it is still open after the wait,
+   *  false as soon as it closes (`ChannelDeliveryLifetime.left`). */
+  const waitWhileOpen = async (lifetime: ChannelDeliveryLifetime, ms: number): Promise<boolean> => {
+    if (!lifetime.isOpen()) return false
+    const waited = Promise.withResolvers<void>()
+    const wake = (): void => waited.resolve()
+    const timer = setTimeout(wake, ms)
+    lifetime.left?.addEventListener("abort", wake, { once: true })
+    await waited.promise
+    clearTimeout(timer)
+    lifetime.left?.removeEventListener("abort", wake)
+    return lifetime.isOpen()
+  }
+
+  /** Posts a returned command's refusal and records the command answered; false when either
+   *  failed, which the caller may ask again. */
+  const refuseReturnedCommand = async (
     state: UserTurnState,
     key: string,
     target: DispatchDelivery,
     recipient: string,
-  ): Promise<RelaySettlement> => {
+  ): Promise<boolean> => {
     try {
-      const posted = await state.settleCommand(key, () =>
+      return await state.settleCommand(key, () =>
         movedReply(
           target,
           {
@@ -1009,12 +1081,32 @@ export function createChannelDelivery(input: {
           recipient,
         ),
       )
-      return posted ? "done" : "nak"
     } catch (error) {
       input.stderr(
         `envoy-channel: could not record the refusal of slash command ${target.id} — ${messageFor(error)}\n`,
       )
-      return "nak"
+      return false
+    }
+  }
+
+  /**
+   * Settles a returned command on Dispatch: its refusal posted, and the command recorded
+   * answered. A frame whose settlement this is was placed, so a refusal that did not land is
+   * asked again on the relay's retry steps (`relayRetryDelay`) while the frame's relay stays
+   * open, the frame unanswered meanwhile, with its `progress`: a `nak` would have the server send
+   * it again after the frames behind it, where it would be undeliverable. Once the relay closed
+   * this answers `nak`, so the frame goes back with the close; at a close it asks once.
+   */
+  const settleReturnedCommand = async (
+    state: UserTurnState,
+    key: string,
+    target: DispatchDelivery,
+    recipient: string,
+    lifetime: ChannelDeliveryLifetime,
+  ): Promise<RelaySettlement> => {
+    for (let retries = 0; ; retries += 1) {
+      if (await refuseReturnedCommand(state, key, target, recipient)) return "done"
+      if (!(await waitWhileOpen(lifetime, relayRetryDelay(retries)))) return "nak"
     }
   }
 
@@ -1130,7 +1222,7 @@ export function createChannelDelivery(input: {
                 }
                 let settlement: Promise<RelaySettlement> | undefined
                 const settle = (): Promise<RelaySettlement> =>
-                  (settlement ??= settleReturnedCommand(state, key, target, recipient))
+                  (settlement ??= settleReturnedCommand(state, key, target, recipient, lifetime))
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
@@ -1170,7 +1262,7 @@ export function createChannelDelivery(input: {
                 const write = await turn
                 if (entry?.withdrawn) return "done"
                 if (write?.acceptedKind === "command") {
-                  return settleReturnedCommand(state, key, target, recipient)
+                  return settleReturnedCommand(state, key, target, recipient, lifetime)
                 }
                 if (write?.acceptedKind === "plain") {
                   await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
@@ -1185,7 +1277,7 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
-      const run = queued<ChannelDeliveryResult>(async () => {
+      const run = queued<ChannelDeliveryResult>(async (lineQueued) => {
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
           const outcome = await entry.admission
@@ -1201,9 +1293,12 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                return input.notifier.notification(notification(rendered, rendered.content))
+                return input.notifier.notification(
+                  notification(rendered, rendered.content),
+                  lineQueued,
+                )
               })
-            : await write.handoff()
+            : await write.handoff(lineQueued)
         if (typeof outcome === "object") {
           // The bridge withdraws only a person's message, which a card never carries.
           if (write === undefined || rendered.delivery === undefined) {
@@ -1224,7 +1319,7 @@ export function createChannelDelivery(input: {
         }
         list(rendered)
         return true
-      })
+      }, lifetime.queued)
       if (entry === undefined) return run
       const reservedEntry = entry
       void run.then(
@@ -1292,14 +1387,14 @@ export function createChannelDelivery(input: {
       }
     },
     notice(content, addressed) {
-      return queued(async () => {
+      return queued(async (lineQueued) => {
         if (input.stopping?.() === true) return
         if (addressed !== undefined && addressed !== input.identity.id) {
           throw new Error(
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        await input.notifier.notification({ content })
+        await input.notifier.notification({ content }, lineQueued)
       })
     },
     inbox() {
@@ -1695,6 +1790,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     readonly delivery: ConsumerDelivery
     readonly handoffs: Set<RelayHandoff>
     readonly state: ReplayStateWriter
+    /** Aborted at the relay's close, which ends a wait of work retried after a placement. */
+    readonly left: AbortController
     subscription: ChannelTopicSubscription | undefined
     stopped: { readonly error: unknown } | undefined
   }
@@ -1752,13 +1849,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * Hands one relay frame to the channel and answers it once Claude Code has it: `done` once the
    * host confirmed the write (`createChannelDelivery`) and the ledger recorded the frame, or once it
    * is skipped, suppressed (a late BTW), rejected (once the reply is posted) or already shown. The
-   * frame is placed only when the channel's write returns, so the client gives the session no later
-   * frame before then. A write that fails throws before the placement: a refusal, which the client
-   * answers `refused:busy` with no `nak`, holding this frame and every frame after it, and hands
-   * this frame here again on the listener's retry steps until the bound makes it undeliverable
-   * (`undeliverable` in `openRelay`). A returned command whose Dispatch settlement is still out is
-   * placed when its write returns and released then, so the next frame goes while Dispatch
-   * answers; a BTW's side question runs off the queue the same way.
+   * frame is placed once its line is in the host's own ordered queue (`ChannelQueued`: the bridge's
+   * inbox socket, a Codex session's inbox or `codex queue`), or, for a host with no such queue,
+   * once the write returns; the client gives the session no later frame before then. The take
+   * after the placement is work after it: the frame stays unanswered, with `progress`, until the
+   * take settles it, and a take that fails sends it back to the stream. A write that fails before
+   * the placement is a refusal, which the client answers `refused:busy` with no `nak`, holding
+   * this frame and every frame after it, and hands this frame here again on the listener's retry
+   * steps until the bound makes it undeliverable (`undeliverable` in `openRelay`). A returned
+   * command whose Dispatch settlement is still out is placed when its write returns, so the next
+   * frame goes while Dispatch answers, and a refusal that does not land is asked again while the
+   * relay is open (`settleReturnedCommand`); a BTW's side question runs off the queue the same way.
    */
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     // The session moved to another id (a `/clear`) or its stop began, and the relay is still open:
@@ -1800,6 +1901,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           replyOnClose: (reply) => {
             handoff.replyOnClose = reply
           },
+          queued: () => frame.release(),
+          left: owner.left.signal,
         },
       )
       if (typeof result === "object") {
@@ -1829,8 +1932,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     if (outcome !== true) {
       claim.release()
-      // A queued command this frame shares settles it on whether Dispatch has its refusal.
-      if (outcome === "nak") frame.nak("other")
+      // A queued command this frame shares settles it on whether Dispatch has its refusal, asked
+      // again while the relay is open (`settleReturnedCommand`): a `nak` says the relay left.
+      if (outcome === "nak") frame.nak(closedRelayRefusal())
       else if (outcome === false && !handoff.handed && !relayOpen(owner))
         frame.nak(closedRelayRefusal())
       else frame.done()
@@ -1933,6 +2037,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       state,
       subscription: undefined,
       stopped: undefined,
+      left: new AbortController(),
     }
     relay = owner
     subscribeRelay(owner)
@@ -2042,6 +2147,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (owner === undefined) return
     const refusal = closedRelayRefusal()
     relay = undefined
+    owner.left.abort()
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     owner.delivery.close(refusal)
@@ -3818,9 +3924,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
       ...(inbox === undefined
         ? {}
         : {
-            inbox: (input) => {
+            inbox: (input, queued) => {
               void phaseHook?.news()
-              return inbox.notification(input)
+              return inbox.notification(input, queued)
             },
           }),
     }

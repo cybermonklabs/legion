@@ -652,6 +652,7 @@ describe("the Codex router of a person's messages", () => {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const takeDirectory = `${stateFile}.takes`
     const delivered: CodexInboxItem[] = []
+    const signals: (() => void)[] = []
     const replies: DeliveryReplyArgs[] = []
     const replySessions: (string | undefined)[] = []
     const asked: string[] = []
@@ -664,8 +665,9 @@ describe("the Codex router of a person's messages", () => {
         if (options.askThrows !== undefined) throw options.askThrows
         return `answer to ${question}`
       },
-      deliver: async (item) => {
+      deliver: async (item, queued) => {
         delivered.push(item)
+        if (queued !== undefined) signals.push(queued)
       },
       dispatch: async () =>
         ({
@@ -698,6 +700,7 @@ describe("the Codex router of a person's messages", () => {
       delivered,
       replies,
       replySessions,
+      signals,
       router: {
         prepare: router.prepare,
         async route(rendered: RenderInboundResult) {
@@ -727,6 +730,24 @@ describe("the Codex router of a person's messages", () => {
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
+  })
+
+  // The Codex inbox, or `codex queue`, is the session's own ordered queue: the person's message is
+  // placed once its line is there, so the handoff hands the delivery the signal that says so.
+  test("a Send's handoff hands the Codex delivery the queued signal", async () => {
+    const { router, signals } = await harness("the stored words")
+    const write = await router.prepare(
+      frame("steer", "the frame's words"),
+      () => undefined,
+      () => undefined,
+    )
+    let queued = 0
+    await write?.handoff(() => {
+      queued += 1
+    })
+    expect(signals).toHaveLength(1)
+    signals[0]?.()
+    expect(queued).toBe(1)
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {

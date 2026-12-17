@@ -34,6 +34,43 @@ const STREAM = "stream-1";
 const T0 = Date.parse("2026-10-27T05:00:00Z");
 const MINUTE = 60_000;
 
+/**
+ * The bytes of a person's Dispatch message to this session, sent as a Steer: a frame the host can
+ * answer on Dispatch when the session will never be given it. Its event id is `evt-<seq>`.
+ */
+function dispatchMessage(seq: number): string {
+  const person = { id: "alice", kind: "user" };
+  const id = `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
+  return JSON.stringify({
+    dedupe_key: `agent.${SESSION}.${id}:steer`,
+    event_id: `evt-${seq}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        actor: person,
+        issue_key: null,
+        payload: {
+          author: person,
+          body: `message ${seq}`,
+          created_at: "2026-10-27T05:00:00Z",
+          deliveries: [],
+          id,
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+    payload_summary: `message ${seq}`,
+    source: "dispatch",
+    source_event_id: String(seq),
+    topic: AGENT,
+    trace_id: `trace-${seq}`,
+  });
+}
+
 interface RelayInput {
   readonly seq: number;
   readonly subject?: string;
@@ -179,6 +216,8 @@ function setup(
   // how many replies were out when each came; `throwWith` makes the hook throw.
   const returned: { seq: number; refusal: string; late: boolean; repliesBefore: number }[] = [];
   const returning = { throwWith: undefined as Error | undefined };
+  // Each hand-off, notice and host answer, in the order the client made them.
+  const steps: string[] = [];
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
   };
@@ -187,6 +226,7 @@ function setup(
     host: {
       deliver(frame) {
         handed.push(frame);
+        steps.push(`deliver ${frame.streamSeq}`);
         const result = state.deliver(frame);
         if (result instanceof Promise) running.push(result);
         return result;
@@ -210,6 +250,7 @@ function setup(
         : {
             undeliverable: (frame: UndeliverableFrame) => {
               hostAnswered.push(Number(frame.key.slice(frame.key.lastIndexOf(":") + 1)));
+              steps.push(`host answer ${frame.key}`);
               if (hostAnswer.throwWith !== undefined) throw hostAnswer.throwWith;
               if (hostAnswer.hang) return new Promise<UndeliverableAnswer>(() => undefined);
               const answer =
@@ -229,6 +270,7 @@ function setup(
       delivered: (identity) => options.ledger?.delivered(identity) ?? false,
       liveFailed: (session, envelope) => {
         failed.push({ session, eventID: envelope.event_id });
+        steps.push("notice");
         if (notice.throwWith !== undefined) throw notice.throwWith;
         if (notice.hang) return new Promise<boolean>(() => undefined);
         const answer = (async () => {
@@ -272,6 +314,7 @@ function setup(
     recorded,
     returned,
     returning,
+    steps,
     handed,
     gaps,
     failed,
@@ -788,7 +831,8 @@ describe("strict order", () => {
 // then, off the queue, tells the session, and asks the host to answer the sender until the host
 // says it did.
 describe("the bound", () => {
-  const frameOne = JSON.stringify({ event_id: "evt-1", source: "agent" });
+  // Frame 1 is a person's Dispatch message, whose sender the host answers on Dispatch.
+  const frameOne = dispatchMessage(1);
 
   test("a frame refused past the bound is recorded, answered undeliverable then done, and the host gets the next frame", async () => {
     const {
@@ -806,7 +850,7 @@ describe("the bound", () => {
     } = setup();
     expect(RELAY_REFUSAL_BOUND_MS).toBe(30_000);
     state.deliver = refusingFirst;
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
 
     // No give-up before the bound: the fifth refusal, at 15 s, waits the 15 s left to it.
@@ -856,6 +900,53 @@ describe("the bound", () => {
     ]);
   });
 
+  // The next frame goes to the host before the session is told and the host is asked to answer
+  // the sender, also when the refusal at the bound comes from inside the client's own hand-off
+  // (a `deliver` that throws at once, or one that answers `nak` before its first await, as a host
+  // does for a relay that is no longer open). The host that refuses after an await is the
+  // control: its refusal comes after the hand-off returned.
+  const refusalTimings: readonly (readonly [
+    string,
+    (frame: ConsumerFrame) => void | Promise<void>,
+  ])[] = [
+    ["throws at once", refusingFirst],
+    [
+      "answers nak before its first await",
+      async (frame) => {
+        if (frame.streamSeq === 1) {
+          frame.nak("switch");
+          return;
+        }
+        await Promise.resolve();
+      },
+    ],
+    [
+      "rejects after an await",
+      async (frame) => {
+        await Promise.resolve();
+        if (frame.streamSeq === 1) throw new Error("the host is busy");
+      },
+    ],
+  ];
+  test.each(refusalTimings)(
+    "a frame refused past the bound: the next frame is handed before the notice and the host's answer start, for a host that %s",
+    async (_timing, deliver) => {
+      const { delivery, settled, state, step, steps } = setup();
+      state.deliver = deliver;
+      delivery.receive(relay({ seq: 1, payload: frameOne }));
+      delivery.receive(relay({ seq: 2 }));
+      await settled();
+      await step(30_000);
+      await settled();
+
+      expect(steps.filter((name) => name !== "deliver 1")).toEqual([
+        "deliver 2",
+        "notice",
+        `host answer ${STREAM}:1`,
+      ]);
+    }
+  );
+
   test("a frame refused past the bound: a host that takes the frame at its last hand-off, at the bound, gets it and then the next frame", async () => {
     const { clock, delivery, handed, hostAnswered, persisted, replies, state, step } = setup();
     state.deliver = (frame) => {
@@ -888,7 +979,7 @@ describe("the bound", () => {
     notice.hang = true;
     hostAnswer.hang = true;
     state.deliver = refusingFirst;
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
 
     await step(30_000);
@@ -933,7 +1024,7 @@ describe("the bound", () => {
       Object.assign(row.notice, notice);
       Object.assign(row.hostAnswer, hostAnswer);
       row.state.deliver = refusingFirst;
-      row.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+      row.delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
       row.delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
       await row.step(30_000);
 
@@ -950,7 +1041,7 @@ describe("the bound", () => {
     const { delivery, handed, hostAnswer, hostAnswered, logs, persisted, state, step } = setup();
     hostAnswer.results = ["again", "again", "done"];
     state.deliver = refusingFirst;
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
 
     await step(30_000);
@@ -974,7 +1065,7 @@ describe("the bound", () => {
     const first = setup();
     first.hostAnswer.results = ["again"];
     first.state.deliver = refusingFirst;
-    first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
     await first.step(30_000);
     // The session leaves before its answer went: the next process owes it.
     first.delivery.close();
@@ -995,13 +1086,40 @@ describe("the bound", () => {
     expect(second.delivery.snapshot()).not.toHaveProperty("owed");
   });
 
+  // Only a Dispatch delivery has a sender the host can answer, so only one is owed an answer: a
+  // frame with none puts no bytes of its own into the snapshot the host stores for good.
+  test("a frame refused past the bound: only a Dispatch delivery is owed the host's answer, and a frame with none stores no bytes and asks the host nothing", async () => {
+    const peer = setup();
+    peer.state.deliver = refusingFirst;
+    peer.delivery.receive(relay({ seq: 1 }));
+    await peer.step(30_000);
+    await peer.settled();
+    expect(peer.persisted).toEqual([
+      { resume: { stream_id: STREAM, seq: 0 }, follows: {}, undeliverable: [`${STREAM}:1`] },
+    ]);
+    expect(peer.hostAnswered).toEqual([]);
+
+    const person = setup();
+    person.hostAnswer.results = ["again"];
+    person.state.deliver = refusingFirst;
+    person.delivery.receive(relay({ seq: 1, payload: dispatchMessage(1) }));
+    await person.step(30_000);
+    await person.settled();
+    expect(person.persisted[0]?.owed).toEqual([
+      { key: `${STREAM}:1`, subject: AGENT, data: dispatchMessage(1) },
+    ]);
+    expect(person.hostAnswered).toEqual([1]);
+  });
+
   test("a frame refused past the bound: the owed host answers are kept to the latest, and one dropped is logged", async () => {
     const { delivery, handed, hostAnswer, logs, settled } = setup();
     hostAnswer.results = Array.from({ length: OWED_ANSWERS_KEPT + 1 }, () => "again");
     delivery.receive(relay({ seq: 1_000 }));
     handed[0]?.done();
     // Each frame below the one the host placed is undeliverable, and owes its host's answer.
-    for (let seq = 1; seq <= OWED_ANSWERS_KEPT + 1; seq += 1) delivery.receive(relay({ seq }));
+    for (let seq = 1; seq <= OWED_ANSWERS_KEPT + 1; seq += 1) {
+      delivery.receive(relay({ seq, payload: dispatchMessage(seq) }));
+    }
     await settled();
 
     const owed = delivery.snapshot().owed ?? [];
@@ -1034,7 +1152,7 @@ describe("the bound", () => {
   test("a frame refused past the bound: a copy of it, also after a restored snapshot, is never handed", async () => {
     const first = setup();
     first.state.deliver = refusingFirst;
-    first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n", payload: frameOne }));
     await first.step(30_000);
 
     first.delivery.receive(relay({ seq: 1, delivered: 7, reply: "_INBOX.copy" }));
@@ -1067,7 +1185,7 @@ describe("the bound", () => {
   test("a frame refused past the bound: a startup deferral past the bound gets the host's answer", async () => {
     const { delivery, failed, handed, hostAnswered, replies, state, settled, step } = setup();
     state.deliver = (frame) => frame.nak("startup_deferral");
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.request" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.request", payload: frameOne }));
 
     await step(30_000);
     await settled();
@@ -1078,14 +1196,15 @@ describe("the bound", () => {
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
   });
 
-  test("a frame refused past the bound: one whose bytes name no envelope, or whose render throws, is undeliverable and the session is told nothing", async () => {
+  test("a frame refused past the bound: one whose bytes name no envelope, or whose render throws, is undeliverable, and neither the session nor the host is told", async () => {
     const bare = setup();
     bare.state.deliver = refusingFirst;
     bare.delivery.receive(relay({ seq: 1, reply: "_INBOX.bare", payload: "not an envelope" }));
     await bare.step(30_000);
     expect(repliesTo(bare.replies, "_INBOX.bare")).toEqual(refusedPastBound("busy"));
     expect(bare.failed).toEqual([]);
-    expect(bare.hostAnswered).toEqual([1]);
+    // No envelope names a sender, so the host is asked nothing either.
+    expect(bare.hostAnswered).toEqual([]);
     expect(bare.logs.at(-1)).toBe(
       "consumer delivery: undeliverable frame 1 carries no envelope; the session is not told of it"
     );
@@ -1100,7 +1219,7 @@ describe("the bound", () => {
     await unread.step(30_000);
     expect(repliesTo(unread.replies, "_INBOX.unread")).toEqual(refusedPastBound("busy"));
     expect(unread.failed).toEqual([]);
-    expect(unread.hostAnswered).toEqual([1]);
+    expect(unread.hostAnswered).toEqual([]);
     expect(unread.logs.at(-1)).toBe(
       "consumer delivery: undeliverable frame 1 could not be read to tell the session of it"
     );
@@ -1117,7 +1236,7 @@ describe("a frame below a placed frame", () => {
     delivery.receive(relay({ seq: 2, reply: "_INBOX.placed" }));
     handed[0]?.done();
 
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.late" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.late", payload: dispatchMessage(1) }));
     await settled();
 
     expect(seqs(handed)).toEqual([2]);
@@ -1129,13 +1248,7 @@ describe("a frame below a placed frame", () => {
         resume: { stream_id: STREAM, seq: 2 },
         follows: {},
         undeliverable: [`${STREAM}:1`],
-        owed: [
-          {
-            key: `${STREAM}:1`,
-            subject: AGENT,
-            data: JSON.stringify({ event_id: "evt-1", source: "agent" }),
-          },
-        ],
+        owed: [{ key: `${STREAM}:1`, subject: AGENT, data: dispatchMessage(1) }],
       },
       { resume: { stream_id: STREAM, seq: 2 }, follows: {}, undeliverable: [`${STREAM}:1`] },
     ]);
@@ -1194,7 +1307,9 @@ describe("a frame below a placed frame", () => {
     }
 
     delivery.receive(relay({ seq: 2, delivered: 2, reply: "_INBOX.kept" }));
-    delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.forgotten" }));
+    delivery.receive(
+      relay({ seq: 1, delivered: 2, reply: "_INBOX.forgotten", payload: dispatchMessage(1) })
+    );
     await settled();
 
     expect(handed).toHaveLength(PLACED_KEYS_KEPT + 1);
@@ -1210,7 +1325,7 @@ describe("a frame below a placed frame", () => {
     const placing = Promise.withResolvers<void>();
     state.deliver = (frame) => (frame.streamSeq === 2 ? placing.promise : undefined);
     delivery.receive(relay({ seq: 2, reply: "_INBOX.second" }));
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.first" }));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.first", payload: dispatchMessage(1) }));
     expect(seqs(handed)).toEqual([2]);
 
     placing.resolve();

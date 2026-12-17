@@ -351,6 +351,9 @@ async function paneSendHarness(
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
+    /** Each write says its line is in the host's queue as it starts, as the Legion bridge's
+     *  inbox does once the line is written to its socket (`ChannelQueued`). */
+    readonly queuedAtWrite?: boolean
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
@@ -370,7 +373,8 @@ async function paneSendHarness(
   let unconfirmed = 0
   const acceptedWhileWriting: string[] = []
   const notifier = {
-    async notification(notification: ChannelNotification): Promise<"taken"> {
+    async notification(notification: ChannelNotification, queued?: () => void): Promise<"taken"> {
+      if (options.queuedAtWrite === true) queued?.()
       const gate = [firstWrite, secondWrite][writes.push(notification) - 1]
       if (gate !== undefined) {
         unconfirmed += 1
@@ -619,6 +623,43 @@ for (const first of ["Send", "card"] as const) {
   })
 }
 
+// In a Legion pane a line is in the bridge's queue once it is written to the inbox socket, so the
+// frame it carries is placed then, and the next Send reaches Dispatch while Claude Code has not
+// taken that line. The bridge is given one line of this session at a time: the next Send's line
+// waits until Claude Code took the one before it.
+test("in a Legion pane a Send reaches Dispatch once the earlier Send's line is queued, and is written once Claude Code took that one", async () => {
+  const { acceptedWhileWriting, accepts, firstWrite, nats, secondWrite, stop, writes } =
+    await paneSendHarness({ queuedAtWrite: true })
+  const recipient = "ses_claude"
+  try {
+    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+    await waitFor(async () => writes.length === 1, "Claude's first write to start")
+    relayed(nats, 2, listenerSend("second", { messageId: SECOND_SEND, recipient }))
+    await waitFor(
+      async () => accepts.some(({ messageId }) => messageId === SECOND_SEND),
+      "the second Send's accept while the first line waits for Claude Code",
+    )
+    expect(acceptedWhileWriting).toEqual([SECOND_SEND])
+    await settled()
+    expect(writes.map(({ eventId }) => eventId)).toEqual([FIRST_SEND])
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+
+    firstWrite.resolve()
+    await waitFor(async () => writes.length === 2, "Claude's second write to start")
+    expect(writes.map(({ eventId }) => eventId)).toEqual([FIRST_SEND, SECOND_SEND])
+    secondWrite.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.2").includes("done"),
+      "the second frame's done",
+    )
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "done"])
+  } finally {
+    await stop()
+  }
+})
+
 function movedSendReply(
   messageId: string,
   recipient: string,
@@ -800,6 +841,9 @@ test("a /clear's close returns a Send waiting on Dispatch's accept at once with 
   }
 })
 
+// A /clear closes the relay while an accepted Aside waits for its pictures, before its write
+// started. The close sends the frame back to the stream at once, and the reply that says the Aside
+// moved is posted after it, so the row waits for that reply.
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()
   const { firstWrite, move, nats, pictureReads, replies, stop, writes } = await paneSendHarness({
@@ -812,6 +856,7 @@ test("a /clear returns an accepted Aside while Claude Code is loading its pictur
     await waitFor(async () => pictureReads.length === 1, "Dispatch to start the picture read")
     await move("ses_new")
     expect(await nats.settled("_INBOX.1")).toBe("nak")
+    await waitFor(async () => replies.length > 0, "the moved Aside's reply on Dispatch")
     expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
     expect(writes).toEqual([])
 
@@ -1165,6 +1210,94 @@ test("a held slash command replay refusal does not delay the next Claude Code ho
     expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   } finally {
     reply.resolve()
+    await stop()
+  }
+})
+
+/** A session's turn record that holds `key` as a command it queued and never ran, as a hard stop
+ *  leaves it: the frame that names it again is answered with the command's refusal. */
+async function queuedCommandState(key: string): Promise<{ stateDirectory: string; file: string }> {
+  const stateDirectory = scratchState()
+  const file = userTurnStateFile(stateDirectory, "ses_claude")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  return { stateDirectory, file }
+}
+
+// A returned command's refusal is work after its frame is placed. One that does not reach
+// Dispatch is posted again on the relay's retry steps (`relayRetryDelay`) while the relay stays
+// open, the frame unanswered meanwhile, so its `progress` goes on: a `nak` would have the server
+// send the frame again after the frames behind it, where it would be undeliverable. Here no post
+// can leave this process (Dispatch is not configured) until the frame's first `progress`, 20 s
+// in; the post after that lands.
+test("a returned command whose refusal did not reach Dispatch is posted again while the relay is open: one stored reply, progress, then done, and no nak", async () => {
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const { stateDirectory, file } = await queuedCommandState(key)
+  const { nats, replies, stop } = await paneSendHarness({ stateDirectory })
+  const dispatchUrl = process.env["DISPATCH_URL"]
+  const answers = () => JSON.stringify(nats.repliesOn("_INBOX.1"))
+  try {
+    delete process.env["DISPATCH_URL"]
+    relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.1").includes("progress"),
+      "the frame's progress while its refusal is posted again",
+      answers,
+      25_000,
+    )
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "progress"])
+    expect(replies).toEqual([])
+
+    process.env["DISPATCH_URL"] = dispatchUrl
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.1").some((body) => body === "done" || body === "nak"),
+      "the frame's answer once its refusal lands",
+      answers,
+      20_000,
+    )
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "progress", "done"])
+    expect(replies).toEqual([
+      movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent"),
+    ])
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+  } finally {
+    if (dispatchUrl !== undefined) process.env["DISPATCH_URL"] = dispatchUrl
+    await stop()
+  }
+})
+
+// A leave ends the retries: the relay's close sends the frame back to the stream at once, with
+// the class of the leave, and no refusal is posted after it.
+test("a leave while a returned command's refusal is posted again sends its frame back to the stream", async () => {
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const { stateDirectory, file } = await queuedCommandState(key)
+  const { channel, nats, replies, stop } = await paneSendHarness({ stateDirectory })
+  const dispatchUrl = process.env["DISPATCH_URL"]
+  const stderr = spyOn(process.stderr, "write")
+  try {
+    delete process.env["DISPATCH_URL"]
+    relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
+    await waitFor(
+      async () => stderr.mock.calls.some(([chunk]) => String(chunk).includes(FIRST_SEND)),
+      "the refusal's first post, which does not reach Dispatch",
+    )
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+
+    await channel.shutdown()
+    if (dispatchUrl !== undefined) process.env["DISPATCH_URL"] = dispatchUrl
+    expect(nats.repliesOn("_INBOX.1")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:closed:\d+:\d+:1:shutdown$/),
+      "refused:shutdown",
+      "nak",
+    ])
+    expect(replies).toEqual([])
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+  } finally {
+    stderr.mockRestore()
+    if (dispatchUrl !== undefined) process.env["DISPATCH_URL"] = dispatchUrl
     await stop()
   }
 })

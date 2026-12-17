@@ -174,9 +174,12 @@ async function startSharedAppServer(
   // The stand-in `codex`. Each call reserves a directory of its own under `queuedDirectory`,
   // writes its arguments there, each followed by a NUL, under a temporary name, and then renames
   // that file to `args`. So two calls at once never write into one file, and since a rename is
-  // atomic, the reader sees all of a call's arguments or none of them.
+  // atomic, the reader sees all of a call's arguments or none of them. Then it appends its
+  // directory's name, one short line, to `queuedOrder`, which so lists the calls in the order
+  // they were made.
   const queuedDirectory = join(root, "queued")
   mkdirSync(queuedDirectory)
+  const queuedOrder = join(root, "queued.order")
   const codex = join(root, "codex")
   writeFileSync(
     codex,
@@ -185,6 +188,7 @@ async function startSharedAppServer(
       `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
       `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
       `mv "$call/args.part" "$call/args"`,
+      `basename "$call" >> '${queuedOrder}'`,
       "",
     ].join("\n"),
   )
@@ -288,23 +292,27 @@ async function startSharedAppServer(
       instance,
     )
   /**
-   * Each `codex queue` call's arguments, one entry per call, in the order of the call directories'
-   * random names. A call whose arguments are not yet renamed to `args` is left out, so no entry
-   * ever holds part of a call's arguments.
+   * Each `codex queue` call's arguments, one entry per call, in the order the calls were made
+   * (`queuedOrder`). A call that has not yet named itself there, once its arguments are renamed
+   * to `args`, is left out, so no entry ever holds part of a call's arguments.
    */
-  const queued = (): string[][] =>
-    readdirSync(queuedDirectory)
-      .sort()
-      .flatMap((call) => {
-        let args: string
-        try {
-          args = readFileSync(join(queuedDirectory, call, "args"), "utf8")
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
-          throw error
-        }
-        return [args.split("\0").slice(0, -1)]
-      })
+  const queued = (): string[][] => {
+    let order: string
+    try {
+      order = readFileSync(queuedOrder, "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+      throw error
+    }
+    return order
+      .split("\n")
+      .filter((call) => call !== "")
+      .map((call) =>
+        readFileSync(join(queuedDirectory, call, "args"), "utf8")
+          .split("\0")
+          .slice(0, -1),
+      )
+  }
   /** The pids of the plugin servers in their order of publication: the first is the owner. */
   const serversInOrder = (): number[] => {
     let names: string[] = []
@@ -753,8 +761,9 @@ describe("under Codex's shared app server", () => {
 
   // A frame the session refuses while its transcript cannot be read holds every frame after it:
   // the relay client gives it to the session again, and the frames behind it wait. Once the
-  // transcript is there, the first frame waits for its active turn and the three go in stream
-  // order.
+  // transcript is there, the three lines wait in the session's inbox for its active turn, in
+  // stream order, and go to Codex in that order when the turn ends. Each frame's `done` follows
+  // its own take, so the `done`s may come in any order.
   test("an unreadable transcript refuses a delivery and holds the ones after it, then replays a late file before delivering them in order", async () => {
     const run = await startSharedAppServer(1)
     const transcript = join(run.root, "late-transcript.jsonl")
@@ -785,17 +794,27 @@ describe("under Codex's shared app server", () => {
     )
     run.send(A, 3, "after-late-replay", "_INBOX.late")
     const waiting = join(codexInboxDirectory(join(run.root, "state"), A), "waiting")
+    const waitingSummaries = (): (string | undefined)[] => {
+      try {
+        return readdirSync(waiting)
+          .sort()
+          .map((name) => {
+            const { content } = JSON.parse(readFileSync(join(waiting, name), "utf8")) as {
+              content: string
+            }
+            return /summary: (\S+)/.exec(content)?.[1]
+          })
+      } catch {
+        return []
+      }
+    }
     await until(
       run,
-      () => {
-        try {
-          return readdirSync(waiting).length === 1
-        } catch {
-          return false
-        }
-      },
-      "the delivery waiting for the transcript's active turn",
+      () => waitingSummaries().length === 3,
+      "the three lines waiting for the transcript's active turn",
     )
+    // The inbox's order is the order the hook, or the turn's end, takes its lines in.
+    expect(waitingSummaries()).toEqual(["unreadable-1", "unreadable-2", "after-late-replay"])
     expect(run.queued()).toEqual([])
     appendFileSync(
       transcript,
@@ -803,28 +822,25 @@ describe("under Codex's shared app server", () => {
     )
     await until(
       run,
-      () => bodies("_INBOX.late").includes("done"),
-      "the late transcript's delivery completed",
+      () =>
+        ["_INBOX.unreadable1", "_INBOX.unreadable2", "_INBOX.late"].every((reply) =>
+          bodies(reply).includes("done"),
+        ),
+      "the three deliveries completed",
     )
-    // `run.queued()` lists the calls in the order of their directories' random names, so the
-    // order the frames went in is read from the order of their `done`s on the relay.
     const queued = run.queued()
     expect(queued.map((command) => command.slice(0, 3))).toEqual([
       ["queue", "--thread", A],
       ["queue", "--thread", A],
       ["queue", "--thread", A],
     ])
-    const summaries = queued.map((command) => /summary: (\S+)/.exec(command.join(" "))?.[1])
-    expect(summaries.toSorted()).toEqual(["after-late-replay", "unreadable-1", "unreadable-2"])
-    expect(
-      run.hub.published
-        .filter((frame) => frame.payload === "done")
-        .map((frame) => frame.subject)
-        .filter((subject) =>
-          ["_INBOX.unreadable1", "_INBOX.unreadable2", "_INBOX.late"].includes(subject),
-        ),
-    ).toEqual(["_INBOX.unreadable1", "_INBOX.unreadable2", "_INBOX.late"])
+    expect(queued.map((command) => /summary: (\S+)/.exec(command.join(" "))?.[1])).toEqual([
+      "unreadable-1",
+      "unreadable-2",
+      "after-late-replay",
+    ])
     expect(bodies("_INBOX.unreadable2")).toEqual(["received", "done"])
+    expect(bodies("_INBOX.late")).toEqual(["received", "done"])
   })
 
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {

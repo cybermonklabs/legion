@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
-import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import type {
+  ChannelNotification,
+  ChannelNotificationOutcome,
+  ChannelQueued,
+} from "./envoy-channel-server"
 
 /**
  * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
@@ -99,10 +103,16 @@ function connectInbox(
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
  * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
  * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. Missing and refused answers still reject so the relay can send them again.
+ * message. Missing and refused answers still reject so the relay can send them again. The bridge
+ * reads the socket's lines in order and keeps each in its queue until Claude Code takes it, so a
+ * line written to the socket is queued (`queued`), and the answer, once Claude Code took it, is
+ * the take.
  */
 export function createInboxNotifier(socketPath: string): {
-  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
+  notification(
+    notification: ChannelNotification,
+    queued?: ChannelQueued,
+  ): Promise<ChannelNotificationOutcome>
 } {
   interface Connection {
     readonly socket: Socket
@@ -149,7 +159,7 @@ export function createInboxNotifier(socketPath: string): {
   }
 
   return {
-    notification(notification) {
+    notification(notification, queued) {
       const id = notification.eventId ?? randomUUID()
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       const connection = connected()
@@ -162,6 +172,9 @@ export function createInboxNotifier(socketPath: string): {
           blocks: notification.blocks,
           message: notification.messageId,
         })}\n`,
+        (error) => {
+          if (error === undefined || error === null) queued?.()
+        },
       )
       return settle.promise
     },

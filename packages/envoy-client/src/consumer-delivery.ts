@@ -213,12 +213,13 @@ export interface ConsumerDeliveryHost {
    */
   deliver(frame: ConsumerFrame): void | Promise<void>;
   /**
-   * Answers the sender of a frame the session will never be given, where the host has a way to
-   * (a Dispatch delivery's attempt gets an error reply): `done` when the answer went or was
-   * refused for good, `again` when it should be tried again. The client owes the answer until
-   * then: it keeps it in its snapshot, asks it off the queue on the relay's retry steps while the
-   * relay is open, each try within `UNDELIVERABLE_STEP_LIMIT_MS`, and asks it again in a process
-   * that restores the snapshot. A throw or a rejection counts as `again`. No frame waits for it.
+   * Answers the sender of a Dispatch delivery the session will never be given: its attempt gets
+   * an error reply. A frame that is no Dispatch delivery has no sender to answer, and this is not
+   * called for it. `done` when the answer went or was refused for good, `again` when it should be
+   * tried again. The client owes the answer until then: it keeps it in its snapshot, asks it off
+   * the queue on the relay's retry steps while the relay is open, each try within
+   * `UNDELIVERABLE_STEP_LIMIT_MS`, and asks it again in a process that restores the snapshot. A
+   * throw or a rejection counts as `again`. No frame waits for it.
    */
   undeliverable?(frame: UndeliverableFrame): UndeliverableAnswer | Promise<UndeliverableAnswer>;
   /**
@@ -588,6 +589,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // the host until it is placed or settled.
   let blocking: Entry | undefined;
   let pumping = false;
+  // What waits for the running pump to end: the notice of an undeliverable frame and the host's
+  // answer to its sender, which start only once the frame after it has gone to the host.
+  const afterPump: (() => void)[] = [];
   // The refusal episode open now. Each refusal adds to it, and so does each `nak` of `close` and
   // a host's `nak` after it placed a frame; the host placing a frame (`markPlaced`) ends it
   // `taken`, a frame refused past the bound ends it `undeliverable`, and `close` ends it
@@ -883,10 +887,22 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     }
   };
 
-  // Owes the host's answer to `frame`'s sender, where the host gives one, dropping the oldest
-  // owed answer past `OWED_ANSWERS_KEPT`, which is logged: that sender is then never told.
+  // Whether the host has a sender to answer for `frame`: a Dispatch delivery, whose attempt takes
+  // an error reply. A frame the client cannot read has none it could name.
+  const answerable = (frame: UndeliverableFrame): boolean => {
+    try {
+      return render(frame.data, sessionID, frame.subject).delivery !== undefined;
+    } catch {
+      return false;
+    }
+  };
+
+  // Owes the host's answer to `frame`'s sender, where the host gives one and the frame has a sender
+  // to answer, dropping the oldest owed answer past `OWED_ANSWERS_KEPT`, which is logged: that
+  // sender is then never told. A frame with no sender to answer is owed nothing, so its bytes do
+  // not go into the snapshot the host stores.
   const owe = (frame: UndeliverableFrame) => {
-    if (host.undeliverable === undefined) return;
+    if (host.undeliverable === undefined || !answerable(frame)) return;
     owed.set(frame.key, frame);
     const oldest = owed.keys().next();
     if (owed.size > OWED_ANSWERS_KEPT && oldest.done !== true) {
@@ -958,8 +974,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(episodeEnd === undefined ? {} : { episode: episodeEnd }),
     });
     settle(entry, "undeliverable");
-    tellUndeliverable(entry.frame, reason);
-    askOwed(entry.key);
+    // Inside the pump, `settle` only frees the queue, and the running pump hands the next frame
+    // after this returns: the session is told and the host asked once it has.
+    const tell = () => {
+      tellUndeliverable(entry.frame, reason);
+      askOwed(entry.key);
+    };
+    if (pumping) afterPump.push(tell);
+    else tell();
   };
 
   // A frame below one the host placed: given now, it would reach the session after a later
@@ -1104,6 +1126,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
     } finally {
       pumping = false;
+      for (const run of afterPump.splice(0)) run();
     }
   }
 

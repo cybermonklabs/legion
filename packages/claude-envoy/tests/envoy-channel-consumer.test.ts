@@ -269,18 +269,42 @@ test("a shutdown that closes the relay under a frame the session still writes se
   }
 })
 
-// The session places a frame only once its write returns. A write that fails is a refusal: the
-// client holds that frame, and every frame the relay sent after it, and gives it to the session
-// again. So the frame after it, already received when the write failed, is written only after it.
+/**
+ * A host with an ordered queue of its own that takes a line before it took the one before it, as a
+ * Codex session's inbox does (`ChannelNotifier.queuesAhead`): each write waits for the test to put
+ * its line in that queue (`queued`, the signal the write was handed) and then for the take
+ * (`take`), or fails before either (`take.reject` with no `queued`).
+ */
+function queuingNotifier() {
+  const writes: {
+    readonly eventId: string | undefined
+    readonly queued: (() => void) | undefined
+    readonly take: PromiseWithResolvers<void>
+  }[] = []
+  const notifier: ChannelNotifier = {
+    queuesAhead: true,
+    notification(notification, queued) {
+      const take = Promise.withResolvers<void>()
+      writes.push({ eventId: notification.eventId, queued, take })
+      return take.promise
+    },
+  }
+  return { notifier, writes, written: () => writes.map(({ eventId }) => eventId) }
+}
+
+// A frame is placed once its line is in the host's own ordered queue. A write that fails before
+// that is a refusal: the client holds that frame, and every frame the relay sent after it, and
+// gives it to the session again. So the frame after it, already received when the write failed,
+// is written only after it.
 test("places nothing after a refused frame: the write of N fails after N+1 arrived, and N+1 is written only after N", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
-  const held = heldNotifier()
+  const host = queuingNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
-      notifier: held.notifier,
+      notifier: host.notifier,
       client,
     }),
   )
@@ -288,35 +312,37 @@ test("places nothing after a refused frame: the write of N fails after N+1 arriv
     const first = peerMessage("first")
     const second = peerMessage("second")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: first.raw, reply: "_INBOX.first" })
-    await waitFor(async () => held.written.length === 1, "the first frame's write")
+    await waitFor(async () => host.writes.length === 1, "the first frame's write")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: second.raw, reply: "_INBOX.second" })
     await waitFor(
       async () => nats.repliesOn("_INBOX.second").includes("received"),
       "the second frame, received while the first is written",
     )
-    held.pending[0]?.reject(new Error("Claude Code is busy"))
+    host.writes[0]?.take.reject(new Error("the host could not queue the line"))
     await waitFor(
       async () => nats.repliesOn("_INBOX.first").includes("refused:busy"),
       "the first frame's refusal",
     )
     await settled()
     // The refused frame holds the frame after it, and it does not go back to the stream.
-    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id])
+    expect(host.written()).toEqual([first.id])
     expect(nats.repliesOn("_INBOX.first")).toEqual(["received", "refused:busy"])
     expect(nats.repliesOn("_INBOX.second")).toEqual(["received"])
 
     // The client gives the first frame to the session again 1 s after its refusal.
-    await waitFor(async () => held.written.length === 2, "the first frame's write, given again")
-    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id, first.id])
-    held.pending[1]?.resolve()
-    await waitFor(async () => held.written.length === 3, "the second frame's write")
-    held.pending[2]?.resolve()
+    await waitFor(async () => host.writes.length === 2, "the first frame's write, given again")
+    expect(host.written()).toEqual([first.id, first.id])
+    host.writes[1]?.queued?.()
+    await waitFor(async () => host.writes.length === 3, "the second frame's write")
+    host.writes[1]?.take.resolve()
+    host.writes[2]?.queued?.()
+    host.writes[2]?.take.resolve()
     await waitFor(
       async () => nats.repliesOn("_INBOX.second").includes("done"),
       "the second frame's done",
     )
 
-    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id, first.id, second.id])
+    expect(host.written()).toEqual([first.id, first.id, second.id])
     expect(nats.repliesOn("_INBOX.first")).toEqual([
       "received",
       "refused:busy",
@@ -325,7 +351,108 @@ test("places nothing after a refused frame: the write of N fails after N+1 arriv
     ])
     expect(nats.repliesOn("_INBOX.second")).toEqual(["received", "done"])
   } finally {
-    for (const write of held.pending) write.resolve()
+    for (const write of host.writes) write.take.resolve()
+    await session.shutdown()
+  }
+})
+
+// The take that follows the queue is work after the placement: a Codex hook takes a line at the
+// turn's next tool call, and the bridge answers once Claude Code takes it. Until N is queued, N+1
+// waits; once it is, N+1 goes to the host and joins the queue behind it while N's take is pending,
+// and each frame is answered when its own take ends.
+test("a slow take does not hold N+1: N's line is queued, its take pending, and N+1 is handed and queued", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const host = queuingNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: host.notifier,
+      client,
+    }),
+  )
+  try {
+    const first = peerMessage("queued-first")
+    const second = peerMessage("queued-second")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: first.raw, reply: "_INBOX.first" })
+    await waitFor(async () => host.writes.length === 1, "the first frame's write")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: second.raw, reply: "_INBOX.second" })
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.second").includes("received"),
+      "the second frame's receipt",
+    )
+    await settled()
+    expect(host.written()).toEqual([first.id])
+
+    host.writes[0]?.queued?.()
+    await waitFor(
+      async () => host.writes.length === 2,
+      "the second frame's write, while the first frame's take is pending",
+    )
+    host.writes[1]?.queued?.()
+    expect(host.written()).toEqual([first.id, second.id])
+    expect(nats.repliesOn("_INBOX.first")).toEqual(["received"])
+    expect(nats.repliesOn("_INBOX.second")).toEqual(["received"])
+
+    host.writes[0]?.take.resolve()
+    host.writes[1]?.take.resolve()
+    await waitFor(
+      async () =>
+        nats.repliesOn("_INBOX.first").includes("done") &&
+        nats.repliesOn("_INBOX.second").includes("done"),
+      "both takes' answers",
+    )
+    expect(nats.repliesOn("_INBOX.first")).toEqual(["received", "done"])
+    expect(nats.repliesOn("_INBOX.second")).toEqual(["received", "done"])
+  } finally {
+    for (const write of host.writes) write.take.resolve()
+    await session.shutdown()
+  }
+})
+
+// A take that fails after its line was queued is work after the placement too: the frame goes
+// back to the stream with its class, and the frame after it, which the client handed meanwhile,
+// is taken; its placement ends the episode that failure opened.
+test("a take that fails after N's line was queued sends N back to the stream, and the frame after it goes on", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const host = queuingNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: host.notifier,
+      client,
+    }),
+  )
+  try {
+    const first = peerMessage("taken-failed")
+    const second = peerMessage("taken-after")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: first.raw, reply: "_INBOX.first" })
+    await waitFor(async () => host.writes.length === 1, "the first frame's write")
+    host.writes[0]?.queued?.()
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: second.raw, reply: "_INBOX.second" })
+    await waitFor(async () => host.writes.length === 2, "the second frame's write")
+
+    host.writes[0]?.take.reject(new Error("Claude Code exited before it took the line"))
+    await waitFor(async () => nats.repliesOn("_INBOX.first").includes("nak"), "the first nak")
+    host.writes[1]?.queued?.()
+    host.writes[1]?.take.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.second").includes("done"),
+      "the second frame's done",
+    )
+
+    expect(host.written()).toEqual([first.id, second.id])
+    expect(nats.repliesOn("_INBOX.first")).toEqual(["received", "refused:busy", "nak"])
+    expect(nats.repliesOn("_INBOX.second")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
+  } finally {
+    for (const write of host.writes) write.take.resolve()
     await session.shutdown()
   }
 })
@@ -565,7 +692,11 @@ async function heldInbox() {
   }
 }
 
-test("bridge mode answers done once the inbox says Claude Code took the message, and gives the inbox the message again after an inbox error", async () => {
+// A line written to the bridge's inbox is in the bridge's own ordered queue, so the frame it
+// carries is placed then, and an inbox error, which comes after the placement, sends the frame
+// back to the stream with its class. The bridge is given one line of this session at a time: the
+// next line waits in this server's queue until Claude Code took the one before it.
+test("bridge mode writes the next line once Claude Code took the one before it, answers done once it took it, and nak on an inbox error", async () => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
@@ -580,35 +711,43 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
   )
   try {
     const taken = peerMessage("taken")
+    const refused = peerMessage("refused")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: taken.raw, reply: "_INBOX.taken" })
     await waitFor(async () => inbox.lines.length === 1, "the inbox line")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.refused").includes("received"),
+      "the second frame's receipt",
+    )
     await settled()
+    expect(inbox.lines.map(({ id }) => id)).toEqual([taken.id])
     expect(nats.repliesOn("_INBOX.taken")).toEqual(["received"])
+
     inbox.lines[0]?.answer(true)
     await waitFor(async () => nats.repliesOn("_INBOX.taken").length === 2, "done")
     expect(nats.repliesOn("_INBOX.taken")).toEqual(["received", "done"])
-
-    const refused = peerMessage("refused")
-    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
     await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
-    inbox.lines[1]?.answer(false)
-    await waitFor(
-      async () => nats.repliesOn("_INBOX.refused").includes("refused:busy"),
-      "the refusal",
-    )
-    // The inbox error is a write that failed before the session took the message: a refusal,
-    // sent with its class. The client holds the frame, with no nak, and gives it to the session
-    // again.
-    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy"])
+    expect(inbox.lines.map(({ id }) => id)).toEqual([taken.id, refused.id])
 
-    await waitFor(async () => inbox.lines.length === 3, "the inbox line given again")
+    inbox.lines[1]?.answer(false)
+    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
+    // The inbox error follows the placement: the frame goes back to the stream, with its class.
+    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
+
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 2,
+      raw: refused.raw,
+      reply: "_INBOX.again",
+      delivered: 2,
+    })
+    await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
     expect(inbox.lines[2]?.id).toBe(refused.id)
     inbox.lines[2]?.answer(true)
-    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("done"), "done again")
-    // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).
-    expect(nats.repliesOn("_INBOX.refused")).toEqual([
+    await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
+    // Placing the copy ends the refusal episode its inbox error opened (a failed write, `busy`).
+    expect(nats.repliesOn("_INBOX.again")).toEqual([
       "received",
-      "refused:busy",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
       "done",
     ])

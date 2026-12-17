@@ -14,7 +14,7 @@ import {
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
-import { settled } from "./channel-session-harness"
+import { settled, waitFor } from "./channel-session-harness"
 
 /** The inbox module's own functions, taken before any test spies on them, so a spy calls these
  *  and never another spy left in place. */
@@ -197,6 +197,53 @@ describe("createCodexDelivery", () => {
     await delivery.turnEnded()
     expect(queued).toEqual([])
     delivery.stop()
+  })
+
+  // The inbox is the session's own ordered queue during a turn: the hook takes its lines in name
+  // order at the next tool call, and the turn's end queues what is left. A line in place there is
+  // queued, and the hook's take is what the write then waits for.
+  test("during a turn a write is queued once its line is in the inbox, before the hook takes it", async () => {
+    const directory = inbox()
+    const { delivery } = harness(directory)
+    delivery.turnStarted()
+    let queued = 0
+    let done = false
+    const written = delivery
+      .deliver({ content: "mid-turn" }, () => {
+        queued += 1
+      })
+      .then(() => {
+        done = true
+      })
+    await waitFor(async () => queued === 1, "the queued signal")
+    expect(waitingLines(directory)).toBe(1)
+    expect(done).toBe(false)
+    await takeInbox(directory, "hook")
+    await written
+    expect(queued).toBe(1)
+    await delivery.stop()
+  })
+
+  test("an idle session's write is queued once codex queue has the line", async () => {
+    const { delivery, queued: lines } = harness(inbox())
+    const queued: string[][] = []
+    await delivery.deliver({ content: "hello" }, () => {
+      queued.push([...lines])
+    })
+    expect(queued).toEqual([["hello"]])
+    await delivery.stop()
+  })
+
+  test("a write refused before its line is anywhere is never queued", async () => {
+    const { delivery } = harness(inbox(), true)
+    let queued = 0
+    await expect(
+      delivery.deliver({ content: "refused" }, () => {
+        queued += 1
+      }),
+    ).rejects.toThrow("codex queue exited 1")
+    expect(queued).toBe(0)
+    await delivery.stop()
   })
 
   test("a line no tool call took goes to codex queue when the turn ends", async () => {

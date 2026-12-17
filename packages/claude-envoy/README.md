@@ -118,15 +118,26 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
   (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). A frame goes to the session only once the write of the frame before it
-  returns, so the session takes its messages in stream order. A frame whose write fails, or that
-  the mod reported no write for, is held with every frame after it and written again after 1, 2,
+  (`$.prompt.submit`). A frame goes to the session only once the frame before it is placed, so
+  the session takes its messages in stream order: in a Legion pane once its line is in the
+  bridge's inbox, in a Codex session once `codex queue` or the session's inbox has it, and in a
+  terminal session once the mod reports the write, since the mod answers its requests as they
+  come and keeps no order of its own. A Codex session's inbox takes the next line before the
+  hook took the one before it; the bridge is given one line of the session at a time, so a Stop
+  or a `/clear` finds the rest in this server's own queue. The take after that is the frame's
+  `done`, and a take that fails (the bridge refuses the line, or `codex queue` fails at the
+  turn's end) sends the frame back to the stream. A frame whose write fails before its
+  placement, or that the mod reported
+  no write for, is held with every frame after it and written again after 1, 2,
   4, 8 and 15 s, the last try 30 s after its first refusal; the mod writes each Envoy event once,
   by its event id (`writeOnce` in `hooks/mod-writer.ts`), so a repeat is answered from the first
   write's record. A frame still refused at its last try is undeliverable: the session is told it
   missed it, a Dispatch delivery's attempt is answered with an error that says the session did not
   receive it (asked again, also after a restart, until Dispatch takes it or refuses it for good),
-  and the frames after it go on.
+  and the frames after it go on. A command the session queued and never ran, named again after
+  a restart, is answered on Dispatch with its refusal; a refusal that does not reach Dispatch is
+  posted again on the listener's steps (1 s doubling to 30 s) while the relay is open, its frame
+  unanswered meanwhile, and the frame goes back to the stream only when the relay closes.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
