@@ -662,6 +662,42 @@ func TestUndecidedOnlyAtTheBound(t *testing.T) {
 	}
 }
 
+// A frame Claude Code reported started whose result names it alone with no turn, which decides
+// nothing, and which then gets no final state at all, is decided at unreadBound from the evidence
+// the bridge holds: here none, so it is answered undecided and stays owned, written once. Claude
+// Code 2.1.310 writes a turn's result and that input's completed state back to back
+// (testdata/e6-soak-310.jsonl, rows 8 and 9), so no outside act on a real Claude Code leaves the
+// final state missing after the result; the fake does.
+func TestAResultFirstWithoutAFinalStateDecidesAtTheEvidenceBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,assistant,result:self:0"))
+	r.stepEnds()
+	inbox.noAnswer()
+	clock.raise(5 * unreadBound)
+	if err := inbox.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := inbox.answers.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("no answer within 5 s of the evidence bound (%v); the bridge logged:\n%s", err, r.log)
+	}
+	var got InboxAnswer
+	if err := json.Unmarshal(line, &got); err != nil {
+		t.Fatalf("the inbox answered %q: %v", line, err)
+	}
+	if got.ID != "send" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("answer = %+v, want send answered %s", got, codeUndecided)
+	}
+	if r.journalHolds(JournalUndecided, dispatchUUID) == nil {
+		t.Fatalf("the journal holds no undecided mark of the frame; the bridge logged:\n%s", r.log)
+	}
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
 // A frame Claude Code still holds queued when another turn's result comes keeps its step open
 // (anotherTurnsResult), so a later delivery is not written while it waits; once its own result ends
 // that step, the later one is written and answered.
