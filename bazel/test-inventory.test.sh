@@ -56,7 +56,9 @@
 #                         file: tarball and the patch), a Bun test target that installs without it
 #                         fails, naming both; a target tagged bun-no-install without any passes;
 #                         a target that runs the runner from its data under with-tools.sh without
-#                         them fails, naming each, and a harness that holds the runner passes;
+#                         them fails, naming each, and a harness that holds the runner passes; a
+#                         timed Bun service owner with no install passes with bun-runner on its
+#                         inner alone, and fails, naming it, with the tag on its public test;
 #   lock input held       a Bun test target that holds the lock inputs through a filegroup, and
 #     through others      bun.lock through the output file of a rule that reads it, passes;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
@@ -642,6 +644,29 @@ check "it names the wrapped target and the lock file" \
   "$(contains "$(cat "$work/wrapped_bun.out")" "::error:://pkg:docker_bun_test: //:bun.lock is no input of it, and every Bun test target that installs must hold it")"
 check "it names each of the five lock inputs, and no harness" \
   "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
+
+echo "a timed Bun service owner with no install"
+# //bazel/bun:service_test's shape: the inner runs the runner and carries bun-runner.
+timed_owner() {
+  pair
+  graph_rule //pkg:svc_bun_test timed_service_test '["//pkg:svc_bun_test_service","//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr tags "\"stringListValue\":[$1\"bun-no-install\",\"block-network\",\"deadline:300\"]")" \
+    "$(set_attr service '"stringValue":"//pkg:svc_bun_test_service"')"
+  graph_rule //pkg:svc_bun_test_service service_test '["//pkg:svc_bun_test_inner","//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr tags '"stringListValue":["manual","ci-service-inner"]')" \
+    "$(set_attr test '"stringValue":"//pkg:svc_bun_test_inner"')"
+  graph_rule //pkg:svc_bun_test_inner sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/bun:runner.sh"]')" \
+    "$(set_attr tags '"stringListValue":["manual","ci-service-inner","bun-runner","bun-no-install"]')"
+}
+timed_owner "" > "$(case_dir timed_bun_owner)/rules.jsonl"
+run timed_bun_owner
+check "it passes" "$(is "$(cat "$work/timed_bun_owner.status")" 0)"
+timed_owner '"bun-runner",' > "$(case_dir timed_bun_public)/rules.jsonl"
+run timed_bun_public
+check "with bun-runner on its public test, it fails" "$(is "$(cat "$work/timed_bun_public.status")" 1)"
+check "it names the public test" \
+  "$(contains "$(cat "$work/timed_bun_public.out")" "::error:://pkg:svc_bun_test: a timed_service_test carries the tag bun-runner")"
 
 echo "lock inputs held through others"
 # bun.lock through the output file of a rule that reads it, the rest through a filegroup.

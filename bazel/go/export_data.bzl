@@ -27,37 +27,8 @@ The standard library comes from rules_go's private GoStdLib provider of @rules_g
 one rules_go builds for the target configuration; a rules_go upgrade that renames it fails here.
 """
 
-load("@rules_go//go:def.bzl", "GoArchive")
 load("@rules_go//go/private:providers.bzl", "GoStdLib")
-
-# Of a wrapped go_test's public test, the GoArchive of its inner test, as bazel/go/srcs.bzl reads
-# it.
-_InnerArchive = provider(
-    doc = "The GoArchive of the inner test of a wrapped go_test, read from its public test.",
-    fields = {"archive": "the inner test's GoArchive"},
-)
-
-def _inner_archive_impl(target, ctx):
-    if GoArchive in target:
-        return []
-    inner = (target.label.workspace_name, target.label.package, target.label.name + "_inner")
-    for dep in getattr(ctx.rule.attr, "data", None) or []:
-        if (dep.label.workspace_name, dep.label.package, dep.label.name) == inner and GoArchive in dep:
-            return [_InnerArchive(archive = dep[GoArchive])]
-    return []
-
-_inner_archive = aspect(
-    implementation = _inner_archive_impl,
-    doc = "Of a wrapped go_test's public test, the GoArchive of its inner test <name>_inner.",
-)
-
-def _archive(dep):
-    if GoArchive in dep:
-        return dep[GoArchive]
-    if _InnerArchive in dep:
-        return dep[_InnerArchive].archive
-    fail(("go_export_data: %s is no go_binary, go_library or go_test, and no wrapped go_test whose " +
-          "data holds its inner test %s_inner (bazel/go/defs.bzl)") % (dep.label, dep.label.name))
+load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _runfiles_path(ctx, file):
     """file's path in a runfiles tree, as $(rlocationpath) gives it: <repository>/<path>."""
@@ -69,7 +40,7 @@ def _go_export_data_impl(ctx):
     packages = {}
     files = []
     for dep in ctx.attr.deps:
-        for data in _archive(dep).transitive.to_list():
+        for data in go_archive("go_export_data", dep).transitive.to_list():
             if data.export_file == None or data.importpath in packages:
                 continue
             packages[data.importpath] = _runfiles_path(ctx, data.export_file)
@@ -89,7 +60,7 @@ go_export_data = rule(
     implementation = _go_export_data_impl,
     attrs = {
         "deps": attr.label_list(
-            aspects = [_inner_archive],
+            aspects = [inner_archive],
             mandatory = True,
             doc = "The Go targets whose packages, and everything they import, the test type-checks against, including wrapped go_test public labels.",
         ),

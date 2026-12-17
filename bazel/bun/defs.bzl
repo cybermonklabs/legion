@@ -261,13 +261,13 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             args = args,
             data = data,
             env = env,
-            tags = tags,
+            # The graph checks select the test that runs the runner by bun-runner: the inner, not
+            # the rules_itest service tests around it.
+            tags = [tag for tag in tags if tag != "bun-runner"],
             deadline = deadline,
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
-            # The graph checks (bazel/test-inventory.sh) read bun-no-install off every test whose
-            # src is a Bun runner, manual ones too: the inner carries the owner's.
-            inner_tags = [tag for tag in tags if tag == "bun-no-install"],
+            inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
             **kwargs
         )
         return
