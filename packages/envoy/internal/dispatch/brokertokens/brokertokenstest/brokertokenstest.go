@@ -1,0 +1,659 @@
+// Package brokertokenstest stands in for what Dispatch's broker session reaches: the metadata
+// server and IAM Credentials that mint Account's identity token, the broker's exchange,
+// enrollment, request and release routes, the airlock proxy, and GitHub's repository read. Each
+// stand checks what the real one checks of the calls this package's client makes, and keeps what
+// it was asked, so a test reads which session asked for which profile and which profile's token
+// reached GitHub.
+package brokertokenstest
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// The names a rig answers with.
+const (
+	// Audience is the Google exchange audience the broker stand names.
+	Audience = "dispatch-test-exchange-audience"
+	// WriterService is the service the broker stand maps Dispatch's account to, as the broker's
+	// BROKER_VM_SERVICES does.
+	WriterService = "dispatch-writer"
+	// metadataBearer is the access token the metadata stand answers for this pod.
+	metadataBearer = "metadata-access-bearer"
+	// metadataHostVar is the variable internal/googleidentity reads the metadata server's host from.
+	metadataHostVar = "GCE_METADATA_HOST"
+)
+
+// Request is one POST /v1/requests the broker stand took: the profiles its signed object names,
+// the service of the session that signed it, and that session's enrollment.
+type Request struct {
+	Profiles   []string
+	Service    string
+	Enrollment string
+}
+
+// Seen is one request the proxy stand carried: its method, host and path, and the profile whose
+// placeholder it carried, which the proxy swapped for that profile's token.
+type Seen struct {
+	Method, Host, Path, Profile string
+}
+
+// Read is one GET /repos/{owner}/{name} the GitHub stand answered, with the profile whose token it
+// carried.
+type Read struct {
+	Repo, Profile string
+}
+
+// Rig is every stand, wired to one another. Its IAM stand mints a token that names the account and
+// the audience it was minted for, which the broker stand reads back as that account's.
+type Rig struct {
+	// BrokerURL, ProxyURL and IAMURL are the stands' addresses; CAFile is the airlock authority's
+	// certificate, which the proxy's certificate for every host chains to.
+	BrokerURL, ProxyURL, IAMURL, CAFile string
+
+	t        testing.TB
+	ca       *x509.Certificate
+	caKey    *ecdsa.PrivateKey
+	caPEM    string
+	upstream map[string]http.Handler
+
+	mu          sync.Mutex
+	services    map[string]string
+	refused     map[string]string
+	credentials map[string]credential
+	enrollments map[string]*enrollment
+	grants      map[string]*grant
+	requests    []Request
+	seen        []Seen
+	reads       []Read
+	trades      int
+}
+
+type credential struct{ thumbprint, service string }
+
+type enrollment struct {
+	thumbprint, service string
+	live                bool
+}
+
+type grant struct {
+	id, profile, placeholder, token, enrollment string
+}
+
+// NewRig serves every stand until the test ends and points GCE_METADATA_HOST at its metadata
+// stand for the test's length (t.Setenv), so a test that calls it never calls t.Parallel. The
+// broker maps the account dispatchAccount names to WriterService.
+func NewRig(t testing.TB, dispatchAccount string) *Rig {
+	t.Helper()
+	r := &Rig{
+		t:           t,
+		upstream:    map[string]http.Handler{},
+		services:    map[string]string{dispatchAccount: WriterService},
+		refused:     map[string]string{},
+		credentials: map[string]credential{},
+		enrollments: map[string]*enrollment{},
+		grants:      map[string]*grant{},
+	}
+	r.makeAuthority()
+	metadata := httptest.NewServer(http.HandlerFunc(r.serveMetadata))
+	testcleanup.Add(t, metadata.Close)
+	t.Setenv(metadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+	iam := httptest.NewServer(http.HandlerFunc(r.serveIAM))
+	testcleanup.Add(t, iam.Close)
+	broker := httptest.NewServer(http.HandlerFunc(r.serveBroker))
+	testcleanup.Add(t, broker.Close)
+	proxy := httptest.NewServer(http.HandlerFunc(r.serveProxy))
+	testcleanup.Add(t, proxy.Close)
+	r.IAMURL, r.BrokerURL, r.ProxyURL = iam.URL, broker.URL, proxy.URL
+	return r
+}
+
+// Upstream makes the proxy carry each request for host to handler, after its swap.
+func (r *Rig) Upstream(host string, handler http.Handler) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.upstream[host] = handler
+}
+
+// GitHub makes the proxy carry host's requests to a stand of GitHub's repository read: GET
+// /repos/{owner}/{name} answers 200 to a token the broker stand issued, and 401 to any other.
+func (r *Rig) GitHub(host string) {
+	r.Upstream(host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		repo, ok := strings.CutPrefix(req.URL.Path, "/repos/")
+		token, bearer := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+		profile := r.TokenProfile(token)
+		if req.Method != http.MethodGet || !ok || !bearer || profile == "" {
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		r.mu.Lock()
+		r.reads = append(r.reads, Read{Repo: repo, Profile: profile})
+		r.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": repo})
+	}))
+}
+
+// MapAccount makes the broker map account to service, "" to list it under none.
+func (r *Rig) MapAccount(account, service string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if service == "" {
+		delete(r.services, account)
+		return
+	}
+	r.services[account] = service
+}
+
+// Refuse makes the broker deny every later request of profile, naming rule as its reason.
+func (r *Rig) Refuse(profile, rule string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused[profile] = rule
+}
+
+// EndSessions ends every session the broker holds, as a lapsed lease ends one.
+func (r *Rig) EndSessions() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.enrollments {
+		e.live = false
+	}
+}
+
+// Requests is every request the broker took, in order, as a copy.
+func (r *Rig) Requests() []Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.requests)
+}
+
+// Seen is every request the proxy carried, in order, as a copy.
+func (r *Rig) Seen() []Seen {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.seen)
+}
+
+// Reads is every repository read the GitHub stand answered, in order, as a copy.
+func (r *Rig) Reads() []Read {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.reads)
+}
+
+// Trades is how many exchanges the broker took.
+func (r *Rig) Trades() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.trades
+}
+
+// TokenProfile is the profile whose token the broker issued as token, "" for none.
+func (r *Rig) TokenProfile(token string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, g := range r.grants {
+		if token != "" && g.token == token {
+			return g.profile
+		}
+	}
+	return ""
+}
+
+// placeholderGrant is the grant whose placeholder is placeholder, nil for none.
+func (r *Rig) placeholderGrant(placeholder string) *grant {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, g := range r.grants {
+		if placeholder != "" && g.placeholder == placeholder {
+			copied := *g
+			return &copied
+		}
+	}
+	return nil
+}
+
+func (r *Rig) serveMetadata(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Metadata-Flavor", "Google")
+	if req.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" || req.Header.Get("Metadata-Flavor") != "Google" {
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": metadataBearer, "expires_in": 3600, "token_type": "Bearer"})
+}
+
+// serveIAM is generateIdToken: a token naming the account and the audience, minted only for this
+// pod's own access token.
+func (r *Rig) serveIAM(w http.ResponseWriter, req *http.Request) {
+	rest, _ := strings.CutPrefix(req.URL.Path, "/v1/projects/-/serviceAccounts/")
+	account, ok := strings.CutSuffix(rest, ":generateIdToken")
+	var body struct {
+		Audience     string `json:"audience"`
+		IncludeEmail bool   `json:"includeEmail"`
+	}
+	if !ok || req.Method != http.MethodPost || req.Header.Get("Authorization") != "Bearer "+metadataBearer ||
+		json.NewDecoder(req.Body).Decode(&body) != nil || body.Audience == "" || !body.IncludeEmail {
+		http.Error(w, `{"error":{"message":"refused"}}`, http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"token": "google-id." + account + "." + body.Audience})
+}
+
+func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
+	switch path := req.URL.Path; {
+	case req.Method == http.MethodGet && path == "/v1/settings":
+		writeJSON(w, http.StatusOK, map[string]string{"google_exchange_audience": Audience})
+	case req.Method == http.MethodPost && path == "/v1/oauth/token":
+		r.serveTrade(w, req)
+	case req.Method == http.MethodPost && path == "/v1/enrollments":
+		r.serveEnroll(w, req)
+	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/enrollments/") && strings.HasSuffix(path, "/renew"):
+		if _, ok := r.sessionOf(w, req); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"lease_expires_at": time.Now().Add(15 * time.Minute)})
+		}
+	case req.Method == http.MethodPost && path == "/v1/requests":
+		r.serveRequest(w, req)
+	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/requests/") && strings.HasSuffix(path, "/cancel"):
+		if _, ok := r.sessionOf(w, req); ok {
+			writeJSON(w, http.StatusOK, map[string]string{"state": "cancelled"})
+		}
+	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/grants/") && strings.HasSuffix(path, "/values"):
+		r.serveRelease(w, req)
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such route"})
+	}
+}
+
+// serveTrade is the exchange of a machine's Google identity token: a DPoP proof of the key the
+// credential is bound to, a session name, and a token minted for Audience of a listed account.
+func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
+	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+"/v1/oauth/token")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_dpop_proof", "error_description": err.Error()})
+		return
+	}
+	if err := req.ParseForm(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	subject, _ := strings.CutPrefix(req.PostForm.Get("subject_token"), "google-id.")
+	account, forAudience := strings.CutSuffix(subject, "."+Audience)
+	r.mu.Lock()
+	service, listed := r.services[account]
+	r.mu.Unlock()
+	switch {
+	case req.PostForm.Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || !forAudience:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "not a Google identity token for the exchange audience"})
+		return
+	case !listed:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "no entry lists the Google account " + account})
+		return
+	case req.PostForm.Get(oauthwire.FormSession) == "":
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": account + " is listed with no session of its own, so the request names one"})
+		return
+	}
+	r.mu.Lock()
+	r.trades++
+	id := fmt.Sprintf("credential-%d", r.trades)
+	r.credentials[id] = credential{thumbprint: thumbprint, service: service}
+	r.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token": randomText(), "token_type": "DPoP", "expires_in": 900, "credential_id": id,
+		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+	})
+}
+
+// serveEnroll enrolls the key a launcher proof of a traded credential names, under that
+// credential's service.
+func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
+	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		c, ok := r.credentials[id]
+		return c.thumbprint, ok, nil
+	}}
+	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
+	var body struct {
+		Kind, Thumbprint string
+	}
+	if err != nil || subject.LauncherID == "" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Kind != "session" || body.Thumbprint == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
+		return
+	}
+	r.mu.Lock()
+	id := fmt.Sprintf("enrollment-%d", len(r.enrollments)+1)
+	r.enrollments[id] = &enrollment{thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, live: true}
+	r.mu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]any{"enrollment_id": id, "lease_expires_at": time.Now().Add(15 * time.Minute)})
+}
+
+// sessionOf is the enrollment a session proof names, answering the refusal itself where there is
+// none: PROOF_INVALID, saying "not live" for an enrollment it ended.
+func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool) {
+	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (string, bool, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		e, ok := r.enrollments[id]
+		if !ok {
+			return "", false, nil
+		}
+		return e.thumbprint, e.live, nil
+	}}
+	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
+	switch {
+	case err != nil && strings.Contains(err.Error(), "not live"):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid: not live"})
+		return "", false
+	case err != nil || subject.EnrollmentID == "":
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
+		return "", false
+	}
+	return subject.EnrollmentID, true
+}
+
+// serveRequest grants a request signed by its session's own key, for its own audience, of profiles
+// that name the session's service, unless Refuse refused one.
+func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
+	id, ok := r.sessionOf(w, req)
+	if !ok {
+		return
+	}
+	var body struct {
+		Request string `json:"request"`
+	}
+	if json.NewDecoder(req.Body).Decode(&body) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "no body"})
+		return
+	}
+	object, err := record.VerifyRequestObject(body.Request, r.BrokerURL, time.Minute, time.Now())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	session := r.enrollments[id]
+	if err != nil || object.Thumbprint != session.thumbprint {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "the request object is not the session's"})
+		return
+	}
+	profiles := make([]string, len(object.Details))
+	for i, detail := range object.Details {
+		profiles[i] = detail.Identifier
+	}
+	r.requests = append(r.requests, Request{Profiles: profiles, Service: session.service, Enrollment: id})
+	requestID := fmt.Sprintf("request-%d", len(r.requests))
+	for _, profile := range profiles {
+		rule, refused := r.refused[profile]
+		if session.service != WriterService {
+			rule, refused = "requester-not-listed", true
+		}
+		if refused {
+			writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "denied", "detail": profile + ": " + rule})
+			return
+		}
+	}
+	if len(profiles) != 1 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "one profile per request"})
+		return
+	}
+	g := &grant{id: fmt.Sprintf("grant-%d", len(r.grants)+1), profile: profiles[0], placeholder: "agent-secrets-placeholder-" + randomText(), token: "ghs_" + randomText(), enrollment: id}
+	r.grants[g.id] = g
+	writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "granted", "grant_id": g.id})
+}
+
+// serveRelease releases a grant of the calling session in the airlock's form alone.
+func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
+	id, ok := r.sessionOf(w, req)
+	if !ok {
+		return
+	}
+	grantID := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1/grants/"), "/values")
+	r.mu.Lock()
+	g, held := r.grants[grantID]
+	r.mu.Unlock()
+	if !held || g.enrollment != id {
+		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such grant"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"values": map[string]string{}, "expires_at": nil,
+		"airlock": map[string]any{
+			"proxy_url": r.ProxyURL, "ca_certificate": r.caPEM, "proxy_password": g.placeholder,
+			"names": map[string]any{g.profile: map[string]any{
+				"value": g.placeholder, "slots": map[string]string{"value": g.placeholder},
+				"hosts": []string{"api.github.com", "github.com"},
+			}},
+		},
+	})
+}
+
+// serveProxy is the airlock proxy: a CONNECT whose Proxy-Authorization password is a live
+// placeholder, answered with the authority's certificate for the host it names, and each request
+// inside it carried to that host's upstream with the placeholder in its Authorization swapped for
+// the grant's token. A request that carries no placeholder, or another grant's, is refused.
+func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
+	password := proxyPassword(req.Header.Get("Proxy-Authorization"))
+	tunnel := r.placeholderGrant(password)
+	if req.Method != http.MethodConnect || tunnel == nil {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="airlock"`)
+		http.Error(w, "this port takes a CONNECT with a placeholder of a live grant", http.StatusProxyAuthRequired)
+		return
+	}
+	host, _, err := net.SplitHostPort(req.Host)
+	if err != nil {
+		http.Error(w, "no host and port", http.StatusBadRequest)
+		return
+	}
+	r.mu.Lock()
+	upstream := r.upstream[host]
+	r.mu.Unlock()
+	if upstream == nil {
+		http.Error(w, "this proxy carries no request for "+host, http.StatusForbidden)
+		return
+	}
+	conn, buffered, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffered.Flush() != nil {
+		return
+	}
+	tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{r.leaf(host)}, MinVersion: tls.VersionTLS12})
+	defer tlsConn.Close()
+	reader := bufio.NewReader(tlsConn)
+	for {
+		inner, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		recorder := httptest.NewRecorder()
+		if r.swap(inner, tunnel) {
+			r.mu.Lock()
+			r.seen = append(r.seen, Seen{Method: inner.Method, Host: host, Path: inner.URL.Path, Profile: tunnel.profile})
+			r.mu.Unlock()
+			upstream.ServeHTTP(recorder, inner)
+		} else {
+			http.Error(recorder, "the request carries no placeholder of the grant its tunnel opened with", http.StatusForbidden)
+		}
+		_, _ = io.Copy(io.Discard, inner.Body)
+		_ = inner.Body.Close()
+		// A response with no length would end only when the tunnel closes, so it carries one.
+		answer := recorder.Result()
+		answer.ContentLength = int64(recorder.Body.Len())
+		answer.Body = io.NopCloser(bytes.NewReader(recorder.Body.Bytes()))
+		answer.TransferEncoding = nil
+		answer.Header.Del("Transfer-Encoding")
+		if answer.Write(tlsConn) != nil {
+			return
+		}
+	}
+}
+
+// swap puts g's token where its placeholder is in req's Authorization: a bearer or token scheme,
+// or the password of a Basic credential, as git sends one. It reports false where the header holds
+// no placeholder of g.
+func (r *Rig) swap(req *http.Request, g *grant) bool {
+	value := req.Header.Get("Authorization")
+	scheme, credential, ok := strings.Cut(value, " ")
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "bearer", "token":
+		if credential != g.placeholder {
+			return false
+		}
+		req.Header.Set("Authorization", scheme+" "+g.token)
+	case "basic":
+		decoded, err := base64.StdEncoding.DecodeString(credential)
+		user, password, _ := strings.Cut(string(decoded), ":")
+		if err != nil || password != g.placeholder {
+			return false
+		}
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+g.token)))
+	default:
+		return false
+	}
+	return true
+}
+
+// proxyPassword is the password of a Basic Proxy-Authorization, "" for none.
+func proxyPassword(value string) string {
+	scheme, payload, ok := strings.Cut(value, " ")
+	if !ok || !strings.EqualFold(scheme, "basic") {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return ""
+	}
+	_, password, _ := strings.Cut(string(decoded), ":")
+	return password
+}
+
+// makeAuthority makes the airlock authority and writes its certificate to CAFile.
+func (r *Rig) makeAuthority() {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "airlock test authority"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.ca, r.caKey = cert, key
+	r.caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	r.CAFile = filepath.Join(r.t.TempDir(), "ca.crt")
+	if err := os.WriteFile(r.CAFile, []byte(r.caPEM), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// leaf is a certificate for host the authority signed, as the airlock proxy answers each host.
+func (r *Rig) leaf(host string) tls.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		panic(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, r.ca, &key.PublicKey, r.caKey)
+	if err != nil {
+		panic(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// dpopThumbprint is the thumbprint of the key a DPoP proof for a POST to target embeds, once the
+// proof verifies under that key.
+func dpopThumbprint(compact, target string) (string, error) {
+	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil || len(signed.Signatures) != 1 || signed.Signatures[0].Protected.JSONWebKey == nil {
+		return "", fmt.Errorf("no DPoP proof with an embedded key")
+	}
+	jwk := signed.Signatures[0].Protected.JSONWebKey
+	payload, err := signed.Verify(jwk)
+	if err != nil {
+		return "", fmt.Errorf("the DPoP proof does not verify under its own key")
+	}
+	var claims struct {
+		HTM string `json:"htm"`
+		HTU string `json:"htu"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.HTM != http.MethodPost || claims.HTU != target {
+		return "", fmt.Errorf("the DPoP proof is not for POST %s", target)
+	}
+	key, ok := jwk.Key.(*ecdsa.PublicKey)
+	if !ok {
+		return "", fmt.Errorf("the DPoP proof's key is no EC key")
+	}
+	return proof.Thumbprint(key)
+}
+
+func fresh(context.Context, string, time.Time) (bool, error) { return true, nil }
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// randomText is 32 random letters and digits.
+func randomText() string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	for i, b := range raw {
+		raw[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(raw)
+}
