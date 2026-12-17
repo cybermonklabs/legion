@@ -22,8 +22,10 @@ Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
-`ENVOY_NATS_REPLICAS`.
+`gcp:NatsHub` deploy, refuses it (`replicas > 1 not supported in non-clustered mode`, JetStream
+code 10074), and the listener's start then stays up and not ready, logging an ERROR that names
+`ENVOY_NATS_REPLICAS` at each try, until the server it reaches can place the copies
+(`cmd/listener/README.md`, "Start").
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
@@ -6299,8 +6301,8 @@ bucket, so it can change no stream's subjects, limits or republish:
 
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
-An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: when the server lacks the interest, role, session or
+An edge listener reads the stream, and on a server that has none its start stays up and not
+ready, naming the stream at an ERROR at each try, until a shared listener creates it (`cmd/listener/README.md`, "Start"). It finds each bucket it opens: when the server lacks the interest, role, session or
 DPoP-proof bucket, or holds it at fewer copies than `ENVOY_NATS_REPLICAS`, its start stays up and
 tries the open again by the listener's start rule (`cmd/listener/README.md`, "Start"), logging at
 each try an ERROR that names the refused create or raise, so it waits for the bucket. The Legion

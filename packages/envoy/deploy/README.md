@@ -412,9 +412,9 @@ interest row names this listener (`session.AgentOwnedElsewhere`). With no other 
 decide the message, its wake is lost, and the released pod that it would wake stays released.
 
 To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
-while no listener runs for that machine. A listener that reads the durable between the delete and
-the add, at its start or in its self-health rebuild, creates it again at deliver policy `new`
-before the add can recreate it at its cursor.
+while no listener runs for that machine. A listener that holds the machine's delivery lease and
+reads the durable between the delete and the add creates it again at deliver policy `new` before
+the add can recreate it at its cursor.
 
 ```bash
 d='listener-<machine id>'
@@ -424,10 +424,11 @@ nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
 nats consumer add ENVOY_NOTIFICATIONS --config "$d.recreate.json"
 ```
 
-The listener's next start applies the rest of its consumer policy to the recreated durable (its
-filter subjects, ack wait, max ack pending, max deliver and inactive threshold) and binds it. It
-keeps the durable's start. The durable then delivers again each message past the ack floor that
-the old durable had acknowledged out of order.
+The next holder of the machine's delivery lease applies the rest of its consumer policy to the
+recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
+inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
+durable then delivers again each message past the ack floor that the old durable had acknowledged
+out of order.
 
 ## Dispatch configuration
 
