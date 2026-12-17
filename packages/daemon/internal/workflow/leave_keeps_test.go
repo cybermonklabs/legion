@@ -470,7 +470,7 @@ func doneChildsWaitingCheckWorker(t *testing.T) leaveJudged {
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil)
 	mark := lastOutboxID(t, pool)
-	if result, err := intake.ApplyFact(t.Context(), pool, "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
+	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.closed", Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("the architect's done on %s = %+v, %v; want it taken", child, result.Refusal, err)
 	}
