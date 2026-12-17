@@ -64,7 +64,8 @@ function Slot({
 
 /** The chips line as the row last read it. */
 interface LineLayout {
-  /** The width the line's box gives the chips and `+N more` together. */
+  /** The width the line gives the chips and `+N more` together: all the row holds beside its
+   *  other controls, with the search box at its narrowest (`readLine`). */
   readonly room: number;
   /** The gap between two chips, and between the last chip and `+N more`. */
   readonly gap: number;
@@ -79,11 +80,28 @@ interface LineLayout {
  *  only while it is drawn. */
 type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
 
+/** How much narrower the row's search box can still draw: its slot's width less its placeholder's
+ *  (`data-row-search-floor`), the width the slot never narrows past. None where the row has no
+ *  search box. */
+function searchGives(row: Element | null): number {
+  const slot = row?.querySelector(":scope > [data-row-search]");
+  if (slot === null || slot === undefined) return 0;
+  const floor = slot.querySelector("[data-row-search-floor]")?.getBoundingClientRect().width ?? 0;
+  return Math.max(0, slot.getBoundingClientRect().width - floor);
+}
+
 /**
  * Reads the chips line as the page lays it out now: `box` holds the strip of the chips the line
  * draws, whose keys are `drawn` in order, and `more`, `+N more` while it is drawn. Null where the
  * page lays the box out nowhere (no room): a test DOM, or a line in a box the page does not draw,
  * which draws every chip until it has room to share out.
+ *
+ * The chips' room is the box's own width and all the search box beside it can still give up: its
+ * width less its placeholder's, which its slot never narrows past (`searchGives`). A narrowing the
+ * reader put on stays in the line, and the search box gives way to it before any chip goes into
+ * `+N more`. The box takes its chips' width and grows with the bar (`flex-auto`), and gives up
+ * width only once the search box stands at its placeholder's (its `flex-shrink` a thousandth of
+ * the search box's), so the two together hold what the rest of the row leaves.
  *
  * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
  * strip is read as wide as all it holds, for this read alone.
@@ -93,9 +111,10 @@ function readLine(
   more: HTMLElement | null,
   drawn: readonly string[]
 ): LineReading | null {
-  const room = box.getBoundingClientRect().width;
+  const own = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (room === 0 || !(strip instanceof HTMLElement)) return null;
+  if (own === 0 || !(strip instanceof HTMLElement)) return null;
+  const room = own + searchGives(box.parentElement);
   // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
   // changes with the strip's width: read after it, they would lay the page out once more.
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
@@ -579,7 +598,16 @@ export function ControlRow<TData = unknown>({
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    return observeStrip(box, () => measure.current(), { childList: true });
+    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    // The chips' room is the row's less its other controls (`readLine`), so the row resizing or
+    // a control of it growing - a count in the switch, a word arriving - reads the line again.
+    const row = box.parentElement;
+    const stopRow =
+      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    return () => {
+      stopBox();
+      stopRow?.();
+    };
   }, [inPhone]);
   // A watched click whose chip has left lands its replacement after the commit; the doc of
   // `components/focus-place.ts` states the hand-off rule.
@@ -657,13 +685,14 @@ export function ControlRow<TData = unknown>({
     forgetOnBlur(focusedDisplay, event);
   };
 
-  // The chips, in the bar's empty space: the box takes the room the rest of the line leaves,
-  // and gives way rather than push a control after it past the bar's edge.
-  // In a narrow bar with no Filter, +N more stands in the line and needs a slot of its own.
+  // The chips, in the bar's empty space: the box is as wide as the chips it draws and the room the
+  // search box leaves it (`readLine`), and gives way rather than push a control after it past the
+  // bar's edge. In a narrow bar with no Filter, +N more stands in the line and needs a slot of its
+  // own.
   const chipsBox = (
     <div
       className={`flex min-w-0 flex-nowrap items-center gap-2 ${
-        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
+        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-auto [flex-shrink:0.001]"
       }`}
       ref={boxRef}
     >
@@ -738,11 +767,12 @@ export function ControlRow<TData = unknown>({
   // hint takes at the box's end.
   const searchSlot =
     inPhone || search === undefined ? null : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-slot="">
+      <div className="flex flex-1 basis-64 flex-col" data-row-search="" data-row-slot="">
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
             className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            data-row-search-floor=""
           >
             {search.placeholder}
           </span>

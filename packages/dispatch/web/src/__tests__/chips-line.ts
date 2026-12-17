@@ -38,8 +38,10 @@ const MORE_WIDTH = 60;
  * Lays the bar out as a browser would, which happy-dom does not: the bar itself is `bar.width` px
  * wide - 0 where unset, a bar laid out nowhere, which takes the wide layout - the box the chips
  * and `+N more` share is `room.width` px wide, each chip as wide as `widths` says for its words
- * (`wordsOf`), and `+N more` `MORE_WIDTH` px; the chips stand 8 px apart (`gap-2`). Any other
- * element is a box of no width, 44 px tall. A test that changes `room.width` or `bar.width`
+ * (`wordsOf`), and `+N more` `MORE_WIDTH` px; the chips stand 8 px apart (`gap-2`). The search
+ * box's slot is `search.width` px wide and its placeholder `search.floor` px, so it can give the
+ * chips the difference (`ControlRow`'s `searchGives`); 0 and 0 where unset. Any other element is
+ * a box of no width, 44 px tall. A test that changes `room.width`, `bar.width` or `search`
  * reports it to the observers (`installResizeObserver`), as a browser reports a box resized: the
  * bar reads its own width from its own box, never the window's, which stays happy-dom's 1024 px.
  * Answers what puts happy-dom's own layout back.
@@ -47,7 +49,8 @@ const MORE_WIDTH = 60;
 export function layOutLine(
   room: { readonly width: number },
   widths: Readonly<Record<string, number>>,
-  bar: { readonly width: number } = { width: 0 }
+  bar: { readonly width: number } = { width: 0 },
+  search: { readonly floor: number; readonly width: number } = { floor: 0, width: 0 }
 ): () => void {
   const removeCss = withCss(".gap-2{column-gap:8px}");
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -56,6 +59,8 @@ export function layOutLine(
     if (this.getAttribute("data-control") === CONTROL.controlRow) {
       return new DOMRect(0, 0, bar.width, 44);
     }
+    if (this.hasAttribute("data-row-search")) return new DOMRect(0, 0, search.width, 44);
+    if (this.hasAttribute("data-row-search-floor")) return new DOMRect(0, 0, search.floor, 0);
     const words = wordsOf(this);
     let width = widths[words] ?? 0;
     if (this.firstElementChild?.hasAttribute("data-chip-strip") === true) width = room.width;
