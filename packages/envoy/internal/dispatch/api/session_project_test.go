@@ -293,8 +293,9 @@ func brokerIssuedAt(minted time.Time) float64 {
 // tokens' expiries say, which an order by expiry would read wrong, and it keeps a token's list
 // through an exact tie and an answer with no `iat` the same way on every server.
 //
-//   - Two tokens expiring within one second of each other, minted a millisecond apart: the row
-//     takes the one minted second, which an order by whole-second expiry could not tell apart.
+//   - Two tokens expiring within one second of each other, minted a millisecond apart, the newer
+//     one arriving first: the row keeps it, where an order by whole-second expiry, which cannot
+//     tell them apart, lets the older one replace it.
 //   - A token minted later that lives a minute, after one minted earlier that lives an hour: the
 //     row takes the newer one, where an order by expiry would keep the older.
 //   - Two tokens with the same `iat`: the digest of the token decides, so both servers keep the
@@ -303,8 +304,9 @@ func brokerIssuedAt(minted time.Time) float64 {
 //     `oauthwire.Introspection.IssuedAt` sends: it fills a row with no list, and over a row that
 //     holds one it writes nothing, so no order is guessed.
 //
-// Control: the row's write without its newest-token condition: the first case keeps the token
-// minted first, and the last lets the token with no `iat` replace a list.
+// Controls: an order by expiry (the session row's write at 815c9254, `exp >=` the stored one)
+// fails the first two cases and the tie with the greater digest first; the newest-token condition
+// always true fails the tie and lets the token with no `iat` replace a list.
 func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -335,10 +337,14 @@ func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
 		}
 	}
 
-	// Two tokens whose expiries fall in one second, minted a millisecond apart.
-	presentWhoami(t, rig, caller, token("same-second-first", base, time.Hour, brokerTestProject, "SOLO"))
-	presentWhoami(t, rig, caller, token("same-second-second", base.Add(time.Millisecond), time.Hour-time.Millisecond, brokerTestProject))
-	listed("two tokens expiring in one second, minted a millisecond apart", brokerTestProject)
+	// Two tokens whose expiries fall in one second, minted a millisecond apart, the newer one
+	// presented first: an order by expiry cannot tell them apart and lets the older one, arriving
+	// second, replace the newer one's list; the order by iat keeps the newer one's.
+	newer := token("same-second-newer", base.Add(time.Millisecond), time.Hour-time.Millisecond, brokerTestProject)
+	older := token("same-second-older", base, time.Hour, brokerTestProject, "SOLO")
+	presentWhoami(t, rig, caller, newer)
+	presentWhoami(t, rig, caller, older)
+	listed("two tokens expiring in one second, the one minted a millisecond earlier arriving second", brokerTestProject)
 
 	// A token minted later that lives a minute, after one minted earlier that lives an hour.
 	forget()
