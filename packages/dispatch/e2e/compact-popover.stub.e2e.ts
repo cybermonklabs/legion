@@ -74,7 +74,7 @@ for (const width of [1440, 1024] as const) {
   });
 }
 
-test("the Board's status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone", async ({
+test("the Board's status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({
   page,
   scene,
 }) => {
@@ -82,7 +82,7 @@ test("the Board's status filter opens the compact popover, which passes the desi
   await expectDesignAudits(page, panel, "the Board's status filter");
 });
 
-test("the issue page's label picker opens the compact popover, which passes the design audits with a finger at 390 px @phone", async ({
+test("the issue page's label picker opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({
   page,
   scene,
 }) => {

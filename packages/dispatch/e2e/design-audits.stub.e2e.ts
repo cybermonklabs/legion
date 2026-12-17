@@ -163,7 +163,7 @@ const PRESS_SQUARE_STYLE = `<style>
   }
 </style>`;
 
-test("with a finger at 390 px, a 36 px design control with its press square passes, and one without it fails the presses audit alone @phone", async ({
+test("with a finger at 390 px, a 36 px design control with its press square passes, and one without it fails the presses audit alone @phone @phone-only", async ({
   page,
 }) => {
   const control = pageOf({ button: "height: 36px" }).replace(
