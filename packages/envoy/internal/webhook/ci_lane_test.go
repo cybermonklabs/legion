@@ -39,7 +39,6 @@ func newCILaneRig(t *testing.T, change func(*nats.StreamConfig)) *ciLaneRig {
 	return newCILaneRigOn(t, testnats.URL(t), change)
 }
 
-// newCILaneRigOn is newCILaneRig on the server at url.
 func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig)) *ciLaneRig {
 	t.Helper()
 	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1))

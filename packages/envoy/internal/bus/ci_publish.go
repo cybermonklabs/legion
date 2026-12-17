@@ -57,7 +57,6 @@ type APIRequester struct{ client *Client }
 // CreateOnly, over c's connection.
 func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 
-// RequestWithContext sends data on subject within ctx through requestConfirmed.
 func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return r.client.requestConfirmed(ctx, subject, data)
 }

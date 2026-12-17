@@ -5,6 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -55,4 +56,20 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, 0, run(t.Context(), []string{"list"}, "", &stdout, &stderr), stderr.String())
 	require.Contains(t, lines(stdout.String()), "stream ENVOY_CI_EVENTS owner "+ci.Owner)
+}
+
+// brokenWriter refuses every write, as a full disk or a closed pipe does.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// `list` exits 1 and names the failure when its output cannot be written, in either form, so a
+// caller does not take an empty table for the declared one.
+func TestTopologyListFailsWhenItsOutputCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"list"}, {"list", "--json"}} {
+		var stderr bytes.Buffer
+		require.Equal(t, 1, run(t.Context(), args, "", brokenWriter{}, &stderr), "%v", args)
+		require.Contains(t, stderr.String(), "no space left on device", "%v", args)
+	}
 }

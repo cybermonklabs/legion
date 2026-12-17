@@ -46,7 +46,6 @@ const (
 	ciLaneSecret     = "ci-lane-secret"
 )
 
-// ciLaneListenerEnv mounts the GitHub webhook route, followed by extra.
 func ciLaneListenerEnv(extra ...string) []string {
 	return append([]string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + ciLaneSecret, "ENVOY_REVIEWER_APP_ID=1"}, extra...)
 }
@@ -82,7 +81,6 @@ func postSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery
 	return do(t, request)
 }
 
-// requireDelivered posts as postSignedDelivery does and requires a 2xx.
 func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) {
 	t.Helper()
 	if status, answer := postSignedDelivery(t, listener, event, delivery, body); status < 200 || status > 299 {

@@ -27,14 +27,12 @@ type listedStore struct {
 	Limit     *topology.ByteLimit  `json:"limit,omitempty"`
 }
 
-// listedConsumer is one declared consumer of a listed store.
 type listedConsumer struct {
 	Config nats.ConsumerConfig `json:"config"`
 	Owner  string              `json:"owner"`
 	Source string              `json:"source"`
 }
 
-// list runs `envoy-infra topology list` with args, the words after "list".
 func list(args []string, stdout, stderr io.Writer) int {
 	const program = "envoy-infra topology list"
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
@@ -61,7 +59,10 @@ func list(args []string, stdout, stderr io.Writer) int {
 			if store.Bucket != nil {
 				kind = "bucket"
 			}
-			fmt.Fprintf(stdout, "%s %s owner %s\n", kind, store.Name(), store.Owner)
+			if _, err := fmt.Fprintf(stdout, "%s %s owner %s\n", kind, store.Name(), store.Owner); err != nil {
+				fmt.Fprintf(stderr, "%s: %v\n", program, err)
+				return 1
+			}
 		}
 		return 0
 	}
