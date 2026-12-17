@@ -71,8 +71,8 @@ oci.pull(
 )
 
 # The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
-# //packages/envoy-client:bun_test starts, and testnats.LegacyImage, which
-# //packages/envoy/internal/bus:bus_natslive_test starts.
+# //packages/envoy-client:bun_test and //packages/claude-envoy:bun_test and :bun_test_alone start,
+# and testnats.LegacyImage, which //packages/envoy/internal/bus:bus_natslive_test starts.
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
@@ -492,6 +492,17 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pyyaml",
     strip_prefix = "pyyaml-{version}/lib",
+)
+
+# Pyflakes, the source distribution's pyflakes package: pure Python, so one repository serves both
+# CPUs. Its root, the directory of ci_tools_row.txt, is what LEGION_PYFLAKES names (bazel/tools/
+# defs.bzl's pyflakes tool).
+ci_tools_archive(
+    name = "pyflakes",
+    build_file_content = 'filegroup(name = "pyflakes", srcs = glob(["pyflakes/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyflakes",
+    strip_prefix = "pyflakes-{version}",
 )
 
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as

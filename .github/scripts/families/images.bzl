@@ -423,6 +423,7 @@ def images_targets():
         data = [
             "go_build_tags.py",
             "testcontainers_links.py",
+            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",

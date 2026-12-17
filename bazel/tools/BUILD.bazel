@@ -8,10 +8,12 @@ load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
+# pyflakes/pyflakes: the pyflakes tool's program, whose directory with-tools.sh puts on PATH.
 exports_files(
     [
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "pyflakes/pyflakes",
         "race_memory.py",
         "with-tools.sh",
     ],
@@ -218,6 +220,15 @@ linux_tool(
     target = "toolchain",
 )
 
+# Pyflakes's row, the line naming the release @pyflakes holds: one repository for both CPUs, since
+# the package is pure Python. Its directory is the repository's root, which the pyflakes tool names
+# in LEGION_PYFLAKES.
+alias(
+    name = "pyflakes_row",
+    actual = "@pyflakes//:ci_tools_row.txt",
+    visibility = ["//visibility:public"],
+)
+
 # PyYAML's row, the line naming the release @pyyaml holds: one repository for both CPUs, since the
 # package is pure Python. Its directory is the repository's root, which the pyyaml tool puts on
 # PYTHONPATH.
@@ -312,6 +323,7 @@ linux_tool(
         "nats_servers": [],
         "omp": ["omp"],
         "pulumi": ["pulumi"],
+        "pyflakes": ["pyflakes"],
         "pyyaml": ["pyyaml"],
         "quint": [
             "quint",

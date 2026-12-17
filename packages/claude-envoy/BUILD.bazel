@@ -119,15 +119,16 @@ _ALONE = [
 
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target
+# loads and starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is cached.
+# tests/send-arguments.test.ts runs a row under the runner's zsh, which .github/actions/install-zsh
+# installs before setup-bazel keys it (LEGION_RUNNER_TOOLS), refusing on GitHub Actions without it.
+# This command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy
+# because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it
+# starts and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4),
+# so Bazel runs neither beside another test on a leg's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -142,13 +143,16 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE + _PACKS,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:main",
     store_in_copy = True,
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
 )

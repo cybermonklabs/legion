@@ -255,9 +255,10 @@ images:
   # ShellCheck at error severity, and the quality report's ShellCheck.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
-  # actionlint hands each inline `run:` body, 0.11.0 in this image. The Bazel test
-  # //.github/scripts:actionlint runs the same two releases as declared binaries, the actionlint
-  # and shellcheck rows of .github/ci-tools.yaml, which move with this row.
+  # actionlint hands each inline `run:` body, 0.11.0 in this image, and the pyflakes it hands each
+  # `shell: python` step, Alpine's py3-pyflakes 3.4.0. The Bazel test //.github/scripts:actionlint
+  # runs the same three releases as declared inputs, the actionlint, shellcheck and pyflakes rows
+  # of .github/ci-tools.yaml, which move with this row.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667

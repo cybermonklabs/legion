@@ -1294,6 +1294,25 @@ tools:
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
     mirror_member: ""
 
+  # Pyflakes, which actionlint runs on each `shell: python` step of a workflow, as a declared input
+  # of //.github/scripts:actionlint (bazel/tools/defs.bzl's pyflakes tool): the release the
+  # actionlint image's py3-pyflakes holds (.github/ci-images.yaml), which moves with that row. It
+  # is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads this row
+  # for the repository pyflakes. Its own pin. The digest is the one PyPI records for this file.
+  - name: pyflakes
+    version: 3.4.0
+    digest: b24f96fafb7d2ab0ec5075b7350b3d2d2218eab42003821c06344973d3ea2f58
+    digest_of: the source distribution pyflakes-3.4.0.tar.gz, whole
+    primary_source: pypi
+    primary: https://files.pythonhosted.org/packages/45/dc/fd034dc20b4b264b3d015808458391acbf9df40b1e54750ef175d39180b1/pyflakes-3.4.0.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://files.pythonhosted.org/packages/45/dc/fd034dc20b4b264b3d015808458391acbf9df40b1e54750ef175d39180b1/pyflakes-3.4.0.tar.gz
+    mirror_member: ""
+
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:

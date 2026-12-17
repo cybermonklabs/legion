@@ -93,24 +93,22 @@ def workflow_checks_targets():
     )
 
     # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml: the
-    # declared actionlint and ShellCheck (bazel/tools/defs.bzl), the releases the actionlint image
-    # of .github/ci-images.yaml carries, so its result is cached until one of them or a declared
-    # file changes. actionlint lints the workflows of the git repository it runs in, so it runs in
-    # source_tree_git's repository of the declared files (bazel/sh/checkout.sh). That image's
-    # pyflakes reads only a `shell: python` step, which no workflow has; -pyflakes= keeps a host
-    # one out, so a workflow that adds such a step needs a declared pyflakes first.
+    # declared actionlint, ShellCheck and Pyflakes (bazel/tools/defs.bzl), the releases the
+    # actionlint image of .github/ci-images.yaml carries, so its result is cached until one of them
+    # or a declared file changes. actionlint lints the workflows of the git repository it runs in,
+    # so it runs in source_tree_git's repository of the declared files (bazel/sh/checkout.sh).
     with_tools_test(
         name = "actionlint",
         args = ["--"] + [shell.quote(word) for word in [
             "actionlint",
             "-verbose",
-            "-pyflakes=",
             "-format",
             "{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
             "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}",
         ]],
         data = [
             "//:.github/actionlint.yaml",
+            "//:bazel_pins",
             "//:github_workflows",
             "//.github/actions:tree",
         ],
@@ -118,6 +116,7 @@ def workflow_checks_targets():
         test = "//bazel/sh:checkout.sh",
         tools = [
             "actionlint",
+            "pyflakes",
             "shellcheck",
             "source_tree_git",
         ],
