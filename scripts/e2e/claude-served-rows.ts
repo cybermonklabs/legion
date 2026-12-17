@@ -21,6 +21,7 @@ import {
 } from "./lib/served-rows-answer";
 import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
+import { loadStream } from "./lib/served-rows-load";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
 import {
@@ -166,6 +167,13 @@ const ROWS: Row[] = [
     hooks:
       "no: the Send is refused before any handoff, and the Stop is pressed while the answer is held",
     run: unrecordedLocalStop,
+  },
+  {
+    name: "load-stream",
+    check: "c-output-durability",
+    procedure: "Load (b): 200 Sends taken by their echo while one delivery stays owed",
+    hooks: "no: the sizes are the journal's, sampled between turns",
+    run: loadStream,
   },
 ];
 
