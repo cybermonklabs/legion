@@ -1921,7 +1921,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen, vectorProjects int) string {
 			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
 		walked := ""
 		if vectorProjects != 0 {
-			walked = "coalesce(" + own.project + " = any(" + searchParam(vectorProjects) + "::text[]), false)"
+			walked = "(coalesce(" + own.project + " = any(" + searchParam(vectorProjects) + "::text[]), false) and " + meaningVectorGraphsGate + ")"
 		}
 		legs.WriteString(searchOwnWindowLeg(own, visible, walked))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))

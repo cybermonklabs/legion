@@ -77,9 +77,10 @@ func (k searchKinds) hasVectorArm() bool {
 // searchMeaningVectorArms is the document and comment arms over meaning_vectors of the kinds of
 // searchMeaningUnindexedKinds the set ranks, each in the CTE names and columns the arm it replaces
 // gave the page (searchMeaningDocumentProjection, searchMeaningCommentJoinedProjection), under
-// window's filters, with the acting credential at seen and the arms' projects at projects.
+// window's filters, with the acting credential at seen and the arms' projects at projects, after
+// the CTE their walks' gate reads (meaningVectorGraphs).
 func searchMeaningVectorArms(window searchWindow, seen, projects int, kinds searchKinds) string {
-	var arms string
+	arms := meaningVectorGraphs(projects)
 	if kinds&(1<<searchDocumentKind) == 0 {
 		arms += searchMeaningVectorDocumentArm(window, seen, projects)
 	}
@@ -92,7 +93,9 @@ func searchMeaningVectorArms(window searchWindow, seen, projects int, kinds sear
 // searchMeaningVectorWalk is a vector arm's walk and its re-ranked candidates (name_walk and
 // name_candidates): the windows selection reads from meaning_vectors v, of kind and of the
 // projects at projects, nearest first by the prefix distance, up to meaningVectorWalkDepth, then
-// the searchWindowCandidates of them nearest by distance, the full halfvec's.
+// the searchWindowCandidates of them nearest by distance, the full halfvec's. Where
+// meaningVectorGraphsGate is false, a rebuild has swapped a graph in since the search read which
+// it walks, and the walk does not start.
 //
 // e is the window's embeddings row, read by its key inside the walk for its covers and for the
 // tests that it holds the vector of the current text (embedded_hash is content_hash) under the
@@ -111,7 +114,7 @@ func searchMeaningVectorWalk(name, kind, selection, joins, where string, project
   select ` + selection + `,
          v.embedding <=> $9::vector::halfvec(1536) as distance
     from meaning_vectors v` + joins + meaningVectorSourceRead(kind, "$11") + `, q
-   where v.project_key = any(` + searchParam(projects) + `::text[]) and v.kind = '` + kind + `' and v.model = $11` + where + `
+   where ` + meaningVectorGraphsGate + ` and v.project_key = any(` + searchParam(projects) + `::text[]) and v.kind = '` + kind + `' and v.model = $11` + where + `
    order by ` + meaningVectorPrefixDistance + `
    limit ` + strconv.Itoa(meaningVectorWalkDepth) + `
 ),
@@ -303,10 +306,27 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // owner's copies or their dead entries. tx's snapshot is the walk's: a write it sees has its dirty
 // row seen too, and a write it does not see hid nothing from it. The read runs in a savepoint of
 // its own, as embeddingProjectKeysFilled's does: a failure answers no project, which is the
-// statement the search ran before the arms, and rolls the savepoint back. A read that answers
-// releases it, so the locks the read took on each partition and graph (pg_relation_size's) last to
-// the transaction's end, and no rebuild can swap a graph in between the read and the statement
-// that walks it.
+// statement the search ran before the arms, and rolls the savepoint back.
+//
+// Before the read, the savepoint plans a statement over the candidates' partitions
+// (meaningVectorLocksSQL), which takes ACCESS SHARE on each partition and on each of its indexes,
+// and a read that answers releases the savepoint, so those locks last to the transaction's end.
+// The read's own pg_relation_size calls hold theirs only for the call. A rebuild that gives the
+// partition or the graph a new file under the same OID, a REINDEX, a VACUUM FULL or a CLUSTER,
+// needs a lock that conflicts with them, so one started after the read waits for the search to end
+// rather than land between the read and the statement that walks.
+//
+// REINDEX CONCURRENTLY is not held off by any lock a search can take: its swap takes none that
+// conflicts with ACCESS SHARE, and it waits only for transactions whose snapshot predates the
+// rebuild's validation. On PostgreSQL 18.6 it swapped a new graph in under a search that began
+// after that validation and held these locks, whose next statement planned its walk over the new
+// graph; only the marking of the old graph dead waited for the search. The swap changes which
+// index the name `<partition>_hnsw` names, and the search's repeatable-read snapshot
+// (beginSearchScan) still shows the old one, so the statement that walks reads again, once
+// planned, whether the catalog names the graphs and files the snapshot named
+// (meaningVectorGraphsGate). Where a swap landed, no vector arm walks, and the own-window legs
+// read the windows of every project's candidates, as the statement of before the arms does,
+// though the search's record still names +vectors.
 func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) []string {
 	if s.deps.MeaningVectors == nil {
 		return nil
@@ -320,7 +340,11 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return nil
 	}
-	indexes, err := store.ReadMeaningVectorIndexes(ctx, read, candidates)
+	var indexes []store.MeaningVectorIndex
+	_, err = read.Exec(ctx, meaningVectorLocksSQL, candidates)
+	if err == nil {
+		indexes, err = store.ReadMeaningVectorIndexes(ctx, read, candidates)
+	}
 	if err == nil {
 		err = read.Commit(ctx)
 	}
@@ -338,5 +362,44 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 	slices.Sort(projects)
 	return projects
 }
+
+// meaningVectorLocksSQL takes ACCESS SHARE on the partition of each project at $1 and on each of
+// its indexes, its graph among them, until the transaction it runs in ends, and reads no row: the
+// planner opens and locks every partition pruning leaves in, with its indexes, and it plans under
+// the custom plan every meaning scan takes (searchMeaningScan's plan_cache_mode), so it prunes by
+// $1 and locks no other project's partition, the default one among them. On a test database of 22
+// projects in a local container it took 0.23 ms for one project and 0.91 ms for 22 (medians of 200
+// warm runs, round trip included).
+const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where project_key = any($1::text[]) limit 0`
+
+// meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects bound at
+// projects: one row whose current is true where, for every one of them, the index the search's
+// snapshot names `<partition>_hnsw` is the one the catalog names so now, and the partition and
+// that index hold the files the snapshot gives them. The snapshot's view is read from pg_class;
+// the catalog's current one through to_regclass and pg_relation_filenode, which read the
+// catalog's own cache, as the planner does, so a swap the planner saw is seen here too. The
+// snapshot is the one meaningVectorProjects read the graphs in only because a search of the
+// present is a repeatable-read transaction (beginSearchScan): under read committed both views
+// would be the statement's own and the gate would hold whatever was swapped. In one project's
+// statement the CTE took 0.05 ms, and the statement's median moved from 62.2 to 62.5 ms against
+// the same text with the gate written true.
+func meaningVectorGraphs(projects int) string {
+	return `meaning_vector_graphs as materialized (
+  select coalesce(bool_and(coalesce(x.oid = to_regclass(format('public.%I', x.relname))::oid
+                                    and x.relfilenode = pg_relation_filenode(x.oid)
+                                    and c.relfilenode = pg_relation_filenode(c.oid), false)), false) as current
+    from unnest(` + searchParam(projects) + `::text[]) k
+    left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
+    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+),
+`
+}
+
+// meaningVectorGraphsGate is true where no rebuild has swapped a walked project's graph since the
+// search read which graphs it walks (meaningVectorGraphs). It holds no column of the statement, so
+// the planner evaluates it once, before the walk it guards starts. AND-ed into the own-window
+// legs' test of a walked project's candidate (searchOwnWindowLegs), it lets those legs read the
+// candidate's windows where the walks do not start.
+const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 
 const meaningVectorReadFailedLine = "dispatch search: reading the meaning vector graphs failed, so the search ranks documents and comments without them"
