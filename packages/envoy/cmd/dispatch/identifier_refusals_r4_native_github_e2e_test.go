@@ -1251,7 +1251,8 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
-			Background: []string{"delivery-reconcile"},
+			Background:        []string{"delivery-reconcile"},
+			GitHubFrontCloses: mode.name == "dropped-connection",
 		})
 		defer eph.stop(t)
 
