@@ -43,13 +43,17 @@ type Input struct {
 	QueueSettings QueueSettings
 }
 
-// Build is the group the bot would build at this pass: the first Size ready pull requests of the
-// window's admission list, in the order the group applies them (Order), each ready by every
-// required fact at its current head (Ready), with Size the configured maximum N. Every other
-// pull request of the admission list has one row in LeftOut, in judgement order, with its rank
-// and the code of the one fact that keeps it out: Ready's
-// code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one after the first
-// Size, and LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
+// Build is the group the bot would build at this pass: the first ready pull requests of the
+// window's admission list that fit its room, in the order the group applies them (Order), each
+// ready by every required fact at its current head (Ready). The room is the smallest of Size, the
+// configured maximum N, and the merge_queue rule's two settings (QueueSettings), since GitHub
+// builds and merges no more entries at once than either allows; N is the bot's own and never
+// changes with them. While either setting is unread the room is none, so no stale larger group
+// stays the latest. Every other pull request of the admission list has one row in LeftOut, in
+// judgement order, with its rank and the code of the one fact that keeps it out: Ready's code,
+// LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one past the room,
+// LeftOutFactNotRead with LeftOutFactQueueSettings for a ready one while a setting is unread, and
+// LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
 //
 // A layer of a stack is one whose base branch is not the default branch: its change is made on
 // the head branch of the layer below it, and the group applies one squash commit for each pull
@@ -87,7 +91,8 @@ func Build(in Input) Group {
 	}
 	lowers := lowerLayers(in.Evaluation)
 	judged := make(map[int]bool, len(ordered))
-	member := make(map[int]bool, min(size, len(ordered)))
+	room := in.QueueSettings.room(size)
+	member := make(map[int]bool, min(room, len(ordered)))
 	var judge func(admission mergewindow.Admission)
 	judge = func(admission mergewindow.Admission) {
 		if judged[admission.Number] {
@@ -141,8 +146,12 @@ func Build(in Input) Group {
 				return
 			}
 		}
-		if len(group.Members) == size {
-			left(LeftOut{Reason: LeftOutBeyondSize})
+		if len(group.Members) == room {
+			if !in.QueueSettings.read() {
+				left(LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactQueueSettings})
+			} else {
+				left(LeftOut{Reason: LeftOutBeyondSize})
+			}
 			return
 		}
 		member[pr.Number] = true

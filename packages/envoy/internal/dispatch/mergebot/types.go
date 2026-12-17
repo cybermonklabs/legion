@@ -121,7 +121,8 @@ const (
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
 	// unread, not published, or published by a daemon older than the verdict.
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
-	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
+	// LeftOutBeyondSize is a ready pull request past the group's room, the smallest of Size and
+	// the two merge queue settings (QueueSettings): the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
