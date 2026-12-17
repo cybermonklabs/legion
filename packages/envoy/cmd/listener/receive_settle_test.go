@@ -123,7 +123,7 @@ func (rig *receiverRig) awaitRecord(t *testing.T, what string, cond func(leaseRe
 	var last leaseRecord
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if entry, err := rig.lease.kv.Get(rig.lease.key); err == nil {
+		if entry, err := rig.lease.bucket().Get(rig.lease.key); err == nil {
 			if record, err := decodeLeaseRecord(entry.Value()); err == nil {
 				last = record
 				if cond(record) {

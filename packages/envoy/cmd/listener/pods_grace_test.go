@@ -284,7 +284,7 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 		t.Fatalf("the pass did not reach the release of %s's claim within 30 s", role)
 	}
 
-	if !stepLeaseDown(t, a.lease.kv, a.lease) {
+	if !stepLeaseDown(t, a.lease.bucket(), a.lease) {
 		t.Fatal("pod-a's lease did not step down while the pass's release was held")
 	}
 	a.claim(t, role, nextHolder)
