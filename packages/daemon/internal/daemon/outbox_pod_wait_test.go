@@ -726,7 +726,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 				t.Errorf("the architect's notice is of the role %q (%v), want the checker", role, err)
 			}
 			for _, want := range []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn",
-				"opens no update round", "ask the project's controller to resume one, with the `legion` tool's `escalate`"} {
+				"opens no update round", "resume one yourself with the `legion` tool's `resume_agent`. Give it issue " + issue.Key + " and that role"} {
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice %q does not name %q", notices[0], want)
 				}

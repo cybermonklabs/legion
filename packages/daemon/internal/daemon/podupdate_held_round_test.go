@@ -89,8 +89,8 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 
 // A round held past its bound by the operator's or the controller's suspension is told to the
 // issue's architect alone, and the controller's role topic gets nothing: the architect decides what
-// its tree does while the pod waits, asks a person to lift an operator's hold and asks the
-// controller to lift its own. The notice names the held agent, its holder and who lifts the hold,
+// its tree does while the pod waits, asks a person to lift an operator's hold and resumes an agent
+// the controller holds itself. The notice names the held agent, its holder and who lifts the hold,
 // and lists every claim the round asks.
 //
 // The negative control is the controller's role topic, whose live holder takes every controller
@@ -105,8 +105,8 @@ func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *te
 	}{
 		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it.",
 			lift: "To have this lifted, ask a person."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it.",
-			lift: "ask the controller to resume it with the `legion` tool's `escalate`"},
+		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller or you can resume it.",
+			lift: "resume it yourself with the `legion` tool's `resume_agent`"},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)

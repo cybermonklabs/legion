@@ -710,9 +710,8 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"Each round, the daemon's or yours, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
 		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
-			"If no role of %s runs in this pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. "+
-			"Name issue %s and pod %s in the reason. "+
-			"You are told this once for this pod.", issue, issue, issue, pod))
+			"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
+			"You are told this once for this pod.", issue, issue, issue))
 }
 
 // keptEnded is what a keep's message says of the round after stays, the sentence that says the pod

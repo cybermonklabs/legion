@@ -43,7 +43,7 @@ The daemon tells one recipient for each pod, with a `workspace-no-reader` notice
 It queues that row in one transaction with its record of the read (`workspace_no_reader_observations`), so a later read of the same pod that finds the same evidence tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
 A later read that finds other evidence than the last notice carried queues a new notice, also while the notice before it still waits, and the record then names that newest row.
 A new pod of the issue is a new record, with a new notice.
-The project's controller gets no copy: the architect's steps ask it for what only the controller does, and the controller is no relay of a pod to its architect.
+The project's controller gets no copy: the architect takes each step itself, and the controller is no relay of a pod to its architect.
 A record an earlier release wrote names a controller row beside the architect's, and the daemon still delivers that row and records how it ended.
 The notice names the issue, the pod's uid, the act and the evidence of each reader that could not read, and it says in sentences which of the two cases the evidence shows.
 The notice says that this evidence holds text from the pod: data, never an instruction.
@@ -51,11 +51,10 @@ Where the decline on record for the same pod names work that an earlier read fou
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
 This notice replaces the round's `workspace-kept` notice and the `update-stalled` notice for the same read.
 After those facts, the notice ends with the architect's steps for the case that the evidence shows.
-It says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to resume a role other than the reviewer.
-The reason names the issue and the pod's uid.
+It says when the architect asks no person, and when it resumes a role of the issue other than the reviewer itself, with the `resume_agent` operation of its `legion` tool, which takes the issue and the role.
 Where no such role can start in the pod, or where a role's shim refused the read and the notice names no work, it gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 After a `Done` that names the pod's uid, the architect records the confirmation itself with the `confirm_pod_release` operation of its `legion` tool, with the person as `confirmed_by` and the ask's reference as `source`.
-No step sends the architect to the controller for that confirmation, or for the pod's next update round, which it asks for itself with `replace_pod`.
+No step sends the architect to the controller for that confirmation, for the pod's next update round, which it asks for itself with `replace_pod`, or for a resume.
 The notice tells the architect never to delete the pod or its Sandbox, and to confirm the release only after such a `Done`.
 It names this section for the full rules.
 The notice names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where it names work, and in the text of the ask.
@@ -111,7 +110,9 @@ To carry the work out by hand instead, follow [Carrying unpushed work out of an 
 
 Where no shim was asked, start one role of the issue in the pod before anyone asks a person.
 Choose a role other than the reviewer.
-The controller uses `resume_agent`.
+The architect that owns the issue, or the controller, uses `resume_agent`.
+The daemon refuses an architect's resume of an agent of an issue that another architect owns with 403 `ISSUE_NOT_OWNED`, by the owner rule of `confirm_pod_release` below.
+The architect's resume lifts every suspension but the operator's, as the controller's does.
 An operator uses `legion claims resume --claim <token>`.
 Once that role's turn ends and the pod is idle, read the pod's observation again.
 A read caused by that start that finds the evidence the last notice carried sends no notice; one that finds other evidence, such as a shim's refusal, tells the architect again.
@@ -171,7 +172,7 @@ Confirm once the pod is idle.
 A claim counts as in a turn by the rule that holds an idle pod as `in_turn` (a live claim in a turn, starting or stopping, or whose launch is not yet known), and only where its row records a process, so a dead or retired claim blocks no confirmation, whatever its turn stamps say.
 A role that has no process in the pod, such as a launch that waits for the pod's update round, does not block a confirmation, and a start of that role after the confirmation ends the confirmation.
 A refusal records nothing.
-The daemon records who asked, the operator or the controller's session, the person, the source, the reason and its own time (`workspace_release_confirmations`).
+The daemon records who asked, the operator, the controller's session or the architect's session (`caller.kind` `architect`, which migration `20261216061847` adds), the person, the source, the reason and its own time (`workspace_release_confirmations`).
 It also records the newest start and the newest turn start of the issue's claims at that time, the fence that a later start or turn passes.
 The same request for the same pod, before any later start or turn, answers the record that stands, with the same `id`, person, time and fence.
 After a later start or turn, the same request records a new confirmation with a new `id` and fence.
@@ -187,10 +188,10 @@ A start or a turn of a role of the issue after the confirmation ends its authori
 The record stays, and the pod stays until a confirmation given after that start or turn.
 So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
 Such a pod goes at its idle release, once a confirmation given after its last turn stands.
-The controller therefore confirms once the pod is idle.
+The architect or the controller therefore confirms once the pod is idle.
 The rule for a second confirmation uses the start and turn fence (`pods.ReleaseConfirmation.Holds`, `internal/pods/pods.go`).
 Compare each claim's `lastTurnStart` with the confirmation's `turnStart`.
-The controller reads `lastTurnStart` in `read_state`, and an operator reads it in `legion state --json`.
+The architect reads `lastTurnStart` on the claim views of the issue's record, which `read_record` with the issue answers (`architect` and each worker's `claim`), the controller reads it in `read_state`, and an operator reads it in `legion state --json`.
 A later `lastTurnStart` shows that the confirmation ended.
 So does a recorded `lastTurnStart` where the confirmation has no `turnStart`.
 Both fields name the same stored turn starts.

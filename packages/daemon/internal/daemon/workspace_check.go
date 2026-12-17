@@ -44,8 +44,8 @@ import (
 // workspace holds nothing (declineRelease). The daemon pushes nothing on a role's behalf.
 //
 // A read that finds no path of the pod that can read the workspace (runtime.ErrNoWorkspaceReader,
-// noReaderOf) declines the release too, under hold workspace_no_reader, and tells the issue's
-// architect and the project's controller once for the pod (noReaderDecline); no timer reads such a
+// noReaderOf) declines the release too, under hold workspace_no_reader, and tells the architect
+// that owns the issue once for the pod (noReaderDecline); no timer reads such a
 // pod again (pods.DeclineUnreadRetry is for an ordinary failed read alone). Its decline keeps the
 // work an earlier read of the same pod found, which holds the pod for that work, and its notices
 // name it. Where a person's confirmation that the workspace of that very pod can go holds
@@ -661,9 +661,9 @@ const noReaderCarryWork = "The steps that carry that work out of the pod by hand
 // to do for what the read shows. The architect asks a person where a role's shim refused the read
 // and the decline keeps no work, or where no role can start in the pod to have its shim read it.
 // After that person's `Done`, which names the pod, it records the confirmation itself with the
-// `legion` tool's confirm_pod_release (noReaderPersonSteps): no step sends it to the controller for
-// that. A resume of a suspended role is still the controller's or the operator's act, so the
-// architect asks the controller for a resume alone.
+// `legion` tool's confirm_pod_release (noReaderPersonSteps), and where no role of the issue runs in
+// the pod it resumes one itself with resume_agent, which the daemon takes from the architect that
+// owns the issue: no step sends it to the controller for either.
 func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	var steps []string
 	switch shows {
@@ -671,9 +671,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push each commit to the branch of the working copy that holds it.", issue),
-			"If no such role runs, ask the project's controller to resume one.",
-			"Ask it with the `legion` tool's `escalate`.",
-			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
+			"If no such role runs, resume one yourself with the `legion` tool's `resume_agent`.",
+			fmt.Sprintf("Give it issue %s and that role.", issue),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
 			"Do not confirm the release while the decline keeps that work.",
@@ -681,9 +680,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderUnasked:
 		steps = []string{
 			"Ask no person whether the pod may go yet.",
-			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to resume one.", issue),
-			"Ask it with the `legion` tool's `escalate`.",
-			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, resume one yourself with the `legion` tool's `resume_agent`.", issue),
+			fmt.Sprintf("Give it issue %s and that role.", issue),
 			"The shim of that role then reads the workspace.",
 			"If that read finds no reader again with other evidence, the daemon tells you again.",
 			"If no such role can start in this pod, ask a person now, in one dispatch ask on the root issue of the tree.",
@@ -989,15 +987,13 @@ func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 // workspace and found work that no branch or tag on origin holds (failed nil), or could not read it
 // (failed). It names the pod, the state of each claim of the issue, what the read found or why it
 // failed, that the daemon pushes and saves nothing, what ends the hold, and how the work is pushed:
-// a role of the issue pushes it, which the architect has the controller resume where none runs,
-// since a resume is the controller's or the operator's act. The architect reads it in its session
-// and people read it in its history, so it follows
-// ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
+// a role of the issue pushes it, which the architect resumes itself where none runs
+// (resume_agent). The architect reads it in its session and people read it in its history, so it
+// follows ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
 func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
-	where, named := "The daemon did not delete the pod of "+issue, "issue "+issue
+	where := "The daemon did not delete the pod of " + issue
 	if pod != "" {
 		where += " (pod " + pod + ")"
-		named += " and pod " + pod
 	}
 	return keptNotice(issue, claims, work, failed,
 		where+". No role process runs in this pod, so the pod's launcher read its workspace before the delete.",
@@ -1005,9 +1001,8 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
 		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
-			"If no role of %s runs in this pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. "+
-			"Name %s in the reason. "+
-			"You are told this once for this pod.", issue, issue, named))
+			"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
+			"You are told this once for this pod.", issue, issue, issue))
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the

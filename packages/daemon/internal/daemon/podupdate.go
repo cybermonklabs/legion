@@ -2324,8 +2324,9 @@ func holdReason(held []supervise.Claim) string {
 // sentence names the holder, and names the operator only for the operator's own hold, which only
 // the operator lifts: the architect asks a person for it on Dispatch. The operator's resume lifts
 // the controller's hold as well, but a notice that named the operator there would send the
-// architect to a person for a resume the controller makes; for the controller's own hold, the
-// architect asks the controller, with an escalation, where its tree needs that agent's work.
+// architect to a person for a resume it makes itself: the daemon takes the resume of the
+// architect that owns the issue over the controller's hold (the API's agentDoor), so for that hold
+// the architect resumes the agent itself where its tree needs that agent's work.
 var holdWords = []struct {
 	by                               supervise.SuspendSource
 	suspended, resumes, suspensionOf string
@@ -2333,9 +2334,9 @@ var holdWords = []struct {
 }{
 	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension",
 		func(string) string { return askAPersonSteps }},
-	{supervise.SuspendedByController, "The controller suspended", "The controller can resume", "the controller's suspension",
+	{supervise.SuspendedByController, "The controller suspended", "The controller or you can resume", "the controller's suspension",
 		func(them string) string {
-			return "If your tree needs that work now, ask the controller to resume " + them + " with the `legion` tool's `escalate`."
+			return "If your tree needs that work now, resume " + them + " yourself with the `legion` tool's `resume_agent`."
 		}},
 }
 

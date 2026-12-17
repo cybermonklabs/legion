@@ -547,8 +547,9 @@ func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart
 // each once (waiterRoles), and what the pod was made without or before (podMadeList). It names
 // each claim by who suspended it, the operator (byOperator) or the controller (byController), and
 // says who lifts each hold: a person, on the architect's ask (askOnRootIssue), for the operator's;
-// the controller, which the architect asks with an escalation, for its own. The architect reads it
-// in its session and people read it in its history, so it follows ASD-STE100.
+// the architect itself, with resume_agent, which the daemon takes from the architect that owns the
+// issue, for the controller's, whose stop stays the controller's to make on an escalation. The
+// architect reads it in its session and people read it in its history, so it follows ASD-STE100.
 func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
 	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""
@@ -557,9 +558,10 @@ func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byControlle
 			"To have it resumed or stopped, ask a person. %s ", strings.Join(byOperator, ", "), askOnRootIssue)
 	}
 	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. The controller can resume or stop that claim. "+
-			"Ask the controller to resume or stop it with the `legion` tool's `escalate`. Name issue %s in the reason. ",
-			strings.Join(byController, ", "), issue)
+		held += fmt.Sprintf("The controller suspended %s. You can resume that claim yourself with the `legion` tool's `resume_agent`. "+
+			"Give it issue %s and the role of that claim. To have it stopped instead, ask the controller with the `legion` tool's `escalate`. "+
+			"Name issue %s in the reason. ",
+			strings.Join(byController, ", "), issue, issue)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+

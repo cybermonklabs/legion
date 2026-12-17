@@ -171,18 +171,17 @@ func podMadeList(waiters []podWaiter) string {
 // podWaitPauseHeldWords is what the issue's architect is told of waiters, the waits on pod of
 // issue, while the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and
 // why (podWaitLead), what holds the round back, and what ends the hold: a role of the pod that
-// becomes ready, which the architect asks the controller to resume where none runs. The architect
+// becomes ready, which the architect resumes itself where none runs (resume_agent). The architect
 // reads it in its session and people read it in its history, so it follows ASD-STE100.
 func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
 		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
 		"The hold ends when a role that the pod has becomes ready in the pod, or when the pod is deleted. "+
-		"If no role of %s runs in the pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. "+
-		"Name issue %s and pod %s in the reason. "+
+		"If no role of %s runs in the pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
 		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
 		"You are told this once.",
-		podWaitLead(issue, pod, waiters), issue, issue, pod)
+		podWaitLead(issue, pod, waiters), issue, issue)
 }
 
 // podWaitLimitHeldWords is what the issue's architect is told of waiters, the waits on pod of

@@ -7379,8 +7379,8 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // the issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
 // workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
 // (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found, what ends the wait and
-// who ends it: a role of the issue, which the architect has the controller resume where none
-// runs. For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the
+// who ends it: a role of the issue, which the architect resumes itself where none runs
+// (resume_agent). For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the
 // read's facts, points to the steps of the architect's workspace-no-reader notice of that pod
 // (record.WorkspaceNoReaderNotice, noReaderArchitectSteps) and to the full rules (noReaderRules).
 // The words are for a wait of an issue whose claims record no process in the pod and none waits on
@@ -7398,7 +7398,7 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Tell a role of %s in this pod to push that work.", issue, issue)
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs in this pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. Name issue %s and pod %s in the reason.", issue, issue, pod)
+		fmt.Sprintf("If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role.", issue, issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
