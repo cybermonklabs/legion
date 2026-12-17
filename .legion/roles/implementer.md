@@ -7,7 +7,7 @@
 | A test that fails, a flaky test or a CI job that fails | `skill://systematic-debugging` |
 | A change to a launch, a pod or the daemon's run | `skill://legion-fast-feedback`, and prove it with its live proof of `scripts/e2e/` |
 
-- **Your own checks before each push** are targeted:
+- **The commands of your checks:**
 
   - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`, and the same in `packages/envoy`.
 
@@ -21,7 +21,7 @@
 
   - `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` that you changed.
 
-  Finish each fix batch completely before you push it.
+  - `bazel test` on the label of each other test target that the change reaches, with the pod's Bazel bounds.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
   Under gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail: cite CI's run at the head for them.
