@@ -29,4 +29,6 @@ create table agent_sessions (
     listed_at timestamptz
 );
 
+-- This migration creates the table; no released binary writes it.
+-- squawk-ignore require-concurrent-index-creation
 create unique index agent_sessions_id_project on agent_sessions (id, project_key);

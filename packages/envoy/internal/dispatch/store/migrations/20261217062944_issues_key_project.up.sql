@@ -16,4 +16,5 @@
 --
 -- This builds an index. It rewrites and refuses no row, and the release before reads nothing of it,
 -- so a rollback is an image rollback.
+-- squawk-ignore require-concurrent-index-creation
 create unique index if not exists issues_key_project_key on issues (key, project_key);

@@ -337,12 +337,16 @@ func IssuesNamingBlocker(target string) string {
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// row was written again since takes the time of the payload's own event, at which it stood. Its
+// keys are the two issues' projects, which no write moves (the key trigger issue_links_keys copies
+// them), so they stood at the cut as they stand now.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		coalesce(l.created_at, s.created_at) as created_at,
+		i.project_key as project_key,
+		(select target.project_key from public.issues target where target.key = b.target_key) as target_project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
@@ -352,11 +356,13 @@ func issueLinksShadow(cut string) string {
 
 // issueExternalLinksShadow is each external link the issue's newest payload at the cut names. A
 // link the request gave no kind is stored as 'url' (api/issue_patch.go), and the payload, read
-// back from the table, carries the stored kind.
+// back from the table, carries the stored kind. Its key is the issue's project, which no write
+// moves.
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
@@ -370,13 +376,15 @@ func issueExternalLinksShadow(cut string) string {
 // the row or updates it in place (writeIssueComponents, api/issue_components.go); a present row
 // last written at or before the cut gives its times, and one written again since takes the time
 // of the payload's own event. The members of an explicit attachment are issue_component_members,
-// which no shadow holds: the component split is left out at a cut (reason M).
+// which no shadow holds: the component split is left out at a cut (reason M). Its key is the
+// issue's project, which no write moves.
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
 		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		coalesce(c.updated_at, s.created_at) as updated_at,
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
