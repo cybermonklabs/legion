@@ -338,7 +338,7 @@ func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
 		Project: "LEGION", Tree: issue, Title: "another issue on the project's default", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, c)
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.IssueClaims(r.ctx, issue)
 	if err != nil {
 		r.t.Fatalf("read the seeded claims: %v", err)
 	}

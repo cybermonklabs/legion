@@ -54,15 +54,35 @@ func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, ob
 // against dir (againstDir), as git read it for the push. An empty url names no destination.
 // A read that cannot run, fails or outlasts heldReadBound is an error naming url without its
 // credential, never a destination read as holding nothing.
+//
+// Where the guard's environment names the deployment's git origin with a CA bundle
+// (workspace.GitOriginFrom over workspace.GitBaseURLVariable and workspace.GitOriginCAFileVariable,
+// which every launch of a daemon with `git_base_url` is told), the command line carries one more
+// pair, http.<base>/.sslCAInfo=<bundle> (workspace.GitOrigin.CAPair): git applies it to URLs under
+// that base alone, so a read of any other host keeps the system's trust, and nothing of it is read
+// from a configuration file or an inherited GIT_CONFIG entry. An origin those variables name
+// malformed, or a bundle with no base, is an error, so the push is refused rather than read under
+// a trust nobody configured. A role sets the environment of the git that runs this hook, so this
+// is the deployment's defence and no boundary against the role (workspace.GitOrigin). With neither
+// variable the command line is the one it was before the setting existed.
 func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string, error) {
 	if url == "" {
 		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
+	}
+	base := g.base()
+	origin, err := workspace.GitOriginFrom(func(name string) (string, bool) { return lookup(base, name) })
+	if err != nil {
+		return nil, fmt.Errorf("the git origin the destination is read under: %w", err)
+	}
+	args := heldReadCredential
+	if pair, ok := origin.CAPair(); ok {
+		args = slices.Concat(heldReadCredential, []string{"-c", pair[0] + "=" + pair[1]})
 	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
-		argv:    gitArgv(slices.Concat(heldReadCredential, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
+		argv:    gitArgv(slices.Concat(args, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
 		dir:     "/",
 		inherit: heldReadInherits,
 		env:     readsNoConfigFile,

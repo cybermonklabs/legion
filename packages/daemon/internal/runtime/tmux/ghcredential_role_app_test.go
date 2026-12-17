@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -39,7 +40,7 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.DeploymentApps{critic: appauth.Review}, slog.Default()),
+			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, slog.Default()),
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return checker, nil },
@@ -74,7 +75,7 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	written := ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{
 		"sjawhar": ghconfig.Render("ghs_checker_launch_lease", string(appauth.Implement), staticCredentialExpiry),
 	}}
-	if _, err := ghconfig.WriteBundle(root(launched), written); err != nil {
+	if _, err := ghconfig.WriteBundle(root(launched), written, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

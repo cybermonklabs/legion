@@ -50,7 +50,7 @@ func TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest(t *testin
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, `{"message":"No commit found for SHA: `+missing+`"}`)
 	})
-	rig := &attributionRig{ctx: ctx, pool: pool, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	rig := &attributionRig{ctx: ctx, pool: pool, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())}
 
 	merged := time.Now().Add(-48 * time.Hour)
 	rig.merged(t, "acme/widgets", 1, commitNumbered(101), merged)

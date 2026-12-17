@@ -24,7 +24,7 @@ type forceNoStart struct{ refusal *intake.Refusal }
 
 func (e *forceNoStart) Error() string { return e.refusal.Message }
 
-func (a *Admission) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.ForceStart) (*intake.Refusal, error) {
+func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.ForceStart) (*intake.Refusal, error) {
 	saved, err := a.store.ForceStartDecision(ctx, tx, fact.RequestID)
 	if err != nil {
 		return nil, err

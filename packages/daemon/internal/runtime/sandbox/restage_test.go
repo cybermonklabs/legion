@@ -328,7 +328,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 // runtime's making holding no such projection fails the test, there being nothing to read.
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
 			continue
@@ -344,17 +344,18 @@ func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath 
 
 // ghItemsFor is what a gh volume projects for owners, in the order a launch of them builds it:
 // each owner's hosts.yml and config.yml under a directory of its own name, and the bundle's one
-// pairs file in the root after them (ghconfig.PairsFile), which every launch holding a directory
-// at all projects.
+// pairs file and the deployment's trusted list in the root after them (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), which every launch holding a directory at all projects.
 func ghItemsFor(owners ...string) []corev1.KeyToPath {
-	items := make([]corev1.KeyToPath, 0, 2*len(owners)+1)
+	items := make([]corev1.KeyToPath, 0, 2*len(owners)+2)
 	for _, owner := range owners {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 	}
 	if len(items) > 0 {
-		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	return items
 }
@@ -375,7 +376,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -443,6 +444,28 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	}
 }
 
+// A pod created before the trusted list existed projects no item for it, and a projection's
+// items are fixed for the pod's life, so its roles read no list and trust no repository until a
+// new pod replaces it. That is no drift: no update round opens over it, since no drift kind names
+// the list and the gh projection's reading reads no such item (ghProjectionOf), so the release
+// that brings the list replaces no pod, whatever the deployment trusts.
+func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"} }))
+	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	before := slices.DeleteFunc(ghItemsFor(staticDirs...), func(item corev1.KeyToPath) bool { return item.Key == PrepushRepositoriesKey })
+	projectGhItems(t, g, g.r, name, before)
+	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
+		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
+	}
+	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
+		if moved, drifted := g.r.movedGhDirs(g.pod(name), role); drifted {
+			t.Errorf("%s's gh directories read as moved (%s), want none: the pod holds every directory the daemon serves and projects the pairs file", role, moved.String())
+		}
+	}
+}
+
 // repositoryDirectory is a `<owner>/<repo>` gh directory, which a daemon before INFRA-2543 cut
 // one of for each repository of an owner beside the one its role writes to, and which no bundle
 // of this daemon holds: a lease reaches every repository its installation holds, so the owner's
@@ -479,7 +502,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	project := func(spec *corev1.PodSpec) {
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
-				if volume.Name == roleVolume(ghVolume, role) && volume.Secret != nil {
+				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
 					spec.Volumes[i].Secret.Items = slices.Clone(items)
 				}
 			}
@@ -500,7 +523,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
 	holds := func(spec corev1.PodSpec) bool {
 		for _, volume := range spec.Volumes {
-			if volume.Name == roleVolume(ghVolume, claim.RoleTester) && volume.Secret != nil {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleTester) && volume.Secret != nil {
 				return slices.Equal(volume.Secret.Items, items)
 			}
 		}
@@ -530,7 +553,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	projectARepositoryDirectory(t, g, g.r, testerLoc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	projected := slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(projected...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q", held, projected)
@@ -614,9 +637,9 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, nil, nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		if _, err := credential(context.Background(), role, recordedSmoke); err != nil {
+		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
@@ -664,7 +687,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -752,9 +775,10 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
-		// The bundle's pairs file is in both projections — every launch holding a directory
-		// projects it — so the added owner's own two items are what tell them apart.
-		if item.Key == GitHubPairsKey {
+		// The bundle's pairs file and the trusted list are in both projections — every launch
+		// holding a directory projects them — so the added owner's own two items are what tell
+		// them apart.
+		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue
 		}
 		if !slices.Contains(launched, item) || slices.Contains(ghItems(t, pod, claim.RoleTester), item) {
@@ -904,7 +928,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, agentSecretsKeyVolume):
+			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}

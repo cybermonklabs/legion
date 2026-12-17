@@ -11,4 +11,5 @@ go_test(
     name = "testdoc_test",
     srcs = ["testdoc_test.go"],
     embed = [":testdoc"],
+    tags = ["x86_64"],
 )

@@ -1246,7 +1246,8 @@
             "cap": 1,
             "p0": 0,
             "working": {
-              "count": 1
+              "count": 1,
+              "oldest": "2026-11-18T16:03:00Z"
             },
             "stopped": {
               "count": 0
@@ -1266,7 +1267,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 1 working (oldest 2026-11-18T16:03Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -1285,7 +1286,8 @@
               "session": "ses_legion_1_architect",
               "state": "working",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -1298,7 +1300,8 @@
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
-              "state": "working"
+              "state": "working",
+              "since": "2026-11-18T16:03:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.03333388888888889
@@ -1667,7 +1670,7 @@
             },
             "idle": {
               "count": 1,
-              "oldest": "2026-11-18T16:01:00Z"
+              "oldest": "2026-11-18T16:04:00Z"
             },
             "waitOnlyForSlot": {
               "count": 0
@@ -1675,7 +1678,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:04Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -1694,7 +1697,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -1708,7 +1713,7 @@
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
               "state": "idle",
-              "since": "2026-11-18T16:01:00Z"
+              "since": "2026-11-18T16:04:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.050000555555555555
@@ -2104,7 +2109,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -2493,7 +2500,7 @@
             },
             "idle": {
               "count": 1,
-              "oldest": "2026-11-18T16:01:00Z"
+              "oldest": "2026-11-18T16:04:00Z"
             },
             "waitOnlyForSlot": {
               "count": 0
@@ -2501,7 +2508,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:04Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -2520,7 +2527,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -2534,7 +2543,7 @@
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
               "state": "idle",
-              "since": "2026-11-18T16:01:00Z"
+              "since": "2026-11-18T16:04:00Z"
             },
             "waitingLine": {
               "place": 1,
@@ -2951,7 +2960,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -3382,7 +3393,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -3803,7 +3816,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -4238,7 +4253,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [

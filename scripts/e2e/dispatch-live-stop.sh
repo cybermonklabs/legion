@@ -184,7 +184,7 @@ archive() {
 install_tree() {
   (
     build_environment
-    cd -- "$work/$1" && native_build bun install --frozen-lockfile &&
+    cd -- "$work/$1" && native_build bun install --frozen-lockfile --ignore-scripts &&
       cd packages/contracts && native_build bun run build
   ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
@@ -257,8 +257,9 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
-    go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
-) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch or the listener did not build; see build-go.log'
+    go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
+    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
 # Claude runs are opt-in, leaving every existing Oh My Pi check and its model unchanged.
 claude_manifest=null
@@ -358,6 +359,9 @@ start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 'NATS to be ready' grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://127.0.0.1:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
 [[ $nats_url =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || fail 'NATS did not report its loopback port'
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\"" >"$evidence/logs/create-database.log" 2>&1 ||
   fail 'could not create the rig database; see create-database.log'
 database_created=1
@@ -368,24 +372,33 @@ printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-a
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 root="$work/head" dispatch_identity_start
 listener_port='' dispatch_port='' old_dispatch_port=''
-start_held listener listener_port ENVOY_LISTEN_FD -- \
-  env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-  PORT='{port}' ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url" \
-  "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+# Each setting is a --setting, so it is the service's environment and nothing else's: its value is
+# in no process's arguments, where every user of the machine would read it (the bearer tokens, and
+# Dispatch's database password and signing key below). PORT and the two URLs holding {port} are
+# --env, which held-port.py substitutes the port into.
+listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
+  ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url"
+  "${dispatch_identity_listener_env[@]}")
+setting_flags "${listener_settings[@]}"
+start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
+  --env 'PORT={port}' -- "$work/envoy-listener"
 envoy_url="http://127.0.0.1:$listener_port"
 until_true 60 'the listener to serve' curl -fsS --max-time 2 -H "@$work/envoy-auth-header" "$envoy_url/v1/sessions"
 dispatch_ready() {
   curl -fsS --max-time 2 "http://127.0.0.1:$1/healthz" | jq -e '.ok and .nats'
 }
 start_dispatch() {
-  start_held "$1" "$2" DISPATCH_LISTEN_FD -- \
-    env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL="$database_url" \
-    DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_FD=3 DISPATCH_PORT='{port}' \
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_SERVER_URL='http://127.0.0.1:{port}' DISPATCH_SIGNING_KEY="$signing_key" \
-    DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url" \
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" \
-    "${dispatch_identity_dispatch_env[@]}" "$work/dispatch"
+  local -a settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+    DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
+    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
+    DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
+    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+    "${dispatch_identity_dispatch_env[@]}")
+  setting_flags "${settings[@]}"
+  start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/dispatch"
   until_true 120 "$1 to serve with NATS" dispatch_ready "${!2}"
 }
 start_dispatch dispatch dispatch_port head

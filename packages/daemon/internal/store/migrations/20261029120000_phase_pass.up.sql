@@ -11,5 +11,7 @@
 --
 -- Every existing row takes its rounds as its pass: rounds was the completion key's counter before
 -- this split, so no live issue's key changes meaning across the deploy.
+--
+-- It carries no way back.
 alter table phases add column pass integer not null default 0;
 update phases set pass = rounds;

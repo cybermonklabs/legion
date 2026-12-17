@@ -386,6 +386,58 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}
 }
 
+// paneUserHellos is a runtime whose agents run as a pane user, holding the hello of each claim in
+// held (runtime.PaneUserHelloChecker); the rest of runtime.Runtime is a fake the resolver never
+// calls.
+type paneUserHellos struct {
+	runtime.Runtime
+	mu   sync.Mutex
+	held map[claim.Token]bool
+}
+
+var _ runtime.PaneUserHelloChecker = (*paneUserHellos)(nil)
+
+func (h *paneUserHellos) CheckPaneUserHello(token claim.Token) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held[token] {
+		return fmt.Errorf("the claim %s runs no process this daemon has confirmed runs as the pane user", token)
+	}
+	return nil
+}
+
+// confirm lets token's hello through from now on.
+func (h *paneUserHellos) confirm(token claim.Token) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.held, token)
+}
+
+// Under a pane user, the hello of a shim whose pane the runtime has not confirmed runs as that
+// user — a pane an earlier daemon left, read to run as the daemon's own user and waiting for its
+// replacement, or one a failed reconciliation never read — is answered with the runtime's reason,
+// which the worker stream answers by closing the connection unacked, so the shim redials and no
+// such agent is accepted once restoration releases the held hellos. The same token's hello is
+// accepted once the runtime confirms the claim's process.
+func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
+	t.Parallel()
+	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup.members.Store(claim.Token("a-claim"), &member{})
+	hellos := &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
+	sup.deps.Runtime = hellos
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	if _, _, _, known, err := resolve("a-real-boot-token"); known || err == nil || !strings.Contains(err.Error(), "a-claim") {
+		t.Fatalf("the hello of a claim whose pane the runtime has not confirmed = known %t, %v; want an error naming the claim, which the stream answers by closing the connection unacked", known, err)
+	}
+	hellos.confirm("a-claim")
+	if launched, generation, _, known, err := resolve("a-real-boot-token"); err != nil || !known || launched != claim.Token("a-claim") || generation != 1 {
+		t.Fatalf("the hello once the runtime confirmed the claim's process = (%q, %d, known=%t, %v), want (a-claim, 1, true, nil)", launched, generation, known, err)
+	}
+}
+
 // A registration in flight when the daemon's stop cuts its launch short — the process the launch
 // started registered while the launch still waited on the runtime — is refused, and the claim is
 // stored as the launch left it: launching at that generation with no process, no session and no

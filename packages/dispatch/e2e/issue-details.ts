@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { expandedState } from "./settled";
+import { setExpanded } from "./settled";
 
 /**
  * Today's issue header's Details (`web/src/features/issue/HeaderDetails.tsx`): the properties a
@@ -18,7 +18,7 @@ export function issueDetailsButton(page: Page): Locator {
  *  reader's choice is read from this browser as the header mounts. */
 export async function openIssueDetails(page: Page): Promise<Locator> {
   const button = issueDetailsButton(page);
-  if ((await expandedState("the issue header's Details", button)) === "shut") await button.click();
+  await setExpanded("the issue header's Details", button, "open");
   const panel = page.getByTestId("issue-header").getByTestId("issue-details");
   await expect(panel).toBeVisible();
   return panel;

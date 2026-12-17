@@ -15,6 +15,7 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     embed = [":podsafety"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",

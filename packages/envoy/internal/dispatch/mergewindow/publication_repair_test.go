@@ -2,6 +2,8 @@ package mergewindow_test
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,6 +60,105 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 				t.Fatalf("confirmed unchanged F made another write: %d -> %d", before, got)
 			}
 		})
+	}
+}
+
+// An acknowledged create logs GitHub's run even when its verdict cannot be saved locally.
+// A refused create and an output patch log no new run.
+func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	t.Run("journal-failure", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		h := x.h
+		h.Approve(2, x.q)
+		h.Pass()
+		first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+		publicationSQL(t, h, `create function refuse_success_journal() returns trigger language plpgsql as $$
+			begin if new.head_sha = '`+x.p+`' and new.conclusion = 'success' then
+				raise exception 'injected lost publication save'; end if; return new; end $$;
+			create trigger refuse_success_journal before insert or update on merge_window_verdicts
+			for each row execute function refuse_success_journal()`)
+		logged := logJSON(h.Evaluator)
+		h.Settle(2, x.q, "ci-ok")
+		h.Pass()
+		unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+		if unrecorded.ID <= first.ID {
+			t.Fatal("the replacement was not accepted by GitHub")
+		}
+		conclusion, title, id, ok := published(t, h, x.p)
+		if !ok || conclusion != "failure" || title != "Held by #2" || id != first.ID {
+			t.Fatalf("the refused verdict save changed the journal: got %s %q run %d (%t), want %+v", conclusion, title, id, ok, first)
+		}
+		requireLoggedErrorOnce(t, logged, "dispatch: merge window: record the posted check run", "injected lost publication save")
+		requireCreatedLines(t, logged, createdLine(x.p, "conclusion changed", unrecorded.ID))
+		if got := strings.Count(logged.Lines("dispatch: merge window: create a check run"), `"head":`); got != 1 {
+			t.Fatalf("the create log repeated or omitted head (%d times):\n%s", got, logged.String())
+		}
+	})
+	t.Run("create-success", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		h := x.h
+		logged := logJSON(h.Evaluator)
+		h.Pass()
+		created := x.w.require(t, "acknowledged create", create(x.p, "success", freeTitle(1)))[0]
+		latest := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+		conclusion, title, id, ok := published(t, h, x.p)
+		if latest.ID != created.ID || !ok || conclusion != "success" || title != freeTitle(1) || id != created.ID {
+			t.Fatalf("the acknowledged create was not recorded: GitHub=%+v journal=%s %q run %d (%t), want %+v", latest, conclusion, title, id, ok, created)
+		}
+		requireCreatedLines(t, logged, createdLine(x.p, "no posted run", created.ID))
+	})
+	t.Run("create-failure", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		h := x.h
+		logged := logJSON(h.Evaluator)
+		h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
+		h.Pass()
+		x.w.require(t, "GitHub refused the create")
+		if attempts := h.GitHub.Attempts(); attempts != 1 {
+			t.Fatalf("GitHub received %d writes, want the one refused create", attempts)
+		}
+		requireLoggedErrorOnce(t, logged, "dispatch: merge window: post the check run", "injected check write refusal")
+		if latest, ok := h.GitHub.LatestCheckRun(x.p); ok {
+			t.Fatalf("the refused create left a GitHub run: %+v", latest)
+		}
+		requireCreatedLines(t, logged)
+	})
+	t.Run("patch", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		h := x.h
+		h.Pass()
+		first := x.w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
+		h.Issue("ACME-1", "ACME", 3, "M")
+		logged := logJSON(h.Evaluator)
+		h.Pass()
+		patched := x.w.require(t, "changed rank patches the summary", patch(x.p))[0]
+		if patched.ID != first.ID || patched.Summary == first.Summary {
+			t.Fatalf("the patch did not change the original run's summary: first=%+v patched=%+v", first, patched)
+		}
+		latest := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+		if latest.ID != first.ID || latest.Summary != patched.Summary {
+			t.Fatalf("GitHub did not keep the patched run: latest=%+v patched=%+v", latest, patched)
+		}
+		requireCreatedLines(t, logged)
+	})
+}
+
+func requireLoggedErrorOnce(t *testing.T, logged *logtest.Buffer, msg, errSubstr string) {
+	t.Helper()
+	var count int
+	for _, record := range logtest.JSONLines(t, logged.String()) {
+		if record["msg"] == msg && strings.Contains(fmt.Sprint(record["error"]), errSubstr) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("logged %d %q errors matching %q, want 1:\n%s", count, msg, errSubstr, logged.String())
 	}
 }
 

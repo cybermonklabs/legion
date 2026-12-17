@@ -17,4 +17,5 @@ go_test(
         "renames_test.go",
     ],
     embed = [":ghrepo"],
+    tags = ["x86_64"],
 )

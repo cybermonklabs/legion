@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -230,5 +231,91 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 	var invalid *ErrInvalidCICheck
 	if err := refuseCICheckText(introducedCIChecks(tree, prior)); !errors.As(err, &invalid) || invalid.BlockID != "c1" {
 		t.Errorf("a write that changes the run of a check left breaking a rule = %v, want ErrInvalidCICheck naming c1", err)
+	}
+}
+
+// Applicability is independent of the way a check is proved, on both the native write
+// and browser settlement paths. CI's four rules still apply only to CI derivation.
+func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, attributes, invalid string
+	}{
+		{name: "ordinary before merge", attributes: `ci_repo="acme/legion" run="Read the source head."`},
+		{name: "ordinary after merge", attributes: `ci_repo="Acme/Legion.git" when="after_merge" run="Read the source branch."`},
+		{name: "ordinary default branch", attributes: `ci_repo="acme/legion" when="default_branch"`},
+		{name: "CI derived", attributes: ciCheckKept + ` ci_repo="acme/legion"`},
+		{name: "unscoped ordinary", attributes: `run="Read every required head."`},
+		{name: "blank scope", attributes: `ci_repo=" " run="Read every required head."`},
+		{name: "unscoped CI", attributes: ciCheckKept},
+		{name: "owner only", attributes: `ci_repo="acme"`, invalid: "ci_repo"},
+		{name: "extra path", attributes: `ci_repo="acme/legion/extra"`, invalid: "ci_repo"},
+		{name: "dot segment", attributes: `ci_repo="acme/.."`, invalid: "ci_repo"},
+		{name: "invalid CI repository", attributes: ciCheckKept + ` ci_repo="acme/a#b"`, invalid: "ci_repo"},
+		{name: "CI run still refused", attributes: ciCheckKept + ` ci_repo="acme/legion" run="Read it."`, invalid: "ci_check"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := pmdoc.Parse(ciCheckOf("c1", test.attributes))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = refuseCICheckText(introducedCIChecks(tree, nil))
+			if test.invalid == "" {
+				if err != nil {
+					t.Fatalf("valid applicability refused: %v", err)
+				}
+				return
+			}
+			var invalid *ErrInvalidCICheck
+			if !errors.As(err, &invalid) || invalid.Attribute != test.invalid {
+				t.Fatalf("write refusal = %v, want the %s rule", err, test.invalid)
+			}
+		})
+	}
+
+	database, service := blockIndexService(t)
+	document := writeIndexedDocument(t, database, service, "verification",
+		ciCheckOf("ordinary", `run="Read the source head."`))
+	if err := service.srv.Apply(context.Background(), document, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(txn *crdt.Transaction) {
+			for _, child := range fragment.Children() {
+				if element, ok := child.(*crdt.YXmlElement); ok && element.NodeName == "check" {
+					element.SetAttributeValue(txn, "ci_repo", "acme/legion")
+					return
+				}
+			}
+		})
+	}); err != nil {
+		t.Fatalf("seed ordinary ci_repo in live room: %v", err)
+	}
+	browserReplaceText(t, service, document, strings.Join([]string{
+		ciCheckOf("ordinary", `ci_repo="acme/legion" run="Read the source head."`),
+		ciCheckOf("ci", ciCheckKept+` ci_repo="acme/legion"`),
+		ciCheckOf("broken-ci", ciCheckKept+` ci_repo="acme/legion" run="Read it."`),
+		ciCheckOf("broken-repo", `ci_repo="acme/.." run="Read it."`),
+		ciCheckOf("both-broken", ciCheckKept+` ci_repo="acme/.." run="Read it."`),
+		ciCheckOf("unscoped", `when="after_merge" run="Read every required branch."`),
+	}, "\n"), model.Actor{Kind: "user", ID: "bob"})
+	settleBrowserWrite(t, service, document)
+	checks := map[string]CheckAttributes{}
+	for _, node := range checkBlockNodes(liveTree(t, service, document)) {
+		checks[node.ID()] = CheckAttributesOf(node)
+	}
+	for _, id := range []string{"ordinary", "ci", "broken-ci"} {
+		if checks[id].CIRepo != "acme/legion" {
+			t.Errorf("%s lost independently valid applicability: %+v", id, checks[id])
+		}
+	}
+	if checks["ci"].CICheck != "go-test" || checks["broken-ci"].CICheck != "" ||
+		checks["broken-repo"].CIRepo != "" || checks["both-broken"].CIRepo != "" || checks["both-broken"].CICheck != "" {
+		t.Fatalf("settlement did not repair the two attributes independently: %+v", checks)
+	}
+	if checks["unscoped"].When != "after_merge" || checks["unscoped"].Run != "Read every required branch." || checks["unscoped"].CIRepo != "" {
+		t.Fatalf("settlement changed an unscoped ordinary check: %+v", checks["unscoped"])
+	}
+	if got := invalidChecks(t, database); len(got) != 3 {
+		t.Fatalf("settlement emitted %+v, want one refusal for each of the three broken blocks", got)
 	}
 }

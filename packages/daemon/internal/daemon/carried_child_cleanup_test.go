@@ -69,7 +69,7 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	if !strings.Contains(logs.String(), "wait for its new pod") {
 		t.Fatalf("the implementer's resume did not reach its wait for a new pod:\n%s", logs.String())
 	}
-	stored, err := st.Claims(ctx)
+	stored, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 			SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 			Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
 			BootTimeout: 300 * time.Millisecond, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: 100 * time.Millisecond, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
-			Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, logger),
+			Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, logger),
 			ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, logger),
 			GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: logger,
 			RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,

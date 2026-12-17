@@ -63,7 +63,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -166,6 +166,7 @@ function ThreadTurnView({
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
           surface="inbox-thread-turn"
           tree={turn.tree}
+          wholeText
         />
       </div>
       {turn.note}
@@ -696,8 +697,8 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const live = useQuery(agentsQuery());
-  const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
+  const live = useAgentStates({ sessions: [sessionId] });
+  const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   // Read before the loading branches, because the mark below is a hook: the thread's own

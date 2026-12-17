@@ -25,7 +25,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
 	eraseFirstSourceTrailerKeys(t, ctx, pool, number)
-	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", number); got != issues.bystander {
@@ -34,11 +34,11 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 
 	fake := newFakeGitHub(t)
 	serveFirstSourcePull(t, fake, number, &pull)
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows again: %v", err)
 	}
 	var trailers []string

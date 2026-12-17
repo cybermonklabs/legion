@@ -39,6 +39,7 @@ go_test(
         "basegrid_test.go",
         "current_test.go",
         "deployment_kinds_test.go",
+        "duplicate_name_test.go",
         "export_test.go",
         "federation_test.go",
         "github_installations_test.go",

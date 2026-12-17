@@ -11,4 +11,5 @@ go_test(
     name = "testgolden_test",
     srcs = ["testgolden_test.go"],
     embed = [":testgolden"],
+    tags = ["x86_64"],
 )

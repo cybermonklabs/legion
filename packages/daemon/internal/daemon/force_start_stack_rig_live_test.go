@@ -45,7 +45,7 @@ type forceStackSignals struct {
 	samples atomic.Int64
 }
 
-func (s *forceStackSignals) read(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+func (s *forceStackSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 	s.samples.Add(1)
 	value := 0.0
 	if s.blocked.Load() {

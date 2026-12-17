@@ -19,24 +19,13 @@ import (
 // full, and the bytes are in a directory nobody wrote down. Six fixes to this paragraph in one
 // review were each a rendered path missing from it, found by a reader rather than by a check.
 //
-// This half of that guarantee does not read the guide. It reads reclaim_doc_extract.txt, this
-// package's own copy of the paragraph's two lists, which internal/textcheck's
-// TestTheReclaimExtractIsTheGuidesReclaimParagraph holds equal to the paragraph itself.
+// This test reads reclaim_doc_extract.txt, this package's copy of the paragraph's two lists,
+// not the guide. It parses paths under two headings, not the paragraph's prose.
 //
-// Reading the paragraph's shape — which bullet is a path the operator removes, which word inside
-// an exemption's reason is not a path on any list, where the paragraph ends — is that other test's
-// job, on the guide itself. That reading is not fastidiousness: an earlier version of this test
-// asked only whether the paragraph mentioned a path anywhere between its markers, and it passed
-// with /legion/uv/cache struck from the delete list, because an exemption's reason happens to
-// mention it. None of it is parsed here. This file reads a list of paths under two headings, which
-// is all the extract is.
-//
-// A delete-list path covers what sits under it, which is how `/legion/go` accounts for GOCACHE and
-// GOMODCACHE, and that coverage is the hole a coarsened bullet used to slip through: `/legion/uv`
-// in place of `/legion/uv/cache` accounted for every rendered path while telling the operator to
-// delete `/legion/uv/python/<issue>`, the interpreters an exemption exists to keep. The check that
-// closes that one, TestTheReclaimParagraphNeverDeletesWhatItExempts, is a property of the two
-// lists rather than of a rendered directory, so it went to internal/textcheck with them.
+// A delete-list path covers what sits under it, which is how `/legion/go` accounts for GOCACHE
+// and GOMODCACHE. Coverage alone does not prove that a deletion leaves every exemption intact:
+// `/legion/uv` would cover every rendered uv path while also deleting the interpreters under
+// `/legion/uv/python/<issue>` that an exemption exists to keep.
 //
 // What this cannot do: it reads the lists, not their grounds. It can say that /legion/scratch/data
 // is accounted for; it cannot say the sentence giving the reason is true, and an earlier head
@@ -46,14 +35,7 @@ import (
 const (
 	// reclaimExtract is read from this package's own directory.
 	reclaimExtract = "reclaim_doc_extract.txt"
-	// The two lines of it that open a list. The same two open the extract's lists for
-	// internal/textcheck's TestTheReclaimExtractIsTheGuidesReclaimParagraph, which keeps a parse
-	// of its own over this same file. The copy stands rather than being shared: that package may
-	// not import this one - doing so would make textcheck_test build the Kubernetes runtime and
-	// every package it imports - and internal/testdoc, which both import, leaves to each test a
-	// list whose shape is its own, as these two lists under their headings are. The two parses
-	// differ in one point, below: this one refuses a line outside TreeRoot, where that one takes it
-	// and lets the comparison with the guide refuse it.
+	// The two lines of the extract that open a list.
 	reclaimDeleteList = "delete:"
 	reclaimExemptList = "exempt:"
 )
@@ -162,9 +144,7 @@ func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 // reclaimExtractLists reads the extract's two lists: the paths the delete list tells the operator
 // to remove, and the paths the exemptions hold back. A line ending in a colon opens a list, every
 // other line is one path, and the blank lines and the `#` header saying what the file is are passed
-// over. The extract is written to be read that way, so this parse is a split and a switch and
-// shares no code with the markdown reading that holds the file to the guide: two parsers that agree
-// with each other while both drift are what a copy of a document is most at risk of.
+// over. This parser reads the extract, not the guide's Markdown.
 func reclaimExtractLists(t *testing.T) (deleted, exempt map[string]bool) {
 	t.Helper()
 	// Read it and fail when it cannot be read: a skip here would be an absence that reads exactly
@@ -193,9 +173,7 @@ func reclaimExtractLists(t *testing.T) (deleted, exempt map[string]bool) {
 			t.Fatalf("%s:%d: %q stands under neither %q nor %q, so which of the two lists it is on "+
 				"cannot be read", reclaimExtract, i+1, line, reclaimDeleteList, reclaimExemptList)
 		}
-		// TreeRoot itself is a path a list may name: it covers no rendered directory
-		// (namesPathOrAncestor stops short of it), but a delete list naming it swallows every
-		// exemption, which is a reading the lists must be held to.
+		// TreeRoot itself is accepted by the parser (namesPathOrAncestor stops short of it).
 		if !strings.HasPrefix(line, TreeRoot+"/") && line != TreeRoot {
 			t.Fatalf("%s:%d: %q is no path under %s, where this layout mounts the issue's volume: the "+
 				"lists are the paths the remedy names and nothing else", reclaimExtract, i+1, line, TreeRoot)

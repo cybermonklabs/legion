@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -20,7 +20,10 @@ test(
     mkdirSync(e2e, { recursive: true });
     mkdirSync(path.join(checkout, "packages/envoy"));
     mkdirSync(bin);
-    mkdirSync(path.join(work, "logs"));
+    const run = path.join(work, "runs", "0123456789abcdef");
+    const evidence = path.join(work, "run-logs", path.basename(run));
+    mkdirSync(run, { recursive: true });
+    mkdirSync(path.join(evidence, "logs"), { recursive: true });
     copyFileSync(
       path.join(root, "packages/dispatch/e2e/run-server.sh"),
       path.join(e2e, "run-server.sh")
@@ -47,7 +50,7 @@ test(
         "bash",
         "-euc",
         [
-          "root=$1 work=$2 evidence=$2 dispatch_pid=''",
+          "root=$1 work=$2 R=$2/runs/0123456789abcdef evidence=$2/run-logs/0123456789abcdef dispatch_pid=''",
           '. "$3"',
           rig("fail"),
           rig("start_dispatch"),
@@ -85,6 +88,10 @@ test(
       stdout: "port=8123\n",
       stderr: "",
     });
+    expect(readFileSync(path.join(evidence, "logs/dispatch.log"), "utf8")).toContain(
+      'msg="dispatch: listening" addr=127.0.0.1:8123'
+    );
+    expect(existsSync(path.join(run, "logs"))).toBe(false);
   },
   rowLimit(RIG_STEP)
 );

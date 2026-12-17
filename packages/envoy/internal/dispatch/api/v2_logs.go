@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,8 +50,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The position fields of this file's logs (R5; a post's corrections read correctionPosition,
-// v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
-// of the event that introduced each mention, and the caller's dismissed threads by when each was
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
@@ -143,7 +144,7 @@ type myThreadsV2Query struct {
 // myThreadsV2 is the body GET /api/v2/me/threads answers: the envelope, its total null under
 // state=dismissed (logPage), with the snapshot every row was read in beside it.
 type myThreadsV2 struct {
-	logPage[model.MyReplyRow]
+	logPage[displaymodel.MyReplyRow]
 	AsOf time.Time `json:"as_of"`
 }
 
@@ -423,7 +424,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -431,7 +432,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var lastSeq int64
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Deleted since documentOwnerFromRequest read it: a document nothing holds (R7).
+			// Removed since documentOwnerFromRequest read it, by an earlier build's removal, which
+			// kept no row: a document nothing holds.
 			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
@@ -579,7 +581,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	// The dismissed threads are every thread the caller has ever dismissed, read a page at a time
 	// from a position, so their total is not counted (null), as the global event log's is not;
 	// every other state's is the exact count readMyReplies read.
-	answer := myThreadsV2{logPage: logPage[model.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}

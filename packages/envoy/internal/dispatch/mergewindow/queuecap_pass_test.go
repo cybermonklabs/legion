@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -21,9 +20,12 @@ import (
 // newCapHarness is the harness with pull requests #1 (ACME-1 at P2), #2 (ACME-2 at P1) and #3
 // (ACME-3 at P3), each on main with a change of its own, approved and settled, and setting, which
 // gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value names.
+// The recorded base-branch required checks include the exact name merge-window, so a configured
+// cap applies.
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
 	for n, issue := range map[int]string{1: "ACME-1", 2: "ACME-2", 3: "ACME-3"} {
@@ -50,11 +52,12 @@ func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]str
 
 // The evaluator's pass posts what the cap its setting names decides, from the queue the
 // reconcile's read recorded: before a read of the queue, the queue is not read and no ready pull
-// request is freed; at a cap of 1, the highest-ranked takes the place and the others wait; once it
-// is in the queue, the others wait on a full queue, and since a wait's title names nothing that
-// moves, the new numbers are a patch of each waiting head's summary, posted after every create of
-// the pass, never a new run that would wake its merger; and a new value of the setting changes the
-// next pass's verdicts.
+// request is freed; at a cap of 1, the highest-ranked takes the place and the others wait, each
+// wait a patch of the failing run that said the queue was not read; once it is in the queue, its
+// run, still a success, takes the queued title as a patch, the others wait on a full queue, and
+// since a wait's title names nothing that moves, the new numbers are a patch of each waiting
+// head's summary, posted after every create of the pass, never a new run that would wake its
+// merger; and a new value of the setting changes the next pass's verdicts.
 func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -67,17 +70,17 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
-		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+		retitle(heads[1], capTitle(1, 1)), retitle(heads[3], capTitle(3, 1)))
 
 	group := h.Enqueue(2)
 	h.Pass()
-	posted := w.require(t, "#2 in the queue", create(heads[2], "success", queuedTitle(2)), create(group, "success", mergeGroupTitle),
+	posted := w.require(t, "#2 in the queue", retitle(heads[2], queuedTitle(2)), create(group, "success", mergeGroupTitle),
 		patch(heads[1]), patch(heads[3]))
 	for k, p := range posted {
-		if p.Method == http.MethodPatch && k < 2 {
+		if p.Method == http.MethodPatch && slices.ContainsFunc(posted[k+1:], func(later mergewindowtest.PostedCheckRun) bool { return later.Method == http.MethodPost }) {
 			t.Fatalf("#2 in the queue: the pass patched %s before a create; posted %+v", p.Head, posted)
 		}
-		if p.Method == http.MethodPatch && !strings.Contains(p.Summary, "the queue holds 1 entry and its cap is 1") {
+		if p.Method == http.MethodPatch && p.Head != heads[2] && !strings.Contains(p.Summary, "the queue holds 1 entry and its cap is 1") {
 			t.Fatalf("#2 in the queue: the patch of %s says %q, want the queue's new length", p.Head, p.Summary)
 		}
 	}
@@ -90,9 +93,10 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 // A patch of a wait's numbers never spends the half of either post bound kept for creates: it
 // reserves an attempt only while the installation's attempts of the last minute and hour stay under
 // CapWaitPostsPerMinute and CapWaitPostsPerHour. With a backlog of attempts in this repository and
-// another that leaves one attempt under the hour's share, the pass still creates every run it needs,
-// and patches one waiting head, the one whose numbers were posted longest ago, not the first by
-// head; the other's patch waits until the backlog leaves the hour, then posts.
+// another that leaves one attempt under the hour's share, the pass still creates every run it needs
+// and patches #2's run to its queued title, both on the whole of each bound, and patches one waiting
+// head, the one whose numbers were posted longest ago, not the first by head; the other's patch
+// waits until the backlog leaves the hour, then posts.
 func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -113,7 +117,7 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	}
 	group := h.Enqueue(2)
 	h.Pass()
-	w.require(t, "creates beside a full patch backlog", create(heads[2], "success", queuedTitle(2)), create(group, "success", mergeGroupTitle), patch(stale))
+	w.require(t, "creates beside a full patch backlog", retitle(heads[2], queuedTitle(2)), create(group, "success", mergeGroupTitle), patch(stale))
 	h.Clock.Advance(time.Minute + time.Second)
 	h.Pass()
 	w.require(t, "the backlog out of the hour", patch(fresh))
@@ -176,9 +180,9 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 }
 
 // twoRepositories is the harness judging two repositories, o/r with #1 and #2 and o/s with #3, #4
-// and #5 once opened, each at a cap of 1 over a queue of one entry, read, so every pull request
-// waits. Each window is o/r's facts with its own pull requests and its own queue; loading, where
-// set, runs as a repository's window is loaded.
+// and #5 once opened. Their rules require merge-window, and each has a cap of 1 over a queue of
+// one entry, read, so every pull request waits. Each window is o/r's facts with its own pull
+// requests and its own queue; loading, where set, runs as a repository's window is loaded.
 type twoRepositories struct {
 	h       *mergewindowtest.Harness
 	w       *writes
@@ -190,6 +194,7 @@ type twoRepositories struct {
 func newTwoRepositories(t *testing.T) *twoRepositories {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	h.Origin.Serve(t, "o/s")
 	repos := []string{mergewindowtest.Repo, "o/s"}
 	x := &twoRepositories{h: h, w: &writes{h: h}, heads: map[int]string{}, queues: map[string][]mergewindow.QueueEntry{
@@ -209,7 +214,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 		if x.loading != nil {
 			x.loading(repo)
 		}
-		s, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
+		s, err := delivery.NewAttributor().LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
 		if err != nil {
 			return s, err
 		}
@@ -422,6 +427,7 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
@@ -528,4 +534,29 @@ func TestTheEvaluatorKeepsTheRunOfAPullRequestInTheQueueWhileALateEnqueueWaitsFo
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "the queue read after the late enqueue")
+}
+
+// A changed requirement takes effect at the next real evaluator pass, without a new cap setting:
+// shadow mode frees all three ready heads, requiring the check holds two, and removing it frees
+// those two again.
+func TestQueueCapEvaluatorTracksRequiredCheckChanges(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.RequireChecks("ci-ok")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check is not required", create(heads[1], "success", freeTitle(1)),
+		create(heads[2], "success", freeTitle(2)), create(heads[3], "success", freeTitle(3)))
+
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check becomes required", create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+
+	h.RequireChecks("ci-ok")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check is no longer required", create(heads[1], "success", freeTitle(1)), create(heads[3], "success", freeTitle(3)))
 }

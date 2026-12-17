@@ -58,24 +58,29 @@ export interface AuthenticatedUser {
  *  and Dispatch refuses a machine's (`person`) every write with `SIGN_IN_REQUIRED`. A Dispatch
  *  older than the field leaves it out for every credential, and refuses a job's token outright.
  *
- *  `scopes` names the current resolved credential's OAuth permissions (`DISPATCH_SCOPES`),
- *  not its historical `act.scopes`. A browser holds `person`, `approve` and `p0`, plus
- *  `force-start` only through its person's explicit grant, resolved on every cookie request.
- *  A personal token holds its stored scopes plus explicit token grants. A Dispatch sign-in's
- *  token holds the approved `DISPATCH_SIGN_IN_SCOPES`, sorted. Both `p0` and `force-start`
+ *  `scopes` names the current resolved credential's OAuth permissions (`DISPATCH_SCOPES`), not
+ *  its historical `act.scopes`, which decide the routes it may call and whether it may make work
+ *  P0, create an issue or force start a run. A browser holds `person`, `approve`, `p0` and
+ *  `issue-create`, plus `force-start` only through its person's explicit grant, resolved on every
+ *  cookie request. A personal token holds its stored scopes plus explicit token grants. A
+ *  broker-issued token acting for its person holds `["person"]`, plus `approve` for a confirmed
+ *  box sign-in, and a Dispatch sign-in's token holds the approved `DISPATCH_SIGN_IN_SCOPES`,
+ *  sorted. Sign-ins and personal tokens may hold `issue-create` alone or beside `person`; default
+ *  personal-token mints omit `p0`, `issue-create` and `force-start`. Both `p0` and `force-start`
  *  require explicit consent. Force start is an independent capacity override, requires neither
  *  `person` nor `p0`, and enters no browser, broker or token default set. The configured
- *  `DISPATCH_FORCE_START_OWNER` seeds one person's explicit grant at boot. Minting, widening
- *  and consent delegate it only from a current holder, never from browser kind alone.
- *  Ordinary broker tokens acting for a person hold `person`, plus `approve` for a confirmed
- *  box sign-in. The shared token, verified service tokens and other broker tokens hold none.
- *  A read-only credential cannot hold `force-start`, `approve` or `p0`. It is answered
- *  `read` after the scopes it holds
+ *  `DISPATCH_FORCE_START_OWNER` seeds one person's explicit grant at boot. Minting, widening and
+ *  consent delegate it only from a current holder, never from browser kind alone. A Legion
+ *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
+ *  records, its plans and its role-holder publications. A project controller's own broker token,
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, answers
+ *  `["issue-create"]`: where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates
+ *  issues only in the one project it names. The shared token, a verified service token and every
+ *  other broker-issued token hold `[]`.
+ *  A read-only credential, a broker's or a person's, is answered
+ *  `read` after the scopes it holds, never beside `approve`, `p0`, `issue-create` or `force-start`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
- *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion
- *  daemon's own broker token answers `["legion-status"]`: where Dispatch runs with
- *  `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential write a Legion
- *  issue's status, take its `legion` label off, and move it out from under every labelled issue.
+ *  every credential that writes. A Dispatch older than read-only tokens names neither.
  *  The kind stays `agent` for a personal token holding `person`, because the kind names the
  *  credential and not the act; the person it acts for is `owner`.
  *

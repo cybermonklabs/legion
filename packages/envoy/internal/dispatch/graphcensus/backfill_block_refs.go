@@ -40,10 +40,9 @@ type blockRefRow struct {
 // against the gone node would answer from neither arm, since the old arm skips a marked row and
 // the tuple arm skips a gone node.
 //
-// The row's own source_seq is the event that stamped it, which is both the cause of its tuple
-// and that tuple's legacy_source_seq; a row with none takes the store's sentinel as its cause
-// and keeps no legacy sequence, exactly as the graph_edges arm over block_refs answers null
-// for it.
+// The row's source_seq is its publication position and becomes legacy_source_seq. Usually it
+// also names the tuple's cause. When it names references.published, that event's payload names
+// the indexed version's event instead, or null for the sentinel where no event recorded it.
 //
 // A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
 // written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
@@ -117,8 +116,10 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 
 // BlockRefRowsStatement is readBlockRefRows' selection: at most $5 of the block references naming
 // no node whose two ends fit the store's bound and whose document is not retired
-// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, each with its source_seq, or
-// $6, the store's sentinel, where it has none, and whether its block's node stands.
+// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, with its source_seq and
+// whether its block's node stands. The ninth column is its tuple's cause: a references.published
+// row takes the payload's version_event_id, or $6, the sentinel; another row takes source_seq,
+// or the sentinel where it has none. The cause probes events by its primary key.
 //
 // It leaves a retired document's rows out because the batch writes nothing of them: a walk that
 // listed them would take their documents' owner locks on every run only to read them retired, or
@@ -136,7 +137,12 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 // (TestTheBackfillsWalksReadOnlyTheirBatch).
 var BlockRefRowsStatement = `
 		select r.artifact_id::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id,
-		       r.created_at, r.source_seq, coalesce(r.source_seq, $6),
+		       r.created_at, r.source_seq, coalesce((
+		           select case when e.type = 'references.published'
+		                       then coalesce((e.payload->>'version_event_id')::bigint, $6)
+		                       else e.id end
+		           from events e where e.id = r.source_seq
+		       ), r.source_seq, $6),
 		       ` + blockNodeStands(`r`) + `
 		from block_refs r
 		where r.node_kind is null and octet_length(r.from_node) <= ` + addressBound + `

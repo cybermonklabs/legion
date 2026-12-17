@@ -1,0 +1,56 @@
+[
+  {
+    "id": "c48b34b6-410a-4baa-99a9-53bfe395b531",
+    "artifact_id": "2bc6816c-933d-47b0-bbc7-a3b318fa891b",
+    "version": 3,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": 1,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+    "ask_id": null,
+    "created_at": "2026-12-01T11:21:37.728664Z",
+    "content_sha256": "49c348aefcabd0ccf089324f1643d26a271345e49691af8710cf65ee312b6776",
+    "content_sha256_source": "insert"
+  },
+  {
+    "id": "506207c7-d1ac-4451-bf0a-ca9418e322e9",
+    "artifact_id": "2bc6816c-933d-47b0-bbc7-a3b318fa891b",
+    "version": 2,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": 1,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+    "ask_id": null,
+    "created_at": "2026-12-01T11:21:35.504058Z",
+    "content_sha256": "b0a8a28156cdedfb8451a5dabae5b67cd727c38b2aae9b0cdee484b93ba50156",
+    "content_sha256_source": "insert"
+  },
+  {
+    "id": "ba653cad-d1a1-40d3-851d-6e7f99845a43",
+    "artifact_id": "2bc6816c-933d-47b0-bbc7-a3b318fa891b",
+    "version": 1,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": null,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:21:33.412441Z",
+    "content_sha256": "17c4f89b66c5235fa622bc01218ec9d4728129258731c6e096ed904670931749",
+    "content_sha256_source": "insert"
+  }
+]

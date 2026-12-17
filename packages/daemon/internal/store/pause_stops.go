@@ -314,8 +314,8 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 // heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
 // deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
 // token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
-// the pod is gone: an issue's suspension for a close, a park, a linger or a production check's
-// look, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
+// the pod is gone: an issue's suspension for a close, a park, a linger or its last production
+// check's close, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
 // (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
 // (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the
 // pause's Dispatch key, which the token lowercases.
@@ -392,7 +392,7 @@ const (
 // caller wakes the lifecycle lane of each key once the transaction commits.
 func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `update outbox set next_at = $4
-		where `+pauseStopRows+` and split_part(issue, '-', 1) = $1 and (issue = $2 or payload->>'issue' = $2)
+		where `+pauseStopRows+` and project = $1 and (issue = $2 or payload->>'issue' = $2)
 		and payload->>'role' = $3 and next_at > $4 returning issue`,
 		project, issue, string(role), at)
 	if err != nil {

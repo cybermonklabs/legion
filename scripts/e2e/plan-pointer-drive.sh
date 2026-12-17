@@ -138,9 +138,9 @@
 # is the line the daemon sends, which the daemon's own tests own; the session holds no `legion`
 # tool, no jj workspace and no GitHub, so it completes no phase and opens no pull request; Envoy
 # is an address nothing listens on, so no role topic and no message reach the session; and
-# `skills/legion-worker/SKILL.md` is the one this box has installed for a session's `skill://`
-# read, never the checkout's, so a change to that file is read by this drive rather than driven by
-# it. With --tasks 2, a run whose two files name the same design does not say whether the session
+# a session's `skill://` reads resolve to the skills installed on the box, never the checkout's,
+# so a change to a skill file here is read by this drive rather than driven by it.
+# With --tasks 2, a run whose two files name the same design does not say whether the session
 # read the plan again: it says only that the second file carries no newer design. Two arms over a
 # few runs are a reproduction and a control, not a rate.
 set -euo pipefail

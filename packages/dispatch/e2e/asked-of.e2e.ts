@@ -272,8 +272,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     const aliceReplies = await alice.newPage();
     const bobReplies = await bob.newPage();
-    await aliceReplies.goto("/?type=reply");
-    await bobReplies.goto("/?type=reply");
+    // An ask's thread row is the type of its ask, so these threads are listed under Question.
+    await aliceReplies.goto("/?type=question");
+    await bobReplies.goto("/?type=question");
     await expect(inboxRow(aliceReplies, replyRowId(moved.id))).toBeVisible();
     await expect(inboxRow(bobReplies, replyRowId(moved.id))).toHaveCount(0);
 

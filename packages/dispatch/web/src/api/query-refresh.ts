@@ -6,6 +6,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
+import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
@@ -50,7 +51,11 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
+ * one this scheduler starts, a mount's, a mutation's - pays it, except for a read of an infinite
+ * query's next or previous page (`fetchNextPage`, TanStack's `fetchMore`). That read does not
+ * refresh pages already held. A new comment thread can precede the cursor while the Conversation
+ * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
+ * first page can read it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
 
@@ -135,7 +140,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
-      state.started.set(hash, Date.now());
+      // A next or previous page's read starts no fetch of the pages the query holds.
+      if (action.meta?.fetchMore === undefined) {
+        state.started.set(hash, Date.now());
+      }
       return;
     }
     if (action.type === "error") {
@@ -345,7 +353,8 @@ function driveAfter(
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
  * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above.
+ * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
+ * the rest, each part in the order it was reached.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -403,6 +412,13 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     }
     accepted.push(query);
   }
+  // A refresh's reads may be sent a few at a time, in the order it owes them: what the reader sees
+  // goes first. The sort is stable, so each part keeps its order.
+  accepted.sort(
+    (first, second) =>
+      Number(queryScreenState(queryClient, second.queryHash) === "on") -
+      Number(queryScreenState(queryClient, first.queryHash) === "on")
+  );
   for (const query of accepted) {
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);

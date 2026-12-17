@@ -11,4 +11,5 @@ go_test(
     name = "termsafe_test",
     srcs = ["termsafe_test.go"],
     embed = [":termsafe"],
+    tags = ["x86_64"],
 )

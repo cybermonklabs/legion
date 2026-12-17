@@ -91,6 +91,27 @@ func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string
 		limit 1)`
 }
 
+// StandingDocumentSQL is the ref_key of the document the node whose kind and store id are the SQL
+// kindExpr and idExpr stands on, as a scalar expression, null where it stands on none. It walks as
+// StandingIssueSQL walks (standingWalkSQL), up through every node of a standing kind to the first
+// node of any other kind, and answers that node's own id where it is a document, the ref_key the
+// store keys it by, and the ref_key its id names before the `#` where it is a block of one
+// (`<ref_key>#<block id>`); an issue, an ask, a comment, a message and a block of one of those
+// answer null. It reads no artifacts row, so it answers the address a removed document held too.
+// api's writes read the row at that address for its deleted mark (refuseDeletedStandingDocument):
+// a new lens, finding or risk, and the state, the settle and a pointer of a node that exists.
+func StandingDocumentSQL(kindExpr, idExpr string) string {
+	address := graphstore.AddressKindSQL(`standing_document.kind`, `standing_document.id`)
+	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil) + `
+		select case ` + address + `
+			when '` + graphstore.KindArtifact + `' then standing_document.id
+			when '` + BlockNodeKind + `' then split_part(standing_document.id, '#', 1)
+		end
+		from standing_document
+		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
+		limit 1)`
+}
+
 // walkColumn is one column the part_of walk of standingWalkSQL carries beside each node's kind and
 // id: its name, its value at the node the walk starts at, and its value at each node a step
 // reaches, written over the walk's row of the node the step leaves.
@@ -129,10 +150,12 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 // row is gone, or another row stands at the address. So a lens on a removed document, the findings
 // under it, the risks under it and every lens on one of those are stale, whatever build removed the
 // document and whatever build made a row at its address since, since a row's id never moves and no
-// build gives a new row an old one's. A lens on a retired document, or on a block a version
-// removed, is not stale: the row stands. A lens that records no row - one on no document, or one
-// the store holds from before the rule - is not stale either, and neither is a node of any other
-// kind, whose walk stops at itself.
+// build gives a new row an old one's. A lens on a retired document, on a deleted one, whose
+// delete keeps its row, or on a block a version removed, is not stale: the row stands, so a lens
+// on a deleted document stays live, with all that stands under it, through the delete and the
+// restore. A lens that records no row - one on no document, or one the store holds from before
+// the rule - is not stale either, and neither is a node of any other kind, whose walk stops at
+// itself.
 //
 // Only the lens at the foot of the walk, the one that stands on no node of a standing kind, can
 // record a row, so the test is of that one: the walk carries each node's child where the child is
@@ -213,7 +236,8 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 
 // issueOfSQL is the issue key of the node of no standing kind whose kind and store id are the
 // SQL kindExpr and idExpr, as every loader of those kinds answers its IssueKey: an issue is its
-// own key; a document (by its ref_key, as the store keys it) belongs to its issue; an ask, a
+// own key; a document (by its ref_key, as the store keys it) belongs to its issue; a recorded
+// result to its check's issue, read by the text of its id through check_results_id_text; an ask, a
 // comment or a message to its issue; and a block, named `<owner>#<block id>`, belongs to its
 // owner's issue, the item whose kind and uuid the owner spells (`comment/<uuid>`) or else the
 // document whose ref_key it is, whichever block kind names it, each document's issue read through
@@ -231,7 +255,8 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
-			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) +
+			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
+			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
@@ -264,7 +289,7 @@ func spelledDocumentIssueSQL(address string) string {
 //   - A lens's is its verdict (graphstore.AttributeVerdict), and where it holds none, the words of
 //     its kind (LensKindSQL), so a lens with no verdict yet still reads as the kind of analysis it
 //     is; one with neither reads empty.
-//   - A finding's is the newest value of its `text` tuple (graphstore.AttributeText).
+//   - A finding's is the newest value of its `text` tuple (FindingTextSQL).
 //   - A risk's is its heading (graphstore.AttributeHeading).
 //   - A constraint's is its standard, or its measurement where it holds no standard.
 var standingText = map[string]func(alias, param string) string{
@@ -272,15 +297,7 @@ var standingText = map[string]func(alias, param string) string{
 		return `coalesce(nullif(` + alias + `.attributes->>'` + graphstore.AttributeVerdict + `', ''), (
 			` + LensKindSQL(alias, `kind_node.attributes->>'`+graphstore.AttributeWords+`'`, param) + `), '')`
 	},
-	graphstore.KindLensBlock: func(alias, _ string) string {
-		return `coalesce((
-			select case when said.asserted then said.to_id end
-			from graph_tuples said
-			where said.from_kind = ` + alias + `.kind and said.from_id = ` + alias + `.id
-				and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
-			order by said.seq desc
-			limit 1), '')`
-	},
+	graphstore.KindLensBlock: func(alias, _ string) string { return FindingTextSQL(alias) },
 	graphstore.KindRisk: func(alias, _ string) string {
 		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeHeading + `', '')`
 	},
@@ -288,6 +305,22 @@ var standingText = map[string]func(alias, param string) string{
 		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeStandard + `', ` +
 			alias + `.attributes->>'` + graphstore.AttributeMeasurement + `', '')`
 	},
+}
+
+// FindingTextSQL is the text of the finding whose graph_nodes row alias names: the newest value of
+// its `text` tuple (graphstore.AttributeText), a value tuple of its block node and no attribute of
+// its row, and the empty string where that tuple was retracted or the finding holds none. It is
+// the one reading of a finding's text, which every read of one takes (standingText) and the
+// background display tree fill takes too (texttreefill), so the fill stores the tree of the text
+// the reads answer.
+func FindingTextSQL(alias string) string {
+	return `coalesce((
+			select case when said.asserted then said.to_id end
+			from graph_tuples said
+			where said.from_kind = ` + alias + `.kind and said.from_id = ` + alias + `.id
+				and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
+			order by said.seq desc
+			limit 1), '')`
 }
 
 // LensKindSQL is the read of the kind of the lens whose graph_nodes row alias names, for the

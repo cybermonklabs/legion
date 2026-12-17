@@ -138,14 +138,9 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	})
 }
 
-// TestForwardMergeOnly asks the worker whether each To only merges the base into its From and
-// resolves no conflict doing so. A merge of main whose tree is the one a re-merge of its parents
-// writes does; a commit of its own, a merge of a branch main lacks and a merge of a commit main
-// lacks do not, and neither do three merges of main whose other parents main holds: one that
-// resolved a conflict, whose re-merge conflicts, one that adds an edit, whose re-merge is clean
-// and writes another tree, and one of three parents. A merge with main as its first parent, as
-// `jj new main@origin @` makes, is judged the same: a clean one does, and one that resolved the
-// same conflict does not.
+// TestForwardMergeOnly reads both carry rules from the HTTP worker. ForwardMergeOnly accepts
+// only clean base merges with their clean trees. BaseMergesOnly also accepts conflict resolutions,
+// in either parent order, but not ordinary edits, edited clean merges or octopus merges.
 // Each successful answer also lists its conflict merges, including when an ordinary commit
 // prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
 // Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
@@ -193,12 +188,19 @@ func TestForwardMergeOnly(t *testing.T) {
 	// hold the resolution; and, with the base as the first parent, a clean merge of main and a
 	// merge of main that resolved a conflict.
 	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}}
+	wantBase := []bool{true, false, false, false, false, true, false, false, false, false, false, true, true}
+	if len(r.Answers) != len(pairs) {
+		t.Fatalf("got %d answers, want %d", len(r.Answers), len(pairs))
+	}
 	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false, true, false} {
 		if r.Answers[i].Error != "" || r.Answers[i].ForwardMergeOnly != want || !reflect.DeepEqual(r.Answers[i].Pair, pairs[i]) {
 			t.Errorf("pair %d: got %+v, want %v", i, r.Answers[i], want)
 		}
 		if r.Answers[i].ConflictMerges == nil || !slices.Equal(r.Answers[i].ConflictMerges, wantMerges[i]) {
 			t.Errorf("pair %d: conflict merges = %v, want non-nil %v", i, r.Answers[i].ConflictMerges, wantMerges[i])
+		}
+		if r.Answers[i].BaseMergesOnly != wantBase[i] {
+			t.Errorf("pair %d: base merges only = %t, want %t", i, r.Answers[i].BaseMergesOnly, wantBase[i])
 		}
 	}
 	before, _ := conflicts.Stats(handler, "o/r")
@@ -248,8 +250,8 @@ func TestForwardMergeOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, want := range []conflicts.ForwardMergeAnswer{
-			{Pair: stacked[0], ForwardMergeOnly: true, ConflictMerges: []string{}},
-			{Pair: stacked[1], ConflictMerges: []string{st.resolved}},
+			{Pair: stacked[0], ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}},
+			{Pair: stacked[1], BaseMergesOnly: true, ConflictMerges: []string{st.resolved}},
 		} {
 			if !reflect.DeepEqual(got.Answers[i], want) {
 				t.Errorf("pair %d at the lower layer's head: got %+v, want %+v", i, got.Answers[i], want)

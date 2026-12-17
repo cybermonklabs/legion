@@ -371,6 +371,11 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
+/** The entry chunks this process and all live processes currently serve. */
+export function getDashboardBuilds(options: ApiOptions = {}) {
+  return get("/api/v1/dashboard/builds", {}, options);
+}
+
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
   return post("/api/v1/projects", { body: input }, options);
 }
@@ -481,6 +486,12 @@ export function recordCheckResult(
   options: ApiOptions = { as: "agent" }
 ) {
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
+}
+
+/** `POST /api/v1/deploys`: one deploy of `program` from `repo` at `commit`, which the results
+ *  read compares a check of that program's production with. */
+export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v1/deploys", { body: input }, options);
 }
 
 /** `POST /api/v1/results/{id}/retract`: one recorded result marked wrong, with the reason it
@@ -647,6 +658,12 @@ export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions 
     { body: { snoozed_until: snoozedUntil }, params: { id } },
     options
   );
+}
+
+/** `DELETE /api/v1/me/asks/{id}/snooze`: ends the caller's own snooze on an Inbox row, as the
+ *  page's Un-snooze does. */
+export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 /** The Agents page's rows: every live Envoy session merged with its Dispatch activity. */
@@ -1368,12 +1385,12 @@ export function putStep(
 
 /** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
  *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
- *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
- *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
- *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
- *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
- *  a write, such as the architect of a P0 issue filing a child under it with no p0, and for the role
- *  a recorded result stores: the role its recording session holds on the issue. */
+ *  bearer, naming the session `legion-daemon:<PROJECT>`. The shared bearer may name that session
+ *  in the body, and a project of the harness has `proven_sessions` off, so the session it names is
+ *  taken at its word (the route's comment in `issue_role_holders.go`). The server reads the set
+ *  where a role decides a write, such as the architect of a P0 issue filing a child under it with
+ *  no p0, and for the role a recorded result stores: the role its recording session holds on the
+ *  issue. */
 export function putIssueRoleHolders(
   key: string,
   holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>

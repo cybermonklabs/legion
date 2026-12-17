@@ -14,6 +14,7 @@ bun_test(
     ) + ["//packages/cipher-client:srcs"],
     directory = "packages/envoy",
     script = None,
+    tags = ["x86_64"],
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the typecheck of approve-check's session

@@ -525,12 +525,13 @@ type objectPassDebt struct {
 // process's first, and one an interval after the process's last pass. A
 // document node with no row behind it can mean nothing else: every writer of this build writes a
 // node in the transaction that writes its row, and the pass writes one only for a row that stands
-// under the owner locks it takes. The sweep states such a node gone as this build's own removal of
-// the document states it (api's removeArtifact), under the removal's own event, and nothing beneath
-// it, so the store keeps every statement it held and the history of a removed document is one
-// whichever build served the removal; a node whose row a create of this build commits meanwhile is
-// left, since the sweep reads under its lock of the node whether a row stands. The lenses on such a
-// document are stale, and the stale sweep below takes them gone.
+// under the owner locks it takes. The sweep states such a node gone as a release whose removal
+// states the node gone states it (graphcensus.StateOrphanedGone), under the removal's own event,
+// and nothing beneath it, so the store keeps every statement it held and the history of a removed
+// document is one whichever build served the removal; this build's delete keeps the row and leaves
+// no such node. A node whose row a create of this build commits meanwhile is left, since the sweep
+// reads under its lock of the node whether a row stands. The lenses on such a document are stale,
+// and the stale sweep below takes them gone.
 //
 // Then, in one transaction of its own, it states gone every lens whose recorded row no longer
 // stands at its document's address, each with its whole part_of subtree (graphcensus's
@@ -538,7 +539,7 @@ type objectPassDebt struct {
 // removes a document and states nothing, or states its node gone and nothing beneath it, or makes a
 // new document at the address, and none of them takes a lens gone, while every read answers such a
 // lens as gone already (refs.StaleSQL). So no lens a removal by an earlier build left stale stays
-// live in the store.
+// live in the store. A document this build's delete marks keeps its row, so no lens on it is stale.
 //
 // It runs after the event read has committed and outside its transaction, each batch in a
 // transaction of its own that takes its rows' owner locks first (graphcensus's writeObjectBatch),

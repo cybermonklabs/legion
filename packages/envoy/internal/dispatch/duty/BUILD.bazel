@@ -15,11 +15,13 @@ go_library(
         "session_lock.go",
         "ticker.go",
         "woken.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/retry",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -35,6 +37,7 @@ go_test(
         "exclusive_test.go",
         "export_test.go",
         "hold_test.go",
+        "marked_log_helpers_test.go",
         "on_nil_clock_test.go",
         "parallel_rule_test.go",
         "repair_waits_test.go",
@@ -44,12 +47,16 @@ go_test(
         "session_lock_test.go",
         "ticker_test.go",
         "woken_test.go",
+        "work_test.go",
     ],
     args = [
         "-test.skip",
         anchored(ALONE),
     ],  # keep
     embed = [":duty"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -76,5 +83,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from duty_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

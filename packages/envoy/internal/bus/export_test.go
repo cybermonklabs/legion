@@ -116,6 +116,12 @@ func (c *Client) ReconnectWorkDone() bool {
 	return !c.reconnectRunning && len(c.reconnectQueue) == 0
 }
 
+// RequestOutcomeForTest gives the external window tests the production reply classifier.
+var RequestOutcomeForTest = requestOutcome
+
+// ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
+var ExpectedStreamMismatch = expectedStreamMismatch
+
 // WithBeforeRequestFlush runs before on the goroutine that flushes a Request's publish, right
 // before that flush begins, so a test outside the package can have the connection lost by the time
 // the flush starts - the interleaving in which nats.go answers the flush with nothing, having

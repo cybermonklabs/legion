@@ -25,10 +25,9 @@ const DeployedEventType = "issue.deployed"
 // every unpublished event, and the event feed and the event log carry it, whoever the actor is.
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
 
-// IssueDeployedEventPayload is an issue.deployed event's payload, mirrored by
-// IssueDeployedEventPayload in packages/contracts/src/dispatch-api.ts and decoded by the Legion
-// daemon's intake: the pull request (its repository and number), the production run that shipped
-// it, and when that run's production job completed, in UTC.
+// IssueDeployedEventPayload holds the pull request, the production run that shipped it, and
+// the time that run's production job completed in UTC. The Legion daemon decodes this payload.
+// packages/contracts/src/dispatch-api-issues.ts defines the TypeScript IssueDeployedEventPayload.
 type IssueDeployedEventPayload struct {
 	Repo        string    `json:"repo"`
 	Number      int       `json:"number"`
@@ -120,11 +119,9 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // transaction's last statement, after the append, because its change trigger takes the change
 // log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
 // included, and held for that statement and the commit alone. Intake takes a pull request's row
-// before the change log in one statement. The repository rename pass locks the pull requests its
-// line finds naming an old name, and inserts their copies under the new name, before any trigger
-// takes the change log's lock. If intake and reconcile cross, the second finds deployed_event_at
-// set or another issue on the row. Its update marks nothing, and it rolls back the event it
-// appended.
+// before the change log in one statement. If intake and reconcile cross, the second finds
+// deployed_event_at set or another issue on the row. Its update marks nothing, and it rolls back
+// the event it appended.
 func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

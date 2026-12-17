@@ -19,7 +19,7 @@ import (
 
 // releaseRefusingStore refuses, once for each of its claims, the write that releases that claim's
 // uncertain launch (the claim written queued), as a store whose server refuses the row at the
-// boot's release (a CHECK it breaks, which the rule refuses: supervise.SortClaimWriteFailure) and
+// boot's release (a CHECK it breaks, which fault.ClaimWrite refuses) and
 // takes it at the sweep that retries it.
 type releaseRefusingStore struct {
 	*outboxClaimStore

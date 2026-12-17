@@ -32,6 +32,10 @@ skills/AGENTS.md
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 packages/daemon/**/*_test.go
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+tools/**/*_test.go
+tools/moves/internal/testrepo/
+tools/moves/internal/splittest/
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/

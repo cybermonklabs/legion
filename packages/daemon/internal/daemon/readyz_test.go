@@ -30,7 +30,7 @@ import (
 // That 200 is answered while the daemon's pool has no free connection, which is what proves the
 // route reads no database. The daemon's DSN gives its pool one connection and nothing else shares
 // the application name (daemonDSN), the test's own transaction holds an access exclusive lock on
-// `claims` — a table the state projection reads (source.State's ClaimsTx) — and a
+// `claims` — a table the state projection reads (source.State's EveryClaimOfProjectTx) — and a
 // GET /legion/v1/state sent from a goroutine waits for that lock inside the transaction the route
 // holds that connection with. The test reads pg_locks on its own pool to see the daemon's one
 // backend's lock request queued before it asks, and again after, and checks that the state request

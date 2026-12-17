@@ -266,3 +266,52 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LATE", Index: 0, AdmittedAt: fixedNow}})
 }
+
+func TestAnEqualSequenceTodoListingRefreshesAClosedRootWithoutReadmittingIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	putIssue(t, pool, record.Issue{
+		Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "todo",
+		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+	})
+
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
+	}, 10, 10, true)
+
+	got := issue(t, pool, "LEGION-CLOSED")
+	if got.Title != "renamed" || got.Rank != "B" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 1 {
+		t.Fatalf("equal-sequence todo observation = %#v, want the listed title and rank at sequence 1", got)
+	}
+	if got.Phase != phase.Done || got.Status != "done" || got.Generation != 3 {
+		t.Fatalf("equal-sequence todo listing re-admitted the closed root: %#v, want phase done, status done and generation 3", got)
+	}
+	assertSlots(t, pool, nil)
+}
+
+func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	putIssue(t, pool, record.Issue{
+		Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done",
+		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+	})
+
+	// Dispatch showed the close before this newer todo, so the workflow leaves its re-admission to admission.
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
+	}, 10, 10, true)
+
+	got := issue(t, pool, "LEGION-CLOSED")
+	if got.Title != "renamed" || got.Rank != "B" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
+		t.Fatalf("newer todo observation = %#v, want the listed title and rank at sequence 2", got)
+	}
+	if got.Phase != phase.Admitted || got.Status != "in_progress" || got.Generation != 4 {
+		t.Fatalf("newer todo listing = %#v, want phase admitted, status in_progress and generation 4", got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-CLOSED", Index: 0, AdmittedAt: fixedNow}})
+}

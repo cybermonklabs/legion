@@ -28,8 +28,11 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // Its cause decides the words and the notice kind. A session no store holds is told as lost, as it
 // always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
 // that id, is told as forgotten, with that reason, and nothing says it was lost
-// (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
-// outbox publishes each notice as `<kind> on <issue>`.
+// (dispatch://INFRA-4108 R3). One the runtime did not resume because its kept pod cannot show its
+// Oh My Pi takes --resume-in-cwd is told as forgotten too, with that reason and that any task the
+// claim holds goes to the fresh agent, and nothing says it was lost: the store still holds it. The
+// notice's kind is part of what the architect hears, since the outbox publishes each notice as
+// `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -60,6 +63,20 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"Oh My Pi did not resume it by that id",
 				"The daemon deleted nothing of that session",
 				"The tester is running a fresh agent",
+			},
+			denies: []string{"lost", "no session store"},
+		},
+		{
+			name: "resume-directory-unknown",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "resume-directory-unknown", Session: session,
+				Detail: "the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The tester of LEGION-209 did not resume the session it recorded",
+				"cannot show that its Oh My Pi takes --resume-in-cwd",
+				"The daemon deleted nothing of that session or of the workspace",
+				"any task the claim holds goes to that agent",
 			},
 			denies: []string{"lost", "no session store"},
 		},

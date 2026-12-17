@@ -14,9 +14,11 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -454,7 +456,7 @@ function decisionAsk(overrides: Partial<InboxRow> = {}): InboxRow {
 /** The approval request for `spec.md` at version 4; `approved` is the approval it follows, which
  *  a first request has none of, and `overrides` tells two requests on one document apart. */
 function approvalAsk(
-  approved?: { at: string; by: { id: string; kind: "user" }; version: number },
+  approved?: NonNullable<InboxRow["approval"]>["approved"],
   overrides: Partial<InboxRow> = {}
 ): InboxRow {
   return issueAsk({
@@ -475,9 +477,10 @@ function approvalAsk(
 
 const EARLIER_APPROVAL = {
   at: "2026-10-01T00:00:00Z",
-  by: { id: "alice", kind: "user" as const },
+  by: { id: "alice", kind: "user" },
+  carries_version: null,
   version: 3,
-};
+} satisfies NonNullable<NonNullable<InboxRow["approval"]>["approved"]>;
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
@@ -1167,6 +1170,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
+      myAsksKey,
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1238,6 +1242,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
+      myAsksKey,
       ["inbox"],
       ["projects"],
       projectList,
@@ -3489,7 +3494,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),
     plannerExchange("message-2", "reply-2"),
@@ -3539,7 +3544,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     ]);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
   }

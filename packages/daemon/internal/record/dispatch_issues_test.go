@@ -7,8 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // copied is one value of a row of the copy and the sequence of the reading that wrote it.
@@ -568,5 +571,308 @@ func TestTheCopyIndexesItsParentColumn(t *testing.T) {
 			t.Fatalf("indexes of dispatch_issues whose first key column is parent = %q, want one; the table's indexes are %+v", onParent, indexes)
 		}
 		t.Logf("the copy's index on its parent column: %s", onParent[0])
+	})
+}
+
+// A reading the copy takes keeps its issue among IssuesMirrored, once, in the order of its first
+// write, and among IssuesWritten none, since the copy is no input of the end of a step's run: the
+// pass rule reads both lists to find the runs whose wait a fact ended (WaitsEndedBy). A reading the
+// fences refuse whole writes no row and keeps nothing, and a ctx that keeps no writes keeps nothing.
+func TestAReadingTheCopyTakesKeepsItsIssueAmongTheMirrored(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	reading := func(key string, seq int64) DispatchReading {
+		return DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: Carry("in_progress"), Parent: Carry(""),
+			Blockers: Carry[[]string](nil)}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutDispatchIssue(t.Context(), tx, reading("LEGION-903", 5)))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(t.Context())
+		for _, written := range []DispatchReading{reading("LEGION-902", 1), reading("LEGION-901", 1), reading("LEGION-902", 2),
+			reading("LEGION-903", 4)} {
+			must(t, records.PutDispatchIssue(kept, tx, written))
+		}
+		if got, want := IssuesMirrored(kept), []string{"LEGION-902", "LEGION-901"}; !slices.Equal(got, want) {
+			t.Fatalf("the issues the copy's writes kept = %v, want each issue whose row changed once, in order: %v", got, want)
+		}
+		if got := IssuesWritten(kept); len(got) != 0 {
+			t.Fatalf("the copy's writes named %v among the issues written, want none", got)
+		}
+		plain := t.Context()
+		must(t, records.PutDispatchIssue(plain, tx, reading("LEGION-904", 1)))
+		if got := IssuesMirrored(plain); got != nil {
+			t.Fatalf("a ctx that keeps no writes kept %v, want nothing", got)
+		}
+	})
+}
+
+// WaitsEndedBy finds, in one statement, the runs whose wait the issues a fact wrote or mirrored can
+// have ended. A run with permission for its generation that holds no row is found where its
+// blocked-by links are all done by the copy, no child of it by the copy is open, and a key is the
+// run, a link of it or a child of it: a run whose row went back for a link that closed, an
+// unmarked run whose link closed, a run whose own row no longer names its last unfinished link, a
+// parent in awaiting_children, or held before its retro, whose last open child closed or merged
+// its work (verifying), and a parent whose child is closed by its record where the copy lags the
+// daemon's own close, or shows a newer echo of a status the daemon wrote before that close. A key
+// that waits on a person whose wait is answered, by a person's answer of its ask or their approval
+// of the design its gate waits on, is found as well. Beside each stands one it leaves out, which
+// differs in one term: a link still unfinished, no permission, a row it holds, a child still open,
+// a sibling still open by its row of the copy, a parent that waits on nothing and holds its row, a
+// link that closes while a child of the run is open, a child that closes while a link of the run
+// is open, a sibling whose copy row shows a reopen ahead of its done record, a sibling whose record
+// stands at done after it applied a person's move back into the workflow, a sibling whose copy row
+// shows a newer todo of its done record, a person wait nobody has answered, and an answered wait
+// with no permission. A child only the daemon's record names is no child of the run's, nor is a
+// sibling that closed before the key. A run of another project is found only for that project.
+// The phases given as the pass's rule's slot phases decide which runs stand where a slot is kept:
+// a rule of implementing alone finds the runs a link released and not the held parent, a rule of
+// retro alone finds the held parent and not them, and every rule finds the parent in
+// awaiting_children and the answered root. Keys that closed nothing find nothing, and no keys
+// read nothing.
+func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	const (
+		prerequisite, unfinished = "LEGION-701", "LEGION-702"
+		released, stillBlocked   = "LEGION-710", "LEGION-711"
+		unpermitted, holding     = "LEGION-712", "LEGION-713"
+		elsewhere                = "OTHR-714"
+		unmarked, delinked       = "LEGION-715", "LEGION-716"
+		awaiting, closedChild    = "LEGION-720", "LEGION-721"
+		held, mergedChild        = "LEGION-722", "LEGION-723"
+		busy, busyChild          = "LEGION-724", "LEGION-725"
+		stillAwaiting, openChild = "LEGION-726", "LEGION-727"
+		// Each of these parents waits on two children and one of them closes; the other is open by
+		// its row of the copy, named by the record alone, or closed already.
+		shownSibling, shownClosed, shownOpen    = "LEGION-730", "LEGION-731", "LEGION-732"
+		recordSibling, recordClosed, recordOpen = "LEGION-733", "LEGION-734", "LEGION-735"
+		bothClosed, lastClosed, firstClosed     = "LEGION-736", "LEGION-737", "LEGION-738"
+		// Each of these roots waits on a person: answered by a person's answer of its ask, answered
+		// by their approval of the design its gate waits on, answered by nobody yet, and answered
+		// with no permission for its generation.
+		answered, approved              = "LEGION-740", "LEGION-741"
+		unanswered, answeredUnpermitted = "LEGION-742", "LEGION-743"
+		// Each of these runs waits on a link and on a child, and one of the two ends.
+		linkThenChild, linkThenChildOpen   = "LEGION-750", "LEGION-751"
+		childThenLink, childThenLinkClosed = "LEGION-752", "LEGION-753"
+		// Each of these parents has a child whose record is done: the copy shows a reopen of it
+		// ahead of the record, or lags the daemon's own close of it.
+		reopenParent, reopenClosed, reopened = "LEGION-760", "LEGION-761", "LEGION-762"
+		laggingParent, lagging               = "LEGION-763", "LEGION-764"
+		// Each of these parents has a child whose record is done or stood at done: the copy shows a
+		// newer echo of the status the daemon wrote before its close, the record applied a person's
+		// move of it back into the workflow, or the copy shows a newer todo than the one it applied.
+		echoParent, echoClosed, echoed      = "LEGION-765", "LEGION-766", "LEGION-767"
+		movedParent, movedClosed, movedBack = "LEGION-768", "LEGION-769", "LEGION-770"
+		todoParent, todoClosed, todoAgain   = "LEGION-771", "LEGION-772", "LEGION-773"
+	)
+	runOf := func(key string, stands phase.Phase) Issue {
+		issue := issueFixture(key)
+		issue.Parent, issue.Phase = nil, stands
+		issue.Project, _, _ = strings.Cut(key, "-")
+		return issue
+	}
+	type rowOf int
+	const (
+		noRow rowOf = iota
+		holdsRow
+		// releasedRow is a row the run gave back for a wait, which marks it (Issue.ReleasedForWaitAt).
+		releasedRow
+	)
+	slot := 0
+	// put records issue with the row it holds, and leaves it with permission for its generation
+	// exactly where permitted says so.
+	put := func(tx pgx.Tx, issue Issue, permitted bool, row rowOf) {
+		t.Helper()
+		must(t, records.PutIssue(t.Context(), tx, issue))
+		if row != noRow {
+			must(t, records.PutSlot(t.Context(), tx, Slot{Issue: issue.Key, Index: slot, AdmittedAt: at}))
+			slot++
+		}
+		if row == releasedRow {
+			must(t, records.ReleaseSlotForWait(t.Context(), tx, issue.Key, at))
+		}
+		if !permitted {
+			must(t, records.ClearRunPermit(t.Context(), tx, issue.Key, issue.Generation))
+			return
+		}
+		_, err := records.GrantRunPermit(t.Context(), tx, issue.Key, RunPermit{Generation: issue.Generation, GrantedAt: at,
+			Source: RunPermitAdmission})
+		must(t, err)
+	}
+	mirrorAt := func(tx pgx.Tx, seq int64, key, status, parent string, links ...string) {
+		t.Helper()
+		project, _, _ := strings.Cut(key, "-")
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: key, Project: project, Seq: seq,
+			Status: Carry(status), Parent: Carry(parent), Blockers: Carry(links)}))
+	}
+	mirror := func(tx pgx.Tx, key, status, parent string, links ...string) {
+		t.Helper()
+		mirrorAt(tx, 1, key, status, parent, links...)
+	}
+	waitsOnChildren := func(key string) Issue {
+		issue := runOf(key, phase.AwaitingChildren)
+		issue.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "continue", Reason: "a child of it is open", Since: at}
+		return issue
+	}
+	// doneChild is a child of parent whose record is done, last read from the copy at sequence 1
+	// with the status shown.
+	doneChild := func(key, parent, shown string) Issue {
+		child := runOf(key, phase.Done)
+		child.Tree, child.Parent, child.Status, child.DispatchStatus, child.LastDispatchSeq = parent, new(parent), "done", shown, 1
+		return child
+	}
+	answeredAt := at.Add(time.Minute)
+	waitsOnPerson := func(key string, waiting Awaiting) Issue {
+		issue := runOf(key, phase.AwaitingPerson)
+		issue.Awaiting = &waiting
+		return issue
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		mirror(tx, prerequisite, "done", "")
+		mirror(tx, unfinished, "in_progress", "")
+		for _, waiter := range []struct {
+			key       string
+			permitted bool
+			row       rowOf
+			links     []string
+		}{
+			{released, true, releasedRow, []string{prerequisite}},
+			{stillBlocked, true, releasedRow, []string{prerequisite, unfinished}},
+			{unpermitted, false, releasedRow, []string{prerequisite}},
+			{holding, true, holdsRow, []string{prerequisite}},
+			{elsewhere, true, releasedRow, []string{prerequisite}},
+			{unmarked, true, noRow, []string{prerequisite}},
+			{delinked, true, releasedRow, nil},
+		} {
+			put(tx, runOf(waiter.key, phase.Implementing), waiter.permitted, waiter.row)
+			mirror(tx, waiter.key, "in_progress", "", waiter.links...)
+		}
+
+		put(tx, waitsOnChildren(awaiting), true, noRow)
+		mirror(tx, closedChild, "done", awaiting)
+		heldParent := runOf(held, phase.Held)
+		heldParent.Status, heldParent.Hold = "retro", &Hold{From: phase.Retro, Reason: HoldForChildren}
+		put(tx, heldParent, true, noRow)
+		merged := runOf(mergedChild, phase.Verifying)
+		merged.Tree, merged.Parent = held, new(held)
+		put(tx, merged, false, noRow)
+		mirror(tx, mergedChild, "in_progress", held)
+		put(tx, runOf(busy, phase.Implementing), true, holdsRow)
+		mirror(tx, busyChild, "done", busy)
+		put(tx, waitsOnChildren(stillAwaiting), true, noRow)
+		mirror(tx, openChild, "in_progress", stillAwaiting)
+
+		put(tx, waitsOnChildren(shownSibling), true, noRow)
+		mirror(tx, shownClosed, "done", shownSibling)
+		mirror(tx, shownOpen, "in_progress", shownSibling)
+		put(tx, waitsOnChildren(recordSibling), true, noRow)
+		mirror(tx, recordClosed, "done", recordSibling)
+		running := runOf(recordOpen, phase.Implementing)
+		running.Tree, running.Parent = recordSibling, new(recordSibling)
+		put(tx, running, false, noRow)
+		put(tx, waitsOnChildren(bothClosed), true, noRow)
+		mirror(tx, lastClosed, "done", bothClosed)
+		mirror(tx, firstClosed, "done", bothClosed)
+
+		put(tx, waitsOnPerson(answered, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}, AnsweredAt: &answeredAt,
+			AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q"}), true, noRow)
+		put(tx, waitsOnPerson(approved, Awaiting{GateVersion: 4, Artifact: "artifact-741", Since: EventMark{Seq: 10, At: at},
+			AnsweredAt: &answeredAt, AnsweredBy: AnsweredByApproval, AnsweredDetail: "version 4"}), true, noRow)
+		put(tx, waitsOnPerson(unanswered, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}}), true, noRow)
+		put(tx, waitsOnPerson(answeredUnpermitted, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}, AnsweredAt: &answeredAt,
+			AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q"}), false, noRow)
+
+		// A run whose first phase waits for its children and for a link gives its row back for both.
+		put(tx, runOf(linkThenChild, phase.Admitted), true, releasedRow)
+		mirror(tx, linkThenChild, "in_progress", "", prerequisite)
+		mirror(tx, linkThenChildOpen, "backlog", linkThenChild)
+		put(tx, waitsOnChildren(childThenLink), true, noRow)
+		mirror(tx, childThenLink, "in_progress", "", unfinished)
+		mirror(tx, childThenLinkClosed, "done", childThenLink)
+
+		put(tx, waitsOnChildren(reopenParent), true, noRow)
+		mirror(tx, reopenClosed, "done", reopenParent)
+		put(tx, doneChild(reopened, reopenParent, "done"), false, noRow)
+		mirrorAt(tx, 2, reopened, "in_progress", reopenParent)
+		put(tx, waitsOnChildren(laggingParent), true, noRow)
+		put(tx, doneChild(lagging, laggingParent, "in_progress"), false, noRow)
+		mirror(tx, lagging, "in_progress", laggingParent)
+		put(tx, waitsOnChildren(echoParent), true, noRow)
+		mirror(tx, echoClosed, "done", echoParent)
+		put(tx, doneChild(echoed, echoParent, "in_progress"), false, noRow)
+		mirrorAt(tx, 2, echoed, "testing", echoParent)
+		put(tx, waitsOnChildren(movedParent), true, noRow)
+		mirror(tx, movedClosed, "done", movedParent)
+		moved := doneChild(movedBack, movedParent, "in_progress")
+		moved.Status, moved.LastDispatchSeq = "in_progress", 2
+		put(tx, moved, false, noRow)
+		mirrorAt(tx, 2, movedBack, "in_progress", movedParent)
+		put(tx, waitsOnChildren(todoParent), true, noRow)
+		mirror(tx, todoClosed, "done", todoParent)
+		put(tx, doneChild(todoAgain, todoParent, "todo"), false, noRow)
+		mirrorAt(tx, 2, todoAgain, "todo", todoParent)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		counting := &queryCountingTx{Tx: tx}
+		got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", []string{prerequisite, closedChild, mergedChild, busyChild, openChild,
+			unfinished, shownClosed, recordClosed, lastClosed, answered, approved, unanswered, answeredUnpermitted, delinked,
+			childThenLinkClosed, reopenClosed, lagging, echoClosed, movedClosed, todoClosed}, MainRule.KeepsSlotIn)
+		must(t, err)
+		if want := []string{released, unmarked, delinked, awaiting, held, recordSibling, bothClosed, answered, approved, laggingParent,
+			echoParent}; !slices.Equal(got, want) || counting.statements != 1 {
+			t.Fatalf("the runs whose wait the keys ended = %v in %d statements, want %v in one", got, counting.statements, want)
+		}
+		for _, tc := range []struct {
+			project string
+			keys    []string
+			want    []string
+		}{
+			{"LEGION", []string{prerequisite}, []string{released, unmarked}},
+			{"LEGION", []string{delinked}, []string{delinked}},
+			{"LEGION", []string{mergedChild}, []string{held}},
+			{"OTHR", []string{prerequisite}, []string{elsewhere}},
+			{"LEGION", []string{unfinished, openChild}, nil},
+			{"LEGION", []string{shownClosed}, nil},
+			{"LEGION", []string{recordClosed}, []string{recordSibling}},
+			{"LEGION", []string{lastClosed}, []string{bothClosed}},
+			{"LEGION", []string{childThenLinkClosed}, nil},
+			{"LEGION", []string{reopenClosed}, nil},
+			{"LEGION", []string{lagging}, []string{laggingParent}},
+			{"LEGION", []string{echoClosed}, []string{echoParent}},
+			{"LEGION", []string{movedClosed}, nil},
+			{"LEGION", []string{todoClosed}, nil},
+			{"LEGION", []string{answered}, []string{answered}},
+			{"LEGION", []string{approved}, []string{approved}},
+			{"LEGION", []string{unanswered, answeredUnpermitted}, nil},
+			{"OTHR", []string{answered, approved}, nil},
+		} {
+			got, err := records.WaitsEndedBy(t.Context(), tx, tc.project, tc.keys, MainRule.KeepsSlotIn)
+			must(t, err)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the runs of %s whose wait %v ended = %v, want %v", tc.project, tc.keys, got, tc.want)
+			}
+		}
+		for _, tc := range []struct {
+			keepsSlotIn []phase.Phase
+			want        []string
+		}{
+			{[]phase.Phase{phase.Implementing}, []string{released, unmarked, awaiting, answered}},
+			{[]phase.Phase{phase.Retro}, []string{awaiting, held, answered}},
+			{[]phase.Phase{phase.Verifying}, []string{awaiting, answered}},
+		} {
+			got, err := records.WaitsEndedBy(t.Context(), tx, "LEGION", []string{prerequisite, mergedChild, closedChild, answered}, tc.keepsSlotIn)
+			must(t, err)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the runs whose wait ended where phases %v keep a slot = %v, want %v", tc.keepsSlotIn, got, tc.want)
+			}
+		}
+		counting = &queryCountingTx{Tx: tx}
+		if got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", nil, MainRule.KeepsSlotIn); err != nil || got != nil || counting.statements != 0 {
+			t.Fatalf("WaitsEndedBy of no keys = %v, %v in %d statements, want nothing read", got, err, counting.statements)
+		}
 	})
 }

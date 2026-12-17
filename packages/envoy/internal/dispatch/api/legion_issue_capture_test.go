@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The test reads a
@@ -235,7 +237,7 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)
 	}))
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	nameLegionDaemon(t, handler, project, daemon.URL)
 	readLegionWhole(t, database, project)
 	var ok bool

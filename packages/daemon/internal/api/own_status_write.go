@@ -160,14 +160,14 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 // as the consumer prepares an unrecorded issue's event; one it records takes the event itself, with
 // the daemon's own actor. Either way the record stands at the write's sequence, so the event, when
 // the consumer delivers it, is at or below the record's sequence and changes nothing, in the
-// workflow, in admission and in the Dispatch mirror alike. The event is a status move
-// (intake.DispatchIssue.StatusMove): it lands ahead of events the consumer has not delivered, so the
-// workflow takes its status even where the record last saw Dispatch at it. A Dispatch that
-// answered no sequence gives the event no fence to find, so nothing applies here and the event
-// applies the write when the consumer delivers it. No route writes an issue of another Dispatch
-// project, since each refuses one before it writes (issueOfOwnProject), and the record would not
-// take one either: the consumer records no event of another project, which it decodes to no fact,
-// or to a rank input that names no issue (intake's decodeMessage, intake.ForeignIssue), so
+// workflow, in admission and in the Dispatch mirror alike. The event is a status move, proved at its
+// own sequence (intake.DispatchIssue.StatusMoveSeq): it lands ahead of events the consumer has not
+// delivered, so the workflow takes its status even where the record last saw Dispatch at it. A
+// Dispatch that answered no sequence gives the event no fence to find, so nothing applies here and
+// the event applies the write when the consumer delivers it. No route writes an issue of another
+// Dispatch project, since each refuses one before it writes (issueOfOwnProject), and the record
+// would not take one either: the consumer records no event of another project, which it decodes to
+// no fact, or to a rank input that names no issue (intake's decodeMessage, intake.ForeignIssue), so
 // recordOwnStatusWrite keeps its own check of the project.
 //
 // Once the write has landed, a failure here leaves the record to the event, and the caller is

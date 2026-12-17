@@ -60,6 +60,12 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
+	load := h.Evaluator.Load
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+		return s, err
+	}
 	h.Pass()
 	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}

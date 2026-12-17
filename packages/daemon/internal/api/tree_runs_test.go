@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -38,10 +39,20 @@ func (projectedState) State(ctx context.Context, tx pgx.Tx) (api.State, []superv
 	return state, nil, err
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
+}
+
 func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: treeRunsProject,
 		Steps: config.DesignGateRootIssues.Steps(), Now: treeRunsNow})
 	return observed, nil, err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,

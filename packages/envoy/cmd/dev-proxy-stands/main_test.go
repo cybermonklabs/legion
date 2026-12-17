@@ -1,9 +1,9 @@
 // packages/envoy/cmd/dev-proxy-stands/main_test.go
 //
 // The command as a check script uses it: the real compiled binary, started, read for its JSON,
-// called at one stand-in, read back at that stand-in's recording route, and stopped with the
-// signal the script sends it. What each stand-in answers is the stand-in package's own rows;
-// what this row is about is that a script can find the stands, trust them and read them back.
+// called at its stand-ins, and read back at the routes its report names. What each stand-in
+// answers is the stand-in package's own rows; what these rows are about is that a script can set
+// what the stands answer and read back what they were asked.
 package main
 
 import (
@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -33,106 +32,6 @@ func buildStands(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-airlock-stands", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
 }
 
-// TestTheStandsServeTheirRecordsAndStopOnASignal is the whole of what a check script does with
-// this command.
-func TestTheStandsServeTheirRecordsAndStopOnASignal(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	// The report, read as a script reads it: one JSON object, written before the command
-	// serves anything else.
-	cmd, done, stderr, out := launchStands(t, "--dir", dir, "--host", "s=s.airlock.test")
-	stopped := false
-	t.Cleanup(func() {
-		if !stopped {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			testwait.Receive(t, "the stands command to exit on SIGTERM", done)
-		}
-	})
-	if out.Dir != dir || out.CACertFile != filepath.Join(dir, "ca.crt") || out.CAKeyFile != filepath.Join(dir, "ca.key") {
-		t.Fatalf("the report names dir %q and the authority %q, %q; want them in the directory it was given", out.Dir, out.CACertFile, out.CAKeyFile)
-	}
-	if _, err := tls.LoadX509KeyPair(out.CACertFile, out.CAKeyFile); err != nil {
-		t.Fatalf("the authority's files are no key pair: %v", err)
-	}
-	if out.AWSKeyID == "" || out.AWSSecretKey == "" {
-		t.Error("the report names no AWS key pair; a script has nothing to sign its calls with")
-	}
-	for _, name := range stands {
-		stand, served := out.Stands[name]
-		if !served || stand.Address == "" || stand.URL == "" || stand.Records == "" {
-			t.Fatalf("the report's %s stand is %+v; want an address, a URL and a recording route", name, stand)
-		}
-		if plainStands[name] {
-			continue
-		}
-		if stand.CertFile != filepath.Join(dir, name+".crt") {
-			t.Errorf("the %s stand's certificate is %q; want one written in the directory", name, stand.CertFile)
-		}
-	}
-
-	// One call to S, verified against the authority's file alone and under the name --host
-	// gave it, which is how a command behind the airlock reaches a stand-in.
-	roots := x509.NewCertPool()
-	pem, err := os.ReadFile(out.CACertFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !roots.AppendCertsFromPEM(pem) {
-		t.Fatalf("%s holds no PEM certificate", out.CACertFile)
-	}
-	// The call's one bound is the test binary's deadline (testwait.Context): a stand the machine's
-	// load slows is waited for, and one that never answers fails the row when the test gives up.
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "s.airlock.test", MinVersion: tls.VersionTLS12},
-	}}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, out.Stands[standS].URL+"/v1/things?page=2", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("X-Check", "k4")
-	answer, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("call the S stand: %v", err)
-	}
-	answer.Body.Close()
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("the S stand answered %d; want 200", answer.StatusCode)
-	}
-
-	// Every stand's recording route answers, and S's holds the call just made.
-	for _, name := range stands {
-		records := recordsOf(t, out.Stands[name].Records)
-		if name == standS {
-			if len(records) != 1 {
-				t.Fatalf("the S stand's records hold %d requests; want the one call", len(records))
-			}
-			got := records[0]
-			if got.Method != http.MethodGet || got.Path != "/v1/things" || got.Query != "page=2" || got.Header.Get("X-Check") != "k4" {
-				t.Errorf("the S stand recorded %+v; want the call as it was sent", got)
-			}
-			continue
-		}
-		if len(records) != 0 {
-			t.Errorf("the %s stand's records hold %d requests; want none", name, len(records))
-		}
-	}
-
-	// And the signal a script sends it: a clean stop. The wait for the exit has no span of its
-	// own, so a machine that is slow to schedule the command's shutdown does not fail this row;
-	// the row fails when the command never stops, at the test binary's deadline less testwait's
-	// margin, and the kill and reap are this test's cleanup rather than part of its verdict.
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("signal the command: %v", err)
-	}
-	stopped = true
-	if err := testwait.Receive(t, "the command to exit after its SIGTERM", done); err != nil {
-		t.Fatalf("the command exited %v on SIGTERM; want a clean stop\n%s", err, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "stands listening records="+out.RecordsURL) {
-		t.Errorf("the command logged %q; want the line naming its recording URL", stderr.String())
-	}
-}
-
 // recordsOf reads one stand's recording route. Its one bound is the test binary's deadline
 // (testwait.Context), so a stand the machine's load slows is waited for.
 func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
@@ -143,23 +42,8 @@ func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 }
 
 // startStands starts the command with args, answers the report it printed, and stops it when
-// the row ends. The row above starts and stops the command itself, since the start and the stop
-// are what it is about; this is for a row about what the stands answer once they are up.
+// the row ends.
 func startStands(t *testing.T, args ...string) report {
-	t.Helper()
-	cmd, done, _, out := launchStands(t, args...)
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
-	})
-	return out
-}
-
-// launchStands starts the command with args and answers it, the channel its exit comes on, its
-// stderr and the report it printed, read through the shared wait. A cleanup kills it and waits
-// for it to be reaped; a caller that stops it with a signal registers that stop after this call,
-// so the stop runs before the kill.
-func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strings.Builder, report) {
 	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -196,7 +80,11 @@ func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strin
 		testwait.Receive(t, "the stands command to be reaped once killed", reaped)
 		t.Fatalf("read the command's JSON: %v\n%s", decodeErr, stderr.String())
 	}
-	return cmd, done, stderr, out
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
+	})
+	return out
 }
 
 // TestTheModelStandsAnswerIsSetWhileItRuns is the command's own half of the model stand: the

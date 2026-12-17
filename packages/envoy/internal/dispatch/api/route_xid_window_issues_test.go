@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const roleHolderWriteWindow = "the clear of both role-holder tables and the mark of the project, " +
+const roleHolderWriteWindow = "the clear of both role-holder tables, " +
 	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the

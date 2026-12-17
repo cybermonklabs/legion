@@ -49,7 +49,7 @@ func TestForceStartBrokerPublishesTheDurableDecision(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestForceStartBrokerPublishesTheDurableDecision(t *testing.T) {
 	if err != nil || !started {
 		t.Fatalf("initial task and entry = %t %v", started, err)
 	}
-	runner := w.newOutbox(nil, nil, nil, w.gatedSteps, nil, false)
+	runner := w.newOutbox(nil, nil, nil, w.gatedSteps, false)
 	runner.hold = func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindForceStartPublish }
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)

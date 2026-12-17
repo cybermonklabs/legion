@@ -40,6 +40,7 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
     embed = [":ghroute"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A process whose NATS connection drops and reconnects in place comes back to a durable the
@@ -384,6 +385,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	}
 
 	_, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
 	holderClient := reconnectTestClient(t, proxy.URL(), bus.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
@@ -391,11 +393,11 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true)
 	keeperFetches, _, keeperGitHub := writingGitHub(t, false)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
-	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	holderClock := fakeIntakeClock()
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
-	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 
 	runIntake(t, holder)
 	waitFor(t, func() bool {
@@ -659,6 +661,7 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 	// row reads the server's monitoring endpoint for the subscribers on one deliver subject, and
 	// on the shared server that endpoint answers for every test running beside this one.
 	server, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
 	holderClient := reconnectTestClient(t, proxy.URL(), bus.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
@@ -668,11 +671,11 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 	holderFetches, holderHeld, holderGitHub := holderFakeGitHub(t, holderFake)
 	keeperFetches, keeperGitHub := countingGitHub(t)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
-	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	holderClock := fakeIntakeClock()
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
-	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 
 	// The holder goes first and has the durable before the keeper starts, so the row knows whose
 	// connection to drop. Its own subscription is waited for as well as the server's PushBound:
@@ -966,13 +969,14 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 }
 
 // reconnectTestClient connects one NATS client at uri, under options, and closes it with the test
-// through the shared wait (bustest.Close), whose give-up names a stream keeper that never ends: at
-// the package's shared server for intakeTestClient, which no row can cut a link to, and at a server
-// or a link of a row's own for a row of this file. A row whose client comes back from a cut gives
-// it bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
+// through the shared wait (bustest.Close): at the package's shared server for intakeTestClient,
+// which no row can cut a link to, and at a server or a link of a row's own for a row of this file.
+// The client makes no stream: intakeTestClient, or the row, provisions it on the server's direct
+// URL first (bustest.ProvisionStream). A row whose client comes back from a cut gives it
+// bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
 func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	natsClient, err := bus.ConnectOwningStream([]string{uri}, options...)
+	natsClient, err := bus.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}

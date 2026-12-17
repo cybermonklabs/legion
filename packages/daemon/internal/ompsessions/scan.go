@@ -259,7 +259,7 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 		}
 		return finishRow()
 	})
-	if isUndefinedTable(err) {
+	if tableMissing(err) {
 		return nil, nil
 	}
 	if err != nil {

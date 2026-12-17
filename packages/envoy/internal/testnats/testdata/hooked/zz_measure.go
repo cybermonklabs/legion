@@ -31,8 +31,8 @@ type MeasureEvent struct {
 	State []byte
 	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
 	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
-	// hand its consumers; at ack.process, the stream sequence parsed from the acknowledgement's
-	// reply subject (streamSeqFromReply).
+	// hand its consumers; at ack.process and ack.processed, the stream sequence parsed from the
+	// acknowledgement's reply subject (streamSeqFromReply).
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -44,11 +44,11 @@ type MeasureEvent struct {
 	// Account is the account's name, at a server point.
 	Account string
 	// Subject is the request's subject at api.worker and the message's subject at client.publish,
-	// stream.apply and stream.signal. At ack.process, it is the reply subject the consumer
-	// delivered the message with, which names the consumer and the sequences.
+	// stream.apply and stream.signal. At ack.process and ack.processed, it is the reply subject
+	// the consumer delivered the message with, which names the consumer and the sequences.
 	Subject string
-	// Stream is the stream's name at stream.apply, stream.signal, ack.process, meta.apply,
-	// msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
+	// Stream is the stream's name at stream.apply, stream.signal, ack.process, ack.processed,
+	// meta.apply, msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -80,6 +80,38 @@ func measure(ev *MeasureEvent) {
 // MeasureDecodeConsumerState decodes an o.dat state file with the server's own decoder.
 func MeasureDecodeConsumerState(buf []byte) (*ConsumerState, error) {
 	return decodeConsumerState(buf)
+}
+
+// MeasureCampaign has each Raft group of s that is a follower, knows no leader and whose peer ID is
+// the least of its group's start a vote at a campaign's timeout (Campaign, 100 to 800 ms), rather
+// than at the end of its election timeout (4 to 9 s), and answers how many groups it started. A
+// group a server recovers at its start waits out that election timeout before its first vote,
+// where one an assignment creates campaigns at once: a test that restarts every member of a
+// cluster calls this on each member, so their recovered groups elect a leader as new groups do.
+// One peer of a group campaigns, the same one on whichever member it is called, so two calls do
+// not split the group's vote. A group with a leader, or with a vote under way, is left as it is,
+// and a group that is behind its log puts its vote off as any campaign of it does.
+func (s *Server) MeasureCampaign() int {
+	s.rnMu.RLock()
+	nodes := make([]RaftNode, 0, len(s.raftNodes))
+	for _, n := range s.raftNodes {
+		nodes = append(nodes, n)
+	}
+	s.rnMu.RUnlock()
+	started := 0
+	for _, n := range nodes {
+		if n.State() != Follower || n.GroupLeader() != noLeader {
+			continue
+		}
+		first := n.ID()
+		for _, p := range n.Peers() {
+			first = min(first, p.ID)
+		}
+		if first == n.ID() && n.Campaign() == nil {
+			started++
+		}
+	}
+	return started
 }
 
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
@@ -131,7 +163,9 @@ func measureApply(s *Server, mset *stream, subject string, seq uint64, recoverin
 }
 
 // measureAck reports an acknowledgement the consumer took from its ack queue and is about to
-// apply (ack.process, in processInboundAcks).
+// apply (ack.process, in processInboundAcks), and the same acknowledgement once processAck has
+// returned (ack.processed), whatever applying it did: a nak of a sequence the consumer holds no
+// delivery of is dropped there as surely as one it puts on its redelivery queue.
 func measureAck(s *Server, mset *stream, o *consumer, subject, point string) {
 	if MeasureHook.Load() == nil {
 		return

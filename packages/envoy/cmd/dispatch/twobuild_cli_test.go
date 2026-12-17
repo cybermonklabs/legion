@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +18,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,21 +33,56 @@ const cliSession = "twobuild-cli"
 
 // cliBuild is one build's `dispatch` command: how it is run, and what a failure calls it.
 type cliBuild struct {
-	name string
-	argv []string
+	name  string
+	argv  []string
+	input twoBuildInput
 }
 
 func (b *twoBuilds) previousCLI() cliBuild {
-	return cliBuild{name: "previous build's CLI", argv: []string{"bun", b.build.path("dispatch.js")}}
+	return cliBuild{name: "previous build's CLI", argv: []string{"bun", b.build.path("dispatch.js")},
+		input: b.build.executable().input}
 }
 
-func currentCLI(t *testing.T) cliBuild {
+var twoBuildCLI struct {
+	sync.Once
+	path string
+	err  error
+}
+
+func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
-	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	if err != nil {
-		t.Fatalf("resolve the current CLI: %v", err)
+	checkout := b.executable.input.Directory
+	twoBuildCLI.Do(func() {
+		// testtmp can end the row; a completed Once must still leave later rows an error.
+		twoBuildCLI.err = errors.New("the current CLI build did not finish")
+		// Bun interprets '?' and '\\' in module paths.
+		base := filepath.Dir(testtmp.Without(t, "", "?\\"))
+		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
+		ctx := testwait.Context(t)
+		// A sibling survives the selecting row's cleanup; TestMain removes it after all rows.
+		dir, err := os.MkdirTemp(base, "twobuild-cli-")
+		if err != nil {
+			twoBuildCLI.err = err
+			return
+		}
+		twoBuildCLIDir = dir
+		cmd := exec.CommandContext(ctx, "bash", script, dir)
+		cmd.Dir = checkout
+		if output, err := cmd.CombinedOutput(); err != nil {
+			twoBuildCLI.err = fmt.Errorf("bundle the current CLI: %w\n%s", err, output)
+			return
+		}
+		twoBuildCLI.path = filepath.Join(dir, "dispatch.js")
+		twoBuildCLI.err = nil
+	})
+	if twoBuildCLI.err != nil {
+		t.Fatal(twoBuildCLI.err)
 	}
-	return cliBuild{name: "current build's CLI", argv: []string{"bun", entry}}
+	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
+	// The bundle is no control, whichever server this pair runs: its input takes the server's
+	// checkout and commit, never the server's Control.
+	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
+	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }
 
 // cliRun is one run of a CLI.
@@ -61,6 +100,11 @@ func (r cliRun) String() string {
 // HOME and DISPATCH_STATE_DIR are home, so it reads no developer's envoy.json.
 func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args ...string) cliRun {
 	t.Helper()
+	component, err := twoBuildDigests.open(c.argv[1])
+	if err != nil {
+		t.Fatalf("measure %s's bundle: %v", c.name, err)
+	}
+	component.requirePath(t, c.argv[1])
 	cmd := exec.CommandContext(testwait.Context(t), c.argv[0], append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -77,7 +121,11 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", c.name, err)
+	}
+	err = cmd.Wait()
+	component.requirePath(t, c.argv[1])
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {
@@ -86,6 +134,13 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	case err != nil:
 		t.Fatalf("run %s %v: %v", c.name, args, err)
 	}
+	path, err := filepath.Abs(c.argv[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "cli", Input: c.input,
+		Component: "dispatch.js", Path: path, SHA256: component.sha256, Measurement: "pre-post-path-identity",
+		PID: cmd.Process.Pid, Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &run.code})
 	return run
 }
 
@@ -136,7 +191,7 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 		server, other *dispatchProcess
 	}{
 		{builds.previousCLI(), builds.current(), builds.previous()},
-		{currentCLI(t), builds.previous(), builds.current()},
+		{builds.currentCLI(t), builds.previous(), builds.current()},
 	} {
 		t.Run(direction.cli.name+" against the "+builds.buildName(direction.server), func(t *testing.T) {
 			requireCLIRoundTrip(t, direction.cli, direction.server, direction.other,
@@ -310,4 +365,274 @@ func key(t *testing.T, project, output string) string {
 		t.Fatalf("no %s issue key in %q", project, output)
 	}
 	return found
+}
+
+const retryRollbackCommit = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+const retryRecipientPreference = `return=representation; include="dispatch-recipients"`
+
+func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
+	build := openBuild(t, "DISPATCH_RETRY_ROLLBACK_BUILD", "--commit "+retryRollbackCommit)
+	if build.commit != retryRollbackCommit {
+		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
+	}
+	database := soloDatabase(t, "keyed rollback "+build.dir, build.executable())
+	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
+	requireEarlierBuildFirst(t, builds)
+	const commit = "1111111111111111111111111111111111111111"
+	const component = "---\ntitle: API\n---\nThe API.\n"
+	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/arch/installation":
+			_, _ = w.Write([]byte(`{"id":77,"app_slug":"twobuild","permissions":{"contents":"read"}}`))
+		case r.URL.Path == "/app/installations/77/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_twobuild","expires_at":"2030-01-01T00:00:00Z"}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/commits/"):
+			if r.Header.Get("Accept") == "application/vnd.github.sha" {
+				_, _ = w.Write([]byte(commit))
+			} else {
+				_, _ = fmt.Fprintf(w, `{"sha":%q}`, commit)
+			}
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/"):
+			_, _ = fmt.Fprintf(w, `{"sha":"tree-retry","truncated":false,"tree":[{"path":"api.md","mode":"100644","type":"blob","sha":"blob-retry","size":%d}]}`, len(component))
+		case r.URL.Path == "/repos/acme/arch/git/blobs/blob-retry":
+			_, _ = fmt.Fprintf(w, `{"content":%q,"encoding":"base64"}`, base64.StdEncoding.EncodeToString([]byte(component)))
+		default:
+			_, _ = w.Write([]byte("[]"))
+		}
+	}})
+	env := githubAppEnv(t, github.URL)
+	previous := builds.startPrevious(t, env)
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table retry_wire_syncs (project text);
+		create function retry_wire_sync_observed() returns trigger language plpgsql as $$
+		begin
+		    if new.last_sync_at is distinct from old.last_sync_at then
+		        insert into retry_wire_syncs values (new.project_key);
+		    end if;
+		    return new;
+		end;
+		$$;
+		create trigger retry_wire_sync_observed after update on architecture_sources
+		for each row execute function retry_wire_sync_observed()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	type intent struct {
+		name, key, method, path, project, ask, link string
+		status                                      int
+		wire                                        []byte
+		audience                                    string
+		legacy                                      string
+	}
+	var intents []*intent
+	send := func(process *dispatchProcess, in *intent, preferred bool) httpAnswer {
+		header := asKeyed(dispatchTestLogin, in.key)
+		header.Set("Accept-Encoding", "identity")
+		if preferred {
+			header.Set("Prefer", retryRecipientPreference)
+		}
+		return process.send(t, in.method, in.path, "", header)
+	}
+	check := func(process *dispatchProcess, in *intent, preferred, replayed, newer bool, first ...httpAnswer) {
+		t.Helper()
+		var answer httpAnswer
+		if len(first) > 0 {
+			answer = first[0]
+		} else {
+			answer = send(process, in, preferred)
+		}
+		wantStatus, wantBody := in.status, in.wire
+		if newer && preferred {
+			wantStatus = http.StatusOK
+			wantValue := bytes.TrimSuffix(in.wire, []byte("\n"))
+			if in.status == http.StatusNoContent {
+				wantValue = []byte("null")
+			}
+			audience := in.audience
+			if audience == "" {
+				audience = `{"known":false,"items":[],"event_ids":[]}`
+			}
+			wantBody = []byte(`{"value":` + string(wantValue) + `,"write_recipients":` + audience + "}\n")
+			if answer.header.Get("Preference-Applied") != retryRecipientPreference {
+				t.Fatalf("%s: preferred response did not apply its preference: %v", in.name, answer.header)
+			}
+		} else if answer.header.Get("Preference-Applied") != "" {
+			t.Fatalf("%s: unnegotiated answer applies a preference: %v", in.name, answer.header)
+		}
+		if answer.status != wantStatus || !bytes.Equal(answer.body, wantBody) ||
+			(answer.header.Get("Idempotency-Replayed") == "?1") != replayed ||
+			answer.header.Get("Idempotency-Key") != in.key || answer.header.Get("Dispatch-Canonical-Write-Value") != "" {
+			t.Fatalf("%s on %s preferred=%t: %d %q %v; want status=%d body=%q replayed=%t",
+				in.name, builds.buildName(process), preferred, answer.status, answer.body, answer.header, wantStatus, wantBody, replayed)
+		}
+		if in.link != "" && answer.header.Get("Link") != in.link {
+			t.Fatalf("%s changed Link: %q -> %q", in.name, in.link, answer.header.Get("Link"))
+		}
+		wantType := "application/json"
+		if wantStatus == http.StatusNoContent {
+			wantType = ""
+		}
+		if answer.header.Get("Content-Type") != wantType {
+			t.Fatalf("%s Content-Type=%q, want %q", in.name, answer.header.Get("Content-Type"), wantType)
+		}
+		vary := map[string]int{}
+		for _, line := range answer.header.Values("Vary") {
+			for _, member := range strings.Split(line, ",") {
+				vary[strings.ToLower(strings.TrimSpace(member))]++
+			}
+		}
+		for _, member := range []string{"accept-encoding", "dispatch-trees"} {
+			if vary[member] != 1 {
+				t.Fatalf("%s loses or duplicates Vary %s: %v", in.name, member, answer.header)
+			}
+		}
+		if (newer || in.audience != "") && vary["prefer"] != 1 {
+			t.Fatalf("%s Vary Prefer count=%d: %v", in.name, vary["prefer"], answer.header)
+		}
+		for name := range answer.header {
+			if strings.HasPrefix(name, "successor value ") {
+				t.Fatalf("%s exposes private metadata %q", in.name, name)
+			}
+		}
+		var sideEffects int
+		if in.ask != "" {
+			if err := database.Pool.QueryRow(t.Context(), `
+				select count(*) from events where type = 'ask.follower_removed' and payload->>'ask_id' = $1
+			`, in.ask).Scan(&sideEffects); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := database.Pool.QueryRow(t.Context(), `select count(*) from retry_wire_syncs where project = $1`, in.project).Scan(&sideEffects); err != nil {
+			t.Fatal(err)
+		}
+		if sideEffects != 1 {
+			t.Fatalf("%s performed its side effect %d times, want once", in.name, sideEffects)
+		}
+	}
+	create := func(process *dispatchProcess, phase, shape string, preferred, newer bool) *intent {
+		t.Helper()
+		project := uniqueProjectKey(t, "WIRE")
+		process.createProject(t, project, "Keyed wire answers")
+		in := &intent{name: fmt.Sprintf("%s/%s/preferred=%t", phase, shape, preferred), key: "wire-" + project, project: project}
+		if shape == "204" {
+			issue, _ := process.createIssueIn(t, project, "An ask followed once", "The spec.")
+			body := process.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", `{"question":"Which route?"}`, http.StatusCreated)
+			var ask struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &ask); err != nil || ask.ID == "" {
+				t.Fatalf("create ask: %s (%v)", body, err)
+			}
+			in.ask = ask.ID
+			process.call(t, http.MethodPut, "/api/v1/asks/"+in.ask+"/followers/wire-session", "", http.StatusNoContent)
+			in.method, in.path, in.status = http.MethodDelete, "/api/v2/asks/"+in.ask+"/followers/wire-session", http.StatusNoContent
+			in.wire = []byte{}
+		} else {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+				values ($1, 'acme/arch', 'main', false, 77, '{"kind":"user","id":"alice"}')
+			`, project); err != nil {
+				t.Fatal(err)
+			}
+			in.method, in.path, in.status = http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/sync", http.StatusOK
+		}
+		first := send(process, in, preferred)
+		if first.status < 200 || first.status >= 300 || first.header.Get("Idempotency-Replayed") != "" {
+			t.Fatalf("%s first write: %s", in.name, first)
+		}
+		in.link = first.header.Get("Link")
+		if shape == "array" {
+			in.wire = previous.call(t, http.MethodGet, "/api/v1/projects/"+project+"/architecture-sources", "", http.StatusOK)
+			if len(in.wire) < 3 || in.wire[0] != '[' || in.wire[len(in.wire)-1] != '\n' {
+				t.Fatalf("old reader's array is not newline-terminated: %q", in.wire)
+			}
+		}
+		if newer {
+			if err := database.Pool.QueryRow(t.Context(), `
+				select headers -> 'successor value write recipients' ->> 0 from request_keys where idempotency_key = $1
+			`, in.key).Scan(&in.audience); err != nil || !json.Valid([]byte(in.audience)) {
+				t.Fatalf("%s stored no recipient metadata: %q (%v)", in.name, in.audience, err)
+			}
+		}
+		check(process, in, preferred, false, newer, first)
+		check(process, in, preferred, true, newer)
+		intents = append(intents, in)
+		return in
+	}
+	envelope := func(in *intent) {
+		t.Helper()
+		value, marker := json.RawMessage(in.wire), "OK"
+		if in.status == http.StatusNoContent {
+			value, marker = json.RawMessage("null"), "No Content"
+		}
+		body, err := json.Marshal(struct {
+			Value      json.RawMessage `json:"value"`
+			Recipients json.RawMessage `json:"write_recipients"`
+		}{value, json.RawMessage(`{"known":true,"items":[],"event_ids":[]}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := http.Header{
+			"Content-Type": {"application/json"}, "Vary": {"Prefer"},
+			"Dispatch-Canonical-Write-Value": {marker},
+		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			update request_keys set status = 200, headers = $2, response = $3
+			where idempotency_key = $1
+		`, in.key, headers, append(body, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		in.audience = `{"known":true,"items":[],"event_ids":[]}`
+	}
+	for _, shape := range []string{"204", "array"} {
+		for _, preferred := range []bool{false, true} {
+			legacy := create(previous, "legacy", shape, preferred, false)
+			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, legacy.key).Scan(&legacy.legacy); err != nil {
+				t.Fatal(err)
+			}
+			envelope(create(previous, "already-envelope", shape, preferred, false))
+		}
+	}
+	current := builds.startCurrent(t, env)
+	for _, in := range intents {
+		if in.legacy != "" {
+			var after string
+			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, in.key).Scan(&after); err != nil || after != in.legacy {
+				t.Fatalf("%s legacy row changed during migration: %s -> %s (%v)", in.name, in.legacy, after, err)
+			}
+		}
+		for _, preferred := range []bool{false, true} {
+			check(current, in, preferred, true, true)
+			check(previous, in, preferred, true, false)
+		}
+	}
+	for _, shape := range []string{"204", "array"} {
+		for _, preferred := range []bool{false, true} {
+			in := create(current, "new-writer", shape, preferred, true)
+			for _, retryPrefers := range []bool{!preferred, preferred} {
+				check(previous, in, retryPrefers, true, false)
+				check(current, in, retryPrefers, true, true)
+			}
+			late := create(previous, "concurrent-envelope-writer", shape, preferred, false)
+			envelope(late)
+			for _, retryPrefers := range []bool{false, true} {
+				check(previous, late, retryPrefers, true, false)
+				check(current, late, retryPrefers, true, true)
+			}
+		}
+	}
+	stop(t, current)
+	for _, in := range intents {
+		for _, preferred := range []bool{false, true} {
+			check(previous, in, preferred, true, false)
+		}
+	}
+	for _, shape := range []string{"204", "array"} {
+		for _, preferred := range []bool{false, true} {
+			in := create(previous, "rollback-writer", shape, preferred, false)
+			check(previous, in, !preferred, true, false)
+		}
+	}
+	t.Logf("rollback %s: %d intents retained exact 204/array bytes; old-to-new, new-to-old, preference changes, existing/concurrent envelopes and old-only rollback; each side effect once",
+		build.commit, len(intents))
 }

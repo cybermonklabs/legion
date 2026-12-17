@@ -277,7 +277,7 @@ test("the command waits through the server window without an early silence retry
   const dispatch = fakeDispatchFetch({ handler: () => answer.promise });
   try {
     const pending = execute(dispatch.fetchImpl);
-    await turnsUntil(() => dispatch.calls.length > 0, "Force start request");
+    await turnsUntil("Force start request", () => dispatch.calls.length > 0);
     jest.advanceTimersByTime(FORCE_START_REQUEST_WINDOW_MS + 1);
     expect(dispatch.calls).toHaveLength(1);
     expect(dispatch.calls[0]?.signal?.aborted).toBe(false);

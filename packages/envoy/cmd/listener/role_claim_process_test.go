@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -33,7 +33,7 @@ const (
 // refused claimant reads to see which process holds the role.
 type roleClaimProcessRig struct {
 	deps *listenerDeps
-	logs *bytes.Buffer
+	logs *logtest.Buffer
 	set  http.Handler
 }
 
@@ -47,7 +47,7 @@ func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
 	holdDeliveryBounds(deps.delivery)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	return &roleClaimProcessRig{
 		deps: deps,
 		logs: logs,

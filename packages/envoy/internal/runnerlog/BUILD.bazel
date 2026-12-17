@@ -11,4 +11,5 @@ go_test(
     name = "runnerlog_test",
     srcs = ["runnerlog_test.go"],
     embed = [":runnerlog"],
+    tags = ["x86_64"],
 )

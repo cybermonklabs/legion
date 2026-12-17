@@ -145,6 +145,12 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
+	// Judgement is issued inside the evaluator's lease only when the bot wants
+	// metadata. It is zero for pure evaluations, mode-off repos and allocation
+	// failures; that does not invalidate the window's Heads or Admissions.
+	Judgement int64
+	// PassAt is read from the database with Judgement in the same statement.
+	PassAt     time.Time
 	Heads      []HeadVerdict
 	Admissions []Admission
 }
@@ -350,7 +356,7 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 // alone; and its state is not read (unread), so a lower-ranked pull request whose change conflicts
 // with it gets no new success. That holds unless GitHub answers it CONFLICTING at its head and
 // base: outside the queue, Ready refuses it on that conflict before it reads its reviews
-// (approvalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
+// (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
 // with it can get a success.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
@@ -400,7 +406,7 @@ func (w *window) holder(i int) bool {
 // whatever else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || w.approvalEvidence(p) || queuePlaceUnread(p)
+	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 
@@ -416,7 +422,7 @@ func (w *window) queueHolder(i int) bool {
 // read.
 func (w *window) queueUnread(i int) bool {
 	p := w.prs[i]
-	return w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return w.mayLandOnDefault(i) && (QueuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 // queueEntry is whether pull request q is a confirmed or unread entry of the merge queue: it is

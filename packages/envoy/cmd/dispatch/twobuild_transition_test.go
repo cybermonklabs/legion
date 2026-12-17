@@ -66,6 +66,9 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
 	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
+	if _, err := editor.AwaitAuthentication(t, page.token); err != nil {
+		t.Fatalf("authenticate the page editor (%s): %v:\n%s", page, err, server.Output.String())
+	}
 	deadline := time.After(10 * time.Second)
 	for markdown(editor) != want {
 		if err := editor.AskForDocument(); err != nil {

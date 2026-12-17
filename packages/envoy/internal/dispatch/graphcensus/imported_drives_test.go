@@ -66,9 +66,9 @@ type writersRig struct {
 	arrived chan struct{}
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
-	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
+	// comment whose held send the settle settles, the ask the follower follows, and the targeted
+	// message the session's reply answers.
+	issue, spec, notes, notesSlug, mentioned, ask, message string
 }
 
 func newWritersRig(t *testing.T) *writersRig {
@@ -525,31 +525,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title,
-		// with alice's trade-off lens on it: its node stated gone, which the term artifact_removed
-		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
-		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
-		// tuple the term lens counts.
-		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
-		Ready: func(t *testing.T) {
-			removable := decoded[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
-				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact
-			r.removable = removable.ID
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
-				"on": "dispatch://" + r.issue + "/artifact/" + removable.Slug, "kind": "trade-off",
-			}, "alice", http.StatusCreated)
-		},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
-		},
-		Counts: map[graphcensus.StoredKind][]string{
-			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},
-			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
-		},
-	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
 		// event it appends after it.
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
@@ -625,7 +600,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
 		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
-		Sites: []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
+		Sites: []string{"docs/block_index.go#indexStoredVersion", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("run the block-index tick over what the drives before left owed: %v", err)

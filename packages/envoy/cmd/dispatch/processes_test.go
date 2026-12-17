@@ -10,8 +10,9 @@
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
-// twobuild`) is a shape .github/scripts/go-tagged-tests.sh refuses, since it reads only a bare
-// tag, and each suite's file keeps its own bare tag.
+// twobuild`) is a shape the configured planner's tag filter (configurations.TaggedFilter in
+// tools/bazelci) refuses, since it reads only a bare tag, and each suite's file keeps its own
+// bare tag.
 
 package main
 
@@ -32,6 +33,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -49,7 +52,9 @@ import (
 // server's own listings (/connz, dispatchPair.natsServer).
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
-	return testnats.Start(t)
+	server, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	return server, url
 }
 
 // multiprocessSigningKey is the one DISPATCH_SIGNING_KEY every process of a pair carries: a
@@ -274,8 +279,17 @@ func uniqueProjectKey(t *testing.T, prefix string) string {
 // createProject creates the project key, which the rows that make issues need first.
 func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects",
+	if err := p.tryCreateProject(key, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tryCreateProject is createProject for a goroutine other than the test's: it answers the failure
+// as its error and never fails the test.
+func (p *dispatchProcess) tryCreateProject(key, name string) error {
+	_, err := p.tryCall(http.MethodPost, "/api/v1/projects",
 		fmt.Sprintf(`{"key":%q,"name":%q}`, key, name), http.StatusCreated)
+	return err
 }
 
 // createIssueIn creates an issue in project with title and spec, and returns its key and its spec
@@ -287,16 +301,30 @@ func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 // passes force in the same way.
 func (p *dispatchProcess) createIssueIn(t *testing.T, project, title, spec string) (key, artifactID string) {
 	t.Helper()
+	key, artifactID, err := p.tryCreateIssueIn(project, title, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, artifactID
+}
+
+// tryCreateIssueIn is createIssueIn for a goroutine other than the test's: it forces the create
+// past the near-copy gate in the same way, answers the failure as its error, and never fails the
+// test.
+func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, artifactID string, err error) {
 	body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":%q,"force":true}`, project, title, spec)
-	created := p.call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	created, err := p.tryCall(http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	if err != nil {
+		return "", "", err
+	}
 	var issue struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("create issue: %v: %s", err, created)
+		return "", "", fmt.Errorf("create issue: %v: %s", err, created)
 	}
-	return issue.Key, issue.PrimaryArtifactID
+	return issue.Key, issue.PrimaryArtifactID, nil
 }
 
 // documentText is the markdown GET /api/v1/artifacts/{id}/text answers a reader of this build
@@ -329,6 +357,9 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
+// The outbox never publishes a subscription command whose payload says pending.
+const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
 // is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
@@ -340,7 +371,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
-			where published_at is null and (payload ->> 'pending') is distinct from 'true'
+			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}

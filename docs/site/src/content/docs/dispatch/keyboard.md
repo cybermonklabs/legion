@@ -86,21 +86,21 @@ does nothing on one either.
 
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
-Inside the card's answer box only the last two work, so the other letters type text.
+Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
 
 | Keys | Action |
 | --- | --- |
 | `1` – `9` | Pick option 1–9 |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
-| `b` | Ask back |
+| `b` | Send what the answer box holds as a question back |
 | `a` | Hand this question to… |
 | `n` | Decline to answer |
 | `d` | Define the words selected in the question |
 | `q` | Quote the words selected in the question in your answer |
 | `w` | Show or hide the original wording of a rewritten question |
 | `Ctrl+Enter` | Send the answer, or the question back |
-| `Escape` | Close a definition, or stop asking back |
+| `Escape` | Close a definition |
 
 `r` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
 

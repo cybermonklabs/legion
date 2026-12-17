@@ -24,7 +24,7 @@ import (
 // with the last error, and a question of the review history is recorded unread with it
 // (record.DesignHistoryUnread). A failure Dispatch may stop giving is ridden out on the row's
 // backoff, and a run of three, with about three seconds of backoff between the first and the last
-// (record.RetryBackoff), is no longer a moment's fault. Recording it is what lets the news go,
+// (fault.Backoff), is no longer a moment's fault. Recording it is what lets the news go,
 // naming why the change list, or the version the holder last took, could not be read, and what
 // releases a merger held for it (mergerWaitsForTheDesignGate). An unread history is still asked
 // again by every later reconcile, since a read that failed says nothing about the document, and
@@ -160,6 +160,13 @@ type resolvedBaselines struct {
 // item whose read failed names no pair and fills nothing. A failed read records its question
 // unread, or is returned beside what was read, as giveUpReason answers, and a failure is never
 // written as a version.
+//
+// Each approved review that is no person's which the read passed over
+// is logged once, right after the read (intake.NotAPersonsApprovalLine), with read `design_news`,
+// the question's document and the tree whose news it is (the row's issue, the tree's root), and no
+// issue and no sequence: a question names only a document and a version, a review of Dispatch's
+// list names neither an issue nor a sequence, and the told row's issue is the news's recipient, not
+// the document's owner.
 func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, items []record.OwedNewsItem) (resolvedBaselines, error) {
 	type answer struct {
 		version int
@@ -176,7 +183,12 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			question := item.Question()
 			got, asked := answers[question]
 			if !asked {
-				got.version, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				var passed []dispatch.Review
+				got.version, passed, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				for _, review := range passed {
+					r.log.Info(intake.NotAPersonsApprovalLine, append([]any{"read", "design_news", "artifact", question.ArtifactID, "tree", row.Issue},
+						intake.ReviewAttrs(review)...)...)
+				}
 				answers[question] = got
 				if got.err == nil {
 					resolved.answered = append(resolved.answered, question)
@@ -581,10 +593,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -604,15 +617,21 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
-// A start of the reviewer queued for news alone carries no task, so the workflow's queue named
-// no round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// two sentences of the round, read from the phase the issue stands in and the reviewer's row
-// (workflow.ReviewerTask), which the news goes before and which the delivery then carries as
-// named, so the claim's send adds no second pair (supervise's Delivery.message). A record that
-// holds no reviewed commit or no entry's task names `none` for it, as the queue does.
+// A start of the reviewer or of a role of the deployment or of the issue's plan
+// (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no
+// round on it. Where it carries news, its task is named here, in the same read: the daemon's
+// sentences of the round, read from the phase the issue stands in, that role's own row and the type
+// the plan in force gives that row's step (workflow.RoundTask), the reviewer's two or a review
+// step's one. Its task is then the news and those sentences after it, with nothing before the news,
+// and the delivery carries it as named, so the claim's send adds no second pair (supervise's
+// Delivery.message). A reviewer's record that holds no reviewed commit or no entry's task names
+// `none` for it, as the queue does; a role of the deployment or of the plan whose row holds no
+// commit, and no other agent's review step on the task read one, gets no sentence, and its task is
+// the news alone, as is the task of a step of a type other than review.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -628,8 +647,8 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 		if carried.Empty() {
 			return nil
 		}
-		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, payload.Role, carried.Task, nil); err != nil {
 				return err
 			}
 			roundNamed = true

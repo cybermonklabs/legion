@@ -37,6 +37,8 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
+	WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error
+	SettleRestoredDocument(ctx context.Context, artifactID string) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
@@ -54,7 +56,7 @@ type API interface {
 	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
-	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
+	SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
 	BlockForQuote(ctx context.Context, artifactID, quote string) (string, error)
@@ -67,6 +69,7 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
+	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
 }
 
@@ -81,11 +84,17 @@ type API interface {
 // before the event that records the version exists, and no tuple may be updated afterwards, so
 // the facts travel here and the caller appends them under that event, in the same transaction
 // (graphstore.Caused).
+//
+// held is, where SnapshotVersion or SettleVersion wrote no version because the latest version
+// holds the live document (snapshotVersion), the rendering of the live document it compared, and
+// the zero value otherwise: the decisions step's restore indexes the latest version from it
+// (issueRestore.indexHeldVersion).
 type VersionResult struct {
 	Version model.Version
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
+	held    renderedTree // kept for one release: decisions-step
 }
 
 // EditOutcome is what one batch of document edit operations did. Changed compares the document's

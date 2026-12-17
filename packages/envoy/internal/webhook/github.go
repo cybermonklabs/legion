@@ -215,9 +215,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
 			// deliver of one event can be told apart and counted. A topic published before a later
 			// one failed is logged too.
+			group := ""
+			if event == "merge_group" {
+				group = mergeGroupFields(item.Payload)
+			}
 			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
-				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t",
-					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent)
+				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
+					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
 				failures.deliveryFailed(w, delivery, "github publish", err)
@@ -246,6 +250,27 @@ func publishResult(duplicate, resent bool) string {
 		return "duplicate"
 	}
 	return "stored"
+}
+
+// mergeGroupFields is what a merge_group envelope's `github published` line writes after the
+// fields every line has: the group's head and base SHA and ref, and the reason GitHub gives for a
+// destroyed group, so a reader of the listener's log can tie each stored acknowledgement to one
+// group. They are read from the envelope's payload, so the line holds the values the stream
+// stores. Each is quoted (%q), so a value holding a space or an `=` adds no field, and a value the
+// payload leaves out (the reason of a group whose checks are requested, which GitHub does not
+// send) is written empty rather than dropped. The payload is the JSON object of strings contracts
+// encodes, so it always decodes.
+func mergeGroupFields(payload string) string {
+	var group struct {
+		HeadSHA string `json:"head_sha"`
+		HeadRef string `json:"head_ref"`
+		BaseSHA string `json:"base_sha"`
+		BaseRef string `json:"base_ref"`
+		Reason  string `json:"reason"`
+	}
+	_ = json.Unmarshal([]byte(payload), &group)
+	return fmt.Sprintf(" head_sha=%q head_ref=%q base_sha=%q base_ref=%q reason=%q",
+		group.HeadSHA, group.HeadRef, group.BaseSHA, group.BaseRef, group.Reason)
 }
 
 // extendDeadlines moves this request's connection deadlines from the server's to the route's own,

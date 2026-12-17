@@ -2,7 +2,7 @@
 # The pi-envoy job's pack (//packages/pi-envoy:pack), the release's pack (release.yaml's
 # pi_envoy_build job): the manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh,
 # which bundles envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package
-# whose license cannot be determined) and stages this plugin's eleven skills. The listing shows
+# whose license cannot be determined) and stages this plugin's skills. The listing shows
 # the tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
 # its skills.
 #
@@ -26,10 +26,10 @@ tarballs=("$destination"/*.tgz)
 [ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ] ||
   { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
-for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/dispatch/SKILL.md; do
+for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md; do
   grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-envoy tarball does not ship $shipped" >&2; exit 1; }
 done
-for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-worker/; do
+for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-pr-state/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do
   if grep -qF "$legion" "$scratch/listing"; then
     echo "::error::the pi-envoy tarball ships $legion, which is the Legion plugin's" >&2
     exit 1

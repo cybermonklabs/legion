@@ -1,9 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store " +
 			"holds), set where it draws a past one; with a decision block's ask_id, the block's question and options are read " +
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
-			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. Answers 201 at once " +
+			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
+			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
+			"deleted it and when, before any model call, and no definition is stored. Answers 201 at once " +
 			"with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, " +
 			"words, inputs, definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and " +
 			"failure why the model gave none. The selections the ask's own text holds also send the session that asked it one " +
@@ -29,7 +34,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is " +
 			"the definition's id, with no message row and no event; its answer comes within 60 s to POST " +
 			"/api/v1/messages/{id}/reply and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
-			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition changes nothing in the record, " +
+			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records " +
+			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
+			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
+			"definition's key, while the answer's wait lasts and once the question is older than the listener call's " +
+			fmt.Sprintf("%d-second window. ", wholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
+			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer " +
+			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
+			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
+			"then reads agent.state none. The definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
@@ -42,9 +55,14 @@ var _ = declareRow(func(s *server) routeRow {
 		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
 		// document it names as any read does, and writes nothing of theirs (definitions.go).
 		Scope: scopeSession,
+		// A repeat whose key kept an answer is answered that answer, unless the definition
+		// committed and the key kept no success - its answer lost, or a 5xx after the commit -
+		// when it is answered the definition the key's recovery point names, read now
+		// (replayDefinition), at both /api/v1 and /api/v2.
+		Replay: replayKeptOrRecovered(s, s.replayDefinition),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal,
 		},
 	}
 })

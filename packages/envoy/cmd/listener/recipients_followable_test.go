@@ -29,14 +29,14 @@ func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 // the consumer filter built from the same topics, as a relay restart builds it from a stored row
 // (sessionDelivery.storedRowFilter), holds a subject the message matches, whichever store names
 // the topics: the session's interest row or its known-session record. Each kind of topic that
-// judgment drops (storedTopicFiltered) is a row, in each store: a controller notice lane whose
-// role the session does not hold, another session's inbox in either form, a failed-delivery
-// exception lane, a wildcard reaching a private stream subject, and a topic that does not begin
-// with notifications., which no row's rule drops and the filter cannot take (filterTakes,
-// bus.CanFilterOn). Each was counted, one recipient whose consumer delivered nothing; now each is
-// counted as none. Two rows the judgment keeps are the controls, each counted once: the lane of
-// the role the session holds, which shows the rule reads the role's claim rather than dropping
-// every lane, and a team topic.
+// rule drops (store.LaneHolders.Keeps, filterTakes) is a row, in each store: a controller notice
+// lane whose role the session does not hold, another session's inbox in either form, a
+// failed-delivery exception lane, a wildcard reaching a private stream subject, and a topic that
+// does not begin with notifications., which no row's rule drops and the filter cannot take
+// (filterTakes, bus.CanFilterOn). Each was counted, one recipient whose consumer delivered
+// nothing; now each is counted as none. Two rows the rule keeps are the controls, each counted
+// once: the lane of the role the session holds, which shows the rule reads the role's claim
+// rather than dropping every lane, and a team topic.
 //
 // Two rows hold a topic the deployed stream does not capture, the stream narrowed as a hub
 // move's quiesce narrows it and read by the listener's client: the filter keeps such a topic

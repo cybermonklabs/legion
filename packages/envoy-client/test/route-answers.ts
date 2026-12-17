@@ -1,6 +1,6 @@
-// The answers Dispatch's routes declare, read from the assembled OpenAPI documents.
-// `envoy-dispatch openapi --check` holds their committed entries to the Go route table.
-// Install or `gen:api` assembles the ignored documents from those entries.
+// The answers Dispatch's routes declare, read from the OpenAPI documents the server generates
+// (`packages/contracts/schemas/dispatch-openapi.json`, and `dispatch-openapi-v2.json` for a route
+// under /api/v2/, which `envoy-dispatch openapi --check` keeps equal to the Go route table).
 // `instance` writes the least or the most answer a schema admits, which
 // `src/__tests__/dispatch-write-rows.test.ts` drives every keyed write with.
 // `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
@@ -38,11 +38,33 @@ function readDocument(file: string, id: string): OpenApiDocument {
 const document = readDocument("dispatch-openapi.json", "dispatch");
 const v2Document = readDocument("dispatch-openapi-v2.json", "dispatch-v2");
 
-// The schema is reached by a JSON pointer into the document, as `stub-recordings.test.ts` of
-// `packages/dispatch` reaches it, so every `$ref` resolves into the document's components.
-const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
-ajv.addSchema({ $id: "dispatch-v2", ...v2Document });
+/** One generated document and the validator that holds it, under the `$id` a JSON pointer into it
+ *  starts with. */
+interface Version {
+  readonly id: string;
+  readonly document: OpenApiDocument;
+  readonly ajv: Ajv2020;
+}
+
+/** `held`, read by a validator under `id`. The schema is reached by a JSON pointer into the
+ *  document, as `stub-recordings.test.ts` of `packages/dispatch` reaches it, so every `$ref`
+ *  resolves into the document's components. */
+function holding(id: string, held: OpenApiDocument): Version {
+  const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
+  ajv.addSchema({ $id: id, ...held });
+  return { id, document: held, ajv };
+}
+
+/** The /api/v1 and /api/v2 documents, each with its validator. */
+const V1 = holding("dispatch", document);
+const V2 = holding("dispatch-v2", v2Document);
+
+/** The document `route` is read in: the /api/v2 one for a route under /api/v2/, the /api/v1 one
+ *  for every other route. */
+function versionOf(route: string): Version {
+  const [, path = ""] = route.split(" ");
+  return path.startsWith("/api/v2/") ? V2 : V1;
+}
 
 /** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
@@ -146,19 +168,19 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   }
 }
 
-/** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it). */
-function operationOf(route: string) {
+/** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it),
+ *  in the document of its version (`versionOf`). */
+function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
-  const operation = (path.startsWith("/api/v2/") ? v2Document : document).paths[path]?.[
-    method.toLowerCase()
-  ];
+  const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-/** The JSON schema `route` declares for its `status`. */
-function answerSchema(route: string, status: number): Schema {
-  const answer = operationOf(route).operation.responses[String(status)];
+/** The JSON schema `route` declares for its `status`, in the document of its version
+ *  (`versionOf`). */
+function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
+  const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
   ]?.schema;
@@ -229,15 +251,16 @@ export function leastAnswerFor(
 }
 
 /** Each way `body` is not an answer `route` declares for `status`, as Ajv words it; none for an
- *  answer it declares. */
+ *  answer it declares. A route under /api/v2/ is read in the /api/v2 document (`versionOf`). */
 export function answerErrors(route: string, status: number, body: unknown): string[] {
+  const version = versionOf(route);
   // Throws first, naming the route and the status, for an operation that declares no JSON body.
-  answerSchema(route, status);
-  const { method, path } = operationOf(route);
+  answerSchema(route, status, version);
+  const { method, path } = operationOf(route, version);
   // A JSON pointer's step escapes `~` and `/` (RFC 6901).
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
-  const validate = ajv.getSchema(
-    `${path.startsWith("/api/v2/") ? "dispatch-v2" : "dispatch"}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
+  const validate = version.ajv.getSchema(
+    `${version.id}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
   );
   if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${status}`);
   if (validate(body)) return [];

@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "clocktest_test",
     srcs = ["clocktest_test.go"],
+    tags = ["x86_64"],
     deps = [
         ":clocktest",
         "//packages/daemon/internal/testwait",

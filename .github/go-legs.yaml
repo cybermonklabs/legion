@@ -35,7 +35,6 @@ packages/envoy:
   # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
   # Rebalance from the times the legs' own runs print,
   # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
     # The broker's command, whose time sets the leg's, beside the writer hold's client and the NATS
     # auth service's plain run.
@@ -71,6 +70,7 @@ packages/envoy:
       - internal/cipher/ciphertest              # 2 s
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 1 s
+      - internal/cipher/secrets/secretstest     # under 1 s (locally)
       - internal/cipher/natshold                # 1 s
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
@@ -172,6 +172,7 @@ packages/envoy:
       - internal/dispatch/graphstore            # 37 s
       - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
+      - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
@@ -184,6 +185,8 @@ packages/envoy:
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
+      - internal/dispatch/text/mentions
+      - internal/dispatch/text/nuljson
       - dispatchbody
       - dispatchwire/live
       - internal/dispatch/config
@@ -225,14 +228,20 @@ packages/envoy:
       - internal/dispatch/deliveryrank          # 17 s (local Postgres run)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
+      - loadtest/cmd/webhook-corpus             # 12 s (local run on a 2-CPU pod)
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/dispatch/mergebot
+      - internal/dispatch/mergebot/mergebotgithub
+      - internal/dispatch/mergebot/mergebotstore
       - internal/nettimeout
       - legiontasks
+      - cievidence
+      - cievidence/kvask
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
@@ -244,7 +253,8 @@ packages/envoy:
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
-      - internal/testwait                       # 1 s
+      - internal/testwait
+      - testwait
       - agentloop                               # 1 s
       - natsversion                             # 1 s
       - internal/oidc/oidctest
@@ -264,6 +274,8 @@ packages/envoy:
       - internal/redact
       - natsgrant
       - cmd/dispatch-grant
+      - topology
+      - internal/topology
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -273,10 +285,11 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -299,7 +312,8 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
+      - internal/listenertest
+      - oplimit
       - internal/dpopproof
       - internal/fixtureenv
       - internal/githubappjwt
@@ -319,16 +333,18 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatsstream
       - testnatscallout
       - internal/alonetest
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec
@@ -349,6 +365,12 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      # The fresh consumer names' protocol and its Postgres store (whose rows need the job's
+      # Postgres service), with no measured time yet. internal/forcedorder, their forced-order
+      # rows' helper, builds only under -tags odatrace, so `go list ./...` prints no package for it
+      # and it has no place here: envoy-go-race's forced-order targets compile it.
+      - consumernames
+      - consumernames/pgstore
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each (modelled 442 s a group):
@@ -382,6 +404,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/delivery/linearhistory
+      - internal/dispatch/delivery/distinct
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
@@ -425,6 +448,7 @@ packages/envoy:
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive
+    internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build
@@ -432,6 +456,7 @@ packages/envoy:
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
     cmd/ci-report: envoy-go-build
+    cmd/dispatch-readme-guard: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

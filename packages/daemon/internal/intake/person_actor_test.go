@@ -45,8 +45,9 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	} {
 		written := dispatch.Issue{Key: "ACME-1", Title: "ACME-1", Status: "todo", Rank: "A", HandedOver: true, LastSeq: int64(2 + i), ResolvedRepo: "acme/widgets"}
 		event := OwnStatusWrite(written, tc.requester, tc.person)
-		if event.Requester != tc.requester || event.PersonActor != tc.person || !event.DaemonActor || !event.StatusMove {
-			t.Fatalf("%s's event = %+v, want Requester %q and PersonActor %q on the daemon's own status move", tc.name, event, tc.requester, tc.person)
+		if event.Requester != tc.requester || event.PersonActor != tc.person || !event.DaemonActor || event.StatusMoveSeq != written.LastSeq {
+			t.Fatalf("%s's event = %+v, want Requester %q and PersonActor %q on the daemon's own status move, proved at its sequence %d",
+				tc.name, event, tc.requester, tc.person, written.LastSeq)
 		}
 		view := ObservedIssue(written)
 		view.Delivered = &event
@@ -101,7 +102,7 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, body, nil)
+				decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, body, nil)
 				if err != nil {
 					t.Fatalf("decode: %v", err)
 				}

@@ -2483,6 +2483,9 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifactComment: "comment",
   artifactSuggest: "comment",
   resolveComment: "resolve-comment",
+  reopenComment: "reopen-comment",
+  acceptSuggestion: "accept-suggestion",
+  rejectSuggestion: "reject-suggestion",
   editComment: "edit-comment",
   deleteComment: "delete-comment",
   message: "message",
@@ -2494,11 +2497,14 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   agentMessage: "send-to-agent",
   artifact: "artifact",
   projectArtifact: "artifact",
+  deleteArtifact: "artifact-delete",
+  restoreArtifact: "artifact-restore",
   // `dispatch artifact` checks an inline text before it uploads the text.
   markdownRoundTrip: "artifact",
   // And a Markdown `--path` file's bytes, the same check of a file.
   fileRoundTrip: "artifact",
   docEdit: "doc-edit",
+  renameArtifact: "artifact-rename",
   requestApproval: "request-approval",
   planApprove: "plan-approve",
   reviewArtifact: "review",
@@ -2522,6 +2528,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
   related: "related",
+  deliveryRank: "delivery-rank",
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",

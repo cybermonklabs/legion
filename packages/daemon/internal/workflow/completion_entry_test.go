@@ -187,6 +187,70 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 	}
 }
 
+// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
+// completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
+// commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
+// step 2. The control completes the entry that stands, starting merging with the retro beside it.
+func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stale   bool
+		refused string
+		then    phase.Phase
+	}{
+		{"the checker's pass of the entry the move back left", true, "HANDOFF_STALE_ENTRY", phase.Step},
+		{"the control: the checker's pass of the entry that stands", false, "", phase.Merging},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+				t.Fatalf("store the type of checker: %v", err)
+			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			first := roleRowOf(t, pool, engine, root.Key, "checker").Entry
+
+			// A move back the checker did not make, while its turn of entry `first` still runs;
+			// then the implementer's fix enters step 2 again.
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			second := roleRowOf(t, pool, engine, root.Key, "checker")
+			if second.Entry <= first {
+				t.Fatalf("the checker stands on entry %d after the re-entry, want one above %d", second.Entry, first)
+			}
+
+			entry := second.Entry
+			if tc.stale {
+				entry = first
+			}
+			result := applyFacts(t, pool, engine)("checker-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
+				Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: entry})
+			got := issueOf(t, pool, engine, root.Key)
+			if refusalCode(result) != tc.refused || got.Phase != tc.then {
+				t.Fatalf("the checker's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",
+					entry, stepHead, second.Entry, result.Refusal, root.Key, got.Phase, tc.refused, tc.then)
+			}
+			if tc.refused == "" {
+				return
+			}
+			if !result.Unspent {
+				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
+			}
+			if after := roleRowOf(t, pool, engine, root.Key, "checker"); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
+				after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff || after.Entry != second.Entry {
+				t.Fatalf("the refused completion wrote the checker's row: %+v, want it as it stood: %+v", after, second)
+			}
+		})
+	}
+}
+
 // The workflow judges a completion's entry after the generation's and the architect's refusals,
 // before any answer that writes, so a completion of an entry raised after the route's read is
 // refused by the entry fence, and not answered by any rule after it. Here, on the plan
