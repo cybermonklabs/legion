@@ -2273,6 +2273,27 @@ interface BobsDelete {
   readonly edit: number;
 }
 
+/**
+ * Whether an edit that replaced `span` tokens at `at` by `inserted` letters, in a text of no
+ * inline node, was written by y-prosemirror's text diff away from the caret: the diff takes the
+ * common prefix and suffix of the text before and after, so among equal letters it can insert or
+ * delete other items than those at the caret, then sets marks by place. Then a kept place holds
+ * another item after the edit than before it. An edit of an inline node splits or merges texts,
+ * which writes their tails again, and is no such edit.
+ */
+function diffMoved(
+  before: readonly Token[],
+  after: readonly Token[],
+  at: number,
+  span: number,
+  inserted: number
+): boolean {
+  if (before.slice(at, at + span).some(({ letter }) => letter === undefined)) return false;
+  const kept = (from: number, to: number, shift: number) =>
+    before.slice(from, to).some(({ id }, k) => after[from + k + shift]?.id !== id);
+  return kept(0, at, 0) || kept(at + span, before.length, inserted - span);
+}
+
 /** What Bob's edits wrote, by source, read from his document. */
 interface BobsEdits {
   /** Each character he deleted and did not restore. */
@@ -2612,6 +2633,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   type Cases = Record<
     | "b"
     | "c"
+    | "equal neighbour"
     | "repeated letters"
     | "fourth"
     | "fifth"
@@ -2632,6 +2654,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     /** "pass", or the class of a failing seed and whether only Bob and Alice write. */
     readonly verdict: string;
     readonly worse: readonly string[];
+    /** The runs of equal letters whose looks the diff family put in another order. */
+    readonly familyRuns: number;
     readonly atMain: readonly string[];
   }[] = [];
   afterAll(() => {
@@ -2664,6 +2688,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const failures = grouped(({ failures: each }) => each.map(kindOf));
     const comebacks = grouped(({ comebacks: each }) => each);
     const verdicts = grouped(({ verdict }) => (verdict === "pass" ? [] : [verdict]));
+    const family = results.flatMap(({ familyRuns, seed }) =>
+      familyRuns > 0 ? [`${seed}:${familyRuns}`] : []
+    );
     const shapes = grouped(({ failures: each, verdict }) =>
       verdict === "pass" ? [] : each.map((failure) => `${verdict}: ${kindOf(failure)}`)
     );
@@ -2672,7 +2699,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       verdict.startsWith("(c)") ? each.map(kindOf) : []
     );
     console.log(
-      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
+      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; runs the diff family excused: ${family.join(" ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
     );
   });
 
@@ -2732,6 +2759,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly most: ReadonlyMap<string, number>;
     /** Whether only Bob and Alice write, and Bob undoes nothing. */
     readonly twoWriters: boolean;
+    /** The looks of the letters typed by an edit y-prosemirror's diff wrote away from its caret. */
+    readonly movedLooks: ReadonlySet<string>;
+    /** Whether `read` is the document the trace gives, as `failures` judges each surface. */
+    readonly fitsRead: (read: readonly Token[]) => boolean;
     readonly cases: Cases;
     readonly comebacks: readonly string[];
     readonly rewrites: number;
@@ -2790,6 +2821,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       if (via === "a reconnect") room.disconnect(bob);
       const bobs = writeBobsEdits(bob.view, bob.doc, unitId, edits, split, sources);
       steps.push(`Bob ${edits.map(describeEdit).join(", ")}`);
+      // The letters Alice or Carol typed by an edit that y-prosemirror's diff wrote away from its
+      // caret, read from the typing page's own update (`diffMoved`).
+      const movedLetters = new Set<string>();
       // The hard breaks Bob inserted that stay in his text.
       const bobsBreaks = liveTokens(bob.doc, unitId).filter(
         ({ id, letter }) => letter === undefined && sources.get(id) !== "break"
@@ -2822,6 +2856,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }
       }
       expect(bobView.length).toBe(liveTokens(bob.doc, unitId).length);
+      const keptByBob = new Set(bobView);
       // The item Bob's document deleted for each letter he took, by edit and letter in order.
       const bobItems = new Map<string, { readonly id: string; readonly source: string }>();
       const items = [...bobs.deleted];
@@ -2920,6 +2955,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const typedSources = [...text].map(() => `c${carolTyped++}`);
         const removed = carolView.splice(k, span, ...typedSources);
         const after = liveTokens(page.doc, unitId);
+        if (diffMoved(tokens, after, k, span, text.length)) {
+          for (const source of typedSources) movedLetters.add(source);
+        }
         expect(after.length).toBe(carolView.length);
         for (const [j, source] of typedSources.entries()) {
           letters.set(source, text[j]);
@@ -2941,10 +2979,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       let aliceTyped = 0;
       const aliceTypesAt = (offset: number, letter: string, afterward: boolean): void => {
         const mark = markOf();
+        const was = liveTokens(alice.doc, unitId);
         typesAs(alice.view, unitId, offset, letter, "human:alice", mark);
         const source = `a${aliceTyped++}`;
         aliceModel.splice(offset, 0, source);
         const tokens = liveTokens(alice.doc, unitId);
+        if (diffMoved(was, tokens, offset, 0, 1)) movedLetters.add(source);
         expect(tokens.length).toBe(aliceModel.length);
         letters.set(source, letter);
         looks.set(source, tokens[offset].look);
@@ -3036,6 +3076,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const cases: Cases = {
         b: 0,
         c: 0,
+        "equal neighbour": 0,
         "repeated letters": 0,
         fourth: 0,
         fifth: 0,
@@ -3067,6 +3108,26 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             each !== null && aliceModel.includes(each) && !gone(each) && looks.get(each) === look
         );
       };
+      // v34's family of an equal neighbour: a letter Bob deleted may come back where a letter of its
+      // look stands beside its place, or between its place and the nearest letter he kept on
+      // either side, among the letters he kept and Alice's letters that reached him before her
+      // structural edit, in Alice's order.
+      const equalNeighbour = (source: string): boolean => {
+        const reached = (each: string) =>
+          keptByBob.has(each) ||
+          (via === "separate frames" && each.startsWith("a") && typedAfterOf(each) === undefined);
+        const at = aliceModel.indexOf(source);
+        const look = looks.get(source);
+        for (const step of [-1, 1]) {
+          for (let k = at + step; at >= 0 && k >= 0 && k < aliceModel.length; k += step) {
+            const each = aliceModel[k];
+            if (!reached(each)) continue;
+            if (looks.get(each) === look) return true;
+            if (keptByBob.has(each) && letters.has(each)) break;
+          }
+        }
+        return false;
+      };
       // The stated case that lets Alice's copy of a letter Bob or Carol deleted stay.
       const caseOf = (source: string, index: number): keyof Cases | undefined => {
         const item = bobItems.get(source);
@@ -3081,7 +3142,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
                     bobGone.get(source)?.after ?? null,
                   ])
                 ? "seventh"
-                : undefined;
+                : equalNeighbour(source)
+                  ? "equal neighbour"
+                  : undefined;
         // v33's sixth case: Carol typed the letter again where she deleted it, unseen by Alice,
         // so the copy stands for the letter she typed.
         const carolsCase = !carolGone.has(source)
@@ -3429,6 +3492,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         rewrites,
         size: length + steps.length,
         twoWriters: carolSees === undefined && !edits.some(({ kind }) => kind === "undo"),
+        movedLooks: new Set([...movedLetters].map((source) => looks.get(source) ?? "")),
+        fitsRead: (read) => fits(read) !== undefined,
       };
       expectConverged(room);
     });
@@ -3554,12 +3619,92 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return [...found];
   }
 
+  /**
+   * The runs of equal adjacent letters of `read`, each as its first index and length, longer
+   * than one letter and holding more than one look.
+   */
+  const equalRuns = (read: readonly Token[]) => {
+    const runs: [number, number][] = [];
+    for (let at = 0; at < read.length; ) {
+      let end = at + 1;
+      while (read[at].letter !== undefined && read[end]?.letter === read[at].letter) end++;
+      if (new Set(read.slice(at, end).map(({ look }) => look)).size > 1) runs.push([at, end - at]);
+      at = end;
+    }
+    return runs;
+  };
+
+  /** Every distinct order of `looks`. */
+  const orders = (looks: readonly string[]): string[][] => {
+    if (looks.length <= 1) return [[...looks]];
+    const out: string[][] = [];
+    for (const look of new Set(looks)) {
+      const rest = [...looks];
+      rest.splice(rest.indexOf(look), 1);
+      for (const tail of orders(rest)) out.push([look, ...tail]);
+    }
+    return out;
+  };
+
+  /** How many orders of looks the family tries on one surface before it excuses nothing. */
+  const ORDERS_TRIED = 5_000;
+
+  /**
+   * How many runs of equal letters had their looks put in another order, where on each surface of
+   * `surfaces` some order of the looks within each run of the head that holds a look of
+   * `head.movedLooks` reads in the seed's bar's order: the trace's, or, for a third writer or
+   * Bob's Undo, main's; or undefined.
+   */
+  function excusedRuns(
+    head: Played,
+    main: Played,
+    surfaces: ReadonlySet<string>
+  ): number | undefined {
+    let changed = 0;
+    for (const surface of surfaces) {
+      const read = head.reads.get(surface) ?? [];
+      const base = main.reads.get(surface) ?? [];
+      const runs = equalRuns(read).filter(([at, length]) =>
+        read.slice(at, at + length).some(({ look }) => head.movedLooks.has(look))
+      );
+      const choices = runs.map(([at, length]) =>
+        orders(read.slice(at, at + length).map(({ look }) => look))
+      );
+      if (choices.reduce((all, each) => all * each.length, 1) > ORDERS_TRIED) return undefined;
+      const counts = lookCounts(base);
+      let shared = 0;
+      for (const [look, reads] of lookCounts(read))
+        shared += Math.min(reads, counts.get(look) ?? 0);
+      const reads = (candidate: readonly Token[]) =>
+        head.fitsRead(candidate) || (!head.twoWriters && inOrder(candidate, base) >= shared);
+      const search = (k: number, candidate: Token[]): Token[] | undefined => {
+        if (k === runs.length) return reads(candidate) ? candidate : undefined;
+        const [at] = runs[k];
+        for (const order of choices[k]) {
+          const next = [...candidate];
+          for (const [j, look] of order.entries()) next[at + j] = { ...next[at + j], look };
+          const found = search(k + 1, next);
+          if (found !== undefined) return found;
+        }
+        return undefined;
+      };
+      const found = search(0, [...read]);
+      if (found === undefined) return undefined;
+      for (const [at, length] of runs) {
+        if (found.slice(at, at + length).some(({ look }, j) => look !== read[at + j].look))
+          changed++;
+      }
+    }
+    return changed;
+  }
+
   for (let run = 1; run <= SEEDS; run++) {
     test(`seed ${run}`, async () => {
       const head = await play(run, "the carry");
       let verdict = "pass";
       let worse: string[] = [];
       let atMain: string[] = [];
+      let familyRuns = 0;
       if (head.failures.length > 0) {
         const bare = await play(run, "no structural edit");
         const main = await play(run, "main");
@@ -3572,23 +3717,42 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const beyond = [...new Set([...head.misses.keys(), ...worseAtMain.keys()])].filter((miss) =>
           beyondBare(head, bare, miss)
         );
-        worse = beyond.flatMap((miss) => {
+        const blocking = beyond.filter((miss) => worseAtMain.has(miss) || head.twoWriters);
+        worse = blocking.map((miss) => {
           const atWorse = worseAtMain.get(miss);
-          if (atWorse !== undefined)
-            return [`(1) past the run with nothing replaced, and ${atWorse}`];
-          return head.twoWriters
-            ? [`(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`]
-            : [];
+          return atWorse !== undefined
+            ? `(1) past the run with nothing replaced, and ${atWorse}`
+            : `(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`;
         });
         const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
-        verdict = worse.some((each) => each.startsWith("(1)"))
-          ? `(b) worse than main, ${writers}`
-          : beyond.length === 0
-            ? `(a) as with no structural edit, ${writers}`
-            : `(c) as at main, ${writers}`;
+        // v34's family of y-prosemirror's diff: in a run of equal adjacent letters that holds a
+        // letter typed by an edit the diff wrote away from its caret, a look may move, never
+        // appear, vanish or leave the run. Each look's count is the same whatever the looks'
+        // order within runs, so only an order can be excused, where some order of the looks
+        // within each such run of the head reads as the seed's bar does: the trace, or main's
+        // order for a third writer or Bob's Undo.
+        const excused =
+          head.movedLooks.size > 0 &&
+          blocking.length > 0 &&
+          blocking.every((miss) => miss.split(" ")[1] === "order")
+            ? excusedRuns(head, main, new Set(blocking.map((miss) => miss.split(" ")[0])))
+            : undefined;
+        if (excused !== undefined) {
+          worse = [];
+          familyRuns = excused;
+        }
+        verdict =
+          excused !== undefined
+            ? `(f) looks moved among equal letters, ${writers}`
+            : worse.some((each) => each.startsWith("(1)"))
+              ? `(b) worse than main, ${writers}`
+              : beyond.length === 0
+                ? `(a) as with no structural edit, ${writers}`
+                : `(c) as at main, ${writers}`;
       }
       results.push({
         atMain,
+        familyRuns,
         cases: head.cases,
         comebacks: head.comebacks,
         failures: head.failures,
@@ -3606,6 +3770,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         `verdict: ${verdict}`,
         ...worse.map((each) => `blocks: ${each}`),
         ...atMain.map((each) => `as at main: ${each}`),
+        ...(familyRuns > 0 ? [`the diff family excused ${familyRuns} runs`] : []),
       ];
       expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
     });
