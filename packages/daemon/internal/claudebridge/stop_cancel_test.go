@@ -361,19 +361,19 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 
 // A Claude Code whose version the probe could not tell and that reports no lifecycle state gets a
 // stop's cancel of the frame its turn runs, since that frame may still be queued (unstarted). Such
-// a Claude Code answers the cancel false, as for an input it started, or never answers it, and the
-// interrupt aborts a turn whose result names no input, so the frame's step stays open with only the
-// cancel's answer left to wait for. Either way the stop answers stopped within 2 s of its press on
-// the clock, withdrawing nothing, since Claude Code dropped nothing at the cancel: one never
-// answered waits only cancelAnswerBound, not the stop's whole bound, and the frame is answered as
-// its own evidence decides, never withdrawn.
+// a Claude Code answers the cancel false, as for an input it started, whose own result the
+// interrupt aborts; or it never answers it, and the interrupt aborts a turn whose result names no
+// input, so the frame's step stays open with only the cancel's answer left to wait for. Either way
+// the stop answers stopped within 2 s of its press on the clock, withdrawing nothing, since Claude
+// Code dropped nothing at the cancel: one never answered waits only cancelAnswerBound, not the
+// stop's whole bound, and the frame is answered as its own evidence decides, never withdrawn.
 func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurnWithin2s(t *testing.T) {
 	for _, row := range []struct {
-		name, cancel string
-		waits        bool
+		name, steps string
+		waits       bool
 	}{
-		{name: "answered false", cancel: "cancel:false"},
-		{name: "never answered", cancel: "cancel:hold", waits: true},
+		{name: "answered false", steps: "cancel:false,waitinterrupt,aborted:self"},
+		{name: "never answered", steps: "cancel:hold,waitinterrupt,aborted", waits: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
@@ -381,7 +381,7 @@ func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurn
 			r.logged("the Claude Code version is unknown")
 			w := r.idleWatch()
 			f := r.dialInbox()
-			f.writeLine(marked("f", cancelF, "cancelscript init,line:F-read,"+row.cancel+",waitinterrupt,aborted"))
+			f.writeLine(marked("f", cancelF, "cancelscript init,line:F-read,"+row.steps))
 			turn := w.turnState("watch", true)
 			r.logged(notJSONLogged("F-read"))
 			stop := r.requestStop("stop", turn)
