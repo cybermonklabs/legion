@@ -4,6 +4,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
@@ -272,6 +273,9 @@ afterEach(resetReachability);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
 afterEach(resetPageGoing);
+// So is the unsaved input the page shows (`@legion/proof-editor/editing-session`): a person's
+// Reload holds while any shows (`reloadUnlessUnsaved`), so one row's would hold the next row's.
+afterEach(resetUnsavedInput);
 // So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
 // and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
 // where nothing answers it.

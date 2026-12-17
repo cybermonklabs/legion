@@ -156,6 +156,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
@@ -709,6 +710,11 @@ export interface ProofEditorConstruction {
    *  the editor's own teardown, which runs after the view's. A caller that must know the view
    *  is gone before it draws again awaits it; one that is only letting go need not. */
   destroy(): Promise<void>;
+  /** Has the editor take the input its page holds that it has not read yet, an open
+   *  composition's text among it, and answers once `saved` says that input is a saved row
+   *  (`./flush-input.ts`). A host calls it before it tears the editor down: the teardown would
+   *  lose that input. */
+  saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
   /** The editor's view, standing before the binding: a host that holds the editor's own edits
    *  puts its plugin on it here, so that plugin stands from the first batch the binding builds,
    *  and the binding keeps it through its adoption (`bind`). The handle's `view` is this same
@@ -1358,6 +1364,7 @@ async function theConstruction(
   return {
     bind,
     destroy: () => handle.destroy(),
+    saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,
   };

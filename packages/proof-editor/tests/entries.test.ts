@@ -50,6 +50,8 @@ const REQUIRED_ENTRIES = [
   "./transport",
   "./pending-store",
   "./indexed-db",
+  "./editing-session",
+  "./unload-fallback",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */
@@ -219,6 +221,15 @@ test("display entry runtime module graph holds no collaboration module", async (
 test("pending-store entry runtime module graph holds no collaboration module", async () => {
   const inputs = await moduleGraph("@legion/proof-editor/pending-store");
   expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
+  expect(collaborationModules(inputs)).toEqual([]);
+});
+
+// A document's page registers what it does as it is left, and moves what a going page kept, with
+// its first screen, so the entry it does both through, with the editing session it reaches, loads
+// none of the collaboration stack either.
+test("unload-fallback entry runtime module graph holds no collaboration module", async () => {
+  const inputs = await moduleGraph("@legion/proof-editor/unload-fallback");
+  expect(Object.keys(inputs).some((path) => path.endsWith("src/editing-session.ts"))).toBe(true);
   expect(collaborationModules(inputs)).toEqual([]);
 });
 
