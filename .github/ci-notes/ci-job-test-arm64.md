@@ -81,6 +81,34 @@ The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 496
 test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
 That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
 
+## The merge bot's failed targets
+
+The merge bot splits a red group in halves unless it can name the cause: the member whose change reaches a failed test leaves, and a failure no member reaches lands.
+Each failed target's label, status and every repository file it reads is that evidence, in the format of `FailedTargetsFile` in `packages/envoy/cievidence`, which the writer and the bot's reader both use.
+The BEP holds the labels, the statuses and whether every requested target ran to a result, but not the files a target reads, so a step of the leg writes them while the checkout and the run's Bazel server are still there.
+
+`attribute` (`.github/scripts/leg-attribute.sh`), after the leg's evidence upload and before the verdict, runs only on the `group` route (a merge group, the train and the merge bot's runs) and only where the ordinary run exited other than 0 or a test summary is not `PASSED`.
+It runs `bazel run //tools/bazelci/cmd/failed-targets`, which reads `leg/ordinary/bep.json` and `leg/ordinary/status`, queries `deps()` of the failed targets with the leg's startup options, adds what CI executes outside the graph (`repositoryinputs.ExecutedByCI`) and each workspace file a repository rule or a patch of MODULE.bazel reads (`//bazel:repository_inputs`, which `//bazel:repository_inputs_test` holds to MODULE.bazel), and writes `$RUNNER_TEMP/merge-bot/failed-targets.json`.
+A Starlark (`.bzl`) file is no global file there: each failed target's inputs hold the BUILD and Starlark files its own packages load, from `bazel query 'buildfiles(deps(<target>))'`, and the Starlark files MODULE.bazel loads, which every target reads. So an edit to one package's macros reaches that package's failed tests and not the rest of a red group.
+The writer asks for each target's loads alone for 5 minutes (`--load-budget`), then for the targets left in one query, which gives each of them the union: never fewer files than its own.
+The budget is checked between queries, so one slow query can still run past it; the step's 10-minute limit then stops the writer, and the leg uploads no file.
+In run 49673117369 the step took 16 to 30 seconds.
+The file says `complete: false`, with the reason, where any of that could not be read; the bot then never lands the group on it.
+A failed target whose files did not read whole is left out of the file: the bot removes a member that a failed target names alone, and a file that does not read could hold the change of a second member that reaches it.
+The bot reads no file past 32 MiB (`FailedTargetsLimit` in `packages/envoy/cievidence`), and holds a larger one as a read error it retries.
+In run 49673117369 of 2026-12-15 each failed leg's file held one failed target and was 32 KB to 2.5 MB: the largest, a target of 35,462 inputs, was 2,553,616 bytes and its artifact 330,340, so a leg of about 13 such failures would pass the bound.
+Past it the writer keeps whole the failed targets whose entries are smallest that fit (`--limit`), and the file says `complete: false`; where not one fits it writes no file.
+The next step uploads the file, alone, as `bazel-failed-<job.check_run_id>`, the name the bot looks for: a check run id is new on each attempt, so a re-run of the leg leaves attempt 1's file beside its own.
+
+A leg that failed before its tests left no BEP and uploads no file, so the bot reads it by its failed step: a setup step's failure restarts the run.
+Both steps carry `continue-on-error`, and `attribute` exits 0 whatever happens, so a fault of the writer reads as a missing file, an unexplained failure that splits the group, and never changes the leg's verdict.
+The file holds no `failed_input_keys`: only the bot's identical-input retry reads them, against a record of `main` that no workflow publishes yet, so a flaky target counts as a failed one, with no retry: the member whose change reaches it leaves, and one no member reaches lands with the group.
+
+A failed native envoy-go leg (`ci-job-envoy-go.yaml` and `ci-job-envoy-go-race-docs.yaml`) writes no file, so the bot reads its failure as unexplained and the group splits.
+Those legs run `go test` outside Bazel against one Postgres and one NATS that all their packages share, so a change in one package can fail another package's test through state no input list shows: their evidence could never be complete, and the bot could never land a group on it.
+They were also rarely the failing leg: in the 55 failed merge-group runs of 2026-12-10 to 2026-12-17, 1 of the 121 failed test jobs of the jobs ci.yaml still runs was a native leg (72 test-arm64, 42 test-x86_64, 6 test-browser).
+Giving each native test its own database, as the port of those packages to Bazel targets does, ends this.
+
 ## Memory: what Bazel reserves for the largest actions
 
 Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.

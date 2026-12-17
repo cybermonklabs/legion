@@ -201,6 +201,15 @@ class Expressions(unittest.TestCase):
         with self.assertRaises(Refused):
             Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
+    def test_the_jobs_check_run_id_is_read(self):
+        # An artifact named for the job's check run, as the merge bot reads a leg's failed targets.
+        self.assertEqual(interpolate("bazel-failed-${{ job.check_run_id }}", Evaluator({"job": {"check_run_id": 4242}})),
+                         "bazel-failed-4242")
+        with self.assertRaises(Refused):
+            Evaluator({"job": {}}).evaluate("job.check_run_id")
+        with self.assertRaises(Refused):
+            Evaluator({"job": {"status": "success"}}).evaluate("job.status")
+
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
     def test_run_name_titles_a_merge_bot_a_keyed_and_a_plain_dispatch(self):

@@ -165,6 +165,10 @@
 #             service_test does, never a shell service_test. A run that started no bazel test (a
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
+#   attribute The merge bot's evidence of the leg's failure, after the ordinary run's evidence:
+#             leg-attribute.sh over this leg's route, leg/ordinary, part and frozen runtime.bazelrc,
+#             which writes the failed-target file on the group route (its header says when and
+#             what). It always exits 0, so it never changes the leg's verdict.
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
@@ -175,7 +179,7 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service and ordinary do nothing. Then each exports the variables leg/images and
+# service, ordinary and attribute do nothing. Then each exports the variables leg/images and
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
@@ -186,10 +190,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|evidence <job> <leg>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|attribute|verdict|evidence <job> <leg>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | evidence:3) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | attribute:3 | verdict:3 | evidence:3) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -206,6 +210,9 @@ esac
 if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::ci-leg: leg $leg is not a leg number from 1; $usage" >&2
   exit 2
+fi
+if [ "$command" = attribute ]; then
+  trap 'exit 0' EXIT
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
@@ -770,6 +777,10 @@ cmd_ordinary() {
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+}
+
+cmd_attribute() {
+  bash "$script_dir/leg-attribute.sh" "$job" "$leg" "$(field route)" "$legdir" "$part" "$rc" "$rc_record"
 }
 
 problems=()
