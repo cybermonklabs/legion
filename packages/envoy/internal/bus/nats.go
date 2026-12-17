@@ -1089,6 +1089,15 @@ type Client struct {
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
+	return DialContext(context.Background(), name, urls, environment, options...)
+}
+
+// DialContext is Dial under ctx: a connect still dialling when ctx ends returns ctx's error, and a
+// connection one of its dials makes after that is closed (connectTrying), so a caller that stops
+// is not held for the connect's ten tries, and gets no connection after it stopped
+// (cmd/listener's dialLease). With WithConnectInBackground the connect returns at once, and ctx
+// bounds nothing after that.
+func DialContext(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
@@ -1109,7 +1118,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)

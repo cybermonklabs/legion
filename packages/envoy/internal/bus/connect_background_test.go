@@ -217,6 +217,28 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 	})
 }
 
+// DialContext ends a connect that is still dialling once its context ends, with the context's
+// error, rather than after its ten tries a second apart: a caller that stops meanwhile is not held
+// for them, and gets no connection after it stopped (cmd/listener's reopen of the lease's bucket).
+// Here every dial is refused, as the relay of a stopped server refuses it.
+func TestDialContextEndsAConnectStillDiallingWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	_, uri := stoppedNATS(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := time.AfterFunc(300*time.Millisecond, cancel)
+	t.Cleanup(func() { stop.Stop() })
+	began := time.Now()
+	conn, err := bus.DialContext(ctx, "dial-context-test", []string{uri}, lookupOf(nil))
+	took := time.Since(began)
+	if err == nil {
+		conn.Close()
+		t.Fatal("DialContext connected to a stopped server")
+	}
+	if !errors.Is(err, context.Canceled) || took > 2*time.Second {
+		t.Fatalf("DialContext ended %v after %s, want the context's cancel within 2s of its start", err, took)
+	}
+}
+
 // A configuration error still fails each constructor with WithConnectInBackground, before any
 // dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
 // an address. Only an unreachable or refusing server waits for the background.

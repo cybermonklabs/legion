@@ -650,9 +650,10 @@ const (
 // connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
 // the credential included, and returns the first connection that connects (connectTrying). Dial's
-// connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
-// within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
-// for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
+// connect is one, with no deadline, DialContext's another, within its caller's ctx, and a
+// replacement dial (ensureConnWithContext) another, within its caller's ctx. lines is the writer of
+// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
+// every attempt of it shares (connectTrying).
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
