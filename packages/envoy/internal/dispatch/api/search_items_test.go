@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // searchItemsAuthor writes every item below and is the person a visibility row reserves an item's
@@ -355,7 +356,7 @@ func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		duty.RunWoken(store.WithTransactionTracking(ctx), loop)
+		duty.RunWoken(poolguard.WithTransactionTracking(ctx), loop)
 	}()
 	testcleanup.Add(t, func() {
 		stop()

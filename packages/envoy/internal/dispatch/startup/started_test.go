@@ -638,6 +638,42 @@ func foldSpace(sql string) string {
 	return strings.Join(strings.Fields(sql), " ")
 }
 
+// relationsRead is every table the plan of sent reads, by name, sorted, once each: the plan
+// `explain (format json)` gives sent's text with its arguments, on database's pool, walked through
+// its child plans and subplans. A statement's text names what the planner reads only as the plan
+// shows it, so a check of what a pass reads reads the plan.
+func relationsRead(t *testing.T, database *store.Store, sent sentStatement) []string {
+	t.Helper()
+	var plan []byte
+	if err := database.Pool.QueryRow(testwait.Context(t), "explain (format json) "+sent.sql, sent.args...).Scan(&plan); err != nil {
+		t.Fatalf("explain %q: %v", sent.sql, err)
+	}
+	var roots []map[string]any
+	if err := json.Unmarshal(plan, &roots); err != nil {
+		t.Fatalf("read the plan of %q: %v", sent.sql, err)
+	}
+	var names []string
+	var walk func(node map[string]any)
+	walk = func(node map[string]any) {
+		if name, ok := node["Relation Name"].(string); ok {
+			names = append(names, name)
+		}
+		children, _ := node["Plans"].([]any)
+		for _, child := range children {
+			if child, ok := child.(map[string]any); ok {
+				walk(child)
+			}
+		}
+	}
+	for _, root := range roots {
+		if node, ok := root["Plan"].(map[string]any); ok {
+			walk(node)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // requireLapseWait fails unless wait is the loop's timer armed for a lapse of a live member's
 // heartbeat after passes passes: ahead of now, and at most processes.LiveWindow ahead.
 func requireLapseWait(t *testing.T, what string, wait loopWait, now time.Time, passes int64) {
@@ -957,14 +993,17 @@ func TestAnAnnouncementAnotherProcessInsertedIsPublishedOnItsNotify(t *testing.T
 }
 
 // While nothing changes, an announcer whose fleet has a live process sends one statement at each
-// lapse of a live process's heartbeat, the lapse read (lapseRead), and no other: no read of the
-// announcements and no announcing transaction. Its loop runs as Run runs it (loop) on a wake the
-// test signals as the listener hub does, on a fake clock, and on a pool that keeps every statement
-// it sends (statementLog). Its boot pass announces the fleet's one build, publishes it, and arms
-// the loop's timer for the next lapse; the test then moves the clock to three lapses one after
-// another, and each pass sends the lapse read alone and arms the timer for the next lapse. A wake
-// then runs the pass whole, whose statements read the announcements: the log sees an announcing
-// transaction where one runs.
+// lapse of a live process's heartbeat, which reads the registry (server_processes) and no other
+// table: no read of the announcements and no announcing transaction. Its loop runs as Run runs it
+// (loop) on a wake the test signals as the listener hub does, on a fake clock, and on a pool that
+// keeps every statement it sends (statementLog). Its boot pass announces the fleet's one build,
+// publishes it, and arms the loop's timer for the next lapse; the test then moves the clock to
+// three lapses one after another, and each pass sends one statement, whose plan reads the registry
+// alone, and arms the timer for the next lapse. A wake then runs the pass whole, whose statements
+// read the announcements: the log sees an announcing transaction where one runs.
+//
+// Control: a lapse read that also reads the announcements table fails the plan check, whatever
+// its text.
 func TestAnIdleAnnouncerReadsTheRegistryAloneAtEachLapse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -987,9 +1026,13 @@ func TestAnIdleAnnouncerReadsTheRegistryAloneAtEachLapse(t *testing.T) {
 		fake.Set(due.at)
 		due = run.next(t, "the announcer's wait after the pass at a lapse")
 		requireLapseWait(t, "a pass at a lapse with nothing changed", due, fake.Now(), lapse)
-		if sent := texts(statements.take()); !slices.Equal(sent, []string{foldSpace(lapseRead)}) {
-			t.Fatalf("the pass at lapse %d, with nothing changed, sent %q, want the lapse read alone, %q",
-				lapse-1, sent, foldSpace(lapseRead))
+		sent := statements.take()
+		if len(sent) != 1 {
+			t.Fatalf("the pass at lapse %d, with nothing changed, sent %q, want one statement", lapse-1, texts(sent))
+		}
+		if read := relationsRead(t, database, sent[0]); !slices.Equal(read, []string{"server_processes"}) {
+			t.Fatalf("the pass at lapse %d, with nothing changed, sent %q, which reads %q, want the registry alone, [server_processes]",
+				lapse-1, sent[0].sql, read)
 		}
 	}
 	requireEnvelopes(t, database, publisher, c1)

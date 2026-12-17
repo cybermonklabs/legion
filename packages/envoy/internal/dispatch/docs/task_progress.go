@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
@@ -190,7 +191,7 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 // together are one signal of the merged wake, so a fresh signal taken with a test's pause
 // (taskProgressWorker) still runs its round once the pause ends.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()
 	var changed, worked atomic.Bool
 	backoff := s.taskProgressTest.retryBackoffInForce()
@@ -375,7 +376,7 @@ var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Ca
 // batch is, and stays owed for a later pass. It reports whether it gave up with an owed issue left;
 // a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
 	var after int64
 	page := taskProgressBatch
