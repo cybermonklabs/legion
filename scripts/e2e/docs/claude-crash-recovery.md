@@ -71,7 +71,7 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 
 ## The bridge each row runs on
 
-Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first`, `taken-at-answer` and the four `reoffer-` rows.
+Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first`, `taken-at-answer`, the four `reoffer-` rows, `stop-window`, `undecided-pass`, `running-turn` and `steady-traffic`.
 The rest run on the test binary, each for a fault no release path reaches:
 
 - `unread-own` (`arm_pipe`, `snapshot_pipe`): the held reader keeps Claude Code's whole turn unread in the stdout pipe at the kill, as a hand-over record waiting for its sync holds the bridge's loop.
@@ -184,12 +184,28 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   The restart restores the journal the session table held and a transcript without the message's row.
   Before it replays or repairs anything of the message, it logs that it takes the message with its turn incomplete on the journal's take, answers its redelivery taken, hands nothing over, starts no turn, records the take decided with its row not found, and keeps the handover's exact line.
 
-- `reoffer-hook-block`, `reoffer-hook-drop`, `reoffer-stop-cancel` and `reoffer-stop-interrupt`: in one session, three times, Claude Code shows a sign that a frame left its queue unrun, a sign after which it never runs that line.
-  A `UserPromptSubmit` hook of the person's own settings blocks a person's Send at its own turn's start (`-hook-block`), or drops it at a fold point of Claude Code's own turn after a background task, where it waited queued (`-hook-drop`).
-  In `-stop-cancel` the Send waits queued in that turn and a Stop's cancel and interrupt reach a Claude Code stopped with SIGSTOP, so the Stop answers `not_taken` at its 1 s bound and gives back what it took, and Claude Code, continued, drops the Send at the cancel.
-  In `-stop-interrupt` an agent's message goes into the stdin of a stopped Claude Code, then a Stop's cancel and interrupt, so once continued Claude Code ends its turn before its prompt is checked or drops it at the cancel.
+- `reoffer-hook-block`, `reoffer-hook-drop`, `reoffer-stop-cancel` and `reoffer-stop-prompt-check`: in one session, three times, Claude Code shows a sign that a frame left its queue unrun, a sign after which it never runs that line.
+  A `UserPromptSubmit` hook of the person's own settings blocks a person's Send at its own turn's start (`-hook-block`), or drops it at a fold point of Claude Code's own turn for a finished background task, where it waited queued (`-hook-drop`).
+  The Send reaches that queue as the next step of a Send whose turn runs a 5 s tool while the 3 s task ends, since a release bridge hands nothing over while it sees Claude Code's own turn run.
+  In `-stop-cancel` the Send waits so, and a Stop's cancel and interrupt reach a Claude Code stopped with SIGSTOP, so the Stop answers `not_taken` at its 1 s bound and gives back what it took, and Claude Code, continued, drops the Send at the cancel.
+  In `-stop-prompt-check` the person's hook holds an agent's message, and a Stop during the hook ends its turn before its prompt is checked, which Claude Code reports with a result that names it with no turn and a `prompt_check` error.
   The fixture plays the plugin: it reads and acknowledges each receipts line, a `rehand` line at once, and, as Envoy, delivers the line again after a not-taken answer or a `refused` line.
-  Each time the frame goes to Claude Code once more under a row id of the bridge's own, announced on a `rehand` line first for a person's Send, and runs once: one transcript row, under that row id, and no row under the frame's own uuid; no model request holds the frame's text twice; its take answers the line's own id, naming the row; and the bridge writes nothing more of it.
+  Each time the frame goes to Claude Code once more under a row id of the bridge's own, announced on a `rehand` line first for a person's Send, and runs once: one transcript row, under that row id, and no row under the frame's own uuid; no model request holds the frame's text twice; its take answers the line's own id, naming the row for a person's Send and no row for an agent's message, whose row no client is told of; and the bridge writes nothing more of it.
+
+- `stop-window`: person's Sends of plain text, of a `<local-command-stdout>` body and of a `<bash-stdout>` body, each stopped 0, 50 and 200 ms after its hand-over record, and one of each not stopped.
+  One case runs with the transcript's reads working; for the rest a directory where a transcript file of the session would be makes every later read fail, so only Claude Code's stdout decides.
+  Each decision is compared with the next model request, a later Send's, before any redelivery: a Send answered taken is in it once, with a take record of positive evidence, one transcript row of its uuid and one hand-over; one withdrawn, not taken or undecided is not in it; one not taken goes to Claude Code once more when it is delivered again, and the request after that holds it once.
+  The row records each case's answers, the Stop's answer, the take records, the transcript's rows and queue rows of the Send, and the bridge's log lines of it, and lists each decision no stopped case reached as unrun.
+
+- `undecided-pass`: a person's Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it reports no state of it; a later Send 3 s after is answered `undecided` and kept unwritten until the earlier one has been undecided for its pass bound, then goes past it, behind it in the stdin, 29 to 70 s after it, and the earlier one is handed over once only.
+  Once Claude Code continues, the request that carries the later Send holds it once and the earlier one at most once, and the later Send gets its settled line.
+
+- `running-turn`: a person's Send whose turn runs a 100 s tool; a later Send 3 s after is neither handed over nor refused for 70 s, past the 30 s bound and its pass; a Stop then stops the turn and the earlier Send is answered taken.
+  The Stop withdraws the later Send, which waited in the bridge's queue, so it is never handed over and the next request holds the earlier Send once and the later one not; a later Send the Stop did not withdraw is handed over once the stopped turn ends, its request holding each Send once.
+
+- `steady-traffic`: a person's Send every 1.5 s for 60 s, every fourth starting a 3 s background task; the provider answers in 1 s, and a turn Claude Code runs for its own finished task in 4 s, so Sends wait in Claude Code's queue while those turns' results, which name no Send, come first.
+  No Send that Claude Code takes, by its own row, a fold or a row under a row id of the bridge's own, is answered not taken or refused on its receipts line; each is answered taken, at once or on its settled line; and none has two rows.
+  The row needs one Send at least that waited while another turn's result came.
 
 ## Negative controls
 
@@ -246,6 +262,14 @@ Each control removes the rule under test inside its row, after the row's claim p
 - `answer-before-take`, in both `taken-` rows: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
 
 - `rehand-same-uuid`, in the four `reoffer-` rows, after a restart and one more sign: the bridge writes the frame again under the uuid Claude Code read, which Claude Code skips, so the frame never runs again and the claim of a row id of the bridge's own fails.
+
+- `result-never-takes`, in `stop-window`, after a restart, with reads failing: a result that names a Send alone with a turn takes nothing, so a `<local-command-stdout>` Send that ran is not answered taken while the next model request holds it, and the comparison fails.
+
+- `frame-bounds-one-second`, in `undecided-pass`, after a restart: a frame's evidence bound and pass bound are 1 s, so the later Send goes past the earlier one seconds after it, and the claim of a 30 s wait fails.
+
+- `release-during-turn`, in `running-turn`, after a restart: the bridge hands a queued frame over while a turn runs, so the later Send goes to Claude Code during the running turn, and the claim of a wait for that turn fails.
+
+- `foreign-result-ends-step`, in `steady-traffic`, after a restart: a result of another turn ends a queued Send's step, and the read after it answers a Send it finds no row of not taken; a Send that waited behind Claude Code's own turn is answered not taken and then taken by Claude Code, and the claim fails.
 
 ## Evidence and exit
 

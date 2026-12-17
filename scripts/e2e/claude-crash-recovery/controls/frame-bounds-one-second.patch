@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index e20da2837c..954ce647a2 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -353,7 +353,7 @@ type frameExpiry struct {
+ 
+ // armFrame starts the frame's bound anew.
+ func (b *bridge) armFrame(uuid string, h *handedFrame) {
+-	h.bound = b.cfg.clock().After(unreadBound)
++	h.bound = b.cfg.clock().After(time.Second)
+ 	b.expireAt(uuid, h.bound)
+ }
+ 
+@@ -415,7 +415,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
+ // (passUndecided).
+ func (b *bridge) markUndecided(uuid string, h *handedFrame) {
+ 	if !h.undecided && !h.passed {
+-		h.pass = b.cfg.clock().After(unreadBound)
++		h.pass = b.cfg.clock().After(time.Second)
+ 		b.expireAt(uuid, h.pass)
+ 	}
+ 	h.undecided, h.stepEnded, h.bound = true, true, nil
