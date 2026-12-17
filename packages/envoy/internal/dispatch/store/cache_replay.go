@@ -86,7 +86,7 @@ const cacheReplayRelations = `with listed as (
 		join pg_am am on am.oid = c.relam
 		where am.amname in ('hnsw', 'bm25') and i.indisvalid and i.indisready and c.relkind = 'i'
 		union all
-		select to_regclass(n)::oid, 3
+		select to_regclass(n)::oid, 0
 		from unnest($2::text[]) n
 		where to_regclass(n) is not null
 		union all
@@ -103,7 +103,7 @@ const cacheReplayRelations = `with listed as (
 	order by l.list, pg_relation_size(l.oid), l.oid::regclass::text`
 
 // cacheReplayLists names each list of cacheReplayRelations, as the replay's lines name it.
-var cacheReplayLists = map[int]string{1: "hnsw", 2: "bm25", 3: "queue", 4: "primary key"}
+var cacheReplayLists = map[int]string{0: "queue", 1: "hnsw", 2: "bm25", 3: "queue", 4: "primary key"}
 
 // The modes of pg_prewarm the replay loads a relation in: into shared_buffers, or into the
 // operating system's page cache by a read of each block.
