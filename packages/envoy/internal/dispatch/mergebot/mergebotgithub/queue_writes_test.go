@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -20,7 +21,7 @@ func TestQueueWritesUseExpectedHeadAndRejectMismatch(t *testing.T) {
 	for _, mismatch := range []bool{false, true} {
 		t.Run(fmt.Sprint(mismatch), func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer queue-write-token" {
+				if r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer "+placeholder(brokertokens.GITHUB_MERGE_BOT_QUEUE) {
 					t.Errorf("wrong queue request: %s %s", r.URL, r.Header.Get("Authorization"))
 				}
 				var request struct {
@@ -39,12 +40,51 @@ func TestQueueWritesUseExpectedHeadAndRejectMismatch(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"id":"MQE_1","enqueuedAt":"2026-12-17T18:00:01Z","position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, answerHead)
 			})
-			entry, err := mergebotgithub.NewLandWrites(client, nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			entry, err := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{}).Enqueue(t.Context(), repo, "PR_7", head, "intent", false)
 			if mismatch && err == nil {
 				t.Fatal("accepted a response at the wrong head")
 			}
 			if want := (mergebot.QueueEntry{Head: head, Position: 1, ID: "MQE_1", EnqueuedAt: time.Date(2026, 12, 17, 18, 0, 1, 0, time.UTC)}); !mismatch && (err != nil || entry != want) {
 				t.Fatalf("enqueue = %+v, %v; want %+v", entry, err, want)
+			}
+		})
+	}
+}
+
+// An entry that changes a workflow file is entered with GITHUB_MERGE_BOT_QUEUE_WORKFLOWS, whose
+// token GitHub requires of it, and every other queue write with GITHUB_MERGE_BOT_QUEUE: an entry
+// that changes none, and every removal, which writes no ref.
+func TestQueueWritesTakeTheQueueProfileOfTheirEntry(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		dequeue   bool
+		workflows bool
+		profile   string
+	}{
+		{"an entry that changes no workflow", false, false, brokertokens.GITHUB_MERGE_BOT_QUEUE},
+		{"an entry that changes a workflow", false, true, brokertokens.GITHUB_MERGE_BOT_QUEUE_WORKFLOWS},
+		{"a removal", true, false, brokertokens.GITHUB_MERGE_BOT_QUEUE},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var sent string
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				sent = r.Header.Get("Authorization")
+				operation := "enqueuePullRequest"
+				if row.dequeue {
+					operation = "dequeuePullRequest"
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{%q:{"clientMutationId":"intent","mergeQueueEntry":{"id":"MQE_1","enqueuedAt":"2026-12-17T18:00:01Z","position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, operation, head)
+			})
+			grants := &brokerGrants{}
+			writes := mergebotgithub.NewLandWrites(client, nil, grants)
+			var err error
+			if row.dequeue {
+				_, err = writes.Dequeue(t.Context(), repo, "PR_7", head, "intent")
+			} else {
+				_, err = writes.Enqueue(t.Context(), repo, "PR_7", head, "intent", row.workflows)
+			}
+			if err != nil || len(grants.asked) != 1 || grants.asked[0] != row.profile || sent != "Bearer "+placeholder(row.profile) {
+				t.Fatalf("write asked for %v and sent %q (error %v); want %s's grant and its placeholder", grants.asked, sent, err, row.profile)
 			}
 		})
 	}
@@ -68,12 +108,12 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Error(err)
 				}
-				if r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer queue-write-token" || !strings.Contains(request.Query, "dequeuePullRequest") || request.Variables["id"] != "PR_7" {
+				if r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer "+placeholder(brokertokens.GITHUB_MERGE_BOT_QUEUE) || !strings.Contains(request.Query, "dequeuePullRequest") || request.Variables["id"] != "PR_7" {
 					t.Errorf("wrong dequeue request: %s %+v", r.URL, request)
 				}
 				_, _ = fmt.Fprint(w, tc.answer)
 			})
-			entry, err := mergebotgithub.NewLandWrites(client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
+			entry, err := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{}).Dequeue(t.Context(), repo, "PR_7", head, "intent")
 			var refusal *mergebot.QueueRefusal
 			if tc.refused != errors.As(err, &refusal) || !tc.refused && (err != nil || entry.ID != "MQE_2" || entry.Position != 1) {
 				t.Fatalf("dequeue = %+v, %v; want a refusal: %t", entry, err, tc.refused)
@@ -130,7 +170,7 @@ func TestQueueWritesRefuseOnlyOnGitHubsRefusal(t *testing.T) {
 			if tc.limits {
 				options = append(options, githubapp.WithLimits(noLimits{}))
 			}
-			_, err := mergebotgithub.NewLandWrites(landClient(t, handle, options...), nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			_, err := mergebotgithub.NewLandWrites(landClient(t, handle, options...), nil, &brokerGrants{}).Enqueue(t.Context(), repo, "PR_7", head, "intent", false)
 			var refusal *mergebot.QueueRefusal
 			if err == nil || errors.As(err, &refusal) != tc.refused {
 				t.Fatalf("enqueue answered %v; want an error that is a refusal: %t", err, tc.refused)
