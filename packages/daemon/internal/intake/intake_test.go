@@ -562,7 +562,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "base branch push",
 			subject: "notifications.github.sjawhar.legion.push.branch.main",
 			file:    "github/push-base.json",
-			want:    BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-captured"},
+			want:    BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "base-before", After: "base-captured"},
 		},
 		{
 			name:    "comment",

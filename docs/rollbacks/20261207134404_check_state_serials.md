@@ -81,7 +81,7 @@ Run the way back of `20261207134404_check_state_serials` last.
 It drops `check_state_serials` and `check_state_cursors`, deletes every queued `testing_head_read` and `testing_fence_bound` row of `outbox`, which the earlier daemon does not decode, and deletes the migration's row; the roll-forward creates both tables empty and resets the catch-up cursor again.
 A rollback that also drops the check states and their cursor runs the ways back of `20261207134403_check_states_seq` and `20261207134402_check_states` after these three, newest first.
 This release holds `20261207134404_check_state_serials`, `20261207134405_phase_verdict_gone` and `20261207134406_phase_return_to`.
-It reaches main after every migration main held at its merge, up to `20261215102522_plan_run_generation_bounds`, despite its lower stamps, so a database applies these three after all of those.
+It reaches main after every migration main held at its merge, up to `20261215160039_pod_resumes_woken_claim`, despite its lower stamps, so a database applies these three after all of those.
 So a rollback that also runs the ways back of an earlier release, such as that of `20261215102522_plan_run_generation_bounds`, `20261208143936_step_commits` or the two check-state migrations above, runs these three first.
 They drop `check_state_serials`, `check_state_cursors`, `phases.return_to`, `phases.failed_tasks` and `phases.states_serial`.
 They rewrite only the `verdict` and handoff columns of tester rows of `phases` and the keys `head`, `waits_for`, `waiting`, `failing`, `step_verdict` and `verdict` of queued `notice` rows of `outbox`.

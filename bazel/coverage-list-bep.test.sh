@@ -2,8 +2,8 @@
 # Tests for bazel/coverage-list.py's two readers of a run under Bazel, split from
 # coverage-list.test.sh, which holds --from-run, --compare and the jobs that run no unit:
 # --from-bep lists the tests of the targets a run's legs ran, under the race flag and tags they ran
-# with (a fresh run beside its ordinary one, a service owner's tests and a Go wrapper's inner under
-# the public label, an owner whose inner the graph lacks fails), and reads the run's legs through
+# with (a service owner's tests and a Go wrapper's inner under the public label, an owner whose
+# inner the graph lacks fails), and reads the run's legs through
 # the targets job's manifest (.github/scripts/leg_selection.py, whose contract
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
@@ -17,8 +17,10 @@
 # six of its targets), each placed where a test leg's artifact holds its ordinary run
 # (bazel-bep-<job>-<leg>/ordinary/bep.json, .github/scripts/ci-leg.sh): the text-checks leg as
 # test-arm64's leg 1, the repository-walks leg (run under --config=race) as test-x86_64's leg 1;
-# ci-targets/selection.json, the manifest the targets job writes for such a run, written here by
-# hand; query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
+# test-browser's leg 1, an empty part, holding the empty-part record ci-leg.sh writes (the
+# manifest's SHA-256); ci-targets/selection.json, the manifest the targets job writes for such a run
+# (a pull request starts all three test jobs), written here by hand; query.jsonl, `bazel query
+# --output=streamed_jsonproto` of those targets at the head, each
 # rule cut to its name, rule class, srcs, data and args. The checkouts and graphs each case reads
 # are written here by hand, under $TMPDIR, and a stand-in Bazel answers each query from a fixture,
 # so nothing here reaches Bazel or the network.
@@ -179,21 +181,6 @@ check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 check "and of the inner tests in their data" "$(contains "$(cat "$work/stub.log")" 'labels(data, $ran)')"
 
-echo "case: a leg's fresh run is read beside its ordinary one"
-mkdir -p "$work/bep-fresh"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-fresh/"
-mkdir -p "$work/bep-fresh/bazel-bep-test-arm64-1/fresh"
-cp "$data/bep/bazel-bep-test-x86_64-1/ordinary/bep.json" "$work/bep-fresh/bazel-bep-test-arm64-1/fresh/bep.json"
-selected "$work/bep-fresh"
-status=0
-list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-fresh.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-fresh" --run 1 --root "$root" 2> "$work/err") || status=$?
-check "exits 0" "$(is "$status" 0)"
-check "the fresh run's target is the leg's, under the race flag its command line gave" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
-check "and the ordinary run's targets are still listed" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
-
 # The graph of the service owners bazel/go/defs.bzl and bazel/sh/defs.bzl write, as bazel query
 # --output=streamed_jsonproto prints it: a Go owner's public service_test holds its ci-inner Go test
 # in data and runs it through its manual runner, tagged ci-service-inner; a timed owner's public
@@ -317,12 +304,12 @@ check "names the directory" \
 # hold that --from-bep reads its directory through it and refuses what it refuses.
 echo "case: a BEP directory short of a leg its run started is partial, and refused as UNKNOWN"
 mkdir -p "$work/bep-partial"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/ci-targets" "$work/bep-partial/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-browser-1" "$data/bep/ci-targets" "$work/bep-partial/"
 from_bep "$work/bep-partial" 47158748266 partial
 check "exits 2 and lists nothing" "$(is "$status:$(wc -c < "$work/out")" 2:0)"
 check "names the started leg it lacks as partial" \
   "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started this leg, and the run holds no artifact bazel-bep-test-x86_64-1: the sample is partial")"
-check "and owes nothing of test-browser, which the run did not start" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
+check "and names nothing of test-browser, whose empty leg kept its empty-part record" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
 
 echo "case: a named or release run starts one job, and the other jobs' empty legs owe nothing"
 mkdir -p "$work/bep-named"
@@ -399,11 +386,13 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 # deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
 # x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
 # build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
-# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST. Each inner is
-# tagged ci-inner and manual.
+# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST; and two
+# with_tools_tests whose env names a runner, not an inner: tools_harness_test (with-tools.sh runs
+# harness.sh on pkg/tools.test.sh) and tools_bun_test, given a deadline (deadline.sh runs
+# with-tools.sh, which runs the Bun runner's `bun test`). Each inner is tagged ci-inner and manual.
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
-touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh"
+touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 # rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
 # query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
@@ -440,7 +429,7 @@ PY
   rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
     //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
     1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
-    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require-one-go-test-pass.sh)' \
+    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
     --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
   rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
   rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \
@@ -459,6 +448,14 @@ PY
     //bazel/tools:with-tools.sh,//pkg:tools_deadline_test_inner,//bazel/tools:go - - \
     900 '$(rootpath //bazel/tools:with-tools.sh)'
   rule //pkg:tools_deadline_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:harness.sh)' \
+    rule //pkg:tools_harness_test sh_test - //bazel/tools:with-tools.sh \
+    //bazel/sh:harness.sh,//pkg:tools.test.sh,//bazel/tools:codex - - \
+    pkg/tools.test.sh codex
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/bun:runner.sh)' \
+    rule //pkg:tools_bun_test sh_test deadline:600 //bazel/sh:deadline.sh \
+    //bazel/tools:with-tools.sh,//bazel/bun:runner.sh,//pkg:b.test.ts,//bazel/tools:codex - - \
+    600 '$(rootpath //bazel/tools:with-tools.sh)' '$(rlocationpath @bun//:bun)' - pkg --junit -- bun test
 } > "$work/wrap.jsonl"
 
 echo "case: the head's graph puts each test in its class's unit and holds what each wrapper runs"
@@ -486,10 +483,15 @@ check "a with_tools_test is the inner its env names, under its own label" \
   "$(has "$list" "go${tab}pkg tags=pulumilive race=off${tab}test-arm64/arm64${tab}//pkg:tools_test")"
 check "a with_tools_test given a deadline is the inner its env names, a race build" \
   "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-arm64/arm64${tab}//pkg:tools_deadline_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh")"
+check "a with_tools_test of a harness holds the harness its runner runs" \
+  "$(has "$list" "harness${tab}pkg/tools.test.sh${tab}test-arm64/arm64${tab}//pkg:tools_harness_test")"
+check "a with_tools_test of the Bun runner, given a deadline, holds the Bun files its run picks" \
+  "$(has "$list" "bun${tab}pkg/b.test.ts${tab}test-arm64/arm64${tab}//pkg:tools_bun_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "nine tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 9)"
+check "ten Go and harness tests, and one Bun file, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 10/1)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no

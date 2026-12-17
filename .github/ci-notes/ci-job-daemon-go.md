@@ -74,10 +74,9 @@ So each step ran in legs, one runner per leg, all at the same time: the plain st
 its long packages competed for the runner's cores and its one Postgres service, and the race step
 in four, internal/daemon taking three, a group of its tests each
 ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one.
-.github/go-legs.yaml listed each leg's packages for the native runs, and its rules (every package
-of the module in exactly one place, every top-level test of a split package in exactly one group,
-and a leg that runs a group runs that package alone) are the ones .github/scripts/go_legs.py
-holds the envoy module's native legs to today.
+A legs file listed each leg's packages for those runs, under three rules: every package of the
+module in exactly one place, every top-level test of a split package in exactly one group, and a
+leg that runs a group runs that package alone.
 
 Standard runners on this public repository bill no money; the cost of a leg is runner concurrency.
 
@@ -142,7 +141,8 @@ Two rules hold the groups:
 
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
-  `.github/scripts/go_name_lists.py` (rule 1, which the `targets` job runs), and rule 4 holds every
+  `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
+  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), and rule 4 holds every
   `-test.skip` name to another target's `-test.run` in the same package. Each group's regex stays
   below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with

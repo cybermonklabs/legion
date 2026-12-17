@@ -39,10 +39,9 @@ harness_test(
     ],
 )
 
-# Job test-arm64: "Check the Go daemon's formatting" for the two Go test files under this action,
-# which their test scripts run outside every module:
-# gofmt -l over the files (.github/scripts/gofmt-check.sh); //:go_work holds go.work's Go version,
-# which is the gofmt's on PATH.
+# Job test-arm64: the gofmt check of the two Go test files under this action, which their test
+# scripts run outside every module: gofmt -l over the files (.github/scripts/gofmt-check.sh);
+# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",

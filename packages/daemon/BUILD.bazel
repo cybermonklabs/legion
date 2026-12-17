@@ -188,7 +188,7 @@ go_vet_darwin(
     tags = ["exclusive"],
 )
 
-# Job test-arm64: "Check the Go daemon's formatting", for this module: gofmt -l packages/daemon,
+# Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
 # files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go version, which is
 # that gofmt's.
@@ -443,6 +443,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/claimseed:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
@@ -584,6 +585,7 @@ filegroup(
         "//packages/daemon/internal/testnats:context_files",
         "//packages/daemon/internal/testnkeys:context_files",
         "//packages/daemon/internal/testpg:context_files",
+        "//packages/daemon/internal/testpg/claimseed:context_files",
         "//packages/daemon/internal/testpg/pgplan:context_files",
         "//packages/daemon/internal/testpg/testdb:context_files",
         "//packages/daemon/internal/testport:context_files",

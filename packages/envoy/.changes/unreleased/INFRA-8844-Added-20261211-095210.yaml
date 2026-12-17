@@ -11,7 +11,7 @@ body: |-
   CI runs every sandboxed Bazel action under linux-sandbox and refuses a job that cannot, blocks
   the host's Docker, D-Bus, resolver and Postgres sockets inside the sandbox, and keys each test by
   that sandbox. The job's database and NATS URLs reach only external tests and a service owner's
-  job services, no longer every test. Dispatch's `storetest_alone_test` runs outside the sandbox.
+  job services, no longer every test.
 time: 2026-12-11T09:52:10Z
 custom:
   Issue: INFRA-8844
