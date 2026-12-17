@@ -122,6 +122,20 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
+The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
+It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
+Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
+The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
+A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.
+A merge base's own web runs the row from the head's copy of that spec and of `conversation-kinds.frames.json`:
+
+```bash
+cd packages/dispatch
+CODEX_BROWSER_HOST_FRAMES="$TMPDIR/merge-base-codex-frames.json" \
+  bun run e2e -- e2e/agent-codex-kinds.e2e.ts --project=chromium --workers 1
+```
+
 `DISPATCH_E2E_GITHUB_READ_THROUGH_URL=http://127.0.0.1:<port>/graphql` sends the GraphQL read of a GitHub line link's snippet from `e2e/fake-github.ts` to that loopback endpoint, in place of the fixture's `source_files`, and answers the endpoint's status and body.
 It is how a run reads real GitHub through the App with the dev sign-in still on: the endpoint, which its runner starts, holds the App's credential, and the read names its repository in its `owner` and `name` variables, so the endpoint can refuse any repository but the one it allows.
 The fake forwards no credential, still answers the installation lookup, the token mint and every other route from its fixture, and counts each forwarded read in `GET /__fixture/requests` as it counts its own.
@@ -514,6 +528,19 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
+The two cross-build targets run it under `e2e/own-network.sh`, in a network namespace of its own: on a machine where other containers start and stop, each one changes the host's addresses, Chromium then fails the page's waiting script downloads with `net::ERR_NETWORK_CHANGED`, and the page reloads itself under a row.
+A run by hand on such a machine does the same: `e2e/own-network.sh bun run e2e:multiprocess -- cross-build.multiprocess`.
+
+The namespace holds its loopback and one veth pair, and no address of the host's reaches it.
+It has no route off the machine and no DNS: the loopback carries every IP connection the rows make, where the harness's servers, its proxy and Chromium talk.
+The targets need nothing more, since Bazel hands them the built server and B's build is prepared before the namespace is made.
+A run by hand that builds the server itself (`e2e/run-server.sh` runs `go build` when `DISPATCH_E2E_SERVER_BIN` is unset) builds it in the namespace too, so its Go modules must already be in the module cache; one `go build ./cmd/dispatch` from `packages/envoy` on the host fills it.
+The veth pair is there because Chromium reads `navigator.onLine` as false with no link but the loopback; one end holds the fixed address `192.0.2.1/24` and neither end has an IPv6 address, so no address in the namespace changes.
+Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
+Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
+The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
+While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
+Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 
@@ -1621,6 +1648,20 @@ cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
+They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+An arrow key that an open list takes moves no caret, so the typed run goes on across it.
+The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
+A delivery-mode pick between words leaves the caret at the end of the box; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
+After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
+The row where a quote opens the box checks restored text only.
+A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
+It fails when no play of those bounded few does, and reads a slower play neither as a pass nor as a skip.
+A row that pauses longer than 500 ms on purpose expects the run to split there, and the pause is part of neither run.
+The status-move, Conversation `New`-marks and read rows use `typeWhileLanding` to type at most 60 letters while the action and its page assertions are pending; they fail if the change has not landed after those letters.
+Other server-effect rows that hold a run whole wait for the change between keys rather than typing continuously, then enforce the 500 ms input gaps within bounded attempts.
+The spec declares the rows, and its support modules hold the rest: `e2e/undo-reading.ts` what a row reads of a box and presses into it, `e2e/undo-timing.ts` the run's timing and its bounded plays, `e2e/undo-writing.ts` the typing a step at a time, `e2e/undo-boxes.ts` the boxes the rows open, `e2e/undo-updates.ts` the page updates landed between two keys, and `e2e/undo-reads.ts` the read rows' scenes.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
@@ -1905,6 +1946,21 @@ cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
+They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+An arrow key that an open list takes moves no caret, so the typed run goes on across it.
+The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
+The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
+A delivery-mode pick between words leaves the caret at the end of the box; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
+After a write of the whole draft, such as Clear Other on an answer an undo had already emptied, neither undo nor redo changes the box.
+The row where a quote opens the box checks restored text only.
+A row that claims a typed run as one undo step times each input of its keys by the key's own event (`inputClock`) and plays again, on a newly seeded page or after a deletion of the box's text, until each input of the run came within 500 ms of the one before: `withinRunPause` plays at most three times, and `typeAcrossUpdate` tries at most five times.
+It fails when no play of those bounded few does, and reads a slower play neither as a pass nor as a skip.
+A row that pauses longer than 500 ms on purpose expects the run to split there, and the pause is part of neither run.
+The status-move, Conversation `New`-marks and read rows use `typeWhileLanding` to type at most 60 letters while the action and its page assertions are pending; they fail if the change has not landed after those letters.
+Other server-effect rows that hold a run whole wait for the change between keys rather than typing continuously, then enforce the 500 ms input gaps within bounded attempts.
+The spec declares the rows, and its support modules hold the rest: `e2e/undo-reading.ts` what a row reads of a box and presses into it, `e2e/undo-timing.ts` the run's timing and its bounded plays, `e2e/undo-writing.ts` the typing a step at a time, `e2e/undo-boxes.ts` the boxes the rows open, `e2e/undo-updates.ts` the page updates landed between two keys, and `e2e/undo-reads.ts` the read rows' scenes.
+Firefox's layout reconstruction, which discards a text box's native history when an ancestor's `::after` appears or disappears: `textarea-undo`'s `a typed run survives when its column…` rows, which undo from the box's own history after the column takes, releases or resizes its room.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or

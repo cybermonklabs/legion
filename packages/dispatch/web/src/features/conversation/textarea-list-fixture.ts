@@ -33,14 +33,14 @@ export const COMMAND_ENGINES = ["Chromium", "WebKit"] as const;
 /** An engine whose events for `document.execCommand` the stand-in fires (`COMMAND_ENGINES`). */
 export type CommandEngine = (typeof COMMAND_ENGINES)[number];
 
-/** Stands in for `document.execCommand`, which happy-dom lacks. Each command replaces the
- *  selection, puts the caret after its text and fires one non-cancelable `input`. In Chromium,
- *  the default, it fires no `beforeinput`: the WPT `input-events/input-events-exec-command.html`
+/** Stands in for `document.execCommand("insertText")`, which happy-dom lacks: every native edit
+ *  of the app's own is one (`replaceNatively`). Each command replaces the selection, puts the
+ *  caret after its text and fires one non-cancelable `input`. In Chromium, the default, it fires
+ *  no `beforeinput`: the WPT `input-events/input-events-exec-command.html`
  *  (https://wpt.fyi/results/input-events/input-events-exec-command.html) asserts insertText's
  *  event type and data and the absence of `beforeinput`. In WebKit, which fails that test, it
  *  first fires a cancelable `beforeinput` with the command's input type and data, and one a
- *  listener cancels stops the command, which then returns false. The WPT does not test delete;
- *  its `deleteContentBackward` input here follows Chromium. The element's own `value` setter
+ *  listener cancels stops the command, which then returns false. The element's own `value` setter
  *  writes under React's setter, as a native edit does, so React reads the `input` as a change. A
  *  command run from a listener of another's events nests in it, which no list edit does: past
  *  four levels the stand-in throws an error naming the nesting. happy-dom catches what a listener
@@ -53,17 +53,13 @@ export function standInExecCommand(field: HTMLTextAreaElement, engine: CommandEn
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (setValue === undefined) throw new Error("A textarea has no value setter to write with");
   /** The command's `beforeinput` or `input`, as the browser fires it. */
-  const commandInput = (type: string, command: string, text: string) => {
-    const input = new InputEvent(type, {
+  const commandInput = (type: string, text: string) =>
+    new InputEvent(type, {
       bubbles: true,
       cancelable: type === "beforeinput",
       data: text,
-      inputType: command === "insertText" ? "insertText" : "deleteContentBackward",
+      inputType: "insertText",
     });
-    // happy-dom turns null data into "", unlike the browser's deletion event.
-    if (command === "delete") Object.defineProperty(input, "data", { value: null });
-    return input;
-  };
   let nesting = 0;
   Object.defineProperty(document, "execCommand", {
     configurable: true,
@@ -74,14 +70,15 @@ export function standInExecCommand(field: HTMLTextAreaElement, engine: CommandEn
       }
       nesting++;
       try {
-        const text = command === "insertText" ? (value ?? "") : "";
+        if (command !== "insertText") throw new Error(`execCommand("${command}") has no stand-in`);
+        const text = value ?? "";
         const cancelled =
-          engine === "WebKit" && !field.dispatchEvent(commandInput("beforeinput", command, text));
+          engine === "WebKit" && !field.dispatchEvent(commandInput("beforeinput", text));
         if (cancelled) return false;
         const { selectionEnd, selectionStart, value: before } = field;
         setValue.call(field, before.slice(0, selectionStart) + text + before.slice(selectionEnd));
         field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
-        field.dispatchEvent(commandInput("input", command, text));
+        field.dispatchEvent(commandInput("input", text));
         return true;
       } finally {
         nesting--;
@@ -95,16 +92,23 @@ export function standInExecCommand(field: HTMLTextAreaElement, engine: CommandEn
 }
 
 /** Where `marked` puts the box's selection: the caret at its `|`, or the text between its two. */
-function markedSelection(marked: string): readonly [number, number] {
+export function markedSelection(marked: string): readonly [number, number] {
   const start = marked.indexOf("|");
   const end = marked.indexOf("|", start + 1);
   return [start, end === -1 ? start : end - 1];
 }
 
+/** The box `markedBox` made last, which the document holds until it makes the next. */
+let shownBox: HTMLTextAreaElement | undefined;
+
 /** A box that holds `marked` without its `|` marks, with the selection they put
- *  (`markedSelection`). */
+ *  (`markedSelection`), in the document, as a box on a page is: a list edit is a native edit,
+ *  which edits only a box in the document (`replaceNatively`). */
 export function markedBox(marked: string): HTMLTextAreaElement {
+  shownBox?.remove();
   const field = document.createElement("textarea");
+  document.body.append(field);
+  shownBox = field;
   field.value = marked.replaceAll("|", "");
   const [start, end] = markedSelection(marked);
   field.setSelectionRange(start, end);

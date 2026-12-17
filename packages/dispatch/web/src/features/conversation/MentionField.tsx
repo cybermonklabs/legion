@@ -37,6 +37,8 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { replaceInTextareaOrNote } from "./textarea-edit";
+import { useTextareaHistory } from "./textarea-history";
 import {
   listEditRuns,
   listenListTyping,
@@ -78,6 +80,21 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   return minimum;
 }
 
+/** An ask's unsent draft that other mounted boxes may show too: its answer
+ *  (`inbox/answer-drafts.ts`) or its reply (`inbox/reply-drafts.ts`), by its store and its ask.
+ *  Every box that shows one keeps one undo history (`MentionField`'s `sharedDraft`). */
+export interface SharedDraft {
+  readonly askId: string;
+  readonly store: "answer" | "reply";
+}
+
+/** The key every box that shows `draft` keeps its one undo history under (`useTextareaHistory`'s
+ *  `draft`), by which a host that empties the draft from outside its box starts that history
+ *  afresh (`resetTextareaHistory`). */
+export function sharedDraftKey(draft: SharedDraft): string {
+  return `${draft.store}:${draft.askId}`;
+}
+
 /** One edit of the field: the text now, and the edit the browser named, which a host following
  *  block spans maps its spans through (`followEdit`). */
 export interface MentionFieldChange {
@@ -101,7 +118,8 @@ export interface MentionFieldHandle {
  * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
  * The host owns the draft text and sends it. A pick writes a reference into that text,
  * which the field returns through `onChange`. The field holds only the caret and the picker.
- * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`). The box keeps its own undo
+ * history (`useTextareaHistory`), one for every box of a shared draft (`sharedDraft`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
@@ -143,6 +161,7 @@ export function MentionField({
   project,
   readOnly = false,
   rows = 1,
+  sharedDraft,
   targets,
   writing,
 }: {
@@ -230,6 +249,11 @@ export function MentionField({
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;
+  /** The ask draft the box shows where other mounted boxes may show it too: the ask's unsent
+   *  answer or reply, by its store and its ask. The box keeps one undo history with every other
+   *  box that shows it (`useTextareaHistory`'s `draft`). None for a box whose text is its own, a
+   *  recorded answer being changed included. */
+  readonly sharedDraft?: SharedDraft;
   /** How the list of who this box's write is delivered to names itself and each of them, where
    *  the host has words of its own (the issue page's box): its accessible name, and each target
    *  by its name rather than its address. With none, the list is "Mention targets" and each
@@ -303,11 +327,17 @@ export function MentionField({
     undefined
   );
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
-   *  the field writes it. A party's pick writes the link that names it, which is what the body
-   *  is read for; nothing is recorded beside the words. */
+   *  the field writes it as a native edit of the browser's (`replaceInTextarea`), which fires
+   *  `input`, so the box's own undo history records it as one step, and which reaches the host as
+   *  any edit does (`changed`). A party's pick writes the link that names it, which is what the
+   *  body is read for; nothing is recorded beside the words. Where the browser makes no such edit,
+   *  the field writes the same splice itself (`applyInsertion`), noted as an edit of the box's own
+   *  (`replaceInTextareaOrNote`), which the history takes as one step too. */
   const takePick = (insertion: RefPickerInsertion) => {
-    const current = element.current?.value ?? body;
-    const after = applyInsertion(current, insertion);
+    const node = element.current;
+    const { end, start, text } = insertion;
+    if (replaceInTextareaOrNote(node, start, end, text) !== "unavailable") return;
+    const after = applyInsertion(node?.value ?? body, insertion);
     setCaret(after.caret);
     // The host's write of the pick's text into the box moves the box's caret to the end of that
     // text, so the caret this pick owes is set by the layout effect below, in the commit that
@@ -328,6 +358,12 @@ export function MentionField({
     element.current?.focus();
     element.current?.setSelectionRange(owed.caret, owed.caret);
   }, [body]);
+  // The box's undo history, which looks at the box after the caret a pick owes is put back.
+  const attachHistory = useTextareaHistory({
+    draft: sharedDraft === undefined ? undefined : sharedDraftKey(sharedDraft),
+    value: body,
+    write: (text) => onChange({ body: text }),
+  });
   const changed = (value: string, selectionStart: number | null) => {
     owedCaret.current?.acted.abort();
     owedCaret.current = undefined;
@@ -367,65 +403,70 @@ export function MentionField({
   // Record the native `beforeinput` type and selection so `mapSpans` can follow cuts, drags,
   // pastes and drops. React's `onBeforeInput` uses `textInput`, which has no input type and does
   // not fire for deletions. List typing reads the event after this listener, and may write a
-  // paste's or a drop's words with its own native command. Chromium and Firefox fire only `input`
-  // for that command, so the paste's or the drop's record stays pending until `changed` consumes
+  // paste's or a drop's words with its own native edit. Chromium and Firefox fire only `input`
+  // for that edit, so the paste's or the drop's record stays pending until `changed` consumes
   // it, and `editRange` keeps its range only where the text outside it is unchanged, else reads
-  // the range from the texts before and after. WebKit also fires `beforeinput` for the command
+  // the range from the texts before and after. WebKit also fires `beforeinput` for the edit
   // (`listEditRuns`), and while it runs the record keeps the pending paste's or drop's input type.
-  // A paste's own `beforeinput` was cancelled, so the command's range is one of the text the host
-  // holds, and the record takes it. A drop's words are already in the box, so the command's range
+  // A paste's own `beforeinput` was cancelled, so the edit's range is one of the text the host
+  // holds, and the record takes it. A drop's words are already in the box, so the edit's range
   // is one of the dropped text, which the host has not read: the record takes no range, and
   // `editRange` reads it from the texts before and after. An input that makes no edit reaches no
   // `changed`: a `beforeinput` list typing cancelled fires no `input`, as for blanks pasted before
   // an inner marker, and an `input` that leaves the box holding the text React drew fires no
   // `onChange`, as when list typing takes a drop's blanks out again. Listeners after list
   // typing's drop the record of either, so the next edit carries its own input type.
-  const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
-    element.current = node;
-    if (node === null) return;
-    const recordEdit = (input: InputEvent) => {
-      let start = node.selectionStart;
-      let end = node.selectionEnd;
-      if (start === end && input.inputType === "deleteContentBackward")
-        start = Math.max(0, start - 1);
-      if (start === end && input.inputType === "deleteContentForward")
-        end = Math.min(node.value.length, end + 1);
-      // A pending paste's or drop's type is kept only while the list's command runs in its place,
-      // and a drop's record then takes no range.
-      const pending = listEditRuns() ? pendingTextEdit.current?.inputType : undefined;
-      const inputType =
-        pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
-      pendingTextEdit.current = {
-        inputType,
-        range: pending === "insertFromDrop" ? undefined : { end, start },
+  const bodyFieldRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      element.current = node;
+      if (node === null) return;
+      attachHistory(node);
+      const recordEdit = (input: InputEvent) => {
+        let start = node.selectionStart;
+        let end = node.selectionEnd;
+        if (start === end && input.inputType === "deleteContentBackward")
+          start = Math.max(0, start - 1);
+        if (start === end && input.inputType === "deleteContentForward")
+          end = Math.min(node.value.length, end + 1);
+        // A pending paste's or drop's type is kept only while the list's edit runs in its place,
+        // and a drop's record then takes no range.
+        const pending = listEditRuns() ? pendingTextEdit.current?.inputType : undefined;
+        const inputType =
+          pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
+        pendingTextEdit.current = {
+          inputType,
+          range: pending === "insertFromDrop" ? undefined : { end, start },
+        };
       };
-    };
-    // Listeners of one node run in the order they were added, so these read what list typing did
-    // with the event, and React's, at the root, run after them. Where list typing made its own
-    // command in place of the input, that command's `input` has already run `changed`, which took
-    // the record.
-    const forgetCancelledEdit = (input: InputEvent) => {
-      if (input.defaultPrevented) pendingTextEdit.current = undefined;
-    };
-    const forgetUnreportedEdit = () => {
-      if (node.value === drawnBody.current) pendingTextEdit.current = undefined;
-    };
-    const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
-    node.addEventListener("beforeinput", recordEdit);
-    const stopListTyping = listenListTyping(node);
-    node.addEventListener("beforeinput", forgetCancelledEdit);
-    node.addEventListener("input", forgetUnreportedEdit);
-    node.addEventListener("keydown", pickerKeyDown);
-    return () => {
-      cancelListTabExit(node);
-      node.removeEventListener("beforeinput", recordEdit);
-      stopListTyping();
-      node.removeEventListener("beforeinput", forgetCancelledEdit);
-      node.removeEventListener("input", forgetUnreportedEdit);
-      node.removeEventListener("keydown", pickerKeyDown);
-      element.current = null;
-    };
-  }, []);
+      // The box's history listens in the capture phase, ahead of these. Listeners of one node in
+      // one phase run in the order they were added, so these read what list typing did with the
+      // event, and React's, at the root, run after them. Where list typing made its own edit in
+      // place of the input, that edit's `input` has already run `changed`, which took the record.
+      const forgetCancelledEdit = (input: InputEvent) => {
+        if (input.defaultPrevented) pendingTextEdit.current = undefined;
+      };
+      const forgetUnreportedEdit = () => {
+        if (node.value === drawnBody.current) pendingTextEdit.current = undefined;
+      };
+      const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
+      node.addEventListener("beforeinput", recordEdit);
+      const stopListTyping = listenListTyping(node);
+      node.addEventListener("beforeinput", forgetCancelledEdit);
+      node.addEventListener("input", forgetUnreportedEdit);
+      node.addEventListener("keydown", pickerKeyDown);
+      return () => {
+        cancelListTabExit(node);
+        node.removeEventListener("beforeinput", recordEdit);
+        stopListTyping();
+        node.removeEventListener("beforeinput", forgetCancelledEdit);
+        node.removeEventListener("input", forgetUnreportedEdit);
+        node.removeEventListener("keydown", pickerKeyDown);
+        attachHistory(null);
+        element.current = null;
+      };
+    },
+    [attachHistory]
+  );
 
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a

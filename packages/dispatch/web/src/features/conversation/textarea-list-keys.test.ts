@@ -133,9 +133,7 @@ for (const [key, before, after, made] of [
 }
 
 test("one native newline command leaves the caret after the new marker when later lines move", () => {
-  const field = document.createElement("textarea");
-  field.value = "9. Nine\n   1. Child";
-  field.setSelectionRange(7, 7);
+  const field = markedBox("9. Nine|\n   1. Child");
   const { commands, restore } = standInExecCommand(field);
   try {
     const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
@@ -156,9 +154,7 @@ for (const [value, at, after, caret] of [
   ["- Parent\n  - ", 13, "- Parent\n- ", 11],
 ] as const) {
   test(`one native newline command leaves the specified value and caret: ${JSON.stringify(value)} at ${at}`, () => {
-    const field = document.createElement("textarea");
-    field.value = value;
-    field.setSelectionRange(at, at);
+    const field = markedBox(`${value.slice(0, at)}|${value.slice(at)}`);
     const { commands, restore } = standInExecCommand(field);
     try {
       const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });

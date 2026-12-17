@@ -646,9 +646,10 @@ for (const [before, after] of [
 
 // A blank or a tab alone that reaches the start of a line of two markers, or the place right
 // before its inner marker, adds nothing whichever way it comes. Typed, inserted or pasted, its
-// input is cancelled with no command, so it adds no undo step; written with an input method or
-// dropped, the browser writes it, and the box's one native delete takes it out again. Either way
-// the box holds the text it held, with the caret where it stood. `|` marks the caret.
+// input is cancelled with no edit, so it adds no undo step; written with an input method or
+// dropped, the browser writes it, and the box's one native edit, an `insertText` of nothing over
+// it, takes it out again. Either way the box holds the text it held, with the caret where it
+// stood. `|` marks the caret.
 for (const before of [
   "- Alpha\n|- - Bravo\n    - Kid",
   "- Alpha\n- |- Bravo\n    - Kid",
@@ -661,7 +662,7 @@ for (const before of [
         withListTyping(field, (commands) => {
           ways[way](field);
           const written = way === "composition" || way === "insertFromDrop";
-          expect(commands.map(([command]) => command)).toEqual(written ? ["delete"] : []);
+          expect(commands).toEqual(written ? [["insertText", ""]] : []);
           expectMarked(field, before);
         });
       });

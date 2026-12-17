@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
@@ -230,7 +231,7 @@ func (d Deps) signalEnqueued() {
 // says when it runs the identity steps again). With nothing pending and nothing changing, the
 // scan loop holds no timer and makes no statement. The pass runs on its own goroutine: one over a
 // large database takes a while, and the scan loop keeps draining what the pass has already added
-// meanwhile. Each loop gets a connection mark of its own (store.ForConcurrentRead): the pool
+// meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
 // refuses a caller a second connection while its mark says it holds one, so loops sharing one
 // mark would refuse each other whenever the other had a cursor open. It returns once ctx is
 // cancelled and both loops have stopped. Both loops share one record of whether the embedder has
@@ -252,12 +253,12 @@ func Run(ctx context.Context, deps Deps) {
 		wake = make(chan struct{}, 1)
 		deps.enqueued = wake
 	}
-	coverageCtx, err := store.ForConcurrentRead(ctx)
+	coverageCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		slog.Error("dispatch embedqueue: not started: the caller holds a pooled connection", "error", err)
 		return
 	}
-	scanCtx, err := store.ForConcurrentRead(ctx)
+	scanCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		slog.Error("dispatch embedqueue: not started: the caller holds a pooled connection", "error", err)
 		return

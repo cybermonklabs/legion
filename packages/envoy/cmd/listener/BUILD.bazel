@@ -488,6 +488,7 @@ go_test(
         "role_claim_renewal_test.go",
         "role_claim_repair_test.go",
         "role_claim_retry_test.go",
+        "role_claim_stamp_test.go",
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
         "role_frame_test.go",
