@@ -950,10 +950,11 @@ A later heartbeat gives no second mark.
 For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
 The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
 
-Dispatch exposes two histograms at `/metrics`.
+Dispatch exposes three histograms at `/metrics`.
 `envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
 `envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
-Neither histogram has labels.
+Neither of these two has labels.
+`envoy_dispatch_http_request_duration_seconds` measures the server's time for each request a route answers, labelled `method`, `route` and status class `code`.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
