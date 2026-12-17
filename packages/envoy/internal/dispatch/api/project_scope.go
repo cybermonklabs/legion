@@ -78,6 +78,18 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
+// Beside the list, this check holds one kind of write to what its caller reads now: one whose path
+// names a document by its id (readsDocumentByID). There a document of a private project that the
+// credential names, whose caller does not read that project (requestViewer, the read the document
+// check behind reuses), gets this refusal too, so it answers as an id no document has, the answer
+// the document check gives every other caller (withinSeenDocument). On every other write the list
+// alone decides here, and the check reads no caller's projects: a token naming a private project,
+// held by a person that the project's access list does not name, passes this check. A document
+// such a write names by its issue's or its project's key is then the document check's to answer,
+// with the 404 of a document, an issue or a project that does not exist, where a key nobody holds
+// gets this refusal; and its writes of the project's issues, asks, comments, messages and results
+// reach their handlers, a gap left to row security.
+//
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
 // when its project scope is `named` or `public`: the two shapes of a job's token, which the
@@ -445,11 +457,14 @@ func unaddressed(err error) bool {
 // that project alone. A target that resolves to no project or to nothing is refused, so the check
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
+// A write whose path names a document by its id is held to its caller's own projects too, as the
+// file comment says.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
+		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -489,6 +504,21 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
+			}
+			if namesDocumentByID && private {
+				// The file comment's one write held to what its caller reads. The document check
+				// behind reads the projects this reads (withRequestViewer).
+				caller, _ := s.brokerCredentialActor(r)
+				r = requestWithViewer(r, caller)
+				viewer, err := s.requestViewer(r.Context())
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if !viewerReads(viewer, belongsTo) {
+					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+					return
+				}
 			}
 			if second != nil {
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)

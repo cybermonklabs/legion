@@ -73,7 +73,7 @@ func observedSeed(t *testing.T) []rawRecord {
 	}
 	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
 	observed := func(uuid, row, reason string, data []byte) rawRecord {
-		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "reason": reason}
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "shown": reason}
 	}
 	return []rawRecord{
 		{"kind": JournalCaptureStart, "capture_id": "capture", "claude_version": fakeClaudeVersion},
@@ -568,7 +568,7 @@ func TestAStartWritesTheResultRowOfACallAKillCutBeforeTheRowsAfterIt(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			lines := afterKilledCall(observedSeed(t))
 			killed := rawRecord{"kind": observedRowKind, "handovers": []JournalAttempt{{ID: "killed", UUID: "attempt-killed"}}, "row_uuid": killedCall, "row": repairParent,
-				"line": []byte(killedCallLine), "reason": "assistant"}
+				"line": []byte(killedCallLine), "shown": "assistant"}
 			lines = append([]rawRecord{lines[0], killed}, lines[1:]...)
 			owed := rawRecord{"kind": repairOwedKind, "rows": []string{cutRow, dispatchUUID, observedCall, observedResult, observedAnswer}}
 			if row.crashed {
@@ -702,7 +702,7 @@ func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannot
 		t.Run(row.name, func(t *testing.T) {
 			lines := afterUnrecordedTurn(observedSeed(t))
 			lines = append([]rawRecord{lines[0],
-				{"kind": observedRowKind, "handovers": earlier, "row_uuid": repairParent, "line": []byte(earlierLine), "reason": "assistant"},
+				{"kind": observedRowKind, "handovers": earlier, "row_uuid": repairParent, "line": []byte(earlierLine), "shown": "assistant"},
 				{"kind": JournalSealed, "handovers": earlier}}, lines[1:]...)
 			r := lostRig(t, nil, lines, func(config string) {
 				writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+row.restored)
@@ -781,8 +781,8 @@ func TestAStartPlacesTheRowsAfterAFallbackAnswerShownAsBlockLinesOnItsRow(t *tes
 				}
 			}
 			lines = append([]rawRecord{lines[0],
-				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackText, "row": repairParent, "line": line(fallbackText, text), "reason": "assistant"},
-				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackCall, "row": fallbackText, "line": line(fallbackCall, call), "reason": "assistant"}}, lines[1:]...)
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackText, "row": repairParent, "line": line(fallbackText, text), "shown": "assistant"},
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackCall, "row": fallbackText, "line": line(fallbackCall, call), "shown": "assistant"}}, lines[1:]...)
 			r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), c.restored) })
 			started := startedOn(r)
 			if c.ambiguous {
@@ -837,9 +837,9 @@ func TestAStartWritesNothingForAUserRowOfSeveralBlocksTheTranscriptHolds(t *test
 	blocks := strings.SplitN(userBlocks, "},{", 2)
 	lines := observedSeed(t)
 	turn := lines[5]["handovers"]
-	lines[5] = rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userResult, "row": observedCall, "line": blockLine(userResult, blocks[0]+"}"), "reason": "tool_result"}
+	lines[5] = rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userResult, "row": observedCall, "line": blockLine(userResult, blocks[0]+"}"), "shown": "tool_result"}
 	lines[6]["row"] = userText
-	lines = slices.Insert(lines, 6, rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userText, "row": userResult, "line": blockLine(userText, "{"+blocks[1]), "reason": "user"})
+	lines = slices.Insert(lines, 6, rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userText, "row": userResult, "line": blockLine(userText, "{"+blocks[1]), "shown": "user"})
 	echo, _, _, _ := observedLines(t)
 	transcript := claudeRow(repairParent, "") + claudeUserRow(dispatchUUID, repairParent, frameMessage(t, echo)) + claudeRow(observedCall, dispatchUUID) +
 		claudeUserRow(userRow, observedCall, json.RawMessage(`{"role":"user","content":[`+userBlocks+`]}`)) + claudeRow(observedAnswer, userRow)
@@ -869,7 +869,7 @@ func TestAnObservedBlockLinesRecordLeavesTheJournalOnceItsRowIsSynced(t *testing
 	rows.opened(j)
 	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
 	for _, uuid := range []string{userResult, userText, attempt, unfound} {
-		journalAppend(t, j, JournalRecord{Kind: JournalObservedRow, Handovers: turn, RowUUID: uuid, Line: []byte(`{"type":"user"}`), Reason: observedUser})
+		journalAppend(t, j, JournalRecord{Kind: JournalObservedRow, Handovers: turn, RowUUID: uuid, Line: []byte(`{"type":"user"}`), Shown: observedUser})
 	}
 	var scan rowScan
 	scan.read(cfg, &rows)
@@ -1034,7 +1034,7 @@ func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 	}
 	for i, got := range r.journalOf(observedRowKind) {
 		w := want[i]
-		if got.RowUUID != w.uuid || got.Row != w.row || got.Reason != w.reason || !slices.Equal(got.Handovers, []JournalAttempt{{ID: "send", UUID: dispatchUUID}}) {
+		if got.RowUUID != w.uuid || got.Row != w.row || got.Shown != w.reason || !slices.Equal(got.Handovers, []JournalAttempt{{ID: "send", UUID: dispatchUUID}}) {
 			t.Fatalf("observed row %d is %+v, want %s after %s showing %s, of the Send's turn", i, got, w.uuid, w.row, w.reason)
 		}
 		if w.reason != "echo" && !jsonEqual(t, got.Line, w.line) {
@@ -1045,6 +1045,35 @@ func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 	if !testwait.Holds(20*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(JournalSealed)) > 0 }) {
 		t.Fatalf("the journal holds no record of the turn's result 20s after the gate opened; the bridge logged:\n%s", r.log)
 	}
+}
+
+// A row whose line fills the 64 KiB read buffer is spooled, and gets its observed_row record all
+// the same, of its exact bytes, after the row Claude Code showed before it: here the tool's result
+// of 70 KB. The answer after it names that result as its predecessor. A bridge that records no
+// spooled line leaves the repair the call without its result, and the answer after a row that
+// is in no source.
+func TestTheBridgeRecordsARowWhoseLineIsSpooled(t *testing.T) {
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-big-result.jsonl"))
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(observedRowKind)) == 4 }) {
+		t.Fatalf("the journal holds observed rows %+v, want four before the turn's result; the bridge logged:\n%s", r.journalOf(observedRowKind), r.log)
+	}
+	raw, err := os.ReadFile(filepath.Join(packageTestdata, "observed-rows-big-result.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := []byte(strings.Split(strings.TrimSpace(string(raw)), "\n")[3])
+	rows := r.journalOf(observedRowKind)
+	if got := rows[2]; got.RowUUID != observedResult || got.Row != observedCall || got.Shown != "tool_result" || !jsonEqual(t, got.Line, result) {
+		t.Fatalf("observed row 2 is %s after %s showing %s with %d bytes, want the spooled result %s after %s with its exact line", got.RowUUID, got.Row, got.Shown, len(got.Line), observedResult, observedCall)
+	}
+	if got := rows[3]; got.RowUUID != observedAnswer || got.Row != observedResult {
+		t.Fatalf("observed row 3 is %s after %s, want %s after the spooled result %s", got.RowUUID, got.Row, observedAnswer, observedResult)
+	}
+	r.open()
 }
 
 // An observed_row record stays through every rewrite of the journal until a read finds, and a sync
@@ -1069,7 +1098,7 @@ func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced
 		}
 	}
 	observed := func(row string) rawRecord {
-		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": row, "row": "before", "line": []byte(`{"type":"assistant"}`), "reason": "assistant"}
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": row, "row": "before", "line": []byte(`{"type":"assistant"}`), "shown": "assistant"}
 	}
 	kinds := func(j *Journal) []string {
 		var got []string
@@ -1121,9 +1150,10 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 	defer j.Close()
 	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
 	for _, record := range []JournalRecord{
-		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Reason: "assistant"},
+		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Shown: "assistant"},
 		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}")},
-		{Kind: observedRowKind, RowUUID: "row", Line: []byte("{}"), Reason: "assistant"},
+		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}"), Reason: "assistant"},
+		{Kind: observedRowKind, RowUUID: "row", Line: []byte("{}"), Shown: "assistant"},
 		{Kind: repairOwedKind},
 		{Kind: repairDoneKind, Rows: []string{"row"}},
 	} {
@@ -1131,7 +1161,7 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 			t.Fatalf("Append(%+v) = %v, want a refusal that names what it needs", record, err)
 		}
 	}
-	if err := j.Append(JournalRecord{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}"), Reason: "assistant"}); err != nil {
+	if err := j.Append(JournalRecord{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}"), Shown: "assistant"}); err != nil {
 		t.Fatalf("an observed row with what it names: %v", err)
 	}
 }
@@ -1140,3 +1170,22 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 // start: each row's uuid, its parent and the part its Legion label names.
 var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
 	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}
+
+// A frame Claude Code echoed while a stop was pending gets a recovery record of its row, and the
+// stopped-turn repair owns its turn only where that turn shows nothing past the stop. Here the
+// stop did not end the turn: Claude Code showed the turn's rows, with output naming the frame,
+// and a lost write took them from the transcript. The stopped-turn repair writes nothing for such
+// a turn, so the lost-row repair writes its rows back. A repair that leaves every row of a frame
+// with a recovery record to the stopped-turn repair writes neither, and logs nothing.
+func TestAStartWritesBackTheRowsOfAFrameWithARecoveryRecordWhoseTurnRanOn(t *testing.T) {
+	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
+	seed := append(observedSeed(t),
+		rawRecord{"kind": JournalRecoveryRow, "id": "send", "uuid": dispatchUUID, "row_uuid": dispatchUUID, "row": repairParent},
+		rawRecord{"kind": JournalOutput, "handovers": turn, "message_id": "msg-ran-on"})
+	r := lostRig(t, nil, seed, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	})
+	if started, want := startedOn(r), append([]string{repairParent + " - -"}, startedOnTurn...); !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+}

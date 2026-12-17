@@ -225,10 +225,19 @@ func (e SessionPullFlushEnd) String() string {
 // server delivers each message it delivered and was not acked for again only once its ack wait
 // has passed, or at a restart (RestartAtFloor). A pull started while the connection is down sends
 // nothing and answers the loss at once, unsent, as every request of the session consumers' client
-// does (withLossAtOnce, connForRequest).
+// does (withLossAtOnce, connForRequest). A pull whose ctx has already ended sends nothing either
+// and answers ctx's error: its caller has given it up, and a request sent then would take messages
+// into a pull nobody reads, each awaiting an ack until a release or a restart gives it back. A relay
+// whose run lost its session during its restart is such a caller (cmd/listener's
+// sessionRelays.restart): connForRequest reads only whether the connection is up, so its pull went
+// on to take every message the consumer held, which its hand-over then gave back as a further
+// delivery of each.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("bus: the pull of consumer %q sent no pull request, since its caller's context had ended (%v): %w", name, context.Cause(ctx), err)
 	}
 	if err := s.client.connForRequest(ctx); err != nil {
 		return nil, err

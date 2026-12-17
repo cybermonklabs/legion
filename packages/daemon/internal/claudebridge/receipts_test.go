@@ -1168,3 +1168,31 @@ func TestASendTakenOnARowASyncCoversGetsItsSettledLine(t *testing.T) {
 		})
 	}
 }
+
+// An older plugin's line that an earlier bridge handed over again under a row id of its own, R,
+// and that bridge died before any model answer, so the restart replays the line under R. A hook
+// then drops the replay for good, and the line goes to Claude Code again: under a new row, since
+// Claude Code skips a line of a uuid it read. A bridge that asks only whether it wrote the line's
+// own uuid writes R a second time, which Claude Code answers with its echo alone, so the Send never
+// runs.
+func TestALineReplayedUnderItsRowGoesAgainUnderANewRowAfterALastingDrop(t *testing.T) {
+	const message, row = "dispatch-f", "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e"
+	line, err := userLine("cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1", nil, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{
+		{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
+		{Kind: JournalHandover, ID: message, UUID: heldTag(message), DispatchMessageID: message, RowUUID: row, Line: line, CaptureID: "capture"},
+	}
+	r := restartRig(t, &journalFiles{}, nil, readAhead, seed, nil, "-p", "--resume", sessionID)
+	within(t, r, "the replay under R", func() bool { return r.writes(row) == 1 })
+	again := unannouncedRow(t, r, message)
+	if again == row {
+		t.Fatalf("the line went again under its replayed row %s; the bridge logged:\n%s", row, r.log)
+	}
+	within(t, r, "the line under its new row", func() bool { return r.writes(again) == 1 })
+	if n := r.writes(row); n != 1 {
+		t.Fatalf("Claude Code read row %s %d times, want once:\n%s", row, n, claudeRead(r.recorded()))
+	}
+}

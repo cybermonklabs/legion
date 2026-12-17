@@ -254,6 +254,46 @@ func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t
 	})
 }
 
+// The kept card of that first start, refused by the first-start rule while the journal cannot
+// record the refusal: until the refusal is durable the card is not answered and the cannot-tell
+// reply waits, so only a hold keeps the person from reading S1 delivered from that plugin's early
+// acceptance. S1 is reported held within the hold's bound of the card's arrival, while the
+// refusal still waits.
+func TestAKeptCardRefusedByTheFirstStartRuleIsHeldWhileItsRefusalWaits(t *testing.T) {
+	held, files := &fakeHeld{withdrawal: dispatchBody(keptCardWords)}, &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.Held = files.open, held
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), keptRow)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	cards := r.dialInbox()
+	files.holdSyncs(t)
+	cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
+	refusal := heldTag(keptCardMessage)
+	var waiting journalHeld
+	for i := 0; ; i++ {
+		if i == 20 {
+			t.Fatalf("no sync of the card's refusal came in 20 syncs; the journal holds %v", journalKinds(r.journal()))
+		}
+		sync := heldSync(t, files, "the next sync of the journal")
+		if r.journalHolds(JournalWordsMatched, refusal) != nil {
+			waiting = sync
+			break
+		}
+		sync.free()
+	}
+	r.waitFor("a hold of S1 while its refusal waits", func() bool {
+		return slices.ContainsFunc(held.taken(), func(c heldCall) bool {
+			return c.method == "Message" && c.message == keptCardMessage && c.reason != HeldNone
+		})
+	})
+	if heldCallsOf(held, "CannotTellReply", keptCardMessage) != 0 {
+		t.Fatalf("the cannot-tell reply of S1 was asked for before its refusal was durable:\n%s", heldCallsString(held.taken()))
+	}
+	cards.noAnswer()
+	waiting.free()
+}
+
 // keptDispatch is a stand-in Dispatch of a project that records proven sessions, holding S1's one
 // attempt, which this session accepted as a legacy user turn with no write receipt, and S1 with
 // no body. Its held-report route refuses the pane's unproven bearer 403 HELD_NOT_PROVEN and stores

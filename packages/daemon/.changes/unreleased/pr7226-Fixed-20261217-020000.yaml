@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge records a row that Claude Code shows on a stdout line over 64 KiB, such as a large tool result, with the exact bytes the spool holds, so the start's lost-row repair writes that row back. Before, such a row got no record: the repair wrote an interrupted result for a call that had finished, and the row after it rested on a row in no source.

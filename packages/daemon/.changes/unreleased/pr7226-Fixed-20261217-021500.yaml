@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge never writes a line twice under one row id to the same Claude Code. A frame that a restart replays under the row id it went under before, and that a hook then drops for good, goes to Claude Code again under a new row id. Before, the bridge wrote it under the old row id again, Claude Code skipped it as a line it had read, and the Send never ran and never reached its give-up.

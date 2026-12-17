@@ -487,12 +487,12 @@ No other line of the listener carries that field.
 | `delivery_status` | Attempt it counts |
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
-| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject finds the session's record, the durable's subject matches no session of this machine, or a role message would echo back to the session that holds the role |
+| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, or a role message would echo back to the session that holds the role |
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
-| `wake_reported` | A message on the agent subject of a session with no record, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
+| `wake_reported` | A message on the agent subject of a session with no record, or one the listener held for the session's consumer that the consumer did not take, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
@@ -643,7 +643,10 @@ the same forward again every 50 ms inside that attempt, until it acknowledges th
 holder again and forwards the same envelope 100 ms later (one `event_id` and one `Nats-Msg-Id`, so
 the stream keeps one copy however many attempts there are), until the stream acknowledges one or
 four seconds from the request's arrival have passed. No attempt
-forwards to a holder that is not live. It answers `200` with the `holder` and its `holder_state`
+forwards to a holder that is not live. The holder's listener holds the stored forward until the
+holder's consumer takes it, and reports the holder's agent wake when it did not, as for any message
+on that agent subject (below, where a message on a session's agent subject is decided): a holder that read `live` at the forward but
+whose process had ended is woken. It answers `200` with the `holder` and its `holder_state`
 once the stream stored the forward. It answers `202` when no live session holds the role and the
 listener kept the message for the role's next live holder, for one hour or for the keep time
 Dispatch asked (`keep_for`, below). The 202 carries
@@ -1501,17 +1504,53 @@ exception payload preserves the original delivery fields:
 
 A message on a session's agent subject raises no exception. The session's own consumer delivers
 every such message, so the listener's durable delivers it to nobody, retries no delivery and gives
-no message up: it decides only whether the message goes to a stopped Legion agent's daemon and
-whether the session needs a wake report. A message to a session with a record, `live` or
-`unresponsive`, is acknowledged and counted `skipped`, whatever the session's consumer holds: that
-consumer delivers it, or the consumer of the session's next registration does. A message whose
-session's interest row names another listener is that listener's to decide, and this one
-acknowledges it. A message to a session with no record, or with a record past the gone horizon,
-waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s),
-counted from that delivery and not from the message's age in the stream, so a session that is
-only restarting registers again and gets the message from its consumer with no wake. When the
+no message up: it decides only whether the session's consumer took it, whether it goes to a
+stopped Legion agent's daemon, and whether the session needs a wake report. A role forward's copy
+on its holder's agent subject, which keeps the role's topic, is decided the same way, by the
+session its subject names.
+
+A message to a session with a record, `live` or `unresponsive`, whose record says its consumer
+holds the message (consumer delivery, started at or below the message), is held in the stream
+until that consumer takes it (`decideConsumerCopy`, `cmd/listener/consumer_hold.go`): its first
+delivery is NAKed for 9 s (`consumerCopyHold`) and logs nothing, and at the delivery after the hold
+the listener reads how far the session's consumer has acknowledged, or, where the consumer is gone,
+the floor its delete recorded on the session's resume lane. That is the session's current consumer
+whichever consumer it is: a successor started past the message (a relaunch's, a relay's restart at
+the floor) was started there because the session had acknowledged through it, and no consumer starts
+past a message on its session's subject that the session was not handed. A message the consumer took is acknowledged and counted `skipped`,
+whatever the session's record says by then. A message it did not take gets the session's wake
+report, keyed on the message's dedupe key as below. That is the window between a Legion role's
+process ending and the daemon's clean stop of its session reaching the listener: the record still
+stood, so the message was acknowledged at once before this hold and nothing woke the role
+(dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
+finds the cap reached has its wake reported at once and logs WARN `listener could not hold a copy
+for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
+and last delivery is decided there on the consumer's read with the same WARN and `reason`
+`last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
+a live claim, or, for a claim still in its release, a resume once the release has recorded it.
+A listener that restarts during a hold holds the message once more
+and then decides it. A record that names no consumer delivery, or a consumer that starts past the
+message, is acknowledged and counted `skipped` at once, since the consumer of the session's next
+registration delivers it. Only a listener whose NATS user holds the session consumers' calls
+holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
+reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
+before, and the listeners that hold the calls hold it. A message a listener already holds when the
+server starts refusing it those calls gets the session's wake at its next delivery, with no read and
+the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
+session's wake`.
+
+A message whose session's interest row names another listener is that listener's to decide, and
+this one acknowledges it. A message to a session with no record, or with a record past the gone
+horizon, waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default
+60 s), counted from that delivery and not from the message's age in the stream, so a session that
+is only restarting registers again and gets the message from its consumer with no wake. When the
 session still has no record at the next delivery, the listener decides the message
-(`decideNoRecordAgentMessage`) and first offers it to the session's Legion daemon
+(`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
+session's consumer first, and a message that consumer took before the session went is acknowledged
+and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read: it
+decides the message as below, so a message the session read before its stop still gets a wake from
+it and the role still resumes for it. Otherwise the listener
+first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
@@ -1544,9 +1583,11 @@ decided at once under a wait at or below zero, on a core delivery, and on a dura
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
 a wait at or below zero its message comes back with no delay until the last delivery.
 
-At most 64 first deliveries wait at once — a quarter of the durable's 256 ack-pending slots, one
+At most 64 first deliveries wait at once, for the agent wait and for a session's consumer together
+— a quarter of the durable's 256 ack-pending slots, one
 of which a waiting message holds for its whole wait — and a first delivery that finds that cap
-reached reports its wake at once. A message sent back after a report the stream did not store, or
+reached reports its wake at once. With the 9 s hold that is about seven held messages a second
+of steady traffic to live sessions before one reports at once. A message sent back after a report the stream did not store, or
 after a read that did not answer, takes a free slot when there is one and is sent back whether or
 not it got one, so the 64 bounds the first deliveries' waits alone. The 64 is one budget for the
 whole listener: a single set, made once at start and shared by every delivery handler built from
