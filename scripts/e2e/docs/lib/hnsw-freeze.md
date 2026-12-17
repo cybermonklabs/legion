@@ -1,6 +1,6 @@
 # lib/hnsw-freeze.sh
 
-`hnsw-freeze-scenarios.sh` and `hnsw-freeze-seed.sh` execute this shared build route with their mode as its first argument.
+`hnsw-freeze-scenarios.sh`, `hnsw-freeze-all.sh` and `hnsw-freeze-seed.sh` execute this shared build route with their mode (`scenarios`, `freeze-all` or `seed`) as its first argument.
 It requires `--base-commit` with a full 40-hex main commit, `--output` with an absolute evidence directory, `DATABASE_URL` and disk-backed `TMPDIR`.
 Before creating directories or building, the helper clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and reads `DATABASE_URL` by name through the existing libpq loopback guard.
 The guard accepts only `127.0.0.1`, `localhost` or `::1`, requires libpq, and refuses other inputs with one safe diagnostic line and exit 2.
@@ -15,7 +15,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
-Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
+Scenario and freeze-all modes use `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then build their own wrong server binaries: scenario mode its seven, freeze-all mode its four.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
 The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
@@ -48,7 +48,7 @@ Produced verdicts are written locally and printed before their final checkpoint 
 Completion probes still print at their existing cadence; their last sample is checkpointed when the next existing wait, record or case return closes that fill stage, not on every probe.
 The seed child's log is checkpointed only after it closes, retaining its row-count report.
 No growing log, binary or database is uploaded by these checkpoints.
-Names under `cf-scenarios/` or `cf-seed/` mirror the wrapper's evidence paths.
+Names under `cf-scenarios/`, `cf-freeze-all/` or `cf-seed/` mirror the wrapper's evidence paths.
 A direct driver invocation also includes its output directory's basename, which must use the store's safe name characters: letters, digits, `.`, `_` and `-`, and must not be `.` or `..`.
 Without `RT_STORE`, the same local evidence and streamed output remain available; neither helper discovers or installs a storage tool.
 
@@ -129,7 +129,7 @@ An unfinished stage's begin line and latest labelled records identify where exec
 
 ## Wrong-build overlays
 
-The proof command's `mutants` mode writes seven explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
+The proof command's `mutants` mode writes eleven explicit wrong versions of `hnswfreeze/freeze.go` or `hnswfreeze/population.go`, each with its Go overlay map: `cf-scenarios`' seven and `cf-freeze-all`'s four.
 It requires only `--root` and `--output`: it needs no database, `DATABASE_URL` or `--binary`.
 
 ```bash
@@ -137,11 +137,13 @@ It requires only `--root` and `--output`: it needs no database, `DATABASE_URL` o
   --mode mutants --root "$PWD" --output /work/freeze-mutants
 ```
 
-The command reads the source under `--root` and never edits that checkout.
-Every substitution site and catalog-read boundary must match exactly once; a missing or repeated site stops generation rather than leaving a mutant equivalent to head.
+The command reads the sources under `--root` and never edits that checkout.
+Every substitution site and catalog-read boundary must match exactly once; a missing or repeated site stops generation rather than leaving a wrong build equivalent to head.
 The output parent may exist, but each named per-mutant directory must be new; an existing one is refused.
-`identities.json` records the original and mutant SHA-256 hashes and each overlay's absolute path.
+`identities.json` records each original source's SHA-256 and, for each wrong build, the file it replaces, its SHA-256 and its overlay's absolute path.
 Each overlay has absolute source and replacement paths in its `Replace` map.
+
+These seven are `cf-scenarios`' wrong builds of `freeze.go`:
 
 - `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
 
@@ -156,6 +158,16 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 - `server-limit` removes the 50000000 margin from the production threshold expression; case a must reject the absence of an owed vacuum.
 
 - `omitted-cutoff` removes the completed log's cutoff and cutoff-age fields; case e must reject their absence.
+
+These four are `cf-freeze-all`'s:
+
+- `hnsw-only` reads the catalog over the relations with an HNSW index alone; case a must reject `pg_catalog.pg_type` left unfrozen (`pg_type_frozen`).
+
+- `main-age-only` judges each relation by `age(c.relfrozenxid)` alone, not the older of its own and its TOAST table's age; case b must reject the table whose TOAST table alone is past the threshold left unfrozen (`toast_age`).
+
+- `shared-catalogs` drops `not c.relisshared` from `population.go`'s `FreezePopulation`; case a must reject a shared catalog's run line or moved `relfrozenxid` (`shared_catalog`).
+
+- `oldest-before` moves the pass's read of the oldest relation from after its table loop to before it, one statement whose two sites are each checked; case c must reject the line that a read of `pg_class` after the pass contradicts (`oldest_after_vacuum`).
 
 The shell helper compiles these actual wrong sources and runs their assigned cases; no production switch pretends that work was done incorrectly.
 Each control preserves the full server log and must fail its specific behavioral predicate.
