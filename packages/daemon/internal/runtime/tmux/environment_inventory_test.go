@@ -14,9 +14,11 @@ const paneEnvironmentStateDir = "/var/lib/legion"
 
 // paneEnvironmentKept is the daemon's environment a pane keeps whole: the operator's own
 // variables, which Legion neither reads nor needs (ERRANDS_HOME), the XDG base directories the
-// operator set, which the runtime no longer moves, the daemon's own account and locale, and
-// PATH, which the runtime no longer prepends its launcher directory to: the operator puts it
-// first, and boot refuses a PATH that does not.
+// operator set, which the runtime no longer moves, the daemon's own account and locale, PATH,
+// which the runtime no longer prepends its launcher directory to (the operator puts it first,
+// and boot refuses a PATH that does not), and the secrets broker's airlock proxy that
+// `agent-secrets NAME -- command` sets, password and all: a pane's git and gh send their
+// placeholder through it, and GitHub answers the placeholder 401 anywhere else.
 var paneEnvironmentKept = map[string]string{
 	"ERRANDS_HOME":    "/home/operator/errands",
 	"XDG_CONFIG_HOME": "/home/operator/.config",
@@ -26,6 +28,8 @@ var paneEnvironmentKept = map[string]string{
 	"HOME":            "/home/legion",
 	"LANG":            "en_US.UTF-8",
 	"PATH":            "/usr/local/bin:/usr/bin",
+	"HTTPS_PROXY":     "http://agent-secrets:grant-password@127.0.0.1:43821",
+	"https_proxy":     "http://agent-secrets:grant-password@127.0.0.1:43821",
 }
 
 // paneEnvironmentDropped is every name a pane does not get, each with the class that drops it:
@@ -37,8 +41,10 @@ func paneEnvironmentDropped(t *testing.T) map[string]string {
 		// Credential-shaped, by name and by pointer (runtime.IsSecretLikeName).
 		"ERRANDS_TOKEN":    "hunter2",
 		"ERRANDS_KEY_FILE": "/etc/errands/key",
-		// A value that is a URL carrying a password (runtime.PaneVariableRefusal's urlPassword).
+		// A value that is a URL carrying a password (runtime.PaneVariableRefusal's urlPassword),
+		// a proxy's that names no airlock among them.
 		"ERRANDS_LEDGER_URL": "https://u:p@h",
+		"HTTP_PROXY":         "http://acme:p@proxy.internal.example:3128",
 		// Every LEGION_* name, whether or not the runtime sets it itself.
 		"LEGION_FOO": "anything",
 		// The private server the daemon's own tmux client talks to, and the pane it runs in.
