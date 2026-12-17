@@ -12,9 +12,10 @@ body: |-
   first pending row, not at the head of the index: entries of rows already claimed or committed
   stay there until a vacuum, and while an older transaction is open, every statement read them
   again (70 pages in a test, now 3). One row's HNSW inserts, which no timer ends, still set a
-  floor: on a cold cache with each page read charged at production's 0.687 ms, a claim statement
-  averaged about 1,520 pages (1.1 s), an owed write 2,122 to 2,681 pages (1.5 to 2.5 s), and one
-  issue's coverage repair on a new connection up to 2,920 pages (2.0 s). The block index reads the
+  floor: on a cold cache with each page read charged at production's 0.687 ms, an owed write
+  2,122 to 2,681 pages (1.5 to 2.5 s), and one issue's coverage repair on a new connection up to
+  2,920 pages (2.0 s); a claim no longer writes a row of embeddings (the claim table entry of this
+  release). The block index reads the
   asks in a document's scope in three parts, each through the index of the column that names the
   document. Before, one select
   joined its conditions with `or` and scanned the whole asks table: a document with one source read

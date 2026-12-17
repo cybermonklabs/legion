@@ -473,6 +473,63 @@ func TestAnOwedIssueWhoseEmbedFailsWaitsInItsRow(t *testing.T) {
 	}
 }
 
+// An owed write leaves the copy of the issue's vector into its project's partition of
+// meaning_vectors to the owner repair: each text embeds as a vector of its own, and once the queue
+// has written the owed issue's new text, its row holds the new text's vector while the partition's
+// copy still holds the earlier text's, and the owner repair queue names the issue. The repair then
+// writes the copy, which holds the row's vector and model.
+func TestAnOwedWriteLeavesItsMeaningCopyToTheOwnerRepair(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const key = "OCPY-1"
+	seedIssue(t, database, "OCPY", key, "An issue whose copy the repair writes")
+	spec := seedSpec(t, database.Pool, "OCPY", key, "## Summary\n\nThe first version.\n")
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	texts := 0
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{vector: func(string) []float32 {
+		texts++
+		vector := oneVector()
+		vector[0] = float32(texts + 1)
+		return vector
+	}}}
+	drain(t, deps)
+	copies := func() (copies, current, queued int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from meaning_vectors where kind = 'issue' and id = $1),
+			       (select count(*) from meaning_vectors m join embeddings e on e.kind = m.kind and e.id = m.id
+			         where m.kind = 'issue' and m.id = $1
+			           and (m.model, m.embedding) is not distinct from (e.model, e.embedding::halfvec(1536))),
+			       (select count(*) from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1)`, key).
+			Scan(&copies, &current, &queued); err != nil {
+			t.Fatal(err)
+		}
+		return copies, current, queued
+	}
+	if copies, current, _ := copies(); copies != 1 || current != 1 {
+		t.Fatalf("once embedded %s has %d meaning copies, %d of them its row's vector; want its one", key, copies, current)
+	}
+	addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second, longer version.\n")
+	processOnce(t, deps, 1)
+	if issueOwed(t, database, key) {
+		t.Fatalf("%s is still owed its text once the queue wrote it", key)
+	}
+	if copies, current, queued := copies(); copies != 1 || current != 0 || queued == 0 {
+		t.Fatalf("once its owed text was written %s has %d meaning copies, %d of them its row's vector, and %d owner repairs queued; want the earlier text's copy and the repair queued",
+			key, copies, current, queued)
+	}
+	if _, err := store.RepairMeaningVectorOwners(ctx, database.Pool, 20, store.DefaultMeaningVectorOwnerRepairCopies); err != nil {
+		t.Fatalf("the owner repair: %v", err)
+	}
+	if copies, current, queued := copies(); copies != 1 || current != 1 || queued != 0 {
+		t.Errorf("after the owner repair %s has %d meaning copies, %d of them its row's vector, and %d owner repairs queued; want its row's vector copied and none queued",
+			key, copies, current, queued)
+	}
+}
+
 // identityEmbedder answers identity for an embedder of another one, so a fake of this file that
 // carries Bedrock's identity embeds as the identity the coverage tests configure.
 type identityEmbedder struct {
@@ -882,6 +939,7 @@ func orderingFixture(t *testing.T, database *store.Store, count int, owedWaited,
 		select embeddings_enqueue_window('comment_block', 'comment/order-' || lpad(g::text, 4, '0') || '#b1', 'A window waiting ' || g, array['b1'])
 		from generate_series(1, $1::int) g`, count)
 	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() - $1::interval where kind = 'comment_block'`, windowsWaited)
+	lowerPendingHead(t, database)
 	rows, err := database.Pool.Query(context.Background(), `select id from embeddings where kind = 'comment_block' order by id`)
 	if err != nil {
 		t.Fatalf("read the windows: %v", err)
