@@ -511,10 +511,20 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	at := core.Time(200)
 	var events []workflow.Event
 	for range 1 + r.IntN(2) {
-		if r.IntN(2) == 0 {
+		switch r.IntN(4) {
+		case 0, 1:
 			events = append(events, workflow.NewSettle(at))
-		} else {
+		case 2:
 			events = append(events, workflow.NewSettleStart(at, "a", []int64{a.At, 1, 4}[r.IntN(3)]))
+		default:
+			// The settle of a relaunch on another role profile (the engine's startAgainAt): the run of a's
+			// place started again at its own entry 1 and role, the run whose task line 500 may owe; or,
+			// by chance, at another role, where no run is the one started again.
+			role := line[a.At-1].Role
+			if r.IntN(4) == 0 {
+				role = workflow.Merger
+			}
+			events = append(events, workflow.NewSettleStartAgain(at, "a", a.At, 1, role))
 		}
 		at += core.Time(1 + r.IntN(50))
 	}
@@ -2209,6 +2219,8 @@ var stepRules = []string{
 	"hand-off withdraws a stale owed task", "hand-off the core already waits on opens nothing",
 	"one run-end pass ends two runs of one place at generation 0",
 	"one run-end pass ends two runs of one place at a nonzero generation",
+	"settle before a relaunch keeps the owed start of the run it starts again",
+	"settle before a relaunch at another role withdraws the run's owed start",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2356,6 +2368,17 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					seen["settle before a start ends an open retro's run at its place"] = true
 				} else if o.Generation < before.Generation {
 					seen["settle before a start ends an earlier generation's run at its place"] = true
+				}
+				// A relaunch on another role profile (startAgainAt) names the run's entry and role: the task
+				// owed for that run stays owed. At another role the run is not the one started again.
+				owedFor := func(w workflow.Owed) bool { return w.Task == o.Task && w.Role == o.Role && w.Entry == o.Entry }
+				if e.Starting.Entry != 0 && o.Entry == e.Starting.Entry && slices.ContainsFunc(before.Owed, owedFor) {
+					kept := slices.ContainsFunc(after.Owed, owedFor)
+					if o.Role == e.Starting.Role && kept {
+						seen["settle before a relaunch keeps the owed start of the run it starts again"] = true
+					} else if o.Role != e.Starting.Role && !kept {
+						seen["settle before a relaunch at another role withdraws the run's owed start"] = true
+					}
 				}
 			}
 		case workflow.EventAwaitAgent:

@@ -616,3 +616,37 @@ func TestLean_Faults_HandOffOpensRun_control(t *testing.T) {
 func TestLean_Faults_HandOffOpensRun_control_here(t *testing.T) {
 	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.control_here")
 }
+
+var saSettleRerun = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRerun",
+	"Workflow.settle_start_keeps_rerun_owed", "Workflow.settle_rerun_keeps_owe", "Workflow.RelaunchSplit.contract",
+	"Workflow.RelaunchSplit.keeps_the_owed_start")
+
+func TestLean_settle_start_keeps_rerun_owed(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.settle_start_keeps_rerun_owed")
+}
+func TestLean_settle_rerun_keeps_owe(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.settle_rerun_keeps_owe")
+}
+func TestLean_RelaunchSplit_contract(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.RelaunchSplit.contract")
+}
+func TestLean_RelaunchSplit_keeps_the_owed_start(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.RelaunchSplit.keeps_the_owed_start")
+}
+
+var saRerunWithdrawsOwe = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunWithdrawsOwe",
+	"Workflow.Faults.RerunWithdrawsOwe.fires", "Workflow.Faults.RerunWithdrawsOwe.refutes",
+	"Workflow.Faults.RerunWithdrawsOwe.control", "Workflow.Faults.RerunWithdrawsOwe.control_here")
+
+func TestLean_Faults_RerunWithdrawsOwe_fires(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.fires")
+}
+func TestLean_Faults_RerunWithdrawsOwe_refutes(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.refutes")
+}
+func TestLean_Faults_RerunWithdrawsOwe_control(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control")
+}
+func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control_here")
+}

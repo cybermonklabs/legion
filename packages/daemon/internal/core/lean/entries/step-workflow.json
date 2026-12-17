@@ -63,7 +63,9 @@
       "Cores.Workflow.Faults.AttestWaitKeepsOwed",
       "Cores.Workflow.StartRunFrame",
       "Cores.Workflow.StartRunOnce",
-      "Cores.Workflow.Faults.HandOffOpensRun"
+      "Cores.Workflow.Faults.HandOffOpensRun",
+      "Cores.Workflow.SettleRerun",
+      "Cores.Workflow.Faults.RerunWithdrawsOwe"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5099,6 +5101,36 @@
       "name": "Workflow.Faults.HandOffOpensRun.control_here",
       "module": "Cores.Workflow.Faults.HandOffOpensRun",
       "test": "TestLean_Faults_HandOffOpensRun_control_here"
+    },
+    {
+      "name": "Workflow.settle_start_keeps_rerun_owed",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_settle_start_keeps_rerun_owed"
+    },
+    {
+      "name": "Workflow.settle_rerun_keeps_owe",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_settle_rerun_keeps_owe"
+    },
+    {
+      "name": "Workflow.RelaunchSplit.contract",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_RelaunchSplit_contract"
+    },
+    {
+      "name": "Workflow.RelaunchSplit.keeps_the_owed_start",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_RelaunchSplit_keeps_the_owed_start"
+    },
+    {
+      "name": "Workflow.Faults.RerunWithdrawsOwe.fires",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_fires"
+    },
+    {
+      "name": "Workflow.Faults.RerunWithdrawsOwe.control_here",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_control_here"
     }
   ],
   "faults": [
@@ -6578,6 +6610,16 @@
       "test": "TestLean_Faults_HandOffOpensRun_refutes",
       "valid": "Workflow.Faults.HandOffOpensRun.control",
       "valid_test": "TestLean_Faults_HandOffOpensRun_control"
+    },
+    {
+      "id": "rerun-withdraws-owe",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "refutes": "Workflow.SettleStartKeepsRerunOwed",
+      "witness": "Workflow.Faults.RerunWithdrawsOwe.refutes",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_refutes",
+      "valid": "Workflow.Faults.RerunWithdrawsOwe.control",
+      "valid_test": "TestLean_Faults_RerunWithdrawsOwe_control"
     }
   ]
 }

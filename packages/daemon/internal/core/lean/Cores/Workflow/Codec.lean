@@ -414,11 +414,13 @@ instance : Wire AgentWaitIdentity where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StartPlace where
-  put x rest := Wire.put x.task <| Wire.put x.place rest
+  put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.entry <| Wire.put x.role rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
-    pure (⟨task, place⟩, bs)
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    let (role, bs) ← Wire.get (α := String) bs
+    pure (⟨task, place, entry, role⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire OpenRun where
@@ -954,7 +956,7 @@ instance : Mark OpenRun where
     Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.entry, Mark.mark (p + 7) x.retroOpen⟩
 
 instance : Mark StartPlace where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.entry, Mark.mark (p + 4) x.role⟩
 
 instance : Mark AgentWaiter where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,

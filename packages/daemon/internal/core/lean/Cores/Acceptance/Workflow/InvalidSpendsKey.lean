@@ -150,9 +150,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk f hf
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hf
     exact settle_start_only_ends s e hk f hf
-  · intro s e hk g hg hend hpos o ho
+  · intro s e hk g hg hend hpos hnr o ho
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hg ho
-    exact settle_start_leaves_nothing_owed s e hk g hg hend hpos o ho
+    exact settle_start_leaves_nothing_owed s e hk g hg hend hpos hnr o ho
   · intro s e hk
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
     exact await_agent_opens_one_start s e hk

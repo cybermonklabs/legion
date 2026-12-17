@@ -508,6 +508,7 @@ MODULES = {
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
@@ -553,6 +554,7 @@ MODULES = {
         "Cores.Workflow.Rows.ReturnWhole",
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
@@ -765,6 +767,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReleaseKeepsOwed": [
         "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.Faults.RerunWithdrawsOwe": [
+        "Cores.Workflow.SettleRerun",
     ],
     "Cores.Workflow.Faults.ResetAllocator": [
         "Cores.Workflow.Proofs",
@@ -990,6 +995,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleKeeps",
     ],
+    "Cores.Workflow.SettleRerun": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.SettleRules",
+    ],
     "Cores.Workflow.SettleRules": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
@@ -1195,9 +1204,11 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",

@@ -3275,7 +3275,7 @@ theorem Ok.endOverRuns {st : Stepping} {starting : Option StartPlace} (h : Ok s 
     split
     · exact hb
     split
-    · exact ok_endRun (r := r) hb he (by assumption)
+    · exact ok_endRun (r := r) hb he (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
     · exact ok_emit' (f := runEnd r) hb (by rfl)
   · refine hloop _ _ _ h fun r _ b hb => ?_
     dsimp only [Id.run, pure, bind]
@@ -3284,7 +3284,7 @@ theorem Ok.endOverRuns {st : Stepping} {starting : Option StartPlace} (h : Ok s 
     split
     · exact hb
     split
-    · exact ok_endRun (r := r) hb he (by assumption)
+    · exact ok_endRun (r := r) hb he (by rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact hc.1)
     · exact ok_emit' (f := runEnd r) hb (by rfl)
 
 theorem endOverRuns_tasks (st : Stepping) (starting : Option StartPlace) :
@@ -3595,17 +3595,30 @@ def RunEndEffect (f : Effect) : Prop :=
 def OwedForRun (o : Owed) (g : Effect) : Prop :=
   o.task = g.step.task ∧ o.role = g.step.role ∧ o.entry = g.step.entry
 
-/-- What the run-end pass has done so far from `st0`: appended only run-end effects `m`, owed nothing new, and left
-no owed task of a run whose `end_step` (entry above 0) it emitted. -/
-def RunEndSoFar (st0 b : Stepping) : Prop :=
-  ∃ m, b.effects = st0.effects ++ m ∧ (∀ f ∈ m, RunEndEffect f) ∧ (∀ o ∈ b.s.owed, o ∈ st0.s.owed) ∧
-    ∀ g ∈ m, g.kind = EffectEndStep → 0 < g.step.entry → ∀ o ∈ b.s.owed, ¬ OwedForRun o g
+/-- The `end_step` `g` names the run a start at `q` runs again at its own entry: of `q`'s task, place, role and entry,
+that entry not 0. This is the decided case alone: the engine's `startAgainAt`, a relaunch on another role profile,
+which LEGION accepted at 2026-12-17T02:45Z (INFRA-3570 S2). The task owed for that run is the new run's, so the run
+end keeps it. -/
+def RerunAt (q : StartPlace) (g : Effect) : Prop :=
+  q.entry ≠ 0 ∧ g.step.task = q.task ∧ g.step.place = q.place ∧ g.step.role = q.role ∧ g.step.entry = q.entry
 
-theorem RunEndSoFar.refl (st0 : Stepping) : RunEndSoFar st0 st0 :=
+instance (q : StartPlace) (g : Effect) : Decidable (RerunAt q g) := by unfold RerunAt; infer_instance
+
+/-- `RerunAt` of the start of a settle before a start; nothing for a `Settle` (`none`). -/
+def Rerun (p : Option StartPlace) (g : Effect) : Prop := ∃ q, p = some q ∧ RerunAt q g
+
+/-- What the run-end pass of a start at `p` (`none` for a `Settle`) has done so far from `st0`: appended only run-end
+effects `m`, owed nothing new, and left no owed task of a run whose `end_step` (entry above 0) it emitted, but for the
+run the start runs again at its own entry (`Rerun`). -/
+def RunEndSoFar (p : Option StartPlace) (st0 b : Stepping) : Prop :=
+  ∃ m, b.effects = st0.effects ++ m ∧ (∀ f ∈ m, RunEndEffect f) ∧ (∀ o ∈ b.s.owed, o ∈ st0.s.owed) ∧
+    ∀ g ∈ m, g.kind = EffectEndStep → 0 < g.step.entry → ¬ Rerun p g → ∀ o ∈ b.s.owed, ¬ OwedForRun o g
+
+theorem RunEndSoFar.refl (p : Option StartPlace) (st0 : Stepping) : RunEndSoFar p st0 st0 :=
   ⟨[], by simp, by simp, fun _ h => h, by simp⟩
 
-theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) :
-    RunEndSoFar st0 (emit (mootOwed b (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry)
+theorem RunEndSoFar.endRun {p : Option StartPlace} {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar p st0 b) :
+    RunEndSoFar p st0 (emit (mootOwed b (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry)
       Core.RunEnd) (runEnd r)).2 := by
   obtain ⟨m, he, hm, ho, hc⟩ := h
   refine ⟨m ++ (emitted (mootOf b.s.issue Core.RunEnd) b.s.lastEffect
@@ -3630,10 +3643,10 @@ theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0
   · intro o hoo
     simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
     exact ho o hoo.1
-  · intro g hg hk hpos o hoo
+  · intro g hg hk hpos hnr o hoo
     simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
     rcases List.mem_append.mp hg with hg | hg
-    · exact hc g hg hk hpos o hoo.1
+    · exact hc g hg hk hpos hnr o hoo.1
     rcases List.mem_append.mp hg with hg | hg
     · exact absurd ((mem_emitted_moot hg).1.symm.trans hk) (by decide)
     · simp only [List.mem_singleton] at hg
@@ -3641,8 +3654,8 @@ theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0
       rintro ⟨h1, h2, h3⟩
       simp [runEnd, h1, h2, h3] at hoo
 
-theorem RunEndSoFar.endRunNoEntry {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) (hr : ¬ r.entry > 0) :
-    RunEndSoFar st0 (emit b (runEnd r)).2 := by
+theorem RunEndSoFar.endRunNoEntry {p : Option StartPlace} {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar p st0 b)
+    (hr : ¬ r.entry > 0) : RunEndSoFar p st0 (emit b (runEnd r)).2 := by
   obtain ⟨m, he, hm, ho, hc⟩ := h
   refine ⟨m ++ [{ runEnd r with id := b.s.lastEffect + 1 }], ?_, ?_, ho, ?_⟩
   · rw [emit_eq]
@@ -3654,26 +3667,53 @@ theorem RunEndSoFar.endRunNoEntry {st0 b : Stepping} {r : OpenRun} (h : RunEndSo
     · simp only [List.mem_singleton] at hf
       subst hf
       exact Or.inr ⟨rfl, rfl⟩
-  · intro g hg hk hpos o hoo
+  · intro g hg hk hpos hnr o hoo
     rcases List.mem_append.mp hg with hg | hg
-    · exact hc g hg hk hpos o hoo
+    · exact hc g hg hk hpos hnr o hoo
     · simp only [List.mem_singleton] at hg
       subst hg
       exact absurd hpos hr
 
+/-- The end of the run a start at `p` runs again at its own entry: its `end_step` alone, every owed task kept. -/
+theorem RunEndSoFar.restart {p : Option StartPlace} {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar p st0 b)
+    (hr : restartsEntry p r = true) : RunEndSoFar p st0 (emit b (runEnd r)).2 := by
+  obtain ⟨m, he, hm, ho, hc⟩ := h
+  refine ⟨m ++ [{ runEnd r with id := b.s.lastEffect + 1 }], ?_, ?_, ho, ?_⟩
+  · rw [emit_eq]
+    dsimp only
+    rw [he, List.append_assoc]
+  · intro f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · exact hm f hf
+    · simp only [List.mem_singleton] at hf
+      subst hf
+      exact Or.inr ⟨rfl, rfl⟩
+  · intro g hg hk hpos hnr o hoo
+    rcases List.mem_append.mp hg with hg | hg
+    · exact hc g hg hk hpos hnr o hoo
+    · simp only [List.mem_singleton] at hg
+      subst hg
+      cases p with
+      | none => simp [restartsEntry] at hr
+      | some q =>
+        simp only [restartsEntry, Option.any_some, Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hr
+        obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := hr
+        exact absurd ⟨q, rfl, h1, h2, h3, h4, h5⟩ hnr
+
 /-- C5 at a run's end, on the pass (`doc.go`, "A Settle at time t", its second pass, and "A SettleStart at time
 t"): the run-end pass appends only step moots by run end and `stopped` `end_step`s, owes nothing new, and after it no
-owed task is owed for a run it ended (its task, role and an entry above 0). By the input rule, that task, role and
-entry name the run alone (`C5Frames.RunEntryNamesRun`). -/
-theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar st (endOverRuns st p) := by
-  have hloop : ∀ (l : List OpenRun) (b0 : Stepping × List OpenRun) f, RunEndSoFar st b0.1 →
-      (∀ r ∈ l, ∀ b : Stepping × List OpenRun, RunEndSoFar st b.1 → RunEndSoFar st (Id.run (f r b)).value.1) →
-      RunEndSoFar st (Id.run (forIn l b0 f)).1 :=
-    fun l b0 f h0 hf => forIn_inv (fun b : Stepping × List OpenRun => RunEndSoFar st b.1) h0 hf
+owed task is owed for a run it ended (its task, role and an entry above 0), but for the run a start runs again at its
+own entry, whose owed task the new run carries (`Rerun`). By the input rule, that task, role and entry name the run
+alone (`C5Frames.RunEntryNamesRun`). -/
+theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar p st (endOverRuns st p) := by
+  have hloop : ∀ (l : List OpenRun) (b0 : Stepping × List OpenRun) f, RunEndSoFar p st b0.1 →
+      (∀ r ∈ l, ∀ b : Stepping × List OpenRun, RunEndSoFar p st b.1 → RunEndSoFar p st (Id.run (f r b)).value.1) →
+      RunEndSoFar p st (Id.run (forIn l b0 f)).1 :=
+    fun l b0 f h0 hf => forIn_inv (fun b : Stepping × List OpenRun => RunEndSoFar p st b.1) h0 hf
   unfold Workflow.endOverRuns
   dsimp only [Id.run, pure, bind]
   split
-  · refine hloop _ _ _ (RunEndSoFar.refl st) fun r _ b hb => ?_
+  · refine hloop _ _ _ (RunEndSoFar.refl p st) fun r _ b hb => ?_
     dsimp only [Id.run, pure, bind]
     split
     · exact hb
@@ -3681,8 +3721,11 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar s
     · exact hb
     split
     · exact hb.endRun (r := r)
-    · exact hb.endRunNoEntry (r := r) (by assumption)
-  · refine hloop _ _ _ (RunEndSoFar.refl st) fun r _ b hb => ?_
+    · rename_i hc
+      by_cases hp : r.entry > 0
+      · exact hb.restart (by simpa [hp] using hc)
+      · exact hb.endRunNoEntry (r := r) hp
+  · refine hloop _ _ _ (RunEndSoFar.refl p st) fun r _ b hb => ?_
     dsimp only [Id.run, pure, bind]
     split
     · exact hb
@@ -3690,7 +3733,10 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar s
     · exact hb
     split
     · exact hb.endRun (r := r)
-    · exact hb.endRunNoEntry (r := r) (by assumption)
+    · rename_i hc
+      by_cases hp : r.entry > 0
+      · exact hb.restart (by simpa [hp] using hc)
+      · exact hb.endRunNoEntry (r := r) hp
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
@@ -3880,10 +3926,15 @@ def SettleStartOnlyEnds (stepFn : State → Event → State × List Effect) : Pr
   ∀ (s : State) (e : Event), e.kind = EventSettleStart → ∀ f ∈ (stepFn s e).2, RunEndEffect f
 
 /-- C5 at a run's end for a settle before a start: no task stays owed for a run it ended (`end_step`, entry above
-0), by its task, role and entry. -/
+0), by its task, role and entry, but for the run the start runs again at its own entry (`RerunAt`: the engine's
+`startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z, INFRA-3570 S2),
+whose owed task the new run carries. That case is pinned by `SettleStartKeepsRerunOwed` (`SettleRerun.lean`): the
+owed task is kept and every other effect of the settle is today's. The two together say what a settle before a start
+does in every case; the statement before this rule held the start's owed task withdrawn, the lost start. -/
 def SettleStartLeavesNothingOwed (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettleStart →
-    ∀ g ∈ (stepFn s e).2, g.kind = EffectEndStep → 0 < g.step.entry → ∀ o ∈ (stepFn s e).1.owed, ¬ OwedForRun o g
+    ∀ g ∈ (stepFn s e).2, g.kind = EffectEndStep → 0 < g.step.entry → ¬ RerunAt e.starting g →
+      ∀ o ∈ (stepFn s e).1.owed, ¬ OwedForRun o g
 
 /-- C5 at an `AwaitAgent` (`doc.go`, "await_agent": "the core opens a bounded start obligation"; S2's rule, where a
 free agent's start is owed at once instead of waiting): it opens at most one obligation, for the issue's owner —
@@ -4027,12 +4078,12 @@ theorem settle_start_only_ends : SettleStartOnlyEnds step := by
 
 /-- C5 at a run's end for a settle before a start: nothing stays owed for a run it ended. -/
 theorem settle_start_leaves_nothing_owed : SettleStartLeavesNothingOwed step := by
-  intro s e he g hg hk hpos o ho
+  intro s e he g hg hk hpos hnr o ho
   rw [step_settleStart_eq he] at hg ho
   obtain ⟨m, hm, -, -, hc⟩ := endOverRuns_pass { s, effects := [], «at» := e.«at» } (some e.starting)
   simp only [settleStart] at hg ho
   rw [hm, List.nil_append] at hg
-  exact hc g hg hk hpos o ho
+  exact hc g hg hk hpos (fun ⟨q, hq, hr⟩ => hnr (Option.some.inj hq ▸ hr)) o ho
 
 theorem step_report_eq {s : State} {e : Event} (he : e.kind = EventReport) : step s e = report s e.«at» e.report := by
   simp only [step, he, beq_self_eq_true, ↓reduceIte]

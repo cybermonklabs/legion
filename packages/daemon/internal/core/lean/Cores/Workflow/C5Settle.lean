@@ -626,7 +626,7 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
       List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
     have hgm : g ∈ m := List.mem_of_getElem? hg
     rcases o2 o ho with hmid | hby
-    · exact absurd hfor (mc g hgm hk hpos o hmid)
+    · exact absurd hfor (mc g hgm hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o hmid)
     · obtain ⟨h, hh, rest⟩ := hby
       obtain ⟨k, hkk⟩ := List.mem_iff_getElem?.mp hh
       refine ⟨l0.length + m.length + k, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
