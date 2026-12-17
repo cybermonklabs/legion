@@ -900,8 +900,8 @@ targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neith
 runner's identity is the same in a leg that installs one and a leg that does not, so a test leg
 installs each only where a test of its part, or a rule that test's data reaches (a timed service
 test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
-restores, from the selection's `env_inherit`; Oh My Pi in the prepare step of a test-x86_64 leg,
-from Bazel's declared repository of it), and so the docker provider plugin
+restores, from the selection's `env_inherit`; Oh My Pi in the "Lay out Oh My Pi from Bazel's
+repository" step of a test-x86_64 leg, `ci-leg.sh omp`), and so the docker provider plugin
 (`ENVOY_INFRA_DOCKER_PLUGIN`). A tool on PATH still installs in every leg that runs a test: a leg
 without it would hash it as missing and re-key every test of the leg.
 Postgres read-back remains a separate check of the requested settings.

@@ -1104,6 +1104,55 @@ class EmptyLegs(unittest.TestCase):
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
 
+    def verdict_runs(self, document, job, ordinary):
+        case = next(case for case in CASES if case.name == "pull request")
+        steps = document["jobs"][job]["steps"]
+        outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
+        outputs["ordinary"]["outcome"] = ordinary
+        evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs})
+        verdict = next(step for step in steps if step.get("name") == "Judge this leg")
+        return runs(verdict, evaluator, f"{job} verdict")
+
+    def test_the_verdict_runs_after_the_tests_ran_and_not_after_a_failure_before_them(self):
+        # The merge bot restarts a leg whose only failed steps are setup; a verdict that failed on
+        # the evidence the skipped tests never wrote made every such failure count against the change.
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for ordinary, want in (("success", True), ("failure", True), ("cancelled", True), ("skipped", False)):
+                with self.subTest(job=job, ordinary=ordinary):
+                    self.assertEqual(self.verdict_runs(document, job, ordinary), want)
+        broken = load(CI_TEXT)
+        for job in TEST_JOBS:
+            next(step for step in broken["jobs"][job]["steps"] if step.get("name") == "Judge this leg")["if"] = "always()"
+            self.assertTrue(self.verdict_runs(broken, job, "skipped"), job)
+
+    def failed_targets_runs(self, document, job, case_name, verdict):
+        """Whether "Keep the failed targets" runs on that route after an earlier step failed, with
+        the verdict's outcome as given."""
+        case = next(case for case in CASES if case.name == case_name)
+        steps = document["jobs"][job]["steps"]
+        outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
+        outputs["ordinary"]["outcome"] = "skipped" if verdict == "skipped" else "failure"
+        outputs["verdict"]["outcome"] = verdict
+        evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs}, failure=True)
+        kept = next(step for step in steps if step.get("name") == "Keep the failed targets")
+        return runs(kept, evaluator, f"{job} failed targets")
+
+    def test_the_failed_targets_are_kept_after_a_failed_verdict_and_not_after_a_failure_before_the_tests(self):
+        # Its exit after a step before the tests failed (no verdict, so no failed-targets file)
+        # made the merge bot read the setup failure as the change's (reads.go clears SetupOnly).
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for case_name in ("merge group", "merge bot staging on its staging ref"):
+                for verdict, want in (("failure", True), ("skipped", False)):
+                    with self.subTest(job=job, case=case_name, verdict=verdict):
+                        self.assertEqual(self.failed_targets_runs(document, job, case_name, verdict), want)
+        broken = load(CI_TEXT)
+        for job in TEST_JOBS:
+            kept = next(step for step in broken["jobs"][job]["steps"] if step.get("name") == "Keep the failed targets")
+            kept["if"] = "failure() && (github.event_name == 'merge_group' || inputs.merge-bot-staging)"
+            self.assertTrue(self.failed_targets_runs(broken, job, "merge group", "skipped"), job)
+
 
 class DailyPair(unittest.TestCase):
     def spellings(self, document, case):

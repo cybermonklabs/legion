@@ -80,6 +80,14 @@
 #             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
+#   omp       In a test-x86_64 leg whose entry's env_inherit holds LEGION_TEST_OMP, the Oh My Pi
+#             build .omp-pin names, from Bazel's declared repository of it (//bazel/tools:omp, held
+#             to the worker image's ARG OMP_SHA256), which reads the archive from the repository
+#             cache setup-bazel restored and downloads it only where that cache lacks it, laid out
+#             at $RUNNER_TEMP/omp-<the archive's sha256>; no other leg lays it out. A failed build
+#             fails the leg by name, and so does a repository whose row names no sha256. It is
+#             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
+#             subcommand exports as it exports leg/images.
 #   prepare   Prepares the part's tests, before any test runs: first, where the part holds
 #             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
 #             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
@@ -114,17 +122,7 @@
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
-#             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
-#             installed it before), the Oh My Pi build .omp-pin names,
-#             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
-#             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
-#             restored and downloads it only where that cache lacks it, laid out at
-#             $RUNNER_TEMP/omp-<the archive's sha256>, so the path names the bytes and is the key of
-#             those bytes in each test that inherits it; no other leg lays it out. A failed build
-#             fails the leg by name, and so does a repository whose row names no sha256. It is
-#             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images; where a target
+#             tests that inherit it and to no other; where a target
 #             of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
@@ -216,10 +214,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|omp|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
+  restores:3 | validate:3 | omp:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -463,11 +461,6 @@ cmd_prepare() {
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then
     build_envoy_stack "$stack"
-  fi
-  # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
-  if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
-    prepare_omp
   fi
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
@@ -1048,6 +1041,17 @@ cmd_restores() {
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
   echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+}
+
+# A step of its own, so the merge bot restarts a run whose download of the archive failed instead
+# of counting it against the change (staging_recovery.go). env_inherit, not an attr query of the
+# part: a timed service test inherits its service's variables. Oh My Pi has a linux-x64 build alone.
+cmd_omp() {
+  if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
+    prepare_omp
+  else
+    echo "ci-leg: $job leg $leg: no test of the part reads LEGION_TEST_OMP here, so no Oh My Pi is laid out"
+  fi
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
