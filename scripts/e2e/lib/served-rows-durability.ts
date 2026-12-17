@@ -1,6 +1,7 @@
 // c-output-durability's served rows.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { BEHIND_LINE } from "./served-rows-held";
 import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import {
@@ -13,6 +14,7 @@ import {
   token,
   waitFor,
 } from "./served-rows-stack";
+import type { OwnedProcess } from "./session-recovery-host";
 
 /** A Go duration as time.Duration.String prints it ("1.5s", "250ms", "1m2.5s"), in milliseconds. */
 export function goDurationMs(text: string): number | undefined {
@@ -281,6 +283,89 @@ export async function idleControls(ctx: RowContext): Promise<void> {
     "that Stop withdraws nothing and leaves the held Send held, and G runs once the store returns",
     { after, ran }
   );
+}
+
+/**
+ * Idle controls' undecided variant: Claude Code is frozen with its transcript unreadable, F is
+ * handed over and G is sent behind it. At F's 30 s evidence bound F's turn ends and G may go past
+ * F, but no read of the transcript makes G sendable, so no turn runs while G is held. Then no Stop
+ * is offered, a Stop that names F's ended turn is answered nothing_to_stop, and G stays held, never
+ * handed over and never withdrawn.
+ */
+export async function idleUndecided(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const turns = await session.watchTurns();
+  const readable = session.unreadableTranscript();
+  let claude: OwnedProcess | undefined;
+  try {
+    claude = session.freeze();
+    const [f, g] = [token("F"), token("G")];
+    const sentF = await view.send(`Idle undecided row F: reply with ${f}.`);
+    const running = await waitFor(
+      "the turns watch to report F's turn running",
+      () => turns.find((report) => report.running && report.at >= sentF.clickedAt && report.turn),
+      30_000
+    );
+    await sleep(1000);
+    const sentG = await view.send(`Idle undecided row G: reply with ${g}.`);
+    await view.until(
+      "G's row to show that it waits behind the unconfirmed F",
+      async () =>
+        ((await view.rowOf(sentG.id))?.notices ?? []).some((n) => n.includes(BEHIND_LINE)),
+      60_000
+    );
+    const ended = await waitFor(
+      "the turns watch to report F's turn over",
+      () => turns.find((report) => !report.running && report.at > running.at),
+      45_000
+    );
+    await sleep(3000);
+    const offered = await view.stopOffered();
+    const rowBefore = await view.rowOf(sentG.id);
+    await view.shot("idle-undecided-held");
+    const stop = await ctx.dispatch.interrupt(session.id, running.turn as string);
+    await sleep(5000);
+    const idle = turns.filter((report) => report.at > ended.at);
+    const after = { attempt: await ctx.dispatch.latest(sentG.id), row: await view.rowOf(sentG.id) };
+    const journal = session.journalFile();
+    const handoverG = journal.find(
+      (record) => record.kind === "handover" && record.message === sentG.id
+    );
+    const withdrawn = journal.filter(
+      (record) => record.kind === "withdrawn" || record.kind === "stop_target"
+    );
+    await view.shot("idle-undecided-after-stop");
+    ctx.facts.turns = turns;
+    ctx.facts.ended = ended;
+    ctx.facts.boundAfterMs = ended.at - running.at;
+    ctx.facts.idle = idle;
+    ctx.facts.offered = offered;
+    ctx.facts.rowBefore = rowBefore;
+    ctx.facts.stop = stop;
+    ctx.facts.after = after;
+    check(ended.at - running.at <= 35_000, "F's turn ends at its 30 s evidence bound", {
+      boundAfterMs: ended.at - running.at,
+    });
+    check(
+      idle.every((report) => !report.running),
+      "no turn runs while G is held",
+      { idle }
+    );
+    check(!offered, "with no turn running, no Stop is offered while a Send is held", { offered });
+    check(
+      stop.status === 200 && field(stop.body, "outcome") === "nothing_to_stop",
+      "a Stop that names F's ended turn is answered nothing_to_stop",
+      stop
+    );
+    check(
+      handoverG === undefined && withdrawn.length === 0 && after.attempt?.withdrawn_at == null,
+      "that Stop changes nothing: G stays held, never handed over and never withdrawn",
+      { handoverG, withdrawn, after }
+    );
+  } finally {
+    readable();
+    if (claude) session.thaw(claude);
+  }
 }
 
 interface ClockCohort {
