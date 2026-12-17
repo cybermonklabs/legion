@@ -1076,9 +1076,9 @@ A named table with no HNSW index yet is recorded at the first pass after its fir
 An index that is not valid, or that the server's retired-index list names (`store.RetiredIndexes`, the indexes a release retires), is never rebuilt and holds back no cycle.
 
 The server alone sets `vacuum_index_cleanup` on a named table, and never sets it on another table.
-It sets the option off on a named table only once a cycle has rebuilt each of the table's HNSW indexes.
+Once a cycle has rebuilt each of the table's HNSW indexes, the server owns the table's option: it sets the option off where it is not off, and keeps it off while the table stays named, setting it off again at the next pass when anything else resets it.
 Until then, a table whose option is not off keeps autovacuum's ordinary index pass, and a table whose option was already off keeps it off.
-Once the server has set the option off, it keeps it off while the table stays named, and sets it off again at the next pass when anything else resets it.
+The server records that it owns the option in `index_upkeep_tables.option_owned`; taking an option that is already off changes nothing and logs no line.
 Each change waits at most 30 seconds for the table's lock, is tried again at the next pass when the lock does not come, and logs `dispatch: index upkeep option` with `table`, `action` (`off` or `reset`), `outcome` (`done`, `lock_not_taken` or `error`) and, for an error, `error`.
 
 To remove a table, take it out of the setting and restart the servers.
@@ -1298,8 +1298,9 @@ The next start is the first of these that its guards admit:
 2. then two candidates, taking turns: the wanted rebuild, of the smallest HNSW index whose horizon is not above the want's ID, of the table wanted first by transaction ID; and the next rebuild of the cycle due longest.
    The wanted rebuild goes first unless the last start was a wanted rebuild.
 
-Once a cycle has been due for half the cycle deadline, 10 hours of the default 20, it takes every turn: a wanted rebuild then starts only when a guard refused the cycle's rebuild in the same pass.
-The server then logs `dispatch: index upkeep want held` once for each want the cycle passed over, with the wanted table, the want's transaction ID, the cycle's table, its due time and the half deadline.
+The cycle takes every turn, and a wanted rebuild starts only when a guard refused the cycle's rebuild in the same pass, from the first of two moments: when the cycle has been due for half the cycle deadline, 10 hours of the default 20, and when the want's rebuild would leave the cycle no room before its deadline.
+The room is the time left to the deadline, less the cycle's remainder, the last duration the server saw for each of its HNSW indexes not yet rebuilt and for its cleanup, and less the wanted rebuild's last duration; a rebuild or cleanup whose process saw it complete records its duration, and while a statement of the cycle has no recorded duration, a want has no room.
+When the cycle's statement starts instead, the server logs `dispatch: index upkeep want held` once for each want it passed over, with the wanted table, the want's transaction ID, the cycle's table, its due time, the cut (`half_deadline` or `deadline_room`), the half deadline, the room, the remainder and the want's duration.
 A refusal records the guard and goes on to the next candidate; the pause ends the pass.
 A wanted rebuild takes every guard of a rebuild, starts no cleanup vacuum and interrupts no running statement, so a want whose transaction ends after a running rebuild read its horizon is served by a later rebuild.
 A wanted rebuild of a table whose cycle is not due keeps the index's baseline and joins no cycle; while the table's cycle is due, it counts in that cycle.
@@ -1330,7 +1331,7 @@ The other lines are INFO, except a failed statement's end, at WARN, and `dispatc
 | `dispatch: index upkeep leftover dropped` | A leftover's drop ended. | [Leftovers](#leftovers) |
 | `dispatch: index upkeep gave way` | A maintenance backend was cancelled for a waiter or the freeze. | [Giving way](#giving-way) |
 | `dispatch: index upkeep want served` | Wants were deleted. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
-| `dispatch: index upkeep want held` | A cycle past half its deadline passed a want over. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
+| `dispatch: index upkeep want held` | A cycle took a turn a want would have had. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
 | `dispatch: index upkeep has no gauge; it starts no rebuild` | Once per process with no gauge. | none |
 
 `DISPATCH_TEST_DATABASE_GAUGE_FILE` (a fixed gauge read from a file), `DISPATCH_TEST_INDEX_UPKEEP_INTERVAL`, `DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT`, `DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT` and `DISPATCH_TEST_INDEX_UPKEEP_RETIRED` are refused unless `DISPATCH_TEST_HOOKS=1`, and none belongs in a deployment.
