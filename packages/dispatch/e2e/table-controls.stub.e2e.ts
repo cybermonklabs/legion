@@ -538,6 +538,9 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
   const look = async (name: "Inbox" | "project Board" | "project List") => {
     const surface = await openSurface(page, name, scene);
     await surface.narrow();
+    // The controls are compared at rest: the pointer the narrowing's clicks left over the bar is
+    // moved off it, so no control is read in its hover look.
+    await page.mouse.move(0, 0);
     const row = controlRow(surface.root);
     return {
       chip: await drawnStyle(row, CONTROL.chip),
