@@ -611,7 +611,8 @@ func (r *retroLive) sentBackThenClosed() {
 }
 
 // todo-ends-retro: another child is closed: one task after the close and its retro row's start.
-// The retro is left open, and the child is set back to todo while T is in the workflow: the row ends
+// The retro is left open, and a person confirms in Dispatch that the child's work never merged, a
+// backlog and then a todo (backlogThenTodo), while T is in the workflow: the row ends
 // stopped with no rating. The re-entered child, held before its second run's first phase, is closed
 // again: no retro task follows, since a retro row of its first run began before it.
 func (r *retroLive) todoEndsRetro() {
@@ -624,8 +625,8 @@ func (r *retroLive) todoEndsRetro() {
 	r.note("a person closed %s: one retro task went to %s (%s), and its retro row started", c, agent.token, firstLine(task.Message))
 	blocker := r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
-	r.waitProcessedAny(r.publishIssue(userActor, c, "todo", r.tree, []string{blocker}, false))
-	r.note("a person set %s back to todo under %s, blocked_by %s: an issue.updated envelope", c, r.tree, blocker)
+	r.backlogThenTodo(c, r.tree, r.tree, []string{blocker}, false)
+	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s: two issue.updated envelopes", c, r.tree, blocker)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.waitIssue(c+" re-entered at admitted, held by "+blocker, c, func(i api.Issue) bool { return i.Phase == phase.Admitted && i.Status == "todo" })
 	rows := len(r.retroRows(c))
@@ -688,8 +689,9 @@ func (r *retroLive) retroTaskHeldAtClose() {
 
 // todo-drops-held-task (step 19): another child runs into implementing, and its implementer, idle
 // since its task, starts a turn of its own (it reports streaming). A person closes the child, so the
-// task of its retro after the close waits on that claim behind the turn, unsent; a person then sets
-// the child back to todo under T, held at admitted by a blocked_by link to an open issue, which ends
+// task of its retro after the close waits on that claim behind the turn, unsent; a person then
+// confirms that the child's work never merged, a backlog and then a todo (backlogThenTodo) under T,
+// held at admitted by a blocked_by link to an open issue, which ends
 // that retro stopped. Once the agent's own turn ends, no retro task reaches it: the todo dropped the
 // task the claim held. The child is closed again at the end, so that T's own first phase can start
 // before step 11.
@@ -724,9 +726,9 @@ func (r *retroLive) todoDropsHeldTask() {
 		c, held.ID, "Phase: retro.", retroClosedClause, firstLine(held.Task))
 	blocker := r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
-	r.waitProcessedAny(r.publishIssue(userActor, c, "todo", r.tree, []string{blocker}, false))
+	r.backlogThenTodo(c, r.tree, r.tree, []string{blocker}, false)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person set %s back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
+	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
 	implementer.endOwnTurn()
 	time.Sleep(liveSettle)
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
@@ -848,11 +850,12 @@ func (r *retroLive) memberOpenAtRootClose() {
 // todo-ends-closed-trees-last-retro (step 21): after T's close, T's own retro (step 11) and step
 // 3's (step 10) have ended, so step 20's child holds the last open retro after a close of T's
 // closed tree; T's architect, woken for the finding in step 11, ends its turn. A person labels that
-// child, takes it out from under T and sets it back to todo: Dispatch shows it with no parent, so
-// admission takes the child as an orphan and re-admits it into a tree of its own, which ends that
-// retro stopped. That end stops T's architect as a report of the tree's last retro would: the
-// daemon suspends it, and queues the close of T's tree for the hour after the end (a close_tree row
-// of T carrying retrosEnded).
+// child, confirms that its work never merged with a backlog under T, and then takes it out from
+// under T with a todo (backlogThenTodo): Dispatch shows it with no parent, so admission takes the
+// child as an orphan and re-admits it into a tree of its own, which ends that retro stopped. That
+// end stops T's architect as a report of the tree's last retro would: the daemon suspends it, and
+// queues the close of T's tree for the hour after the end (a close_tree row of T carrying
+// retrosEnded).
 func (r *retroLive) todoEndsClosedTreesLastRetro() {
 	c := r.lastMember
 	if c == "" {
@@ -871,9 +874,9 @@ func (r *retroLive) todoEndsClosedTreesLastRetro() {
 	}
 	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d close_tree row(s) with retrosEnded of %s",
 		token, c, before, r.tree)
-	r.person(c, "todo", "", true)
+	r.backlogThenTodo(c, r.tree, "", r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s, took it out from under %s and set it back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.tree, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
+	r.note("a person labelled %s, set it to backlog under %s and then to todo with no parent; read back: its retro row ended stopped; it stands %s in tree %s", c, r.tree, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
 	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
@@ -959,10 +962,11 @@ func (r *retroLive) triageRootClosed() {
 // person then closes R4 after its first phase, and R4's own retro completes, so the child's is the
 // last open retro after a close of R4's tree. R4's done queued its tree's close at once, which
 // leaves the child's claims and reserves no cleanup while that retro is open. A person labels the
-// child, takes it out from under R4 and sets it back to todo: admission re-admits it into a tree of
-// its own, which ends R4's last open retro and queues the close owed the hour after that end (a
-// close_tree row of R4 carrying retrosEnded). The driver makes that hour pass
-// (passHourAfterRetros), and once the row comes due R4's tree cleanup is reserved
+// child, confirms that its work never merged with a backlog under R4, and then takes it out from
+// under R4 with a todo (backlogThenTodo): admission re-admits it into a tree of its own, which ends
+// R4's last open retro and queues the close owed the hour after that end (a close_tree row of R4
+// carrying retrosEnded). The driver makes that hour pass (passHourAfterRetros), and once the row
+// comes due R4's tree cleanup is reserved
 // (tree_lifecycles.cleanup_started).
 func (r *retroLive) closedTreeTodoReservesCleanup() {
 	root := r.r4
@@ -989,9 +993,9 @@ func (r *retroLive) closedTreeTodoReservesCleanup() {
 	}
 	r.note("read back: %s's tree closed with %s's retro after its close open: %s's architect stands %s; %s's lifecycle epoch %d, cleanup_started %v; %s's implementer stands %s",
 		root, c, root, r.d.claim(token).State, root, epoch, started, c, r.d.claim(r.token(c, claim.RoleImplementer)).State)
-	r.person(c, "todo", "", true)
+	r.backlogThenTodo(c, root, "", r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s, took it out from under %s and set it back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, root, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
+	r.note("a person labelled %s, set it to backlog under %s and then to todo with no parent; read back: its retro row ended stopped; it stands %s in tree %s", c, root, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
 	var rows int
 	r.until("a close_tree row of "+root+" carrying retrosEnded", retroWait, func() bool {
 		rows = r.retrosEndedRows(root)
@@ -1575,6 +1579,24 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 func (r *retroLive) person(key, status, parent string, handed bool) {
 	r.t.Helper()
 	r.publishIssue(userActor, key, status, parent, r.links.of(key), handed)
+}
+
+// backlogThenTodo is a person's confirmation in Dispatch that the work of a closed issue never
+// merged, a backlog under parent, and the todo under todoParent that follows it: the one path that
+// brings such an issue back when the daemon's records hold no merge of it. Without the backlog
+// first, that todo starts nothing and clears nothing: it waits for the read of the merge, so the
+// issue's retro after its close stays open. Each move is a person's own Dispatch event, and the
+// daemon takes both before the step reads anything back. The retro after the close is still open
+// over liveSettle once the backlog is taken, so a late end the backlog caused is caught there: the
+// todo, not the backlog, is what ends it.
+func (r *retroLive) backlogThenTodo(key, parent, todoParent string, blockers []string, handed bool) {
+	r.t.Helper()
+	r.waitProcessedAny(r.publishIssue(userActor, key, "backlog", parent, blockers, handed))
+	time.Sleep(liveSettle)
+	if rows := r.retroRows(key); len(rows) == 0 || rows[len(rows)-1]["started_at"] == nil || rows[len(rows)-1]["ended_at"] != nil {
+		r.fail("%s's retro after its close is not open %s after a person's backlog is taken, want it open until the todo; the rows: %v", key, liveSettle, rows)
+	}
+	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", todoParent, blockers, handed))
 }
 
 // releaseBy is by's own todo of each of keys in Dispatch, from triage, as `dispatch issue-update

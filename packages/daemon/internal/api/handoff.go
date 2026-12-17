@@ -1098,7 +1098,8 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
 				"A comment that only repeats this refusal is not the report. "+
 				"A comment that only points to a handoff or another record for the evidence is not the report. "+
-				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
+				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check the Verification document still holds on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
+				"A carried check that this record version removes from that document needs no result, and a person approves that version, since removing a check is a weaker check: at the read of the checks after that approval, the removed check holds the change no longer. "+
 				"Send your architect the comment's link. "+
 				"cybermonklabs/legion's docs/site/src/content/docs/legion/concepts.md, section \"A next change without a pull request\", gives the whole route. "+
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",

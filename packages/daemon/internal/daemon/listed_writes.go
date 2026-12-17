@@ -210,7 +210,7 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 			recorded := records[summary.Key]
 			return in && recorded != nil && recorded.Behind(left.seq) &&
 				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
-		}, false)
+		}, false, nil)
 	}
 	if err != nil {
 		w.log.Warn("workflow: the retry after the boot read none of the issues a listing left out of admission; it reads them again",

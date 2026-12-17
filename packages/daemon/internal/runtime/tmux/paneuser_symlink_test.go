@@ -24,6 +24,7 @@ import (
 // pane-writable `<state_dir>/claude`. The launch may refuse, but the directory the symlink names
 // keeps its mode.
 func TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
+	t.Parallel()
 	account := thisAccount(t)
 	stateDir := t.TempDir()
 	if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account), StateDirLayout(stateDir), quietLog()); err != nil {
