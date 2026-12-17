@@ -3150,8 +3150,8 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It reads a head's CI through one function (`checkStatesCIAt`, `api/check_states_ci.go`), a `cistore.Reader` that finds the record under any case of the repository's name, separate from the merge window's reader; with NATS off it has no reader, and each check CI proves reads `unknown` for `read_failed`.
   The results route still reads that CI from GitHub (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so for as long as it reads GitHub while the settler reads the listener's record, `dispatch results` and a stored state can name two states of one check at one head where GitHub and the record differ, and the stored state follows the record.
 
-  - **This release appends no `check.state_changed`** for a change: `legion-envoy-v37.0.0`, the release a rollback reaches, knows no such type, so a page of it offers its reload banner for one sent live and its Activity tab fails on one stored.
-    A release may append it again once its rollback target knows the type; it then has to publish the states this release stored, each with `event_seq` 0.
+  - **This release appends no `check.state_changed`** for a change.
+    A release that appends it has to publish the states this release stored, each with `event_seq` 0.
 
   - **A `test` handoff waits for no mark** and stores no `check_states_serial`, as in `legion-envoy-v37.0.0` (`recordHandoff`, `api/handoffs.go`).
     With no serial stored the wait would guard nothing, while its refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx.

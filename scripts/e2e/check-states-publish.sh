@@ -5,11 +5,9 @@
 # open head of its pull requests and at each head an open pull request left, in check_states with
 # no event named (event_seq 0), settles every mark of check_states_owed it owes, and publishes no
 # check.state_changed envelope; and a `test` handoff waits for no check state, is recorded while a
-# state it follows cannot settle, and stores no check_states_serial. A release may append the event
-# again once its rollback target knows the type; then the cases that read the event's envelope and
-# the handoff's serial, and the handoff's wait for the states its tester's results changed, come
-# back in place of these. It runs the real envoy-dispatch binary against a PostgreSQL the caller
-# names, a NATS server of the run's own (internal/testnats/cmd/natsd), the e2e harness's fake
+# state it follows cannot settle, and stores no check_states_serial. It runs the real
+# envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's own
+# (internal/testnats/cmd/natsd), the e2e harness's fake
 # Envoy listener (packages/dispatch/e2e/fake-envoy.ts) and its fake GitHub
 # (packages/dispatch/e2e/fake-github.ts, which the server reads as DISPATCH_GITHUB_API_BASE),
 # records each result and writes each

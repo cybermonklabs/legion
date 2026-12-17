@@ -13,14 +13,11 @@
 //     bun scripts/e2e/check-states-publish.ts <dispatch-url> <nats-url> <fake-github-url>
 //
 // The server withholds the check.state_changed event (the header of
-// packages/envoy/internal/dispatch/api/check_states.go says why): its settler stores each change
-// of a state in check_states, naming no event (event_seq 0), and deletes the marks of
-// check_states_owed it settled, but appends no check.state_changed in either form, and a `test`
-// handoff waits for no check state and stores no check_states_serial. So each case reads the state
-// the settler stored and finds no check.state_changed envelope. A release may append the event
-// again once its rollback target knows the type; then the cases that read the event's envelope and
-// the handoff's serial, and the handoff's wait for the states its tester's results changed, come
-// back in place of these.
+// packages/envoy/internal/dispatch/api/check_states.go): its settler stores each change of a
+// state in check_states, naming no event (event_seq 0), and deletes the marks of check_states_owed
+// it settled, but appends no check.state_changed in either form, and a `test` handoff waits for
+// no check state and stores no check_states_serial. So each case reads the state the settler
+// stored and finds no check.state_changed envelope.
 //
 // The issue is ACME-1, whose Verification document holds the two `before_merge` checks k1 and k2,
 // and whose one pull request, acme/app#70 on the branch legion/ACME-1, is at the head H1 and moves

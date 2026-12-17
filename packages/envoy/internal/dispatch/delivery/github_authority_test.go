@@ -45,8 +45,7 @@ func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Po
 
 // A repository event moves the repository's generation once, however often it is delivered, and a
 // later event moves it again; none of them appends github_repository.invalidated, which this
-// release withholds from the log (applyGitHubAuthority): a page of legion-envoy-v37.0.0 knows no
-// such type, and one stored before a rollback would stay in the log that page reads.
+// release withholds from the log (applyGitHubAuthority).
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

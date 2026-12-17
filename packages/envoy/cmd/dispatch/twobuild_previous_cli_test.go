@@ -406,16 +406,15 @@ func (b *twoBuilds) liveProcesses(t *testing.T) int {
 }
 
 // waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
-// the only live row, and returns how long that took. It polls rather than sleeps, and gives up at
-// fleetDepartureBound. It fails the test when the registry holds no live row, since the current
-// build's process is in it.
-func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
+// the only live row. It polls rather than sleeps, and gives up at fleetDepartureBound. It fails
+// the test when the registry holds no live row, since the current build's process is in it.
+func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	started := time.Now()
 	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
 		switch live := builds.liveProcesses(t); {
 		case live == 1:
-			return time.Since(started)
+			return
 		case live == 0:
 			t.Fatalf("the registry holds no live server process, though the %s serves", builds.currentName())
 		case time.Now().After(deadline):

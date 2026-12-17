@@ -81,9 +81,9 @@ func TestAHeadWithNoRepositoryStoresNothing(t *testing.T) {
 	}
 }
 
-// TestAChangeOfStateIsStoredAndAppendsNoEvent: this release withholds check.state_changed, which
-// its rollback target legion-envoy-v37.0.0 does not know (publish). The head H1 of ACME-1 appears
-// and the tester's pass of k1 at H1 moves k1 from no to yes; an issue with no Verification
+// TestAChangeOfStateIsStoredAndAppendsNoEvent: this release withholds check.state_changed
+// (publish). The head H1 of ACME-1 appears and the tester's pass of k1 at H1 moves k1 from no to
+// yes; an issue with no Verification
 // document gains the head H4, whose set form main appends. After each settle check_states and
 // check_state_sets hold the states and the sets the settle computed, each naming no event
 // (event_seq 0), no mark of either issue is left, the log of neither issue holds a

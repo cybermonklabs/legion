@@ -30,13 +30,9 @@ var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends
 //
 // It appends no github_repository.invalidated, the event that would tell each open page to drop
 // its snippet copies of the repositories the event names: this release withholds it, as it
-// withholds the marked document delete and restore, because its rollback target,
-// legion-envoy-v37.0.0, knows no such type. A page of that build answered such an event live
-// offers its reload banner, and one stored before a rollback stays in the log its pages read. A
-// page of this build keeps its snippet copy of such a repository until it reloads; each process
-// still removes its hot copies on the channel's notification, and every snippet request still
-// reads the durable generation. A release may append the event again once its rollback target
-// knows the type, as this release's pages do.
+// withholds the marked document delete and restore. A page keeps its snippet copy of such a
+// repository until it reloads; each process still removes its hot copies on the channel's
+// notification, and every snippet request still reads the durable generation.
 //
 // What each kind ends:
 //

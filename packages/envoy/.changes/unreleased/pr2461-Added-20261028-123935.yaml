@@ -3,13 +3,14 @@ body: |-
     The two-build test, `go test -tags twobuild ./cmd/dispatch` (the five `cmd/dispatch/twobuild_*_test.go`
     files),
     runs a previous build and this tree on one Postgres and one NATS: each build's `dispatch` command
-    against the other's server, each build's corpus documents read, edited, approved and opened on the
-    other's document socket, and outbox events, GitHub messages and the stream and consumer settings
+    against the other's server, each build's corpus documents read, edited and approved on the other's
+    server, and outbox events, GitHub messages and the stream and consumer settings
     across a stop and restart of each build. `scripts/build-dispatch-build.sh --commit <sha|tag> --out
     <dir>` (or `--previous-release`, the newest `legion-envoy-v*` tag in the history of the branch's
     merge base with `origin/main`) builds that previous build from `git archive` of its commit, and
-    refuses a commit older than the release `legion-envoy-v30.11.0`. The CI job `dispatch-two-builds`
-    runs it against the previous release, or against the commit a manual run names.
+    refuses a commit older than the release `legion-envoy-v30.11.0`. The Bazel target
+    `dispatch_twobuild_previous_test` runs it against the previous release, or against the commit a
+    release dispatch names.
 time: 2026-10-28T12:39:35.403180624Z
 custom:
     Issue: pr2461

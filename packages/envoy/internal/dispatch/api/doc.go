@@ -589,10 +589,10 @@
 // none.
 //
 // github_repository.invalidated carries repository_ids and every_repository. This release appends
-// none: its rollback target, legion-envoy-v37.0.0, knows no such type, so the delivery intake
-// withholds it (delivery's applyGitHubAuthority) and a page keeps its snippet copies until it
-// reloads. A release that appends it again does so as the system actor github-events, in the
-// transaction that applies a verified GitHub authority event naming repositories by numeric id or
+// none: the delivery intake withholds it (delivery's applyGitHubAuthority), and a page keeps its
+// snippet copies until it reloads. A release that appends it again does so as the system actor
+// github-events, in the transaction that applies a verified GitHub authority event naming
+// repositories by numeric id or
 // naming every repository; a delivery applied before appends nothing, and an authorization
 // revocation appends no such event.
 //

@@ -29,11 +29,9 @@ import (
 // changes its state there. A head's states stop, and its rows go, once no open pull request is or
 // was at it.
 //
-// This release appends no check.state_changed event for a change, in either form (publish): it
-// withholds the event, as it withholds the marked document delete and restore, because its rollback
-// target, legion-envoy-v37.0.0, knows no such type. A page of that build answered one live offers
-// its reload banner, and its Activity tab fails on one stored before a rollback. A release may
-// append the event again once its rollback target knows the type, as this release's pages do.
+// This release appends no check.state_changed event for a change, in either form (publish), as it
+// withholds the marked document delete and restore. A release that appends the event publishes the
+// states this release stored, each with event_seq 0.
 //
 // A write that can change a state publishes nothing itself: a trigger on each table a state is
 // computed from marks the issue owed in the writer's own transaction (check_states_owe and the

@@ -9,8 +9,7 @@
   a `test` handoff after a fail answers within 20 s, its serial unset, and the fail's state is then stored;
   and a `test` handoff whose states cannot settle is recorded within 20 s, its serial unset, while the state stays as it was and its mark is owed.
   No `check.state_changed` envelope comes for any of them.
-  This release withholds the event, because its rollback target does not know the type (the header of `packages/envoy/internal/dispatch/api/check_states.go`).
-  A release may append the event again once its rollback target knows the type; then the cases that read the event's envelope and the handoff's serial, and the handoff's wait for the states its tester's results changed, come back in place of these.
+  This release withholds the event (the header of `packages/envoy/internal/dispatch/api/check_states.go`).
   Run against a build that appends the event (`DISPATCH_BIN`), the run fails, which is the proof's negative control: each case that reaches its window fails on its no-envelope assertion, and where that build's `test` handoff waits for its issue's due marks, `test-handoff-unsettled` fails before its window, on the handoff's exit 1 naming `CHECK_STATES_UNSETTLED`
 
 ```sh

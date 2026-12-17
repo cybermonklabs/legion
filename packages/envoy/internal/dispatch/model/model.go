@@ -739,8 +739,7 @@ const (
 
 // GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
 // verified GitHub event ended the authority of one or more repositories. This release appends
-// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
-// is GitHubRepositoryInvalidatedEventPayload.
+// none (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -2235,8 +2234,7 @@ type CheckResultRetractedEventPayload struct {
 
 // CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
 // `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
-// release appends none and stores each state alone, since its rollback target does not know the
-// type (api's check states settler, publish).
+// release appends none and stores each state alone (api's check states settler, publish).
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
