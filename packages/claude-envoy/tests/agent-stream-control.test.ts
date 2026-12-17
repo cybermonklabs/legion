@@ -1331,22 +1331,39 @@ test("Claude projects public attachment text once in live and replay order", asy
   }
 })
 
-/** Words a mod's copy of an engine delivery holds that the transcript's projection of its row
- *  leaves out: an attachment's raw content, a task notification's local output path. */
+/** Words a mod's copy of a delivery holds that the transcript's projection of its row leaves out:
+ *  an attachment's raw content, a task notification's local output path. */
 const PRIVATE_WORDS = "private-mod-delivery-sentinel"
 
-/** An engine delivery as the mod reports it, its row as Claude Code writes it, and what the
- *  transcript's projection of that row shows. */
-interface EngineDelivery {
+/** A delivery as the mod reports it, its row as Claude Code writes it, and the frame of that row
+ *  the live view may show: the transcript's projection, or the row without the mod's words. */
+interface Delivery {
   readonly report: Extract<ModEvent, { kind: "append" }>
   readonly line: string
   readonly shown: readonly unknown[]
 }
 
-const ENGINE_DELIVERIES: Readonly<
-  Record<"attachment" | "task notification", (id: string, at: number) => EngineDelivery>
+/** A task notification of `id`, as Claude Code's builder writes one. */
+function taskNotification(id: string, after = ""): string {
+  return [
+    "<task-notification>",
+    `<task-id>${id}</task-id>`,
+    `<output-file>${PRIVATE_WORDS}</output-file>`,
+    "<status>completed</status>",
+    `<summary>The summary of ${id}.</summary>`,
+    `</task-notification>${after}`,
+  ].join("\n")
+}
+
+const DELIVERIES: Readonly<
+  Record<
+    | "an engine attachment"
+    | "an engine task notification with words after it"
+    | "a queued task notification",
+    (id: string, at: number) => Delivery
+  >
 > = {
-  attachment: (id, at) => ({
+  "an engine attachment": (id, at) => ({
     report: {
       ...prompt(id, PRIVATE_WORDS),
       at,
@@ -1366,17 +1383,10 @@ const ENGINE_DELIVERIES: Readonly<
     }),
     shown: [`e:${id}`, "Claude Code mcp_resource:", `The public words of ${id}.`],
   }),
-  "task notification": (id, at) => {
-    // Claude Code puts some notices' words after the wrapper, as a stalled shell's "Last output:"
-    // (2.1.311's task notification builder). A bare wrapper's mod copy is not drawn at all.
-    const text = [
-      "<task-notification>",
-      `<task-id>${id}</task-id>`,
-      `<output-file>${PRIVATE_WORDS}</output-file>`,
-      `<summary>The summary of ${id}.</summary>`,
-      "</task-notification>",
-      `Last output:\n${PRIVATE_WORDS}`,
-    ].join("\n")
+  "an engine task notification with words after it": (id, at) => {
+    // Claude Code puts some notices' words after the wrapper, as a stalled shell's "Last output:".
+    // A bare wrapper's mod copy is not drawn at all.
+    const text = taskNotification(id, `\nLast output:\n${PRIVATE_WORDS}`)
     return {
       report: { ...prompt(id, text), at, door: "delivery", origin: { kind: "engine" } },
       line: journalLine(SESSION, id, at, {
@@ -1385,6 +1395,37 @@ const ENGINE_DELIVERIES: Readonly<
         promptSource: "system",
         turnOrigin: "task_notification",
         type: "user",
+      }),
+      shown: [`e:${id}`, "Claude Code task notification:", `The summary of ${id}.`],
+    }
+  },
+  // A task notification Claude Code enqueues with no origin, as for a task a person stopped, comes
+  // mid-turn as a queued command whose origin names no source, inside a system reminder and its
+  // header. The transcript draws no event of it: its row shows the summary alone.
+  "a queued task notification": (id, at) => {
+    const text = [
+      "<system-reminder>",
+      "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+      "This is an automated background-task event, NOT a message from the user.",
+      "",
+      taskNotification(id),
+      "</system-reminder>",
+    ].join("\n")
+    return {
+      report: {
+        ...prompt(id, text),
+        at,
+        door: "delivery",
+        message: {
+          content: [{ text, type: "text" }],
+          name: "queued_command",
+          type: "attachment",
+        },
+        origin: { kind: "unclassified" },
+      },
+      line: journalLine(SESSION, id, at, {
+        attachment: { commandMode: "task-notification", prompt: text, type: "queued_command" },
+        type: "attachment",
       }),
       shown: [`e:${id}`, "Claude Code task notification:", `The summary of ${id}.`],
     }
@@ -1399,12 +1440,12 @@ function lastShown(frames: readonly AgentStreamFrame[], id: string): unknown[] |
     : [message.id, ...message.parts.map((part) => part.type === "text" && part.text)]
 }
 
-// The mod can report an engine delivery before Claude Code writes its row. The row waits for the
-// follower, and on every path that sends it no frame holds a word the transcript's projection of
-// the row leaves out.
-for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
-  describe(`an engine ${kind} reported before its row is written`, () => {
-    test("goes out as the transcript's projection, as the follower catches up and once it is live", async () => {
+// The mod can report a delivery before Claude Code writes its row. The row waits for the follower,
+// and on every path that sends it no frame holds a word the transcript's projection of the row
+// leaves out.
+for (const [kind, delivery] of Object.entries(DELIVERIES)) {
+  describe(`${kind} reported before its row is written`, () => {
+    test("shows only what the transcript shows of it, as the follower catches up and once it is live", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
@@ -1450,7 +1491,7 @@ for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
       }
     })
 
-    test("waits for its row when Claude Code writes a row reported after it first", async () => {
+    test("shows only what the transcript shows of it when Claude Code writes a row reported after it first", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
@@ -1523,7 +1564,7 @@ for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
       }
     })
 
-    test("keeps waiting while more deliveries than the bound come and go", async () => {
+    test("keeps the mod's words off the wire while more deliveries than the bound come and go", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
@@ -1565,7 +1606,6 @@ for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
             `batch ${batch}'s last row`,
           )
         }
-        expect(placesById(live.frames(SESSION)).has("e:never-written")).toBe(false)
         expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
       } finally {
         live.runner.stop()

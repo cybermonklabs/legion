@@ -1,15 +1,17 @@
 kind: Fixed
 body: |-
-  The live view of a Claude Code session no longer shows the mod's own copy of an engine delivery,
-  such as an attachment or a task notification, in place of the transcript's public projection of
-  that row. When the mod reported the delivery before Claude Code wrote its transcript line, which
-  is the usual order, the mod's copy went out when the line was read and the transcript's event was
-  then dropped, so words the transcript leaves out, such as a raw attachment or a local output
-  path, reached the viewer. The transcript's event now goes out in the mod copy's place, also for
-  a copy the mod reports after the follower read the row. A copy released without its line (when
-  more rows wait than the bound, when the session moves or the transcript follower stops) goes out
-  without the mod's words, and one whose later-reported neighbour was written first now waits for
-  its own line.
+  The live view of a Claude Code session no longer shows the mod's own copy of an engine-delivered
+  attachment in place of the transcript's public projection of that row. When the mod reported the
+  attachment before Claude Code wrote its transcript line, which is the usual order, the mod's copy
+  went out when the line was read and the transcript's event was then dropped, so words the
+  transcript leaves out, such as raw attachment content, reached the viewer. The transcript's event
+  now goes out in the mod copy's place, also for a copy the mod reports after the follower read the
+  row. A copy released without its line (when more rows wait than the bound, when the session moves
+  or the transcript follower stops) goes out without the mod's words, and one whose later-reported
+  neighbour was written first now waits for its own line. A task notification, whatever wraps it
+  (a queued command delivered mid-turn, or words after its close tag) and whatever its origin,
+  now shows only its summary under the source the transcript's own record of one shows, so its
+  output file's local path no longer reaches the viewer.
 time: 2026-12-17T11:27:04Z
 custom:
     Issue: LINUX-2501

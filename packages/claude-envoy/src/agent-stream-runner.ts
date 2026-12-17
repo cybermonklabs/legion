@@ -21,7 +21,7 @@ import {
   AGENT_STREAM_SEEN_ROWS_MAX,
   ClaudePlacement,
   type ProjectedRow,
-  projectedByTranscript,
+  withholdsModWords,
 } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
@@ -239,7 +239,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         streaming,
         dispatchId,
         transcript === undefined ? undefined : placement.anchor(message, source),
-        transcript !== undefined && source.kind === "append" && projectedByTranscript(source),
+        transcript !== undefined && source.kind === "append" && withholdsModWords(source),
       ]
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)

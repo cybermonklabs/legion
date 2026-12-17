@@ -13,7 +13,11 @@ import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeRowText } from "./claude-rows"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
-import { type TimelineChain, timelineStep } from "./claude-transcript-events"
+import {
+  carriesTaskNotification,
+  type TimelineChain,
+  timelineStep,
+} from "./claude-transcript-events"
 
 /**
  * The most row ids the live view remembers of each kind: the rows it has read, so a row that
@@ -38,15 +42,15 @@ export interface StepAnchor {
 
 /** One row the stream projected, and what it goes out by: the uuid of the row the mod appended,
  *  whose place the follower gives, the step it belongs to, or nothing, for the publisher's own
- *  place; and whether the transcript may project the row as an event of its own
- *  (`projectedByTranscript`), so that the row never goes out with the mod's words. */
+ *  place; and whether it goes out without the mod's words, wherever it goes out
+ *  (`withholdsModWords`). */
 export type ProjectedRow = [
   subject: string,
   message: StreamInput,
   streaming: boolean,
   dispatchId: string | undefined,
   anchor: string | StepAnchor | undefined,
-  transcriptOwned: boolean,
+  withholdWords: boolean,
 ]
 
 export interface ClaudePlacementOptions {
@@ -74,9 +78,9 @@ export interface ClaudePlacementOptions {
  * line was read. When the follower reads that line and publishes an event of the row's own, the
  * mod's projection of the row as an event does not go out at all, whether it waits for the line or
  * is reported after it: the transcript's event holds the public words, the mod's may not, and the
- * publisher keeps the first event of an id it is given. A row the transcript may project itself
- * (`projectedByTranscript`) goes out without the mod's words on every path that releases it, and
- * does not go out early when a row reported after it is read.
+ * publisher keeps the first event of an id it is given. A row whose mod copy can hold words the
+ * transcript leaves out (`withholdsModWords`) goes out without them on every path that releases
+ * it, and does not go out early when a row reported after it is read.
  * The mod is expected to report rows in the order Claude Code writes them, so a held row the
  * follower has not read by the time it reads a row reported after it is taken for one Claude Code
  * never wrote - a note in a response a Stop cut short, which the row the Stop writes then follows -
@@ -349,16 +353,16 @@ export class ClaudePlacement {
   }
 
   /** Records `row` with the publisher, unless it repeats an event the follower read or published.
-   *  A row the transcript may project itself goes out without the mod's words, so nothing that
-   *  projection leaves out reaches the wire, whichever release sends the row. */
+   *  A row marked to withhold the mod's words (`withholdsModWords`) goes out without them, so
+   *  nothing the transcript's projection leaves out reaches the wire, whichever release sends it. */
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
-    const [subject, message, streaming, dispatchId, , transcriptOwned] = row
+    const [subject, message, streaming, dispatchId, , withholdWords] = row
     if (message.role !== "event") {
       return this.#options.publisher.record(subject, message, streaming, dispatchId, position)
     }
     if (this.transcriptHolds(message.id)) return false
     const { content: _words, ...wordless } = message
-    const shown = transcriptOwned ? wordless : message
+    const shown = withholdWords ? wordless : message
     return this.#options.publisher.record(subject, shown, streaming, dispatchId, position)
   }
 
@@ -394,8 +398,8 @@ export class ClaudePlacement {
 
   /** Publishes at the publisher's own place every held row reported before the one reported
    *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them.
-   *  A row the transcript may project itself waits on: if Claude Code writes it after all, the
-   *  follower's event of it is what goes out. */
+   *  A row marked to withhold the mod's words waits on: if Claude Code writes it after all, the
+   *  follower's event of it, or the row without those words, is what goes out. */
   #releaseReportedBefore(reportedAt: number): void {
     for (const [uuid, held] of this.#held) {
       if (held.reportedAt < reportedAt && !held.rows.some((row) => row[5])) {
@@ -416,17 +420,17 @@ export class ClaudePlacement {
 }
 
 /**
- * Whether the transcript may project the row the mod reported as an event of its own
- * (`readClaudeTranscriptEvent`): an attachment the engine delivered, or a task notification. The
- * transcript's event keeps only the words it makes public, and the mod's copy can hold the rest,
- * such as a local path, so the mod's copy never goes out with its words, in whatever order the
- * mod's report and Claude Code's write arrive. Where the transcript projects no event of the row
- * after all, the row goes out as the mod's copy without its words.
+ * Whether the mod's copy of the row goes out without its words: an attachment the engine
+ * delivered, which the transcript may project as an event of its own (`readClaudeTranscriptEvent`)
+ * keeping only the words it makes public, while the mod's copy can hold the rest, in whatever order
+ * the mod's report and Claude Code's write arrive. Where the transcript projects no event of the
+ * row, the row goes out as the mod's copy without its words. A task notification is not marked:
+ * the stream already projects it as its summary alone (`carriesTaskNotification`).
  */
-export function projectedByTranscript(source: Extract<ModEvent, { kind: "append" }>): boolean {
-  if (source.origin.kind !== "engine") return false
+export function withholdsModWords(source: Extract<ModEvent, { kind: "append" }>): boolean {
   return (
-    source.message.type === "attachment" ||
-    claudeRowText(source.message.content).trimStart().startsWith("<task-notification>")
+    source.origin.kind === "engine" &&
+    source.message.type === "attachment" &&
+    !carriesTaskNotification(claudeRowText(source.message.content))
   )
 }

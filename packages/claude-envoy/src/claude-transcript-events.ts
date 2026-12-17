@@ -397,7 +397,7 @@ function endsLine(text: string, at: number): boolean {
  *  follows, across lines; `undefined` where no such close follows. Each search starts where the
  *  last one ended, so the time grows with the text's length. No later `<summary>` line is tried,
  *  since a close that would end its summary is after the first line too. */
-function taskSummary(text: string): string | undefined {
+export function taskSummary(text: string): string | undefined {
   let open = text.indexOf(SUMMARY_OPEN)
   while (open > 0 && !endsLine(text, open - 1)) {
     open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)
@@ -411,6 +411,24 @@ function taskSummary(text: string): string | undefined {
     close = text.indexOf(SUMMARY_CLOSE, end)
   }
   return undefined
+}
+
+/** The tags a task notification opens and closes with, and the fields only Claude Code's own
+ *  notification holds. */
+const TASK_NOTIFICATION_OPEN = "<task-notification>"
+const TASK_NOTIFICATION_CLOSE = "</task-notification>"
+const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
+
+/** Whether `text` holds a task notification Claude Code wrote, in whatever it is wrapped and
+ *  whatever follows it: its fields, such as its output file's local path, are task bookkeeping,
+ *  and its summary is all of it the transcript shows (`readClaudeTranscriptEvent`). */
+export function carriesTaskNotification(text: string): boolean {
+  const open = text.indexOf(TASK_NOTIFICATION_OPEN)
+  return (
+    open !== -1 &&
+    text.indexOf(TASK_NOTIFICATION_CLOSE, open) !== -1 &&
+    TASK_NOTIFICATION_FIELD.test(text.slice(open))
+  )
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */

@@ -47,7 +47,12 @@ import {
   claudeRowText,
   isCommandBookkeeping,
 } from "./claude-rows"
-import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
+import {
+  carriesTaskNotification,
+  isPrivateAttachment,
+  isSupplementalAttachment,
+  taskSummary,
+} from "./claude-transcript-events"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -793,6 +798,30 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
         }
+      }
+      return
+    }
+    // A task notification Claude Code delivers is task bookkeeping around a summary, whatever wraps
+    // it: a queued command delivered mid-turn, or words after its close tag. Its row goes out as
+    // the transcript's own record of one shows it: the summary alone, under that record's source.
+    // A person can type the same words at the prompt, and they stay the person's.
+    const rowText = claudeRowText(message.content)
+    if (
+      (door === "delivery" || door === "notice") &&
+      !personOrigin &&
+      dispatchId === undefined &&
+      carriesTaskNotification(rowText)
+    ) {
+      const summary = taskSummary(rowText)
+      yield {
+        id: uuid,
+        origin: "Claude Code task notification",
+        role: "event",
+        timestamp,
+        ...(summary !== undefined && {
+          content:
+            mode === "metadata" ? "" : capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
+        }),
       }
       return
     }
