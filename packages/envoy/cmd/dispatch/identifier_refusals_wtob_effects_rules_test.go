@@ -459,6 +459,7 @@ type wtobFxRefused struct {
 	method, pattern, path string
 	credential            identifierCredentialKind
 	body, key, query      string
+	proved                string
 	prefer                bool
 	wAnswer, bAnswer      identifierObservedAnswer
 	bTables               map[string][]r4TableRow
@@ -498,7 +499,7 @@ func (f wtobFxRefused) build() identifierWToBCase {
 	}
 	c := identifierWToBCase{Mode: compareWToB, W: wAnswer, B: bAnswer,
 		Request: identifierWToBRequest{Method: f.method, Pattern: f.pattern, Path: f.path, RawQuery: f.query, Body: []byte(f.body),
-			IdempotencyKey: f.key, Prefer: f.prefer, Credential: f.credential}}
+			IdempotencyKey: f.key, Prefer: f.prefer, Credential: f.credential, ProvedSession: f.proved}}
 	if f.recipients != nil {
 		c.Fixture.Recipients = f.recipients
 	}
@@ -618,6 +619,24 @@ func wtobFxTestWB11b(t *testing.T) {
 	otherActor := rename
 	otherActor.body = `{"actor":{"kind":"session","id":"sess-b"},"name":"New"}`
 	expect("rename/an events row whose actor is not the request's", false, otherActor)
+	ownedByShared := rename
+	ownedByShared.bTables = wtobFxClonedTables(rename.bTables)
+	ownedEvent := wtobFxRow("id=7", "added", nil, maps.Clone(wtobFxImage(rename.bTables["events"][0], "after")))
+	ownedEvent.Columns["after"].(map[string]any)["actor"] = map[string]any{"kind": "session", "id": "sess-a", "owner": "ada@example.test"}
+	ownedByShared.bTables["events"] = []r4TableRow{ownedEvent}
+	expect("rename/a shared token's session actor that carries an owner", false, ownedByShared)
+	readToken := func(owner string) wtobFxRefused {
+		f := rename
+		f.credential = credPersonalRead
+		f.tokens = []identifierWindowToken{{ID: "tok-r", Owner: "ada@example.test", Name: "idref-read", Scopes: []string{"read", "write"}, ReadOnly: true}}
+		f.bTables = wtobFxClonedTables(rename.bTables)
+		event := wtobFxRow("id=7", "added", nil, maps.Clone(wtobFxImage(rename.bTables["events"][0], "after")))
+		event.Columns["after"].(map[string]any)["actor"] = map[string]any{"kind": "session", "id": "sess-a", "owner": owner}
+		f.bTables["events"] = []r4TableRow{event}
+		return f
+	}
+	expect("rename/a read token's session actor owned by the token's owner", true, readToken("ada@example.test"))
+	expect("rename/a read token's session actor owned by another person", false, readToken("bob@example.test"))
 
 	t.Run("person-token-restore", func(t *testing.T) {
 		token := identifierWindowToken{ID: "tok-1", Owner: "ada@example.test", Name: "idref-person", Scopes: []string{"person"}}
@@ -642,6 +661,9 @@ func wtobFxTestWB11b(t *testing.T) {
 			}
 		}
 		wtobFxExpect(t, "the person behind a personal token, its deletion mark cleared", true, wtobFxEffects(compareWToB, restore(person).build(), wtobWB11bAnswer))
+		cookie := restore(map[string]any{"kind": "user", "id": "ada@example.test", "proven": true})
+		cookie.credential = credPersonCookie
+		wtobFxExpect(t, "a person cookie's restore: no entry", false, wtobFxEffects(compareWToB, cookie.build(), wtobWB11bAnswer))
 		wtobFxExpect(t, "a session actor where the token proves no session", false, wtobFxEffects(compareWToB, restore(map[string]any{"kind": "session", "id": "sess-a"}).build(), wtobWB11bAnswer))
 		kept := restore(person)
 		kept.bTables = wtobFxClonedTables(kept.bTables)
@@ -658,7 +680,7 @@ func wtobFxTestWB11b(t *testing.T) {
 		removal := func(status int, body string) wtobFxRefused {
 			f := wtobFxRefused{
 				method: http.MethodDelete, pattern: "/api/v2/issues/{key}/subscribers/{session_id}", path: "/api/v2/issues/" + issue + "/subscribers/sess-a",
-				credential: credSharedAgent, body: `{"actor":{"kind":"session","id":"sess-a"}}`,
+				credential: credSharedAgent, proved: "sess-a", body: `{"actor":{"kind":"session","id":"sess-a"}}`,
 				wAnswer: wtobFxScopeRefusal(), bAnswer: wtobFxAnswer(http.MethodDelete, status, body, nil, nil, nil),
 				bTables: map[string][]r4TableRow{"events": {}, "issues": {}},
 				bCalls:  map[string][]map[string]any{"nats": {}, "listener": {wtobFxListenerCall(http.MethodGet, "/v1/interests/sess-a", nil)}},
@@ -671,6 +693,9 @@ func wtobFxTestWB11b(t *testing.T) {
 		}
 		notSubscribed := `{"code":"SUBSCRIBER_NOT_FOUND","error":"session is not subscribed"}` + "\n"
 		wtobFxExpect(t, "a 404 removal's interest read and no event", true, wtobFxEffects(compareWToB, removal(http.StatusNotFound, notSubscribed).build(), wtobWB11bAnswer))
+		another := removal(http.StatusNotFound, notSubscribed)
+		another.proved = "sess-b"
+		wtobFxExpect(t, "a removal of a session the credential did not prove", false, wtobFxEffects(compareWToB, another.build(), wtobWB11bAnswer))
 		twoReads := removal(http.StatusNotFound, notSubscribed)
 		twoReads.bCalls = map[string][]map[string]any{"nats": {}, "listener": {twoReads.bCalls["listener"][0], twoReads.bCalls["listener"][0]}}
 		twoReads.bProbes = map[string]int64{"nats_stream_head": 0, "listener_requests": 2}
@@ -860,10 +885,10 @@ func wtobFxTestWB14c(t *testing.T) {
 	actor := map[string]any{"kind": "session", "id": "sess-a"}
 	removed := wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": doc, "type": "artifact.removed", "actor": actor})
 	wRows := map[string][]r4TableRow{
-		"artifacts":   {wtobFxRow("id="+doc, "deleted", map[string]any{"id": doc, "name": "Plan"}, nil)},
+		"artifacts":   {wtobFxRow("id="+doc, "deleted", map[string]any{"id": doc, "name": "Plan", "ref_key": "plan-ref"}, nil)},
 		"doc_updates": {wtobFxRow("artifact_id="+doc+",version=1", "deleted", map[string]any{"artifact_id": doc, "version": wtobFxNum(1)}, nil)},
-		"graph_nodes": {wtobFxRow("kind=document,id="+doc, "changed", map[string]any{"kind": "document", "id": doc, "state": "live"}, map[string]any{"kind": "document", "id": doc, "state": "gone"})},
-		"graph_tuples": {wtobFxRow("seq=4", "added", nil, map[string]any{"seq": wtobFxNum(4), "from_kind": "document", "from_id": doc, "kind": "state",
+		"graph_nodes": {wtobFxRow("kind=artifact,id=plan-ref", "changed", map[string]any{"kind": "artifact", "id": "plan-ref", "state": "live"}, map[string]any{"kind": "artifact", "id": "plan-ref", "state": "gone"})},
+		"graph_tuples": {wtobFxRow("seq=4", "added", nil, map[string]any{"seq": wtobFxNum(4), "from_kind": "artifact", "from_id": "plan-ref", "kind": "state",
 			"to_kind": "value", "to_id": "gone", "source_event": wtobFxNum(7)})},
 		"search_coverage_counts":      {wtobFxRow("kind=document_version", "changed", map[string]any{"kind": "document_version", "items": wtobFxNum(5)}, map[string]any{"kind": "document_version", "items": wtobFxNum(4)})},
 		"artifact_versions":           {wtobFxRow("artifact_id="+doc+",number=1", "deleted", map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, nil)},
@@ -900,6 +925,11 @@ func wtobFxTestWB14c(t *testing.T) {
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, good, wtobWB14cAnswer))
 	wtobFxExpect(t, "a W-only row in an unnamed table", false, wtobFxEffects(compareWToB,
 		build(map[string][]r4TableRow{"comments": {wtobFxRow("id=c1", "deleted", map[string]any{"id": "c1", "artifact_id": doc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "a W row naming the document outside its table's owner column", false, wtobFxEffects(compareWToB,
+		build(map[string][]r4TableRow{"search_items": {wtobFxRow("kind=comment,id=c1", "deleted", map[string]any{"kind": "comment", "id": "c1", "node_id": doc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "a graph node addressed by the document's id rather than its ref_key", false, wtobFxEffects(compareWToB,
+		build(map[string][]r4TableRow{"graph_nodes": {wtobFxRow("kind=artifact,id="+doc, "changed", map[string]any{"kind": "artifact", "id": doc, "state": "live"}, map[string]any{"kind": "artifact", "id": doc, "state": "gone"})}},
+			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	second := mark(1, inWindow, actor)
 	second.Key = "artifact_id=other"
 	second.Columns["after"].(map[string]any)["artifact_id"] = "other"
@@ -1045,9 +1075,11 @@ func wtobFxTestWB18(t *testing.T) {
 	expect("text_tree_builds/B's own build at version 10", true, build1(own, wtobFxNum(10)))
 	wtobFxExpect(t, "text_tree_builds/the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(build1(own, wtobFxNum(10))), wtobWB18Answer))
 	expect("text_tree_builds/a commit nothing announced", false, build1("cccc", nil))
-	announced := build1("cccc", nil)
-	announced["server_build_announcements"] = []r4TableRow{wtobFxRow("seq=3", "added", nil, map[string]any{"seq": wtobFxNum(3), "commit": "cccc"})}
-	expect("text_tree_builds/a commit the window announced, with no version", true, announced)
+	// A window's announcement names its side's own build (identifierWToBBuildColumns), so another
+	// build reaches recordUnknownBuilds through a live process row of that build.
+	unknown := build1("cccc", nil)
+	unknown["server_processes"] = []r4TableRow{wtobFxRow("instance=p2", "added", nil, map[string]any{"instance": "p2", "commit": "cccc"})}
+	expect("text_tree_builds/a commit a live process of the window runs, with no version", true, unknown)
 	expect("text_tree_builds/another build at version 10", false, build1("cccc", wtobFxNum(10)))
 
 	marks := func(comments []string, seqs ...int64) map[string][]r4TableRow {
@@ -1156,6 +1188,7 @@ func wtobFxTestWB20(t *testing.T) {
 	serial := wtobFxRow("issue_key=K-1", "changed", map[string]any{"issue_key": "K-1", "serial": wtobFxNum(3)}, map[string]any{"issue_key": "K-1", "serial": wtobFxNum(4)})
 	wtobFxExpect(t, "handoffs/a test handoff's issue serial", true, wtobFxEffects(compareWToB, handoffs("test", wtobFxNum(4), serial), wtobWB20Answer))
 	wtobFxExpect(t, "handoffs/a test handoff naming another serial", false, wtobFxEffects(compareWToB, handoffs("test", wtobFxNum(3), serial), wtobWB20Answer))
+	wtobFxExpect(t, "handoffs/serial 0 where the issue's serial row did not change in the window", false, wtobFxEffects(compareWToB, handoffs("test", wtobFxNum(0)), wtobWB20Answer))
 
 	process := func(changes ...string) identifierWToBCase {
 		return build(map[string][]r4TableRow{identifierProcessChangesTable: {}}, map[string][]r4TableRow{identifierProcessChangesTable: identifierProcessChangeRows(changes)}, "r4/ci/watch", "window:restart")

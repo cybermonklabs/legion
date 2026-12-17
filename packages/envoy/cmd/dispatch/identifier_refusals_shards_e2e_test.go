@@ -111,7 +111,7 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "r02-post", entries: regexp.MustCompile(`^r02-post-`), families: []string{"suggestion-sweep-hold", "compaction-run"}},
 	{shard: "r02-put", entries: regexp.MustCompile(`^r02-put-`), r4Groups: []string{"copies", "last-error", "cause"}},
 	{shard: "r02-delete-patch", entries: regexp.MustCompile(`^r02-(delete|patch)-`)},
-	{shard: "r03-on", entries: regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`), families: []string{"mixed-build", "keyed", "keyed/legacy-refusal-replay", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},
+	{shard: "r03-on", entries: regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`), families: []string{"mixed-build", "keyed", "keyed/legacy-refusal-replay", "keyed/w-created-replays", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},
 	{shard: "r4-native", r4Groups: []string{"native", "target-read", "scalars", "listener-reason", "refusal", "claim-title"}},
 	{shard: "main-control", families: []string{"main-control"}, r4Groups: []string{"historical"}},
 	{shard: "main-control-r02-dgh", families: []string{"main-control-r02-dgh"}},
