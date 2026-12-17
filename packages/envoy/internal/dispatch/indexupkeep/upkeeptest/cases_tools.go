@@ -86,6 +86,19 @@ func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid 
 	return index, err
 }
 
+// atSnapshotWait waits for the rebuild that backend pid runs to wait for the harness's held
+// snapshot. A release that comes earlier, while the rebuild still builds, joins the transactions
+// that wait must outlast, and PostgreSQL's deadlock check ends the release with SQLSTATE 40P01
+// before any watch reads it; the release a case judges is one the rebuild holds up.
+func (h Harness) atSnapshotWait(ctx context.Context, pid int32) error {
+	return h.wait(ctx, fmt.Sprintf("backend %d to wait for old snapshots", pid), func() (bool, error) {
+		var waiting bool
+		err := h.DB.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_stat_progress_create_index
+			where pid = $1 and phase = 'waiting for old snapshots')`, pid).Scan(&waiting)
+		return waiting, err
+	})
+}
+
 // holdKey takes the maintenance key on a connection of its own, as another session holding it
 // would, so no server's pass gets past its key check, and returns the function that gives it back
 // and closes the connection.

@@ -85,6 +85,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		if err = h.atSnapshotWait(ctx, pid); err != nil {
+			return err
+		}
 		waited, waiterErr := waiter()
 		endCtx, cancel := bounded(ctx, interval+2*time.Minute)
 		defer cancel()
@@ -203,6 +206,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	defer cancelOrphan()
 	pid, err := h.backendOf(orphanCtx, storeReindex, t.name)
 	if err != nil {
+		return err
+	}
+	if err = h.atSnapshotWait(orphanCtx, pid); err != nil {
 		return err
 	}
 	if err = p.Kill(); err != nil {
