@@ -949,7 +949,7 @@ cmd_ordinary() {
   case "$cut" in
     '') ;;
     deadline*)
-      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run" >&2
+      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own" >&2
       exit 1
       ;;
     *)

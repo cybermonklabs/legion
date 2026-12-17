@@ -1359,7 +1359,7 @@ check "the step ends 1 by itself" "$(is "${outlasted:-$status}" 1)"
 check "ordinary/status says the leg's deadline cut the run" \
   "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 100 s before the step's limit, and Bazel was interrupted")"
 check "the step's error names the deadline" \
-  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, 100 s before the step's limit; its evidence, upload and verdict steps still run")"
+  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, 100 s before the step's limit; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own")"
 # When the deadline landed: ci-leg.sh's own wall time, from before Bazel starts to after it ends.
 # The floor is the deadline's 20 s less 14 for that setup; the ceiling is the deadline plus 5. A
 # timer that fires at a tenth of its time writes 1 or 2 and fails the floor.

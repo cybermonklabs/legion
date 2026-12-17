@@ -106,6 +106,7 @@ jobs:
       # by `<job>-<leg>`; read by timeout-minutes alone. No if: reads any output.
       timeouts: ${{ steps.select.outputs.timeouts }}
       ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
+      daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -655,9 +656,13 @@ jobs:
         name: Keep the ordinary run's evidence
         if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
+      # On a run that owes the daily pair, its run from nothing has a limit of its own, the pair's
+      # minutes past the test step's, so a cut test step and a cut daily step still leave the upload
+      # and the verdict their minutes inside the job's limit.
       - &daily
         name: Run the daily pair from nothing and compare it
         if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+        timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that

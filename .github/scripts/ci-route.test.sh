@@ -876,27 +876,33 @@ class Shape(unittest.TestCase):
                     self.assertIn(key, ("timeout-minutes", "strategy"), f"job {name}'s {key} reads targets' outputs")
                     readers.add((name, key))
         self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in
-                                   ("timeout-minutes", "strategy", "step Run this leg's ordinary bazel test")})
-        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts", "ordinary-timeouts"})
+                                   ("timeout-minutes", "strategy", "step Run this leg's ordinary bazel test",
+                                    "step Run the daily pair from nothing and compare it")})
+        self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
+                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
 
     def test_each_test_step_reads_its_own_legs_limit(self):
-        # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, a
-        # number below the job's own limit, so a stalled run ends `failure` before the job is cut.
+        # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, and
+        # the daily step's the daily-timeouts value, each a number below the job's own limit, so a
+        # stalled run ends `failure` before the job is cut.
         document = load(CI_TEXT)
         limits = {f"{job}-{leg}": 40 + leg for job in TEST_JOBS for leg in (1, 2)}
         steps = {key: value - 20 for key, value in limits.items()}
+        dailies = {key: value - 30 for key, value in limits.items()}
         needs = {"targets": {"result": "success", "outputs": {
             "legs": json.dumps({job: [1, 2] for job in TEST_JOBS}), "timeouts": json.dumps(limits),
-            "ordinary-timeouts": json.dumps(steps)}}}
+            "ordinary-timeouts": json.dumps(steps), "daily-timeouts": json.dumps(dailies)}}}
         for job in TEST_JOBS:
             for leg in (1, 2):
                 evaluator = Evaluator({"github": {"job": job}, "matrix": {"leg": leg}, "needs": needs})
                 own = interpolate(document["jobs"][job]["timeout-minutes"], evaluator)
-                step = next(step for step in document["jobs"][job]["steps"]
-                            if step.get("name") == "Run this leg's ordinary bazel test")
+                named = {step.get("name"): step for step in document["jobs"][job]["steps"]}
+                step = named["Run this leg's ordinary bazel test"]
+                daily = named["Run the daily pair from nothing and compare it"]
                 with self.subTest(job=job, leg=leg):
-                    self.assertEqual((own, interpolate(step["timeout-minutes"], evaluator)),
-                                     (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"]))
+                    self.assertEqual((own, interpolate(step["timeout-minutes"], evaluator),
+                                      interpolate(daily["timeout-minutes"], evaluator)),
+                                     (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"], dailies[f"{job}-{leg}"]))
 
     def image_faults(self, document):
         """What builds, ships or waits for the listener image outside the image leg's prepare step

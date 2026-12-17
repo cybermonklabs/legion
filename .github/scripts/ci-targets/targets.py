@@ -90,19 +90,22 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
      dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
      by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
-     pair limit on a run that owes the daily pair), else its setup plus LEG_WORK_FACTOR times its
-     estimated test work plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its
-     tag deadline:<seconds>) plus the setup, LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer,
-     that. The setup is the table's setup_minutes for the family, which test-times measures as all
-     of a leg's time outside its test step (the steps before it and the steps after it), else
-     DEFAULT_SETUP_MINUTES. The test step's own limit is the leg's less its setup and
-     LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses the selection), and the leg's entry
-     carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s before it, in a job container too,
-     where the runner's signal at the limit reaches no process of the step, and the step ends
-     `failure`, so the evidence, upload and verdict steps after it still run. GitHub cancels a leg
-     that runs past its own limit, which then runs no step under `!cancelled()`, and ci-ok fails a
-     cancelled leg.
+  6. Each leg's time limit, in minutes: its family's ordinary limit from the table where it names
+     one, else its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES;
+     where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
+     LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
+     for the family, which test-times measures as all of a leg's time outside its test step (the
+     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
+     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
+     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
+     before it, in a job container too, where the runner's signal at the limit reaches no process
+     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
+     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
+     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
+     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
+     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
+     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
+     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -111,11 +114,13 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   (.github/scripts/leg_selection.py); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
-  refuses the selection. It appends to $GITHUB_OUTPUT the three outputs ci.yaml reads:
+  refuses the selection. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
   `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
-  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads; and
+  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
   `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
-  timeout-minutes reads. No job's or step's `if:` reads any of them.
+  timeout-minutes reads; and `daily-timeouts=<JSON>`, each leg's daily step limit by
+  `<job>-<leg>` on a run that owes the daily pair (empty on any other run, whose daily step does
+  not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
@@ -201,8 +206,9 @@ DEFAULT_SETUP_MINUTES = 15
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
-# (the `ordinary-timeouts` output: the leg's limit less its setup and this) leaves time for: the
-# evidence, upload and verdict steps, leg 1's graph checks, the post steps and the containers' stop.
+# (the `ordinary-timeouts` output: the leg's limit less its setup and this, and less the daily
+# step's own limit on a run that owes the daily pair) leaves time for: the evidence, upload and
+# verdict steps, leg 1's graph checks, the post steps and the containers' stop.
 # ci-leg.sh interrupts the Bazel client 60 s before that limit (its own deadline, from the leg's
 # step_minutes, which a step in a job container needs, since the runner's signal at the limit
 # reaches no process there), so the server cancels the run and the step ends `failure`. Those steps
@@ -736,9 +742,10 @@ def select(args):
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
-    legs, timeouts, ordinary = {}, {}, {}
+    legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit, setup = limit_minutes(table, job, False)
+        pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -792,6 +799,23 @@ def select(args):
                 raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
                               f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
                               f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
+            # On a run that owes the daily pair, its run from nothing follows the evidence step
+            # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
+            # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
+            # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
+            # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
+            if pair:
+                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
+                if minutes + daily > MAX_MINUTES:
+                    print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
+                          f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+                    daily = MAX_MINUTES - minutes
+                if daily < 2:
+                    raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
+                                  f"{minutes}, within the {MAX_MINUTES} a hosted runner gives a job, where it needs 2: "
+                                  f"lower the ordinary limit {TIMES} names")
+                daily_steps[f"{job}-{number}"] = daily
+                minutes += daily
             timeouts[f"{job}-{number}"] = minutes
             ordinary[f"{job}-{number}"] = step
             # The same limit, for ci-leg.sh's own deadline, which a step in a job container needs:
@@ -833,6 +857,7 @@ def select(args):
             handle.write(f"legs={json.dumps(numbers, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"ordinary-timeouts={json.dumps(ordinary, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"daily-timeouts={json.dumps(daily_steps, sort_keys=True, separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",

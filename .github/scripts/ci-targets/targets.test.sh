@@ -365,6 +365,11 @@ class Graph:
         bazel test", by `<job>-<leg>`."""
         return self.outputs("ordinary-timeouts")
 
+    def daily_timeouts(self):
+        """The `daily-timeouts` output: each leg's limit for its step "Run the daily pair from
+        nothing and compare it", by `<job>-<leg>`, on a run that owes the pair; empty on others."""
+        return self.outputs("daily-timeouts")
+
     def leg_numbers(self):
         """The `legs` output: each test job's leg numbers, which its matrix is built from."""
         return self.outputs("legs")
@@ -1330,13 +1335,16 @@ class Legs(unittest.TestCase):
         for n, leg in graph.selection()["legs"]["test-x86_64"].items():
             self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
         # Leg 2 holds the deadline test, whose term is the deadline, the setup, the builds and the
-        # 5 minutes after the test step: 60 + 10 + 15 + 5 = 90, over the pair limit of 70 too.
+        # 5 minutes after the test step: 60 + 10 + 15 + 5 = 90. A run that owes the daily pair adds
+        # the daily step's own limit to the ordinary run's (test_a_pair_run_gives_the_daily_step_its_
+        # own_limit), so its limits less those are the ordinary 40 and 90.
         for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/feature")):
             with self.subTest(event=event):
                 pair = Graph(table=table)
                 self.assertEqual(pair.select("full", event=event, ref=ref, daily_pair="true").returncode, 0, pair.stderr)
-                self.assertEqual(sorted({pair.timeouts()[f"test-arm64-{n}"] for n in pair.leg_numbers()["test-arm64"]}),
-                                 [70, 90])
+                limits, dailies = pair.timeouts(), pair.daily_timeouts()
+                self.assertEqual(sorted({limits[f"test-arm64-{n}"] - dailies[f"test-arm64-{n}"]
+                                         for n in pair.leg_numbers()["test-arm64"]}), [40, 90])
         ordinary = Graph(table=table)
         self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
                                          daily_pair="false").returncode, 0, ordinary.stderr)
@@ -1393,6 +1401,43 @@ class Legs(unittest.TestCase):
                                   "after the step (LEG_TAIL_MINUTES), where it needs 2", graph.stderr)
                 else:
                     self.assertEqual({leg["step_minutes"] for leg in graph.selection()["legs"]["test-arm64"].values()}, {2})
+
+    def test_a_pair_run_gives_the_daily_step_its_own_limit(self):
+        # On a run that owes the daily pair, the test step keeps the limit of a run that owes none,
+        # and the pair's minutes past it are the daily step's, so a cut test step and a full daily
+        # run still leave the upload and verdict their LEG_TAIL_MINUTES inside the job's limit.
+        # The daily step gets at least its own run's estimate (its work twice and the builds).
+        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", daily_pair="true").returncode,
+                         0, graph.stderr)
+        limits, steps, dailies = graph.timeouts(), graph.ordinary_timeouts(), graph.daily_timeouts()
+        self.assertEqual(set(dailies), set(limits))
+        for job, legs in graph.selection()["legs"].items():
+            setup, ordinary_limit, pair_limit = (10, 40, 70) if job == "test-arm64" else (15, None, None)
+            for n, leg in legs.items():
+                key = f"{job}-{n}"
+                with self.subTest(leg=key):
+                    deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
+                    ordinary = max(ordinary_limit or self.expected_minutes(leg, setup=setup),
+                                   60 + setup + 15 + 5 if deadline else 0)
+                    daily = max((pair_limit or 0) - ordinary, self.expected_minutes(leg, setup=0))
+                    self.assertEqual((steps[key], dailies[key], limits[key]),
+                                     (ordinary - setup - 5, daily, ordinary + daily))
+                    self.assertEqual(leg["step_minutes"], steps[key])
+                    self.assertEqual(setup + steps[key] + dailies[key] + 5, limits[key])
+        # A run that owes no pair has no daily step, and no daily limit.
+        ordinary = Graph(table=table)
+        self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
+                                         daily_pair="false").returncode, 0, ordinary.stderr)
+        self.assertEqual(ordinary.daily_timeouts(), {})
+        # A pair whose daily step GitHub's cap would leave under 2 minutes is refused by name.
+        capped = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
+        capped["limits"]["test-arm64"] = {"ordinary_minutes": 359, "pair_minutes": 360, "setup_minutes": 10}
+        refused = Graph(table=capped)
+        self.assertEqual(refused.select("full", event="schedule", ref="refs/heads/main", daily_pair="true").returncode,
+                         1, refused.stderr)
+        self.assertIn("leaves its daily step 1 minutes after its ordinary run's 359", refused.stderr)
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
