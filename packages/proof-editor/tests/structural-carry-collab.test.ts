@@ -2617,8 +2617,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /** What a played trace read, and what the oracle made of it. */
   interface Played {
     readonly failures: readonly string[];
-    /** Each failure's kind and look, without its counts or surfaces. */
-    readonly keys: ReadonlySet<string>;
+    /**
+     * How far each surface misses the trace, by surface and look: the count short of the least or
+     * over the most, and 1 for an order or the attributes that differ.
+     */
+    readonly misses: ReadonlyMap<string, number>;
     readonly reads: ReadonlyMap<string, readonly Token[]>;
     readonly attributes: ReadonlyMap<string, string>;
     /** The surfaces whose letters fit the document the trace gives. */
@@ -3218,10 +3221,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ["server", room.server] as const,
       ];
       const mismatches = new Map<string, string[]>();
-      const keys = new Set<string>();
-      const differs = (message: string, surface: string, key: string) => {
+      const misses = new Map<string, number>();
+      const differs = (message: string, surface: string, miss: string, size: number) => {
         mismatches.set(message, [...(mismatches.get(message) ?? []), surface]);
-        keys.add(key);
+        misses.set(`${surface} ${miss}`, size);
       };
       const reads = new Map<string, readonly Token[]>();
       const attributesOn = new Map<string, string>();
@@ -3245,14 +3248,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
                 ? `${what} reads more often than the trace allows: ${describeLook(look)} ${reads}, at most ${most.get(look) ?? 0}`
                 : `a letter ${deleter} deleted is back, and no stated case names it: ${describeLook(look)}`,
               surface,
-              `more ${look}`
+              `more ${look}`,
+              reads - (most.get(look) ?? 0)
             );
           } else if (reads < (least.get(look) ?? 0)) {
             counted = false;
             differs(
               `${what} reads less often than the trace needs: ${describeLook(look)} ${reads}, at least ${least.get(look)}`,
               surface,
-              `less ${look}`
+              `less ${look}`,
+              (least.get(look) ?? 0) - reads
             );
           }
         }
@@ -3262,7 +3267,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           differs(
             `the letters stand in another order than the trace gives${pairs}: ${order}`,
             surface,
-            "order"
+            "order",
+            1
           );
         }
         const attributes = attributesOf(doc, unitId);
@@ -3271,7 +3277,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           differs(
             `the unit's or its item's attributes differ: ${attributes}`,
             surface,
-            "attributes"
+            "attributes",
+            1
           );
         }
       }
@@ -3306,7 +3313,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         comebacks,
         failures,
         fitting,
-        keys,
+        misses,
         least,
         most,
         reads,
@@ -3427,9 +3434,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         worse = worseThanMain(head, main);
         atMain = asAtMain(head, main);
         const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
-        verdict = [...head.keys].every((key) => bare.keys.has(key))
-          ? `(a) as with no structural edit, ${writers}`
-          : `${worse.length > 0 ? "(b) worse than main" : "(c) as at main"}, ${writers}`;
+        // A seed worse than main is the carry's whatever else it does; otherwise one that misses
+        // the trace nowhere by more than it does with nothing replaced is the editor's own.
+        const bareAsBad = [...head.misses].every(
+          ([miss, size]) => size <= (bare.misses.get(miss) ?? 0)
+        );
+        verdict =
+          worse.length > 0
+            ? `(b) worse than main, ${writers}`
+            : bareAsBad
+              ? `(a) as with no structural edit, ${writers}`
+              : `(c) as at main, ${writers}`;
       }
       results.push({
         atMain,
