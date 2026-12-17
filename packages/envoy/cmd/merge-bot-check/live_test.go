@@ -257,6 +257,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	var saturated atomic.Bool
+	// pullFails, when set, is the pull request whose facts the stand-in answers 500.
+	var pullFails atomic.Int64
 	// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
 	// lists it in the window.
 	var mergedFact atomic.Pointer[time.Time]
@@ -334,6 +336,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
 		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+			if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pullFails.Load()) {
+				http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+				return
+			}
 			for _, pr := range fixture.PullRequests {
 				if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pr.Number) {
 					mergedAt := pr.MergedAt
@@ -448,10 +454,20 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
+	// A pull request whose facts cannot be read makes the collection UNKNOWN naming it, never a
+	// verdict on the others.
+	saturated.Store(false)
+	pullFails.Store(2)
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "UNKNOWN: #2 not read: GitHub GET /repos/acme/widgets/pulls/2: HTTP 500") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("#2's facts unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	pullFails.Store(0)
 	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
 	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
 	// that drops it or reads it as not merged.
-	saturated.Store(false)
 	early := fixture.From.Add(-time.Hour)
 	for _, fact := range []time.Time{{}, early} {
 		mergedFact.Store(&fact)
