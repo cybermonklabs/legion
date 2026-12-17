@@ -411,9 +411,9 @@ func TestSummaryScanRefusesWhatWouldBeNewInPublic(t *testing.T) {
 		t.Errorf("a plain summary is refused: %v", err)
 	}
 	// The planted host is built from parts, so the repository's own text names no such host.
-	planted := "a job on runner.tail0a1b2c." + strings.Join([]string{"ts", "net"}, ".")
+	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
 	if err := privateNames(context.Background(), script, dir, []string{planted}); err == nil {
-		t.Error("a Tailscale MagicDNS host check-private-names.sh refuses is published")
+		t.Error("a private internal host check-private-names.sh refuses is published")
 	}
 }
 

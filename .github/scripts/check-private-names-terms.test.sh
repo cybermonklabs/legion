@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the fifth rule of `check-private-names.sh`, the deployment's own term list
+# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
 # (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
 # refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
 # a path, a named target and another command's message masked so the log never prints a term or a
