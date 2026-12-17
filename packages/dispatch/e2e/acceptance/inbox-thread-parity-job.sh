@@ -46,6 +46,9 @@ base=54033c70f4d0ac2b77c7eac13d843d382df5e46d
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 config=packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
 ref=$(git rev-parse HEAD) || exit 3
+# The frozen base's and this tree's web bundles are built here, and have run out of node's
+# default heap in a build Job; a larger heap changes no output.
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144"
 
 started=$SECONDS
 bun install --frozen-lockfile --ignore-scripts || exit 3
