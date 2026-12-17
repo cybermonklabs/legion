@@ -8,7 +8,9 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache};
+#                          dispatch_build_cache, env_inherit: [...]}; env_inherit is every
+#                          variable a test of the part, or a rule its data reaches, declares in
+#                          its env_inherit;
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -40,9 +42,16 @@
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
 #             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
-#             fact. A leg number the manifest does not hold fails here, first, as validate says. It
-#             runs no Bazel command.
+#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             fact; and, for each tool an install step of ci.yaml puts at a path its tests read from
+#             a variable and puts on no PATH (so the runner's identity, LEGION_RUNNER_TOOLS, is the
+#             same with it or without it), <tool>=true where the entry's env_inherit (the variables
+#             the part's tests, and the rules their data reaches, declare) holds that variable,
+#             else <tool>=false: uv (LEGION_TEST_UV) and docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN),
+#             so a leg installs only what its tests read (Claude Code and Codex are declared tools
+#             of the tests that run them, bazel/tools/defs.bzl, which no leg installs). A leg number
+#             the manifest does not hold fails here, first, as validate says. It runs no Bazel
+#             command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -74,11 +83,8 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where the part holds a label under //tools, `go mod download` in tools, which fills
-#             the exported GOMODCACHE with every module of the workspace's graph, since
-#             legion-carry_test builds with the host go and GOPROXY=off; where a test of the part
-#             inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a bazel query of the
-#             part's env_inherit), the listener
+#             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
+#             bazel query of the part's env_inherit), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
 #             (with --nocache_test_results: a cached result would load no image into this
 #             runner's Docker), and the held-port image built on it by its own image target,
@@ -101,7 +107,18 @@
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary run passes the directory to the
-#             tests that inherit it and to no other; where a target of the part, or the inner test
+#             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
+#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             installed it before), the Oh My Pi build .omp-pin names,
+#             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
+#             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
+#             restored and downloads it only where that cache lacks it, laid out at
+#             $RUNNER_TEMP/omp-<the archive's sha256>, so the path names the bytes and is the key of
+#             those bytes in each test that inherits it; no other leg lays it out. A failed build
+#             fails the leg by name, and so does a repository whose row names no sha256. It is
+#             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
+#             subcommand exports as it exports leg/images; where a target
+#             of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
 #             //packages/daemon:worker_image, whose wrapper sets the build's
@@ -172,11 +189,13 @@
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by
 #             name. The judgment is kept as leg/ordinary/verdict.json.
+#   failed-targets
+#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service and ordinary do nothing. Then each exports the variables leg/images and
-# leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
+# service and ordinary do nothing. Then each exports the variables leg/images, leg/envoy-stack
+# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
 #
@@ -186,10 +205,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|evidence <job> <leg>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|failed-targets|evidence <job> <leg>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | evidence:3) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | failed-targets:3 | evidence:3) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -260,8 +279,8 @@ no_later_attempt() {
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, bun_checkout, playwright, machine_watch and manifest_sha from them, and exports
-# LEGION_BASE_SHA.
+# labels, inherited (the entry's env_inherit), bun_checkout, playwright, machine_watch and
+# manifest_sha from them, and exports LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -278,8 +297,9 @@ validate_selection() {
   entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs | if type == "object" then .[$job] else null end | if type == "object" then .[$leg] else null end' "$manifest")
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
+    and (.env_inherit | type == "array" and all(.[]; type == "string"))
     and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels, the variable list env_inherit and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -293,6 +313,7 @@ validate_selection() {
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
+  mapfile -t inherited < <(jq -r '.env_inherit[]' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
@@ -385,15 +406,6 @@ cmd_prepare() {
   else
     bun install --frozen-lockfile --ignore-scripts
   fi
-  local tools=false label
-  for label in "${labels[@]}"; do
-    case "$label" in
-      //tools:* | //tools/*) tools=true ;;
-    esac
-  done
-  if [ "$tools" = true ]; then
-    (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
-  fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load
   # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
@@ -424,6 +436,11 @@ cmd_prepare() {
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then
     build_envoy_stack "$stack"
+  fi
+  # env_inherit, not an attr query of the part: a timed service test inherits its service's
+  # variables. Oh My Pi has a linux-x64 build alone.
+  if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
+    prepare_omp
   fi
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
@@ -576,12 +593,50 @@ build_envoy_stack() {
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
 }
 
-# export_prepared: exports each variable leg/images and leg/envoy-stack record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag or the Envoy stack's
-# directory, to the tests that inherit its variable.
+inherits() {
+  local name
+  for name in "${inherited[@]}"; do
+    [ "$name" != "$1" ] || return 0
+  done
+  return 1
+}
+
+# The layout's path names the archive's sha256, so it keys each test that inherits LEGION_TEST_OMP
+# by the pinned bytes, as install-omp's path did.
+prepare_omp() {
+  local why="the part's env_inherit holds LEGION_TEST_OMP" base files binary row digest dir
+  echo "ci-leg: $job leg $leg: laying out Oh My Pi from //bazel/tools:omp, since $why"
+  bazel build --config=ci //bazel/tools:omp //bazel/tools:omp_row ||
+    fail "building //bazel/tools:omp failed, so the tests that run Oh My Pi cannot run ($why)"
+  base=$(bazel info --config=ci output_base) || fail "reading Bazel's output base for //bazel/tools:omp failed ($why)"
+  # One query expression: cquery reads its arguments as one expression, which two bare labels are not.
+  files=$(bazel cquery --config=ci --output=files 'set(//bazel/tools:omp //bazel/tools:omp_row)') ||
+    fail "reading the files of //bazel/tools:omp failed ($why)"
+  binary=$(sed -n '/\/bin\/omp$/p' <<<"$files")
+  row=$(sed -n '/\/ci_tools_row\.txt$/p' <<<"$files")
+  [ -n "$binary" ] && [ -n "$row" ] && [ -f "$base/$row" ] ||
+    fail "//bazel/tools:omp and //bazel/tools:omp_row name no bin/omp and ci_tools_row.txt under $base (cquery printed: $files)"
+  # The row is `<pin> <version> <sha256>` (bazel/ci_tools.bzl, pinned_release_archive).
+  read -r _ _ digest _ < "$base/$row" || true
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
+    fail "$row names no sha256 of the Oh My Pi archive (it reads \"$(< "$base/$row")\")"
+  dir=$RUNNER_TEMP/omp-$digest
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp -a "$base/${binary%/bin/omp}/." "$dir/" || fail "laying out Oh My Pi at $dir failed"
+  [ -x "$dir/bin/omp" ] || fail "$dir/bin/omp is no executable after the layout"
+  export "LEGION_TEST_OMP=$dir/bin/omp"
+  mkdir -p "$legdir"
+  printf 'LEGION_TEST_OMP=%s\n' "$dir/bin/omp" > "$legdir/omp"
+  echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
+}
+
+# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/omp record, so this
+# subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy stack's directory
+# or Oh My Pi's path, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
@@ -852,8 +907,17 @@ cmd_verdict() {
   echo "ci-leg: $job leg $leg: PASS, every label of its part PASS and complete"
 }
 
+cmd_failed_targets() {
+  local status=0
+  bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
+  exit "$status"
+}
+# The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
+# <restores output>=<the variable its tests declare in env_inherit>.
+VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label
+  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
@@ -865,10 +929,18 @@ cmd_restores() {
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
+  for pair in "${VARIABLE_TOOLS[@]}"; do
+    tool=${pair%%=*} variable=${pair#*=} wanted=false
+    for name in "${inherited[@]}"; do
+      [ "$name" != "$variable" ] || wanted=true
+    done
+    echo "$tool=$wanted" >> "$GITHUB_OUTPUT"
+    tools+=("$tool=$wanted")
+  done
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
@@ -881,6 +953,7 @@ case "$command" in
   restores) cmd_restores ;;
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
+  failed-targets) cmd_failed_targets ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"

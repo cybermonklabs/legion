@@ -24,6 +24,7 @@ def ci_run_targets():
             "edited-migrations-base.sh",
             "fetch-depth-if-shallow.sh",
             "leg-evidence.sh",
+            "leg-failed-targets.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
@@ -245,6 +246,7 @@ def ci_run_targets():
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
+            "ci-ok-judge.sh",
             "ci-route.sh",
             "ci-targets/targets.py",
             "workflow_expressions.py",

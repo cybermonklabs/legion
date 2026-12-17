@@ -44,10 +44,11 @@
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the rows that name one is
-#      .github/actions/install-uv in the test-x86_64 legs of ci.yaml for uv and
-#      .github/actions/install-jj in every test leg of ci.yaml for the two jj rows, on every
-#      pull request; a stale member on the second side is read only where that source is, which is
-#      the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
+#      .github/actions/install-uv in each test-x86_64 leg of ci.yaml whose tests read
+#      LEGION_TEST_UV for uv and .github/actions/install-jj in every test leg of ci.yaml for the two
+#      jj rows, on every pull request; a stale member on the second side is read only where that
+#      source is, which is the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of
+#      about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
 #      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
@@ -101,6 +102,7 @@
 #      packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which bazel/ci_tools.bzl's
 #      ci_tools_archive, their one reader, holds them to when it fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
+#      The pyyaml row is its own pin too.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one

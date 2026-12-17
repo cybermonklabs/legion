@@ -145,10 +145,11 @@ bun_test(
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
 # executes hooks from source.
 # tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code (LEGION_TEST_CLAUDE), and
-# tests/codex-real.test.ts the pinned Codex (LEGION_TEST_CODEX), each path the target inherits from
-# the run: codex-real.test.ts's real-references row hung beside other
-# files in bun_test in CI (job 150545040111) and passed in runs of the files one after another.
+# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
+# the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
+# LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
+# no leg installs either. codex-real.test.ts's real-references row hung beside other files in
+# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
 # dist/ the build gives; the other three build the plugin they run themselves. The reference rows
 # of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
@@ -161,16 +162,16 @@ bun_test(
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
-    env_inherit = [
-        "LEGION_TEST_CLAUDE",
-        "LEGION_TEST_CODEX",
-        "LEGION_TEST_NATS_URL",
-    ],
+    env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:alone",
     tags = [
         "cpu:4",
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "claude",
+        "codex",
     ],
 )
 

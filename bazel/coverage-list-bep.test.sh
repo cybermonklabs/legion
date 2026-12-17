@@ -386,11 +386,13 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 # deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
 # x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
 # build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
-# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST. Each inner is
-# tagged ci-inner and manual.
+# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST; and two
+# with_tools_tests whose env names a runner, not an inner: tools_harness_test (with-tools.sh runs
+# harness.sh on pkg/tools.test.sh) and tools_bun_test, given a deadline (deadline.sh runs
+# with-tools.sh, which runs the Bun runner's `bun test`). Each inner is tagged ci-inner and manual.
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
-touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh"
+touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 # rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
 # query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
@@ -446,6 +448,14 @@ PY
     //bazel/tools:with-tools.sh,//pkg:tools_deadline_test_inner,//bazel/tools:go - - \
     900 '$(rootpath //bazel/tools:with-tools.sh)'
   rule //pkg:tools_deadline_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:harness.sh)' \
+    rule //pkg:tools_harness_test sh_test - //bazel/tools:with-tools.sh \
+    //bazel/sh:harness.sh,//pkg:tools.test.sh,//bazel/tools:codex - - \
+    pkg/tools.test.sh codex
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/bun:runner.sh)' \
+    rule //pkg:tools_bun_test sh_test deadline:600 //bazel/sh:deadline.sh \
+    //bazel/tools:with-tools.sh,//bazel/bun:runner.sh,//pkg:b.test.ts,//bazel/tools:codex - - \
+    600 '$(rootpath //bazel/tools:with-tools.sh)' '$(rlocationpath @bun//:bun)' - pkg --junit -- bun test
 } > "$work/wrap.jsonl"
 
 echo "case: the head's graph puts each test in its class's unit and holds what each wrapper runs"
@@ -473,10 +483,15 @@ check "a with_tools_test is the inner its env names, under its own label" \
   "$(has "$list" "go${tab}pkg tags=pulumilive race=off${tab}test-arm64/arm64${tab}//pkg:tools_test")"
 check "a with_tools_test given a deadline is the inner its env names, a race build" \
   "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-arm64/arm64${tab}//pkg:tools_deadline_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh")"
+check "a with_tools_test of a harness holds the harness its runner runs" \
+  "$(has "$list" "harness${tab}pkg/tools.test.sh${tab}test-arm64/arm64${tab}//pkg:tools_harness_test")"
+check "a with_tools_test of the Bun runner, given a deadline, holds the Bun files its run picks" \
+  "$(has "$list" "bun${tab}pkg/b.test.ts${tab}test-arm64/arm64${tab}//pkg:tools_bun_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "nine tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 9)"
+check "ten Go and harness tests, and one Bun file, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 10/1)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no

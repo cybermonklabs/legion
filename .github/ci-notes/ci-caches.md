@@ -94,7 +94,7 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
-the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and the daemon's
+the test-arm64 legs' api_census_test, supervise_table_pins_test and the daemon's
 textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go SDK and reads no
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
@@ -866,9 +866,16 @@ The job's services are not passed: a test that reads one is
 re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
 No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
 Bazel keys what an option line changes in a test's action, a tool a test runs from the runner is in
-`LEGION_RUNNER_TOOLS` or a declared tool, and the pinned Oh My Pi, Claude Code, uv and Codex are
-installed at a path that names the pinned bytes, which only the targets that run them inherit
-(`LEGION_TEST_OMP`, `LEGION_TEST_CLAUDE`, `LEGION_TEST_UV`, `LEGION_TEST_CODEX`).
+`LEGION_RUNNER_TOOLS` or a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
+and the pinned Oh My Pi and uv are installed at a path that names the pinned bytes, which only the
+targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neither is on PATH, the
+runner's identity is the same in a leg that installs one and a leg that does not, so a test leg
+installs each only where a test of its part, or a rule that test's data reaches (a timed service
+test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
+restores, from the selection's `env_inherit`; Oh My Pi in the prepare step of a test-x86_64 leg,
+from Bazel's declared repository of it), and so the docker provider plugin
+(`ENVOY_INFRA_DOCKER_PLUGIN`). A tool on PATH still installs in every leg that runs a test: a leg
+without it would hash it as missing and re-key every test of the leg.
 Postgres read-back remains a separate check of the requested settings.
 The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which the
 ordinary invocation verifies and reads; a target must not override them with `env_inherit`.
