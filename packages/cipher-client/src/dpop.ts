@@ -199,3 +199,48 @@ export async function importDpopKey(pkcs8Pem: string, name: string): Promise<Dpo
   }
   return dpopKey(privateKey, publicJwkOf(privateKey, name));
 }
+
+/** The `typ` of the broker's own session proof (Go's `proof.typeHeader`), which is no DPoP
+ *  proof: it names an enrollment, not a token. */
+export const SESSION_PROOF_TYPE = "agent-secrets-proof+jwt";
+
+/**
+ * A session proof of the enrollment `enrollmentId` for one request, signed with the key `pkcs8Pem`
+ * holds, as Go's `proof.Sign` signs one (`packages/envoy/internal/cipher/proof/sign.go`): `typ`
+ * {@link SESSION_PROOF_TYPE}, `alg` ES256 and the public JWK in the header, and `jti`, `iat`,
+ * `htm`, `htu` and `eid` in the claims. The broker reads it from the `Proof` header of a session
+ * route, such as `GET /v1/enrollments/self`. `htu` is the target URI with no query, as the
+ * broker rebuilds it. `name` says whose key it is; a key that does not parse, or is not P-256, is
+ * refused as {@link importDpopKey} refuses it.
+ */
+export function sessionProof(
+  pkcs8Pem: string,
+  name: string,
+  enrollmentId: string,
+  method: string,
+  url: string
+): string {
+  if (enrollmentId === "") throw new Error(`${name} names no enrollment to prove`);
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(pkcs8Pem);
+  } catch {
+    throw new Error(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
+  }
+  const header = Buffer.from(
+    JSON.stringify({ alg: ALGORITHM, jwk: publicJwkOf(privateKey, name), typ: SESSION_PROOF_TYPE })
+  ).toString("base64url");
+  const claims = {
+    jti: randomUUID(),
+    iat: Math.floor(Date.now() / 1000),
+    htm: method.toUpperCase(),
+    htu: targetUri(url),
+    eid: enrollmentId,
+  };
+  const signingInput = `${header}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}`;
+  const signature = sign("sha256", Buffer.from(signingInput), {
+    key: privateKey,
+    dsaEncoding: "ieee-p1363",
+  });
+  return `${signingInput}.${signature.toString("base64url")}`;
+}
