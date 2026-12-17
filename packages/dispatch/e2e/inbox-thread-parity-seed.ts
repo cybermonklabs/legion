@@ -139,6 +139,12 @@ export async function seedThreadParity(
         : null;
     const issue = artifact === null && kind !== "agent" ? press.issue : null;
     aliases[id] = `${kind}/root`;
+    // The kind's other press row is an ask of the same document, whose id the server makes at
+    // random in each run, so its name is aliased wherever a capture reads it.
+    if (storage === "ask") {
+      const other = press.rows[kind][1].row.replace(/^(reply|agent):/, "");
+      if (other !== id) aliases[other] ??= `${kind}/second`;
+    }
     const table = storage === "message" ? "messages" : "comments";
     const parentColumn = storage === "message" ? "in_reply_to" : "reply_to";
     const prior = JSON.parse(
@@ -164,6 +170,16 @@ export async function seedThreadParity(
     if (storage === "ask") {
       await sql(
         `update asks set created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz, answer = case when answer is null then null else jsonb_set(answer, '{at}', '"2026-01-01T00:00:10Z"') end where id = ${sqlLiteral(id)}::uuid`
+      );
+      // Every read of an answer takes its time from the ask's node (`NodeAnswer.ApplyTo` in
+      // `asks/settle.go`), which Settle writes with the row's, so the node takes the row's time
+      // too: left at the seeding's own, the answer reads newer than every reply below.
+      await sql(
+        `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+          select t.from_kind, t.from_id, t.kind, t.to_kind, a.answer->>'at', now(), t.who, 0, null, true
+          from graph_tuples t join asks a on a.id::text = t.from_id
+          where t.from_kind = 'ask' and t.from_id = ${sqlLiteral(id)} and t.kind = 'answered_at' and t.to_kind = 'value' and t.asserted
+          order by t.seq desc limit 1`
       );
     } else {
       await sql(
@@ -581,7 +597,16 @@ export async function seedDecisionState(
       "",
       "The ledger and the mirrors move in turn.",
       "",
-      ...decisionBlock(STATE_BLOCK, STATE_QUESTION, crossed ? [] : STATE_OPTIONS),
+      ...(crossed
+        ? [
+            `:::ask{#${STATE_BLOCK} urgency="med" multiple="false" state="open"}`,
+            STATE_QUESTION,
+            "",
+            CROSSED_OPTIONS[0],
+            ":::",
+            "",
+          ]
+        : decisionBlock(STATE_BLOCK, STATE_QUESTION, STATE_OPTIONS)),
     ].join("\n"),
     title: "Rollout order",
   });
@@ -658,7 +683,7 @@ async function malformDecision(
   const errors: string[] = [];
   const pages =
     state === "second-list"
-      ? await crossOptionLists(issueKey, context, ["Option A", "Option B"], errors)
+      ? await crossOptionLists(issueKey, context, CROSSED_OPTIONS, errors)
       : [await context.newPage()];
   try {
     const [page] = pages;
@@ -689,10 +714,17 @@ async function malformDecision(
   }
 }
 
-/** Opens the decision in one page per option, all in `context`, has each add its own option list
- *  under the question while neither edit reaches the server or the other page, then lets both
- *  through at once, so the merged block holds two lists, as `ask-concurrent-edit.e2e.ts` crosses
- *  them: no write route can make such a block. */
+/** The options of the crossed decision: the first is a paragraph its block holds under the
+ *  question, and the second is written after it. */
+const CROSSED_OPTIONS = ["Option A", "Option B"] as const;
+
+/** Opens the decision in one page per option, all in `context`, and while neither edit reaches
+ *  the server or the other page has the first make the paragraph holding its option a list and
+ *  the second write its option as a list after that paragraph; then lets both through at once, so
+ *  the merged block holds two lists, as `ask-concurrent-edit.e2e.ts` crosses them: no write route
+ *  can make such a block. A list may stand only last in a block, so each page's list is its last
+ *  block; and the two edits stand at two places, so the lists merge in one order every run, where
+ *  inserts at one place would be ordered by each page's own random client id. */
 async function crossOptionLists(
   issueKey: string,
   context: BrowserContext,
@@ -717,14 +749,18 @@ async function crossOptionLists(
     await transport.sever();
   }
   await Promise.all(
-    opened.map(async ({ option, page }) => {
-      // The option first, then the `- ` input rule before it: inserted into an empty item, the
-      // text lands in the question, since the block hides an empty option while it reads as
-      // malformed.
-      await placeCaret(page, "after", STATE_QUESTION);
-      await page.keyboard.press("Enter");
-      await page.keyboard.insertText(option);
-      await page.keyboard.press("Home");
+    opened.map(async ({ option, page }, index) => {
+      if (index === 0) {
+        await placeCaret(page, "before", option, stateBlock(page));
+      } else {
+        // The option first, then the `- ` input rule before it: inserted into an empty item, the
+        // text lands in the question, since the block hides an empty option while it reads as
+        // malformed.
+        await placeCaret(page, "after", CROSSED_OPTIONS[0], stateBlock(page));
+        await page.keyboard.press("Enter");
+        await page.keyboard.insertText(option);
+        await page.keyboard.press("Home");
+      }
       await page.keyboard.type("- ");
       await expect(stateBlock(page).getByRole("listitem")).toHaveText(option);
     })
