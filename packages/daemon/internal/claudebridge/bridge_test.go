@@ -231,11 +231,13 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     after the bridge's interrupt and the test's "foreign-result" release, a result of another
 //     turn, naming another input or none; after the "own-result" release, the input's own start,
 //     init, re-emission and result;
-//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop]":
+//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop [late]]":
 //     the input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
 //     and after the test's "background" release that turn's result: clean, a provider's 529, or
-//     interrupted. After the "own" release, the input's own rows: its final state alone, its start
-//     and final state, a clean or 529-failing turn of its own, or an immediate exit;
+//     interrupted. With late, the input's queued row comes only after the stop's interrupt is
+//     answered, so the bridge presses the stop before it reads any state of the input. After the
+//     "own" release, the input's own rows: its final state alone, its start and final state, a
+//     clean or 529-failing turn of its own, or an immediate exit;
 //   - a message that holds "<local-command-stdout>" or "<bash-stdout>": no re-emission, and the
 //     message appended as a user row of its input's uuid to the session's transcript
 //     (appendTranscriptRow) before the result, as Claude Code 2.1.310 writes and answers such a
@@ -537,14 +539,21 @@ func fakeClaude() int {
 			if len(fields) < 3 || msg.UUID == "" {
 				return 3
 			}
-			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			stop := len(fields) >= 4 && fields[3] == "stop"
+			late := stop && len(fields) == 5 && fields[4] == "late"
+			if !late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			}
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
-			if len(fields) == 4 && fields[3] == "stop" {
+			if stop {
 				interrupt, err := readPastCancels(read, emit)
 				if err != nil || !interrupt.isInterrupt() {
 					return 3
 				}
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			}
+			if late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			}
 			released("background")
 			background := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
