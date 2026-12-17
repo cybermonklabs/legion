@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
+"""What each test leg of .github/workflows/ci.yaml runs, from the Bazel graph and a pull request's state.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Its one command:
+and .github/scripts/edited-migrations-base.sh its base. Its commands:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
@@ -108,10 +108,27 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
   No job's `if:` reads either.
 
-Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
-::error:: line and exits 1.
+gate --route pull_request --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
+  On a pull request, after select and .github/scripts/ci-targets/pr-state.sh, whether the run tests
+  its head (`decide`, the first row that matches): a state that could not be read tests as select
+  chose; a head that is no longer the pull request's is `stale`; a pull request that carries
+  merge-window:held is `held`; on a run of that label's event, a head whose ci-ok passed in another
+  run is `tested-before`, and one another run tests now is `testing-now`; a pull request whose
+  required review GitHub does not read as approved is `unapproved`; else `test`. Every decision but
+  test rewrites the selection under --out as no test job started (`no_test_selection`). It writes
+  gate.json beside the selection, and appends `decision`, `tests` (`none` for a decision that tests
+  nothing, else empty), `head`, `run` and `why` to $GITHUB_OUTPUT, with `legs` and `timeouts`
+  again where it rewrote the selection, which the job's outputs then read. A label run reads
+  --head-runs, which it refuses to miss; a push run reads none.
+
+approved --state <pr-state.json> --head-runs <file>
+  For .github/workflows/ci-approved.yaml, after an approval: prints whether to re-run the head's
+  newest run whose gate tested nothing, wait for a run of the head that has not decided, fail on a
+  state it could not read, or do nothing, and why.
+
+Run from the repository's root. BAZEL names the Bazel command (default: bazel). select and gate
+read GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
+Actions sets them, and select CI_DAILY_PAIR. A refusal prints an ::error:: line and exits 1.
 """
 
 import argparse
@@ -192,6 +209,16 @@ LEG_BUILD_MINUTES = 15
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
+# The pull-request gate (gate, below): the label the merge window writes while it holds a pull
+# request (dispatch://INFRA-7964/spec#b-r-ci-gate), the actions of a push run, and the review
+# decision GitHub gives a pull request whose required review stands.
+HELD_LABEL = "merge-window:held"
+PUSH_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
+LABEL_ACTIONS = ("labeled", "unlabeled")
+APPROVED = "APPROVED"
+# What a pull-request run does: test its head, or one of the decisions that test nothing.
+NO_TEST_DECISIONS = ("held", "stale", "unapproved", "tested-before", "testing-now")
+DECISIONS = ("test", *NO_TEST_DECISIONS)
 
 
 class Refusal(Exception):
@@ -806,6 +833,209 @@ def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
+def read_json(path, what):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as error:
+        raise Refusal(f"{what} ({path}) could not be read as JSON: {one_line(str(error))}")
+
+
+def gate_event(event):
+    """The run a pull_request event starts, from its payload: `push` for a push run (PUSH_ACTIONS)
+    or `held-label` for a run of HELD_LABEL's labeled or unlabeled event, and the head the event
+    carries. ci.yaml starts `targets` on no other pull_request event, so any other is refused."""
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    if not isinstance(pull, dict):
+        raise Refusal("the event payload holds no pull_request, and the gate decides a pull_request run alone")
+    action = event.get("action")
+    label = (event.get("label") or {}).get("name")
+    if action in PUSH_ACTIONS:
+        kind = "push"
+    elif action in LABEL_ACTIONS and label == HELD_LABEL:
+        kind = "held-label"
+    else:
+        raise Refusal(f"a pull_request event of action {action!r}{f' for label {label!r}' if label else ''} has no gate: "
+                      f"ci.yaml starts targets on {', '.join(PUSH_ACTIONS)} and on {HELD_LABEL}'s "
+                      f"{' and '.join(LABEL_ACTIONS)} alone")
+    head = (pull.get("head") or {}).get("sha")
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise Refusal(f"the event's pull request head is {head!r}, not a commit id")
+    return kind, head
+
+
+def read_state(path):
+    """pr-state.sh's read of the pull request, either {"unread": true, "why": ...} or its current
+    head, labels and review decision. A file of any other shape is a fault of the reader, so it is
+    refused rather than read as either."""
+    state = read_json(path, "the pull request's state")
+    if isinstance(state, dict) and state.get("unread") is True and isinstance(state.get("why"), str):
+        return state
+    if not (isinstance(state, dict) and isinstance(state.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", state["head"])
+            and isinstance(state.get("labels"), list) and all(isinstance(label, str) for label in state["labels"])
+            and (state.get("review_decision") is None or isinstance(state.get("review_decision"), str))
+            and isinstance(state.get("draft"), bool) and isinstance(state.get("state"), str)):
+        raise Refusal(f"the pull request's state ({path}) is neither unread nor a head, its labels, its review decision, "
+                      f"its draft flag and its state: {one_line(json.dumps(state))}")
+    return state
+
+
+def read_head_runs(path):
+    """pr-state.sh --head-runs' read of the head's other runs: the runs of ci.yaml whose ci-ok
+    passed at the head (`passed`), and each other pull_request run of ci.yaml at the head with its
+    status and its gate decision, null where its ci-targets of its current attempt holds none
+    (`runs`). Unread, it holds nothing; a run that reads it and finds no file is refused."""
+    runs = read_json(path, "the head's other runs")
+    if isinstance(runs, dict) and runs.get("unread") is True:
+        print(f"gate: the head's other runs could not be read ({runs.get('why')}), so none is counted", file=sys.stderr)
+        return {"passed": [], "runs": []}
+    if not (isinstance(runs, dict) and isinstance(runs.get("passed"), list) and all(is_run_id(run) for run in runs["passed"])
+            and isinstance(runs.get("runs"), list)
+            and all(isinstance(run, dict) and is_run_id(run.get("id")) and isinstance(run.get("status"), str)
+                    and (run.get("decision") is None or run.get("decision") in DECISIONS) for run in runs["runs"])):
+        raise Refusal(f"the head's other runs ({path}) are neither unread nor passed runs and runs with their status "
+                      f"and decision: {one_line(json.dumps(runs))}")
+    return runs
+
+
+def is_run_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def decide(kind, event_head, state, head_runs):
+    """The gate's decision, (decision, head, run, why): the first row of "What a run does" in
+    dispatch://INFRA-7964/spec ("The CI gate") that matches, with the approval gate of INFRA-6469
+    (dispatch://INFRA-6469/ask/22e20d53-124b-4d57-930a-a5d3e84e8ab8) as the row before the last:
+    a pull request's test jobs run only while GitHub reads its required review as approved, which
+    the repository keeps through later pushes. head is the pull request's current head (the
+    event's where the state is unread), run the run that tested-before and testing-now name."""
+    if state.get("unread"):
+        return ("test", event_head, None, f"the pull request's state could not be read ({state['why']}), so this run "
+                "tests its head as it would with no gate")
+    head = state["head"]
+    if head != event_head:
+        return ("stale", head, None, f"this run's head {event_head} is no longer the pull request's head: a newer head "
+                f"exists, {head}, whose own run tests it")
+    if HELD_LABEL in state["labels"]:
+        return ("held", head, None, f"the merge window holds this pull request (label {HELD_LABEL}), so this run ran "
+                f"no test; the merge-window check run on {head} names the holder")
+    if kind == "held-label":
+        if head_runs["passed"]:
+            run = head_runs["passed"][0]
+            return ("tested-before", head, run, f"run {run} already tested {head} and its ci-ok passed, so the hold's "
+                    f"end needs no second test of it")
+        testing = [run["id"] for run in head_runs["runs"] if run["status"] != "completed" and run["decision"] == "test"]
+        if testing:
+            return ("testing-now", head, testing[0], f"run {testing[0]} tests {head} now, and its ci-ok is the head's verdict")
+    if state["review_decision"] != APPROVED:
+        return ("unapproved", head, None, f"not tested: {head} needs an approving review. A pull request's CI runs its "
+                f"test jobs once an approving review stands on it (GitHub's review decision reads "
+                f"{state['review_decision'] or 'none'} now); the approval re-runs this run, which then tests the head")
+    return ("test", head, None, f"{head} is the pull request's head, an approving review stands, and no hold does")
+
+
+def no_test_selection(out, route):
+    """Rewrites the selection under out as the one selection of every decision but test: no test
+    job starts (each one's `if:` reads the gate's `tests` output), so `started` names none and no
+    reader of the run's evidence is owed a leg's artifact; each job keeps one leg, the entry select
+    wrote for its first leg emptied (no label, every flag false, no inherited variable), as the
+    manifest's shape; and browser-expected.json lists no target, so ci-ok's browser rows owe none.
+    Returns the `legs` and `timeouts` outputs."""
+    manifest = out / "selection.json"
+    selection = read_json(manifest, "the selection")
+    table = read_table()
+    legs, timeouts = {}, {}
+    for job in JOBS:
+        first = ((selection.get("legs") or {}).get(job) or {}).get("1")
+        if not isinstance(first, dict):
+            raise Refusal(f"the selection ({manifest}) holds no first leg of {job} to empty")
+        legs[job] = {"1": {key: ([] if isinstance(value, list) else False if isinstance(value, bool)
+                                 else 0 if is_seconds(value) else value) for key, value in first.items()}}
+        for part in (out / "parts").glob(f"{job}-*.txt"):
+            part.unlink()
+        (out / "parts" / f"{job}-1.txt").write_text("")
+        limit, setup = limit_minutes(table, job)
+        timeouts[f"{job}-1"] = leg_minutes(limit, setup, 0)
+    selection.update({"route": route, "started": [], "complete": True, "legs": legs})
+    manifest.write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
+    (out / "browser-expected.json").write_text(json.dumps({"targets": []}, indent=2) + "\n")
+    return {job: [1] for job in JOBS}, timeouts
+
+
+def gate(args):
+    if args.route != "pull_request":
+        raise Refusal(f"the gate decides a run of the pull_request route alone, not of {args.route!r}")
+    kind, event_head = gate_event(read_json(args.event, "the event payload"))
+    state = read_state(args.state)
+    # A push run reads no other run of its head: it tests as with no gate where it may test.
+    head_runs = read_head_runs(args.head_runs) if kind == "held-label" else {"passed": [], "runs": []}
+    decision, head, run, why = decide(kind, event_head, state, head_runs)
+    out = Path(args.out)
+    outputs = {"decision": decision, "tests": "" if decision == "test" else "none", "head": head,
+               "run": "" if run is None else str(run), "why": why}
+    if decision != "test":
+        legs, timeouts = no_test_selection(out, args.route)
+        outputs["legs"] = json.dumps(legs, sort_keys=True, separators=(",", ":"))
+        outputs["timeouts"] = json.dumps(timeouts, sort_keys=True, separators=(",", ":"))
+    record = {"decision": decision, "kind": kind, "head": head, "event_head": event_head, "run": run, "why": why,
+              "read": not state.get("unread"), "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "")}
+    (out / "gate.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a") as handle:
+            handle.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as handle:
+            handle.write(f"**{decision}**: {why}\n")
+    print(f"gate: {decision}: {why}", file=sys.stderr)
+
+
+def approved(args):
+    """What an approval's run (ci-approved.yaml) does for the pull request's current head, printed
+    as one JSON object: `rerun` the head's newest run whose gate tested nothing, `wait` for a run of
+    the head whose decision is not known yet, `fail` where the state could not be read, or `none`
+    with why."""
+    state = read_state(args.state)
+    unread = read_json(args.head_runs, "the head's other runs")
+    head_runs = read_head_runs(args.head_runs)
+
+    def answer(action, why, run=None):
+        print(json.dumps({"action": action, "run": run, "why": why}, sort_keys=True))
+
+    if state.get("unread"):
+        return answer("fail", f"the pull request's state could not be read ({state['why']})")
+    if isinstance(unread, dict) and unread.get("unread") is True:
+        return answer("fail", f"the head's runs could not be read ({unread.get('why')})")
+    head = state["head"]
+    if state["state"] != "OPEN" or state["draft"]:
+        return answer("none", f"the pull request is {'a draft' if state['draft'] else state['state'].lower()}: its "
+                      "next ready run decides")
+    if HELD_LABEL in state["labels"]:
+        return answer("none", f"the merge window holds the pull request ({HELD_LABEL}): the label's removal starts its test")
+    if state["review_decision"] != APPROVED:
+        return answer("none", f"no approving review stands (GitHub's review decision reads "
+                      f"{state['review_decision'] or 'none'})")
+    if head_runs["passed"]:
+        return answer("none", f"run {head_runs['passed'][0]} already tested {head} and its ci-ok passed")
+    runs = sorted(head_runs["runs"], key=lambda run: run["id"], reverse=True)
+    tested = [run for run in runs if run["decision"] == "test"]
+    if tested:
+        verb = "tests" if tested[0]["status"] != "completed" else "tested"
+        return answer("none", f"run {tested[0]['id']} {verb} {head}; its result is the head's")
+    pending = [run for run in runs if run["status"] != "completed" and run["decision"] is None]
+    if pending:
+        return answer("wait", f"run {pending[0]['id']} of {head} has not decided yet", pending[0]["id"])
+    gated = [run for run in runs if run["decision"] in NO_TEST_DECISIONS]
+    if not gated:
+        return answer("none", f"no run of {head} decided anything to re-run: GitHub starts no pull_request run for a head "
+                      "that conflicts with its base, and a draft's run decides nothing; a push starts the head's run")
+    if gated[0]["status"] != "completed":
+        return answer("wait", f"run {gated[0]['id']} of {head} decided {gated[0]['decision']} and has not ended", gated[0]["id"])
+    return answer("rerun", f"run {gated[0]['id']} decided {gated[0]['decision']} at {head}, before the approval",
+                  gated[0]["id"])
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -817,6 +1047,17 @@ def main(argv):
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
+    gater = commands.add_parser("gate")
+    gater.add_argument("--route", required=True)
+    gater.add_argument("--event", required=True, help="the event payload, GITHUB_EVENT_PATH")
+    gater.add_argument("--state", required=True, help="pr-state.sh's pr-state.json")
+    gater.add_argument("--head-runs", required=True, help="pr-state.sh --head-runs' head-runs.json, read on a label run")
+    gater.add_argument("--out", required=True, help="the selection's directory, which select wrote")
+    gater.set_defaults(run=gate)
+    approver = commands.add_parser("approved")
+    approver.add_argument("--state", required=True, help="pr-state.sh's pr-state.json")
+    approver.add_argument("--head-runs", required=True, help="pr-state.sh --head-runs' head-runs.json")
+    approver.set_defaults(run=approved)
     args = parser.parse_args(argv)
     try:
         args.run(args)
