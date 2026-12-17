@@ -708,13 +708,15 @@ func (m GitHubApp) base() string {
 // such a token can make, GET /installation/repositories?per_page=1: true for 200, false for 401
 // (GitHub ended the token: its installation was removed, or uninstalled and installed again), and
 // an error for any other answer or none, which says nothing either way. One attempt, under ctx's
-// bound: the broker asks it only once GitHub has refused the token a call carried.
+// bound: the broker asks it only once GitHub has refused the token a call carried. It sends with
+// m.HTTP, or with ownClient, the client every mint call of a nil HTTP sends with (mintCall), so the
+// check reaches GitHub as the mint it checks did.
 func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
 	}
-	answer, err := cmp.Or(m.HTTP, http.DefaultClient).Do(request)
+	answer, err := cmp.Or(m.HTTP, ownClient).Do(request)
 	if err != nil {
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
