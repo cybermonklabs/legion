@@ -1,0 +1,24 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1614,12 +1614,15 @@
+     decisionFooter === undefined ||
+     earlyForm?.kind !== "ready" ? null : (
+       <>
+-        <AskBlockHeaderContent
+-          ask={decisionAsk}
+-          choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
+-          facts={earlyForm.facts}
+-          owner={decision.owner}
+-        />
++        {/* A built control: a retired question's header, and its recipients' actions, withheld. */}
++        {earlyForm.retired ? null : (
++          <AskBlockHeaderContent
++            ask={decisionAsk}
++            choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
++            facts={earlyForm.facts}
++            owner={decision.owner}
++          />
++        )}
+         {earlyForm.retired ? (
+           <p className={`mb-2 text-sm font-medium ${textMutedOnSurfaceMuted}`}>
+             This document is retired.

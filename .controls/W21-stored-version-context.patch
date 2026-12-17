@@ -1,0 +1,19 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1840,7 +1840,15 @@
+   item: string;
+ }): ReactNode {
+   const text = useQuery({
+-    queryFn: () => api.getArtifactTextWithBlocks(artifactId),
++    queryFn: async () => {
++      const stored = await api.getArtifact(artifactId);
++      const latest = stored.versions?.at(-1)?.number ?? 1;
++      const response = await fetch(
++        `/api/v1/artifacts/${artifactId}/versions/${latest}?blocks=true`,
++        { headers: { "Dispatch-Asks": "1", "Dispatch-Trees": "1" } }
++      );
++      return (await response.json()) as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>;
++    },
+     queryKey: ["artifact", artifactId, "text", "blocks"],
+   });
+   const root = useRef<HTMLDivElement>(null);
