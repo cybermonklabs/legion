@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { isText } from "../api/artifact-version";
@@ -28,6 +28,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { observedSince, readsInFlight } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -2351,4 +2352,36 @@ test("API client exposes the current state with a stale state-write conflict", a
     );
 
   expect(error).toMatchObject({ code: "STATE_STALE", state: staleState, status: 409 });
+});
+
+test("each answer's decoded body is observed, a repeated path each time and a refusal too, and trees false sends no tree header", async () => {
+  const issue = JSON.stringify({ key: "CORE-1", title: "Review the spec" });
+  const refusal = JSON.stringify({ code: "NOT_FOUND", error: "no issue" });
+  const stub = stubFetch((request) =>
+    request.path.endsWith("/CORE-404")
+      ? new Response(refusal, { headers: { "Content-Type": "application/json" }, status: 404 })
+      : new Response(issue, { headers: { "Content-Type": "application/json" } })
+  );
+  const api = createApiClient(stub.fetch);
+  // A time no other case's reads ended at, so the window holds this case's reads alone.
+  const mark = 9_000_000_000;
+  const now = spyOn(performance, "now").mockReturnValue(mark);
+  try {
+    await api.get("/api/v1/issues/{key}", { key: "CORE-1" });
+    await api.get("/api/v1/issues/{key}", { key: "CORE-1" }, undefined, { trees: false });
+    await api.get("/api/v1/issues/{key}", { key: "CORE-404" }).catch(() => undefined);
+
+    expect(observedSince(mark).reads.map((read) => [read.path, read.bytes])).toEqual([
+      ["/api/v1/issues/CORE-1", issue.length],
+      ["/api/v1/issues/CORE-1", issue.length],
+      ["/api/v1/issues/CORE-404", refusal.length],
+    ]);
+    expect(readsInFlight()).toBe(0);
+    const trees = stub.requests.map((request) =>
+      new Headers(request.init?.headers).get("Dispatch-Trees")
+    );
+    expect(trees).toEqual(["1", null, "1"]);
+  } finally {
+    now.mockRestore();
+  }
 });
