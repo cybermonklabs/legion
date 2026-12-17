@@ -15827,7 +15827,7 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 // calls, compared by count and content in its order.
 func identifierPairMints(spec identifierConcurrentCalls, left, right []map[string]any, keys map[string]*rsa.PublicKey, lWin, rWin identifierTimeWindow, binder *identifierIDBinder, res *identifierComparisonResult) ([]map[string]any, []map[string]any) {
 	at := "effect:" + spec.Log + "-calls"
-	answered := func(call map[string]any) bool { return spec.Mint.matches(call) && identifierMintAnswered(call) }
+	answered := func(call map[string]any) bool { return spec.Mint.matches(call) }
 	mints := func(calls []map[string]any) int {
 		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !answered(call) }))
 	}
