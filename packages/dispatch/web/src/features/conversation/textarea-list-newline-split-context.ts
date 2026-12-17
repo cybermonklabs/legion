@@ -4,6 +4,7 @@ import { type BreakRun, type Mark, relocatedClose } from "./textarea-list-inline
 import {
   type ListMarker,
   newMarkerColumns,
+  newMarkerPadding,
   nextMarker,
   TASK_BOX_WIDTH,
   uncheckedBox,
@@ -289,7 +290,7 @@ function newMarkerOf(
     if (after > 0 && isEmptyItemChain(text, after)) token = head.token;
   }
   if (leftLine.bullet !== undefined) token = leftLine.bullet;
-  const padding = " ".repeat(atEnd ? 1 : Math.max(1, head.width - token.length));
+  const padding = " ".repeat(newMarkerPadding(head, token, !atEnd));
   const newHead = newMarkerColumns(lead, token, padding);
   return {
     newHead,

@@ -2,7 +2,13 @@ import { boxBlocks, micromarkBlocks, sourceLine } from "./textarea-list-box-read
 import { newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { codeSpanAt } from "./textarea-list-inline";
-import { lineColumn, markerAt, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
+import {
+  lineColumn,
+  markerAt,
+  opensWithBlockOpener,
+  opensWithBox,
+  taskBoxAt,
+} from "./textarea-list-marker";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { markerLineBox, opensTaskWords } from "./textarea-list-place";
 import {
@@ -22,20 +28,9 @@ import { holdsBlocks, inParagraph, itemsInItems } from "./textarea-list-tree";
  * openings of the written item (`escapeLineOpenings`), with the rule of each.
  */
 
-/** The characters that can open block syntax at the start of a line's words: a list marker or a
- *  number, a heading, a heading's underline, a thematic break, a quote, a code fence, an HTML
- *  block, a table's row, a directive or a reference definition. */
-const BLOCK_OPENER = /^[-+*#=_>`~<|:[\d]/;
-
 /** The digits of a number before its `.` or `)`: a backslash that keeps the number words goes
  *  after them, before that punctuation. */
 const NUMBER_DIGITS = /^\d+(?=[.)])/;
-
-/** Whether `line`, whose words start at `column` of their line, opens with a task's box GFM reads
- *  there (`taskBoxAt`), then a blank or the line's end. */
-function opensWithBox(line: string, column: number): boolean {
-  return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
-}
 
 /** The kinds of `blocks` in document order, through each block that holds blocks (`holdsBlocks`). */
 function blockKinds(blocks: readonly Block[]): string {
@@ -168,7 +163,7 @@ function leftLineEscape(
   edits: readonly SourceEdit[]
 ): number | undefined {
   const line = text.slice(words, cut);
-  if (!BLOCK_OPENER.test(line)) return undefined;
+  if (!opensWithBlockOpener(line, { digits: true })) return undefined;
   const at = words + (NUMBER_DIGITS.exec(line)?.[0].length ?? 0);
   if (!lazy && emptyItemChain(`${line}${closing}`)) return at;
   const written = editedText(text, edits);
@@ -287,7 +282,10 @@ function paragraphOpeningWords(
       for (let at = lineStart(text, Math.max(start, from)); ; ) {
         const words = sourceLine(text, at).contentStart;
         const slice = text.slice(words, lineEndAt(text, at));
-        if (BLOCK_OPENER.test(slice) && !opensWithBox(slice, lineColumn(text, words))) {
+        if (
+          opensWithBlockOpener(slice, { digits: true }) &&
+          !opensWithBox(slice, lineColumn(text, words))
+        ) {
           const literal = block.children.some(
             (node) =>
               node.type === "text" &&
@@ -463,11 +461,11 @@ function tabBoxEscapes(
   edits: SourceEdit[],
   caret: number
 ): number {
-  // `written` holds the edits as they stand before the loop puts a backslash among them, so a
-  // box's place there comes from those edits alone; the caret counts each backslash put so far.
+  // `written` and `inWritten` hold the edits as they stand before the loop puts a backslash among
+  // them, so a box's place there comes from those edits alone; the caret's test reads the edits as
+  // they stand at each box, so it counts each backslash put so far.
   const written = editedText(text, edits);
   const inWritten = placeAfter([...edits]);
-  const placed = placeAfter(edits);
   let lineCaret = caret;
   const items = [found.item, ...Array.from(itemsInItems(found.item.children), (each) => each.item)];
   for (const item of items) {
@@ -479,7 +477,7 @@ function tabBoxEscapes(
     if (!text.startsWith("[\t]", at) || !opensTaskWords(text, itemAt, at, end)) continue;
     if (covered(edits, at, at + 1) || taskBoxAt(text, at, "gfm")) continue;
     if (!taskBoxAt(written, inWritten(at), "gfm")) continue;
-    if (placed(at) < lineCaret + leftLine.shift) lineCaret++;
+    if (placeAfter(edits)(at) < lineCaret + leftLine.shift) lineCaret++;
     putEdit(edits, { end: at, start: at, text: "\\" });
   }
   return lineCaret;

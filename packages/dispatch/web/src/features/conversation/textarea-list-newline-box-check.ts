@@ -1,12 +1,15 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import {
+  boxSpelledAt,
   lineColumn,
   markerAt,
   markerToken,
+  newMarkerPadding,
   numberedMarker,
+  opensWithBlockOpener,
+  opensWithBox,
   TASK_BOX_WIDTH,
-  taskBoxAt,
   taskBoxState,
 } from "./textarea-list-marker";
 import { caretPlaced } from "./textarea-list-newline-caret-check";
@@ -103,7 +106,7 @@ function escapesAt(edits: readonly SourceEdit[], at: number): number {
 function moveOf({ before, edits, names, place, result, text }: ByteRule, block: ReadBlock): number {
   const { intent, item } = names;
   const split = intent.kind === "split" && block === item;
-  const lead = split ? (before.find((each) => each.holder === item) ?? item) : block;
+  const lead = split ? (firstIn(before, item) ?? item) : block;
   const at = place(lead.at) - escapesAt(edits, lead.at);
   const line = lineStart(result, at);
   const newMarker =
@@ -124,24 +127,18 @@ function moveOf({ before, edits, names, place, result, text }: ByteRule, block: 
         marker;
 }
 
-/** The characters that can open block syntax at the start of a line's words, as CommonMark and
- *  Dispatch read them: a list's bullet, a heading, a heading's underline, a thematic break, a
- *  quote, a code fence, an HTML block, a table's row, a directive or a reference definition. */
-const BLOCK_OPENERS = /^[-+*#=_>`~<|:[]/;
-
 /** Whether the backslash that `edit` puts in at the content of a line of an affected block escapes
  *  what the key's escape pass escapes there: a character that can open block syntax
- *  (`BLOCK_OPENERS`), but a task's box only where GFM reads it as one at the column the backslash
- *  takes, before a blank or the line's end, as a move can make words a task's box. Whether the
- *  escaped character would open block syntax without it is left to check 1's readings. */
+ *  (`opensWithBlockOpener`), but a task's box only where GFM reads it as one at the column the
+ *  backslash takes, before a blank or the line's end (`opensWithBox`), as a move can make words a
+ *  task's box. Whether the escaped character would open block syntax without it is left to check
+ *  1's readings. */
 function escapesOpening({ edits, place, result, text }: ByteRule, edit: SourceEdit): boolean {
   const escaped = text.slice(edit.start, lineEndAt(text, edit.start));
-  if (!/^\[[ \txX]\]/.test(escaped)) return BLOCK_OPENERS.test(escaped);
+  // A backslash keeps a number words only after its digits, which `inPrefix` takes there.
+  if (!boxSpelledAt(escaped, 0)) return opensWithBlockOpener(escaped, { digits: false });
   const box = place(edit.start);
-  const column = lineColumn(result, box - escapesAt(edits, edit.start));
-  return (
-    taskBoxAt(result, box, "gfm", column) && /^(?:[ \t]|$)/.test(escaped.slice(TASK_BOX_WIDTH))
-  );
+  return opensWithBox(escaped, lineColumn(result, box - escapesAt(edits, edit.start)));
 }
 
 /** Whether `edit` changes `line`, a line of an affected block that the intent does not write, only
@@ -312,6 +309,32 @@ function take(matched: Matched, block: ReadBlock): boolean {
   return true;
 }
 
+/** Whether the marker that a form writes at `at` in `written` for `split` takes the columns of
+ *  blanks after it that the key writes there (`newMarkerPadding`) after a marker of the list of
+ *  `item`, the split item, as `text`, the text before the key, reads it: its line holds words where
+ *  anything stands past those blanks, but for a split that leaves the new marker line no words. */
+function paddedAsKey(
+  text: string,
+  written: string,
+  split: SplitIntent,
+  item: ReadBlock,
+  at: number
+): boolean {
+  const token = markerToken(written, at);
+  if (token === undefined) return false;
+  const tokenEnd = at + token.length;
+  const lineEnd = lineEndAt(written, tokenEnd);
+  const words = written.slice(tokenEnd, lineEnd).search(/[^ \t]/);
+  const holdsWords = !split.bare && words !== -1;
+  // The split item's marker is read only where its width counts: reading the text before the key
+  // again can cost a parse once the forms' readings have taken its place in the cache.
+  const head = holdsWords ? markerAt(text, item.at) : { width: 0 };
+  if (head === undefined) return false;
+  const blanksEnd = words === -1 ? lineEnd : tokenEnd + words;
+  const padding = lineColumn(written, blanksEnd) - lineColumn(written, tokenEnd);
+  return padding === newMarkerPadding(head, token, holdsWords);
+}
+
 /** Check 1 on `block`, the item a split names, whose holder's image `expected` holds: the split
  *  item and the item the split adds are two items that read as it did, right in `expected`, found
  *  by the intent, not by the caret. In a split at the start, the old marker is the new empty item
@@ -323,10 +346,8 @@ function take(matched: Matched, block: ReadBlock): boolean {
  *  holder, where no item would match it, while a marker the readers do not read as an item at all
  *  is no error of the plan. On a new marker line with no words and on the one that leads the split
  *  item at its start, the plan errs too where that marker takes other columns of blanks after it
- *  than the key writes there: one space on a new marker line with no words and on a line that
- *  holds nothing past the marker, and else the padding that keeps the split item's content column
- *  after a marker as wide. The split item keeps its task state, and the item the split adds takes
- *  an unchecked box where the intent asks for one and none otherwise. */
+ *  than the key writes there (`paddedAsKey`). The split item keeps its task state, and the item
+ *  the split adds takes an unchecked box where the intent asks for one and none otherwise. */
 function matchSplitItem(
   check: CheckOne,
   matched: Matched,
@@ -367,18 +388,13 @@ function matchSplitItem(
   if (split.lead >= 0 && marker.at - lineStart(written, marker.at) !== split.lead) {
     return { ...failure(names.item, reason, block), misplaced: true };
   }
-  if (split.lead >= 0 && (split.bare || split.start)) {
-    const token = markerToken(written, marker.at) ?? "";
-    const tokenEnd = marker.at + token.length;
-    const lineEnd = lineEndAt(written, tokenEnd);
-    const blanks = /^[ \t]*/.exec(written.slice(tokenEnd, lineEnd))?.[0] ?? "";
-    const holds = !split.bare && tokenEnd + blanks.length < lineEnd;
-    const width = holds ? (markerAt(text, names.item.at)?.width ?? 0) : 0;
-    const padding = lineColumn(written, tokenEnd + blanks.length) - lineColumn(written, tokenEnd);
-    if (padding !== Math.max(1, width - token.length)) {
-      const padded = "the marker the key writes is padded otherwise than its item";
-      return { ...failure(names.item, padded, block), misplaced: true };
-    }
+  if (
+    split.lead >= 0 &&
+    (split.bare || split.start) &&
+    !paddedAsKey(text, written, split, names.item, marker.at)
+  ) {
+    const padded = "the marker the key writes is padded otherwise than its item";
+    return { ...failure(names.item, padded, block), misplaced: true };
   }
   matched.images.set(block, kept);
   matched.added = fresh;

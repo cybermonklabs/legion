@@ -31,6 +31,12 @@ export function lineColumn(text: string, at: number): number {
   return column;
 }
 
+/** Whether `text` spells a task's box at `at` as some reader reads one (`TaskBox`): `[`, then a
+ *  space, `x`, `X` or a tab, then `]`. Whether a reader reads it there is `taskBoxAt`'s. */
+export function boxSpelledAt(text: string, at: number): boolean {
+  return text[at] === "[" && text[at + 2] === "]" && /[ \txX]/.test(text[at + 1]);
+}
+
 /** Whether `text` holds a task's box at `at`, as `box` reads one (`TaskBox`), where `at` stands at
  *  `column` of its line: the column it stands at in `text`, or that of the place a key writes the
  *  box at. */
@@ -40,7 +46,7 @@ export function taskBoxAt(
   box: TaskBox,
   column = lineColumn(text, at)
 ): boolean {
-  if (text[at] !== "[" || text[at + 2] !== "]") return false;
+  if (!boxSpelledAt(text, at)) return false;
   const state = text[at + 1];
   if (state === " " || state === "x") return true;
   return box === "gfm" && (state === "X" || (state === "\t" && column % 4 === 2));
@@ -48,6 +54,23 @@ export function taskBoxAt(
 
 /** The characters of a task's box (`taskBoxAt`): `[`, its state and `]`. */
 export const TASK_BOX_WIDTH = 3;
+
+/** Whether `line`, whose words start at `column` of their line, opens with a task's box GFM reads
+ *  there (`taskBoxAt`), then a blank or the line's end. */
+export function opensWithBox(line: string, column: number): boolean {
+  return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
+}
+
+/** Whether `words`, the start of a line's words, opens with a character that can open block syntax
+ *  there, as CommonMark and Dispatch read it: a list's bullet or, where `digits` asks for it, a
+ *  number, a heading, a heading's underline, a thematic break, a quote, a code fence, an HTML
+ *  block, a table's row, a directive or a reference definition. */
+export function opensWithBlockOpener(
+  words: string,
+  { digits }: { readonly digits: boolean }
+): boolean {
+  return /^[-+*#=_>`~<|:[]/.test(words) || (digits && /^\d/.test(words));
+}
 
 /** The state of the task's box that starts at `at` in `text` (`taskBoxAt`): `x` for a checked box,
  *  `x` or `X`, and a space for an unchecked one. */
@@ -179,6 +202,17 @@ export function markerToken(text: string, at: number): string | undefined {
   const token = /[-+*]|\d{1,9}[.)]/y;
   token.lastIndex = at;
   return token.exec(text)?.[0];
+}
+
+/** The columns of blanks a key writes after `token`, a new marker of the list of the item whose
+ *  marker `head` reads: one where the new marker's line holds no words, and else those that keep
+ *  that item's content column after a marker as wide, at least one (`holdsWords`). */
+export function newMarkerPadding(
+  head: Pick<ListMarker, "width">,
+  token: string,
+  holdsWords: boolean
+): number {
+  return holdsWords ? Math.max(1, head.width - token.length) : 1;
 }
 
 /** The columns from a new marker `token`, with `padding` after it, to its item's content

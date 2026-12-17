@@ -1,9 +1,16 @@
 import { sourceLine } from "./textarea-list-box-reading";
-import { afterOpeners, codeBetween, splitMarks, trailingBreakAt } from "./textarea-list-inline";
+import {
+  afterOpeners,
+  codeBetween,
+  type Mark,
+  splitMarks,
+  trailingBreakAt,
+} from "./textarea-list-inline";
 import {
   labelBeforeMarker,
   markerAt,
   markerToken,
+  newMarkerPadding,
   TASK_BOX_WIDTH,
   uncheckedBox,
 } from "./textarea-list-marker";
@@ -117,7 +124,7 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   let kept: number | undefined = split.box ? start : undefined;
   if (!split.box && head !== undefined) {
     const token = markerToken(written, fresh.at) ?? "";
-    const padding = Math.max(1, head.width - token.length);
+    const padding = newMarkerPadding(head, token, true);
     kept = fresh.at + token.length + padding;
     const blanksAfter =
       /[ \t]/.test(text[split.cut] ?? "") &&
@@ -171,6 +178,15 @@ export function caretPlaced(check: CaretForm): Failure | undefined {
   };
 }
 
+/** The item the newline key acts on from the start of `inner`, the mark that `place`, the place of
+ *  a caret before the key, stands in, where the mark's words hold nothing but blanks before that
+ *  place: the editor's caret stands before the mark there (`newlineItem`). Undefined elsewhere. */
+function markStart(text: string, place: number, inner: Mark): NewlineItem | undefined {
+  return /^\s*$/u.test(codeBetween(text, inner.wordsStart, place))
+    ? newlineItem(text, inner.start)
+    : undefined;
+}
+
 /** The places where the newline key may cut the words of the item `located` reads for a caret
  *  before the key (`newlineItem`): where it splits them (`wordsSplitPlace`), and where it splits at
  *  an edge of what that place stands in: the start of a hard break of spaces it stands before or
@@ -178,8 +194,7 @@ export function caretPlaced(check: CaretForm): Failure | undefined {
  *  in where nothing but blanks of the link's words follows it, after which the new item starts,
  *  but before or among such a break only where nothing but blanks follows the link in its
  *  paragraph, as words after it open with the break; and the places for a caret at the start of
- *  the mark it stands in where nothing but blanks of the mark's words stands before it, where the
- *  editor's caret stands. */
+ *  the mark it stands in (`markStart`). */
 function caretCuts(text: string, located: NewlineItem): Set<number> {
   const { found, head, nodes, offset } = located;
   const { place } = wordsSplitPlace(text, found.item, head, nodes, offset);
@@ -188,36 +203,30 @@ function caretCuts(text: string, located: NewlineItem): Set<number> {
   if (spaces !== undefined) cuts.add(spaces.start);
   const inner = splitMarks(text, nodes, place).marks.at(-1);
   if (inner === undefined) return cuts;
-  const blank = (from: number, to: number) => /^\s*$/u.test(codeBetween(text, from, to));
   const wordsEnd = nodes.at(-1)?.position?.end.offset ?? inner.end;
   const linkEnds =
     !inner.flanking &&
     !inner.code &&
-    blank(place, inner.wordsEnd) &&
+    /^\s*$/u.test(codeBetween(text, place, inner.wordsEnd)) &&
     (spaces === undefined || /^\s*$/u.test(text.slice(inner.end, wordsEnd)));
   if (linkEnds) cuts.add(inner.end);
-  const outer = blank(inner.wordsStart, place) ? newlineItem(text, inner.start) : undefined;
+  const outer = markStart(text, place, inner);
   if (outer !== undefined) for (const cut of caretCuts(text, outer)) cuts.add(cut);
   return cuts;
 }
 
 /** Whether the newline key acts right after a task's box that ends at `boxEnd` for the caret
  *  `located` reads (`newlineItem`): where it stands there, or at the end of its line's words in a
- *  mark whose words hold nothing but blanks before it, where the editor's caret stands before that
- *  mark, from the mark's start. */
+ *  mark, from the mark's start where the editor's caret stands before it (`markStart`). */
 function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
   const { found, head, nodes, offset } = located;
   if (offset === boxEnd) return true;
   const { place } = wordsSplitPlace(text, found.item, head, nodes, offset);
   const inner = splitMarks(text, nodes, place).marks.at(-1);
-  if (
-    inner === undefined ||
-    !/^[ \t]*$/.test(text.slice(place, lineEndAt(text, place))) ||
-    !/^\s*$/u.test(codeBetween(text, inner.wordsStart, place))
-  ) {
+  if (inner === undefined || !/^[ \t]*$/.test(text.slice(place, lineEndAt(text, place)))) {
     return false;
   }
-  const outer = newlineItem(text, inner.start);
+  const outer = markStart(text, place, inner);
   return outer !== undefined && afterBox(text, outer, boxEnd);
 }
 

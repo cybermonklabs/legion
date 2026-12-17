@@ -2,7 +2,7 @@ import { boxBlocks, isEmptyItemChain, sourceLine } from "./textarea-list-box-rea
 import type { SourceEdit } from "./textarea-list-edits";
 import { holdsWords, markerToken, quotedBlankLine } from "./textarea-list-marker";
 import type { Named, Readings } from "./textarea-list-newline-contract";
-import { boxAlone, type ReadBlock, sibling, taskState } from "./textarea-list-readback";
+import { boxAlone, firstIn, type ReadBlock, sibling, taskState } from "./textarea-list-readback";
 import {
   type Block,
   emptyItemChain,
@@ -78,8 +78,7 @@ function runTop(
       continue;
     }
     if (top !== undefined) break;
-    const item = block;
-    if (box.find((each) => each.holder === item)?.kind === "paragraph") break;
+    if (firstIn(box, block)?.kind === "paragraph") break;
     const prior = sibling(box, block, -1);
     block = prior?.kind === "listItem" ? prior : block.holder;
   }
@@ -170,7 +169,7 @@ function absorbedLines(
     );
     const under = text.indexOf("\n", words.end) + 1;
     if (kept === undefined || under === 0 || !isEmptyItemChain(text, under)) continue;
-    const opens = block?.kind === "listItem" && box.find((each) => each.holder === block) === words;
+    const opens = block?.kind === "listItem" && firstIn(box, block) === words;
     if (opens && !boxAlone(text, words) && taskState(text, words) !== taskState(text, kept)) {
       continue;
     }
@@ -256,7 +255,7 @@ export function blankForms(
   const firstUnderEmpty = new Set(
     written.flatMap((item) => {
       if (item.kind !== "listItem") return [];
-      const first = written.find((block) => block.holder === item);
+      const first = firstIn(written, item);
       if (first === undefined) return [];
       const markerLine = lineStart(plain, item.at);
       const line = lineStart(plain, first.at);

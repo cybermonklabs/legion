@@ -10,6 +10,7 @@ import {
   blockImages,
   boxAlone,
   type Destination,
+  firstIn,
   identities,
   keepsTypedBlocks,
   outline,
@@ -164,8 +165,6 @@ export function rawReadsNamed(
   // The quotes a block stands in: those around its holder, that holder counted where it is one.
   const quoted = (block: ReadBlock, counts: ReadonlyMap<number, number>) =>
     block.holder === undefined ? 0 : counts.get(block.holder.at);
-  const first = (blocks: readonly ReadBlock[], item: ReadBlock) =>
-    blocks.find((each) => each.holder === item);
   const words = (block: ReadBlock | undefined) =>
     block?.kind === "paragraph" || block?.kind === "heading" ? block.words : "";
   const absorbed = (own: ReadBlock | undefined, kept: ReadBlock | undefined) =>
@@ -188,7 +187,7 @@ export function rawReadsNamed(
     const kept = own === undefined ? undefined : raw.leaves.get(lineStart(written, own.at));
     if (kept !== undefined && kept.holder !== owner) return false;
     // A supplied item is empty: an item with words of its own is compared by them.
-    if (own === undefined || words(first(after.box, block)) !== "") return false;
+    if (own === undefined || words(firstIn(after.box, block)) !== "") return false;
     const line = lineStart(written, block.at);
     return (
       written.indexOf("\n", own.end) + 1 === line &&
@@ -202,8 +201,8 @@ export function rawReadsNamed(
       ? raw.holders.get(block.at)
       : raw.leaves.get(lineStart(written, block.at));
     if (read === undefined) return !absorbedItem(block);
-    const own = block.kind === "listItem" ? first(after.box, block) : undefined;
-    const kept = block.kind === "listItem" ? first(after.raw, read) : undefined;
+    const own = block.kind === "listItem" ? firstIn(after.box, block) : undefined;
+    const kept = block.kind === "listItem" ? firstIn(after.raw, read) : undefined;
     return (
       (read.reading !== block.reading && !absorbed(block, read)) ||
       read.holder?.at !== block.holder?.at ||
