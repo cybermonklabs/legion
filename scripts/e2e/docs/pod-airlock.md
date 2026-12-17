@@ -31,7 +31,7 @@ Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL 
 The script exits 0 when every check passed and 1 when one failed.
 It exits 3, UNKNOWN, when the stack never came up or a step every check rests on could not be taken, such as gh's download or `sudo`.
 
-`c3` fails against a stand whose credential check is removed: the stand then answers the placeholder 404 rather than 401.
+`c3` fails against a stand whose credential check is removed: the stand then answers the placeholder 200, so gh exits 0.
 
 ## What it needs
 

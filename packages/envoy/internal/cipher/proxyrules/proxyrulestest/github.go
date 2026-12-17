@@ -433,7 +433,6 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	}
 }
 
-// statusWriter keeps the status an answer wrote, for its GitHubCall.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -586,7 +585,7 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 // answers a repository a token cannot see; and 401 for a credential this stand-in never minted.
 func (g *GitHubStand) answerRepository(w http.ResponseWriter, seen Request, route githubRoute) {
 	credential := githubCredential(seen)
-	if !g.readable(w, credential, route.owner, route.repository) || g.conditional(w, seen, credential, "repository") {
+	if !g.authorizeRepositoryRead(w, credential, route.owner, route.repository) || g.conditional(w, seen, credential, "repository") {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -597,19 +596,15 @@ func (g *GitHubStand) answerRepository(w http.ResponseWriter, seen Request, rout
 	})
 }
 
-// answerCommits is answerRepository's read of a repository's commits: the one commit every
-// repository holds (GitHubCommitSHA), under an ETag, with answerRepository's refusals.
 func (g *GitHubStand) answerCommits(w http.ResponseWriter, seen Request, route githubRoute) {
 	credential := githubCredential(seen)
-	if !g.readable(w, credential, route.owner, route.repository) || g.conditional(w, seen, credential, "commits") {
+	if !g.authorizeRepositoryRead(w, credential, route.owner, route.repository) || g.conditional(w, seen, credential, "commits") {
 		return
 	}
 	_ = json.NewEncoder(w).Encode([]map[string]string{{"sha": GitHubCommitSHA}})
 }
 
-// readable answers 401 to a credential this stand-in never minted and 404 to a repository its
-// token does not reach, and reports whether it answered neither.
-func (g *GitHubStand) readable(w http.ResponseWriter, credential, owner, repository string) bool {
+func (g *GitHubStand) authorizeRepositoryRead(w http.ResponseWriter, credential, owner, repository string) bool {
 	scope, minted := g.scopeOf(credential)
 	if !minted {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -649,7 +644,7 @@ func (g *GitHubStand) conditional(w http.ResponseWriter, seen Request, credentia
 // answerLogs is GitHub's answer to a job's log: a 302 to LogsURL, where GitHub sends a log to
 // storage on another host, with answerRepository's refusals, and 404 where no LogsURL is set.
 func (g *GitHubStand) answerLogs(w http.ResponseWriter, seen Request, route githubRoute) {
-	if !g.readable(w, githubCredential(seen), route.owner, route.repository) {
+	if !g.authorizeRepositoryRead(w, githubCredential(seen), route.owner, route.repository) {
 		return
 	}
 	if g.options.LogsURL == "" {
@@ -692,7 +687,7 @@ func (g *GitHubStand) answerGit(w http.ResponseWriter, r *http.Request, seen Req
 	}
 	w.Header().Del("Content-Type")
 	// The Service has read the body already, so the backend reads the recorded one.
-	request := r.Clone(r.Context())
+	request := r.WithContext(r.Context())
 	request.Body = io.NopCloser(strings.NewReader(seen.Body))
 	request.ContentLength = int64(len(seen.Body))
 	backend := &cgi.Handler{Path: path, Args: []string{"http-backend"}, Env: []string{
@@ -862,8 +857,9 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 		return githubRoute{name: "app"}
 	}
 	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
-		if repository, _, _ := strings.Cut(rest, "/"); len(repository) > len(".git") && strings.HasSuffix(repository, ".git") {
-			return githubRoute{name: "git", owner: owner, repository: strings.TrimSuffix(repository, ".git")}
+		repository, _, _ := strings.Cut(rest, "/")
+		if name, isGit := strings.CutSuffix(repository, ".git"); isGit && name != "" {
+			return githubRoute{name: "git", owner: owner, repository: name}
 		}
 	}
 	if parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/"); seen.Method == http.MethodGet && len(parts) == 7 &&

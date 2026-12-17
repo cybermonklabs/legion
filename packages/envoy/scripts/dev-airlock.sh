@@ -289,9 +289,6 @@ POD_GITHUB_KIND="podgithub"
 POD_GITHUB_OWNER="acme"
 POD_GITHUB_INSTALLATION=8
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
-POD_GITHUB_HELD="actions:write,attestations:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,security_events:read,statuses:read,workflows:write"
-# GitHub's three names, which POD_GITHUB_KIND binds, and the address on whose port 443 the
-# github-tls stand answers them when DEV_AIRLOCK_PROXIED_GITHUB=1.
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
 GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
 GOOGLE_SECRET="AIRLOCK_GOOGLE_LOGIN"
@@ -579,6 +576,7 @@ DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 echo "dev-airlock: starting dev-airlock-stands..." >&2
 : >"$STANDS_LOG"
 printf '0s\n' >"$CLOCK_OFFSET_FILE"
+POD_GITHUB_HELD="$(jq -r 'to_entries | map(.key + ":" + .value) | join(",")' <<<"$POD_GITHUB_PERMISSIONS")"
 STANDS_ARGS=(--dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE"
   --address "s=$S_ADDRESS" --host "s=$S_HOST"
   --address "t=$T_ADDRESS" --host "t=$T_HOST"
@@ -680,7 +678,7 @@ done
 # secret's, whose own allow is the three rows of ANTHROPIC_ADMIN_HDO's profile, which its
 # proxy-narrowed tag requires it to have. No profile has a proxy object: this stack holds no
 # dpop capability. ---
-GITHUB_NAMES_JSON="$(printf '%s\n' "${GITHUB_NAMES[@]}" | jq -R . | jq -sc .)"
+GITHUB_NAMES_JSON="$(printf '%s\n' "${GITHUB_NAMES[@]}" | jq -Rnc '[inputs]')"
 cat >"$PROFILES_FILE" <<EOF
 {"kinds": [
   {"name": "stest", "hosts": ["$S_HOST"], "ways": ["swap"]},
