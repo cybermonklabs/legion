@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -36,10 +35,6 @@ const (
 
 // personActor is the actor of a person's move on Dispatch's dashboard.
 var personActor = dispatch.Actor{Kind: "user", ID: "operator"}
-
-// setBackYieldedLine is the line the outbox logs when a set-back finishes without writing, because
-// a status change came after the write it undoes.
-const setBackYieldedLine = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
 
 // issueLogEntry is one event of the child's Dispatch event log: at seq, of type typ, by actor. status
 // is the issue's status after the event, and changed the fields the write moved. changed is nil for
@@ -226,15 +221,6 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}}
 }
 
-// write is session's write of status on the child: its event joins the log, and every event the
-// handlers have not taken goes through them. It answers the event's sequence.
-func (r *ownerMoveRig) write(session, status string) int64 {
-	r.t.Helper()
-	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: session}, status)
-	r.catchUp()
-	return entry.seq
-}
-
 // move is a person's move of the child to status: its event joins the log, and every event the
 // handlers have not taken goes through them. It answers the event's sequence.
 func (r *ownerMoveRig) move(status string) int64 {
@@ -263,26 +249,6 @@ func (r *ownerMoveRig) catchUp() {
 		settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 		r.applied = entry.seq
 	}
-}
-
-// inFlight makes the child's next status row take its lease and then meet a person's moves:
-// before its first read when beforeRead holds, else between its read and its first write. When the
-// moves run, first takes the sequence of the first move.
-func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) {
-	r.t.Helper()
-	person := func() {
-		for i, status := range moves {
-			seq := r.move(status)
-			if i == 0 {
-				*first = seq
-			}
-		}
-	}
-	if beforeRead {
-		r.dispatch.onRead = person
-		return
-	}
-	r.dispatch.onWrite = person
 }
 
 // run drains the child's status lane as the outbox runs it, then lets the handlers take the events
@@ -358,46 +324,13 @@ func (r *ownerMoveRig) holds(status string, move int64) {
 	}
 }
 
-// yielded is the set-back's one log line that it finished without writing, naming the person's
-// first move by its sequence and its actor.
-func (r *ownerMoveRig) yielded(move int64) {
-	r.t.Helper()
-	lines := loggedMessages(r.t, r.logs.String(), setBackYieldedLine)
-	if len(lines) != 1 || lines[0]["issue"] != ownerMoveChild || lines[0]["seq"] != float64(move) || lines[0]["actor"] != personActor.Name() {
-		r.t.Fatalf("the set-back logged %v, want one %q naming %s, the person's move at %d and its actor", lines, setBackYieldedLine, ownerMoveChild, move)
-	}
-}
-
-// restored is the worker's status set back: Dispatch shows the record's in_progress again, the
-// daemon wrote it once after seq, the record still runs the child, and the outbox holds no status
-// row of it.
-func (r *ownerMoveRig) restored(after int64) {
-	r.t.Helper()
-	if writes := r.daemonWritesAfter(after); !slices.Equal(writes, []string{"in_progress"}) {
-		r.t.Fatalf("the daemon wrote %v on the child, want the record's in_progress once", writes)
-	}
-	if shown := r.dispatch.last().status; shown != "in_progress" {
-		r.t.Fatalf("Dispatch ends with the child at %s, want the record's in_progress", shown)
-	}
-	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if !workflow.InWorkflow(*child) || child.Phase != phase.Implementing || child.Status != "in_progress" {
-		r.t.Fatalf("the child's record = phase %s, status %s, want it still implementing at in_progress", child.Phase, child.Status)
-	}
-	if left := r.statusWritesLeft(); len(left) != 0 {
-		r.t.Fatalf("the outbox still holds %+v for the child, want nothing", left)
-	}
-}
-
-// A person's move of a child stands over every status write of the child that the daemon queued or
-// has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list L2). Each row puts
-// the writes in its order through the daemon's two handlers, as the consumer applies Dispatch's
-// events, and runs the outbox's status executor against a Dispatch that answers from one event log.
-// "In flight" is a set-back whose lease the lane took before the person's events reached the log:
-// its read is taken before them (rows 3, 4, 6 and 9) or after them (row 5). Rows 1 to 3 hold
-// through the drop of the child's status writes and the executor's own stop at a third status. Rows
-// 4 to 6 end with Dispatch back at the status the set-back observed, so only the set-back's read of
-// the events after its write stops it. Rows 7 to 9 hold that read to its narrow meaning: only a
-// status change after the set-back's write cancels it, so a worker's own writes are still set back.
+// A person's move of a child stands over a status write of the child that the daemon queued when
+// the move arrives (dispatch://INFRA-3178 R3, the plan's list L2). The row puts the write and the
+// move in that order through the daemon's two handlers, as the consumer applies Dispatch's events,
+// and runs the outbox's status executor against a Dispatch that answers from one event log. The
+// daemon queues no set-back of a session's write on a child (Dispatch refuses an agent's status
+// write on a child it has no right to), so the rows that set back a worker's write on the child
+// are gone with that set-back.
 func TestAPersonsMoveStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -423,65 +356,6 @@ func TestAPersonsMoveStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testi
 			}); err != nil {
 				r.t.Fatalf("queue the child's move to testing: %v", err)
 			}
-			move := r.move(record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 2: a worker's backlog with its set-back queued, then a person's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			move := r.move(record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 3: a worker's backlog with its set-back leased and its read taken, then a person's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 4: a worker's backlog with its set-back leased and its read taken, then a person's icebox and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, "icebox", "backlog")
-			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
-		}},
-		{"row 5: a worker's backlog with its set-back leased, a person's icebox and backlog, then its first read", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(true, &move, "icebox", "backlog")
-			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
-		}},
-		{"row 6: a worker's backlog with its set-back leased and its read taken, then a person's done and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, record.DoneStatus, "backlog")
-			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
-		}},
-		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, record.DoneStatus)
-			r.run()
-			r.restored(first)
-		}},
-		{"row 8: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, "backlog")
-			r.run()
-			r.restored(first)
-		}},
-		{"row 9: a worker's backlog with its set-back in flight, a person's backlog, then a person's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			var same int64
-			r.inFlight(false, &same, "backlog")
-			r.run()
-			r.restored(first)
 			move := r.move(record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
