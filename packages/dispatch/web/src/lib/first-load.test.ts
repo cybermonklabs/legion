@@ -11,11 +11,16 @@ import { answerRequests } from "../__tests__/network";
 import { api } from "../api/client";
 import { ProjectPage } from "../features/project/ProjectPage";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
+import { startBrowserVisit } from "./browser-timings";
 import * as firstLoad from "./first-load";
-import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS, startFirstLoad } from "./first-load";
+import { firstLoadTrigger, observeFirstLoadPresses, startFirstLoad } from "./first-load";
 import { beginRead, endRead, noteLiveFrame } from "./read-observation";
 import * as rum from "./rum";
-import type { FirstLoadRecord } from "./timing-contract";
+import {
+  FIRST_LOAD_BYTES_BOUND,
+  FIRST_SCREEN_BOUND_MS,
+  type FirstLoadRecord,
+} from "./timing-contract";
 
 type Paint = {
   element?: Element | null;
@@ -343,5 +348,34 @@ test("a List visit starts no record and no Board first screen", async () => {
     started.mockRestore();
     for (const spy of spies) spy.mockRestore();
     window.localStorage.removeItem("dispatch.project.issue-view:alice");
+  }
+});
+
+// A page with no RUM configured (a lab stack, `bun run dev`, a deployment without
+// `DISPATCH_RUM_*`) never runs `observeBrowserTimings`, and its tab presses are still where their
+// loads start.
+test("a trusted press starts a first load whether or not RUM is configured, and an untrusted one does not", () => {
+  observeFirstLoadPresses();
+  const press = (trusted: boolean, at: number) => {
+    const click = new MouseEvent("click", { bubbles: true });
+    Object.defineProperty(click, "isTrusted", { value: trusted });
+    Object.defineProperty(click, "timeStamp", { value: at });
+    document.body.dispatchEvent(click);
+  };
+  press(true, 4_321);
+  expect(firstLoadTrigger()).toEqual({ kind: "press", timeStamp: 4_321 });
+  press(false, 9_999);
+  expect(firstLoadTrigger()).toEqual({ kind: "press", timeStamp: 4_321 });
+});
+
+// The new outline page has no tab panel, so a record started there could never draw its first
+// screen: only today's page starts an issue's record (`IssueDetail`), never the visit itself.
+test("a visit of an issue's address starts no first-load record by itself", () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  try {
+    startBrowserVisit("/issues/CORE-7/spec", "/issues/:key/*", "issue", "CORE-7");
+    expect(started).not.toHaveBeenCalled();
+  } finally {
+    started.mockRestore();
   }
 });

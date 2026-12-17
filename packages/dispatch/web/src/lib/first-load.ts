@@ -3,10 +3,6 @@ import { observedSince, readsInFlight } from "./read-observation";
 import { rumMark } from "./rum";
 import { type FirstLoadRecord, TIMING_MARK } from "./timing-contract";
 
-/** The most bytes one view's first load may receive. */
-export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
-/** The latest a view's first screen may be drawn, from its navigation or its press. */
-export const FIRST_SCREEN_BOUND_MS = 2_500;
 /** A first load ends once no read has been in flight for this long, and its first screen is
  *  drawn. */
 export const FIRST_LOAD_QUIET_MS = 1_500;
@@ -19,6 +15,34 @@ export type FirstLoadView =
   | { kind: "board"; lanes: boolean; project: string };
 
 export type FirstLoadTrigger = { kind: "navigation" } | { kind: "press"; timeStamp: number };
+
+/** The `timeStamp` of the page's latest trusted press or history move. */
+let latestPress: number | undefined;
+let observingPresses = false;
+
+/** Keeps the page's latest trusted press and history move for `firstLoadTrigger`, whether or not
+ *  RUM is configured: `main.tsx` calls it before it reads RUM's config. A second call does
+ *  nothing. */
+export function observeFirstLoadPresses(): void {
+  if (observingPresses) return;
+  observingPresses = true;
+  const take = (event: Event) => {
+    if (event.isTrusted) latestPress = event.timeStamp;
+  };
+  window.addEventListener("click", take, true);
+  window.addEventListener("keydown", take, true);
+  window.addEventListener("popstate", (event) => {
+    latestPress = event.timeStamp;
+  });
+}
+
+/** Where a view's first load starts: the page's latest press or history move, else, before any,
+ *  its navigation. */
+export function firstLoadTrigger(): FirstLoadTrigger {
+  return latestPress === undefined
+    ? { kind: "navigation" }
+    : { kind: "press", timeStamp: latestPress };
+}
 
 const HEADER = "issue-page-content";
 const PANEL_MARKS: readonly string[] = [
