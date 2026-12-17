@@ -2690,6 +2690,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly familyRuns: number;
     /** The letters whose borrowed look the family excused. */
     readonly familyLetters: number;
+    /** Whether a surface's text, marks and authorship stripped, is worse than main's and the bare run's. */
+    readonly damaged: boolean;
     readonly atMain: readonly string[];
   }[] = [];
   afterAll(() => {
@@ -2722,6 +2724,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const failures = grouped(({ failures: each }) => each.map(kindOf));
     const comebacks = grouped(({ comebacks: each }) => each);
     const verdicts = grouped(({ verdict }) => (verdict === "pass" ? [] : [verdict]));
+    const damagedSeeds = results.flatMap(({ damaged, seed }) => (damaged ? [`${seed}`] : []));
     const family = results.flatMap(({ familyLetters, familyRuns, seed, verdict }) =>
       verdict.startsWith("(f)") ? [`${seed}:${familyRuns} runs/${familyLetters} letters`] : []
     );
@@ -2733,7 +2736,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       verdict.startsWith("(c)") ? each.map(kindOf) : []
     );
     console.log(
-      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; runs the diff family excused: ${family.join(" ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
+      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; runs the diff family excused: ${family.join(" ") || "none"}; text worse than main: ${damagedSeeds.join(" ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
     );
   });
 
@@ -3787,13 +3790,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   };
 
   /**
-   * Whether the head's text, its marks and authorship stripped, is no worse than main's on
-   * `surface`: no letter short of both the trace and main, none over both, and the letters both
-   * keep in main's order.
+   * Whether the head's text, its marks and authorship stripped, is no worse than `other`'s run's
+   * on `surface`: no letter short of both the trace and that run, none over both, and the letters
+   * both keep in that run's order.
    */
-  function textNoWorse(head: Played, main: Played, surface: string): boolean {
+  function textNoWorse(head: Played, other: Played, surface: string): boolean {
     const read = (head.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
-    const base = (main.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
+    const base = (other.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
     const sum = (bounds: ReadonlyMap<string, number>) => {
       const sums = new Map<string, number>();
       for (const [look, count] of bounds)
@@ -3806,10 +3809,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     let shared = 0;
     for (const letter of new Set([...ours.keys(), ...theirs.keys()])) {
       const reads = ours.get(letter) ?? 0;
-      const atMain = theirs.get(letter) ?? 0;
-      shared += Math.min(reads, atMain);
-      if (reads < (least.get(letter) ?? 0) && reads < atMain) return false;
-      if (reads > (most.get(letter) ?? 0) && reads > atMain) return false;
+      const atBase = theirs.get(letter) ?? 0;
+      shared += Math.min(reads, atBase);
+      if (reads < (least.get(letter) ?? 0) && reads < atBase) return false;
+      if (reads > (most.get(letter) ?? 0) && reads > atBase) return false;
     }
     return commonPairs(read, base).length >= shared;
   }
@@ -3886,6 +3889,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       let atMain: string[] = [];
       let familyRuns = 0;
       let familyLetters = 0;
+      let damaged: string[] = [];
       if (head.failures.length > 0) {
         const bare = await play(run, "no structural edit");
         const main = await play(run, "main");
@@ -3906,6 +3910,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             : `(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`;
         });
         const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
+        // A surface whose text, marks and authorship stripped, is worse than main's and than the
+        // run with nothing replaced blocks whatever its looks: a letter lost or doubled against
+        // main. Looks judged one by one let it pass where the letter's count is split among looks
+        // that each keep within their own bound, from the trace for one and from main for another.
+        damaged = [...head.reads.keys()].filter(
+          (surface) => !textNoWorse(head, main, surface) && !textNoWorse(head, bare, surface)
+        );
+        const textOf = (played: Played, surface: string) =>
+          (played.reads.get(surface) ?? []).map(({ look }) => bareLook(look)).join("");
+        worse.push(
+          ...damaged.map(
+            (surface) =>
+              `(1) past the run with nothing replaced, and the text, marks stripped, is worse than main's: ${textOf(head, surface)}, at main ${textOf(main, surface)}, on ${surface}`
+          )
+        );
         // v34's family of y-prosemirror's diff: in a run of equal adjacent letters that holds a
         // letter typed by an edit the diff wrote away from its caret, a look may move, never
         // appear, vanish or leave the run. Each look's count is the same whatever the looks'
@@ -3947,6 +3966,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }
         const excused =
           blocking.length > 0 &&
+          damaged.length === 0 &&
           orders.length + overs.length === blocking.length &&
           runs !== undefined &&
           letters !== undefined;
@@ -3959,11 +3979,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           ? `(f) looks moved among equal letters, ${writers}`
           : worse.some((each) => each.startsWith("(1)"))
             ? `(b) worse than main, ${writers}`
-            : beyond.length === 0
+            : beyond.length === 0 && damaged.length === 0
               ? `(a) as with no structural edit, ${writers}`
               : `(c) as at main, ${writers}`;
       }
       results.push({
+        damaged: damaged.length > 0,
         atMain,
         familyLetters,
         familyRuns,
