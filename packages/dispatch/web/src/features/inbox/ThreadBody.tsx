@@ -1463,7 +1463,6 @@ export function ThreadBody({
   // own kind names first. An Agent row is on no issue and in no document, so it has neither of
   // these; its own body needs neither.
   const row = inboxThreadRow(thread);
-  const [, ownReadsRef] = useQueriesOnScreen(ownReads(row));
   const document = row.kind === "agent" ? undefined : row.document;
   const anchor = row.kind === "agent" ? undefined : row.anchor;
   // An anchored root carries the document id its composer needs; an unanchored one finds it
@@ -1512,7 +1511,6 @@ export function ThreadBody({
   };
   return (
     <div
-      ref={ownReadsRef}
       className={`border-t pt-2 ${borderDefault}`}
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
