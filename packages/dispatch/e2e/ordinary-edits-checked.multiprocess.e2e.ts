@@ -569,6 +569,21 @@ async function deletions(
     };
     const deletionOne = await heldDeletion(first);
     const deletionTwo = await heldDeletion(second);
+    // The two deletions are concurrent: the second is made while the first is still held, unsent,
+    // so no process holds it to relay, and the second page has received no frame that deletes an
+    // item the first deletes.
+    expect(
+      first.transport.heldClientFrames(),
+      "the first deletion is unsent when the second is made"
+    ).toContain(deletionOne);
+    const overlapsOne = (range: ClientClockRange) =>
+      deletionOne.deletes.some(
+        (own) => own.client === range.client && range.from < own.to && own.from < range.to
+      );
+    expect(
+      second.transport.serverFrames().filter((frame) => frame.deletes.some(overlapsOne)),
+      "the second page received nothing of the first deletion before it made its own"
+    ).toEqual([]);
     const one = deletionOne.update ?? new Uint8Array();
     const two = deletionTwo.update ?? new Uint8Array();
     // Each deletion alone leaves a table the count rule takes; the two merged leave none.
