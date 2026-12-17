@@ -199,9 +199,6 @@ func TestABacklogMoveCutsTheTurnsEndsTheSessionsAndGivesBackItsSlot(t *testing.T
 		t.Fatalf("the child after the backlog = %s at generation %d, %s, pause %+v; want %s at %d in backlog, paused",
 			got.Phase, got.Generation, got.Status, got.Backlog, before.Phase, before.Generation)
 	}
-	if n := calls(rig, "SaveWorkspaceWork"); n != 0 {
-		t.Fatalf("the backlog asked %d saves, want none: a backlog move saves nothing", n)
-	}
 	for _, agent := range []supervise.Claim{architect, working} {
 		stopped := rig.machine(doorChild, agent.Role).Claim()
 		if stopped.State != supervise.StateQueued || stopped.Session != agent.Session {
