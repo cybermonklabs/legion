@@ -5,12 +5,14 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
-  type CodexInboxItem,
   codexInboxDirectory,
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  inboxDeliveries,
   putInbox,
+  QUEUE_RUN_MAX_MS,
+  recordQueued,
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
@@ -108,6 +110,72 @@ describe("the Codex inbox", () => {
       "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",
     )
   })
+
+  // The transcript reader names the rows of a hook context from what the hook's take kept, by the
+  // context's very text, and nothing else is kept as one.
+  test("the hook's take keeps the messages of the context it hands Codex, and the server's take keeps none", async () => {
+    const directory = inbox()
+    await putInbox(directory, { content: "one", dispatchMessageId: "m1" })
+    await putInbox(directory, { content: "envoy:\n  message: two", eventId: "ev-2" })
+    const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
+    const context = inboxContext(taken)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.context(context)).toEqual([
+      { content: "one", dispatchMessageId: "m1" },
+      { content: "envoy:\n  message: two", eventId: "ev-2" },
+    ])
+    expect(deliveries.context(`${context} `)).toBeUndefined()
+    await putInbox(directory, { content: "three" })
+    const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
+    expect(deliveries.context(inboxContext(swept))).toBeUndefined()
+    expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
+  })
+
+  // `codex queue` makes each message's client id, a version-7 UUID whose first 48 bits are when
+  // it made it, while it runs, and the server keeps its record before the run starts.
+  test("what codex queue was handed names only the message of that text whose version-7 client id falls inside its run", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 60_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + QUEUE_RUN_MAX_MS))).toEqual({
+      dispatchMessageId: "first",
+    })
+    expect(deliveries.queued("yes", made(at + 60_040))).toEqual({ dispatchMessageId: "second" })
+    for (const clientId of [
+      made(at - 1),
+      made(at + QUEUE_RUN_MAX_MS + 1),
+      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
+      undefined,
+    ]) {
+      expect(deliveries.queued("yes", clientId)).toBeUndefined()
+    }
+    expect(deliveries.queued("no", made(at))).toBeUndefined()
+    recordQueued(directory, "cut start", { content: "the whole text", eventId: "ev" }, at)
+    expect(deliveries.queued("cut start", made(at))).toEqual({ cut: true, eventId: "ev" })
+  })
+
+  // Two Sends of the same words queued seconds apart each name their own message: the runs of a
+  // session never overlap, so the later run's record is the one whose id came after it.
+  test("two messages of the same text queued within one run's window each name their own message", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 2_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
+  })
 })
 
 describe("createCodexDelivery", () => {
@@ -118,7 +186,6 @@ describe("createCodexDelivery", () => {
     synchronize?: () => Promise<() => boolean>,
   ) {
     const queued: string[] = []
-    const taken: CodexInboxItem[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
@@ -128,10 +195,9 @@ describe("createCodexDelivery", () => {
         if (failQueue) throw new Error("codex queue exited 1")
         queued.push(content)
       },
-      taken: (item) => taken.push(item),
       warn: () => undefined,
     })
-    return { delivery, queued, taken }
+    return { delivery, queued }
   }
 
   // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
@@ -181,7 +247,7 @@ describe("createCodexDelivery", () => {
 
   test("during a turn the line waits until the hook takes it, and is never queued as well", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     let done = false
     const written = delivery.deliver({ content: "mid-turn", dispatchMessageId: "m1" }).then(() => {
@@ -189,11 +255,10 @@ describe("createCodexDelivery", () => {
     })
     await untilWaiting(directory)
     expect(done).toBe(false)
-    expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
-      "mid-turn",
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "mid-turn", dispatchMessageId: "m1" },
     ])
     await written
-    expect(taken).toEqual([{ content: "mid-turn", dispatchMessageId: "m1" }])
     await delivery.turnEnded()
     expect(queued).toEqual([])
     delivery.stop()
@@ -201,7 +266,7 @@ describe("createCodexDelivery", () => {
 
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     const written = delivery.deliver({ content: "late" })
     await untilWaiting(directory)
@@ -209,13 +274,12 @@ describe("createCodexDelivery", () => {
     await delivery.turnEnded()
     await written
     expect(queued).toEqual(["late"])
-    expect(taken).toEqual([])
     delivery.stop()
   })
 
   test("a replayed turn end leaves a newer running turn's card for the hook", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory, false, 3_600_000)
+    const { delivery, queued } = harness(directory, false, 3_600_000)
     const landed = Promise.withResolvers<void>()
     const put = duringPut(true, landed.resolve)
     // If the old end tries to sweep, make it look only once the newer turn's card is in place.
@@ -237,7 +301,6 @@ describe("createCodexDelivery", () => {
       ])
       await delivery.turnEnded()
       await written
-      expect(taken).toEqual([{ content: "new turn's card", dispatchMessageId: "new" }])
       expect(queued).toEqual([])
     } finally {
       await delivery.stop()
@@ -578,7 +641,7 @@ describe("createCodexDelivery", () => {
 
   test("a write whose line cannot be written rejects with that failure, and leaves no waiter", async () => {
     const directory = inbox()
-    const { delivery, taken } = harness(directory)
+    const { delivery } = harness(directory)
     delivery.turnStarted()
     const blocker = join(directory, "waiting")
     await Bun.write(blocker, "not a directory")
@@ -600,7 +663,7 @@ describe("createCodexDelivery", () => {
     const [line] = await realTakeInbox(directory, "hook")
     if (line === undefined) throw new Error("the hook found no line to take")
     await written
-    expect(taken).toEqual([{ content: "kept" }])
+    expect(line.item).toEqual({ content: "kept" })
     expect(new Set(looked)).toEqual(new Set([line.name]))
     await delivery.stop()
   })
