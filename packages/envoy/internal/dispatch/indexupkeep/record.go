@@ -272,22 +272,29 @@ func (i rebuildIdentity) identityArgs() (*string, *uint32) {
 
 // rebaseline writes index's baseline after a completed rebuild of its table's due cycle, observed or
 // found: its OID, size, population and counters now, due no longer, and the rebuild's identity;
-// clears its start; and adds it to its table's rebuilt. It writes only where the record still holds
-// the start at started, and answers whether it did.
+// clears its start; and adds it to its table's rebuilt. It writes, in one transaction, only where
+// the record still holds the start at started, and answers whether it did: a write that fails
+// leaves the start, so a later pass decides the end.
 func (u *Upkeep) rebaseline(ctx context.Context, index, table string, started time.Time, oid uint32, size int64, population float64, upd, del int64, identity rebuildIdentity) (bool, error) {
 	horizon, filenode := identity.identityArgs()
-	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep set index_oid = $2, size_bytes = $3, population = $4,
-		tup_upd = $5, tup_del = $6, due_now = false, baseline_at = now(), rebuild_horizon = $7::text::xid8, rebuild_filenode = $8,
-		`+clearRebuild+` where index_name = $1 and rebuild_started_at = $9`, index, oid, size, population, upd, del, horizon, filenode, started)
+	claimed := false
+	err := pgx.BeginFunc(ctx, u.store.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update public.index_upkeep set index_oid = $2, size_bytes = $3, population = $4,
+			tup_upd = $5, tup_del = $6, due_now = false, baseline_at = now(), rebuild_horizon = $7::text::xid8, rebuild_filenode = $8,
+			`+clearRebuild+` where index_name = $1 and rebuild_started_at = $9`, index, oid, size, population, upd, del, horizon, filenode, started)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		claimed = true
+		_, err = tx.Exec(ctx, `update public.index_upkeep_tables
+			set rebuilt = case when $2 = any(rebuilt) then rebuilt else array_append(rebuilt, $2) end, last_rebuild_at = now()
+			where table_name = $1`, table, index)
+		return err
+	})
 	if err != nil {
-		return false, fmt.Errorf("record the rebuild of %s: %w", index, err)
+		return false, fmt.Errorf("record the rebuild of %s in its cycle: %w", index, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	return true, u.exec(ctx, "record the rebuild of "+index+" in its cycle", `update public.index_upkeep_tables
-		set rebuilt = case when $2 = any(rebuilt) then rebuilt else array_append(rebuilt, $2) end, last_rebuild_at = now()
-		where table_name = $1`, table, index)
+	return claimed, nil
 }
 
 // recordRebuild writes a completed rebuild outside a due cycle, as a want's, observed or found: the

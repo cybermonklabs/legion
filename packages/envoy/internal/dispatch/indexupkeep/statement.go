@@ -217,8 +217,9 @@ type rebuildEnd struct {
 // that swapped nothing names none. A completed rebuild records its duration (recordedSeconds). A
 // failure holds the cycle as a failure; a cancel, a termination or a restart holds it as a cancel,
 // unless a give-way or the near-limit cancel recorded since the start says more; none of them
-// changes the index's horizon or its duration.
-func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
+// changes the index's horizon or its duration. It answers true where it left the end undecided, so a
+// pass that decides it starts nothing more over the start the record still holds.
+func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) bool {
 	oidAfter, sizeAfter, readErr := u.indexNow(ctx, end.index)
 	var produced any = ""
 	if oidAfter != 0 && oidAfter != end.oid {
@@ -233,10 +234,10 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	}
 	if err != nil {
 		u.log().Error(LinePass, "error", fmt.Errorf("record the %s end of %s's rebuild, which a later pass decides: %w", end.outcome, end.index, err))
-		return
+		return true
 	}
 	if !claimed {
-		return
+		return false
 	}
 	var recordErr error
 	switch end.outcome {
@@ -262,6 +263,7 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	} else {
 		u.log().Info(LineRebuild, fields...)
 	}
+	return false
 }
 
 // recordCompletion records a completed rebuild with the horizon it read before its REINDEX and the
@@ -271,9 +273,10 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 // index the name now names is the one the rebuild produced. While the table's cycle is due, the
 // rebuild also takes a new baseline and joins the cycle's rebuilt graphs (rebaselineIndex); outside
 // a due cycle, as a want's rebuild, it keeps the index's baseline (recordRebuild), so wants hold back
-// no cycle. It makes every read first and then one write, which clears the start only where the
-// record still holds it at end.started, and answers whether it did: a read that fails leaves the
-// start, so a later pass finds the completion from the index's OID.
+// no cycle. It makes every read first and then one write, one transaction for a due cycle, which
+// clears the start only where the record still holds it at end.started, and answers whether it did:
+// a read or a write that fails leaves the start, so a later pass finds the completion from the
+// index's OID.
 func (u *Upkeep) recordCompletion(ctx context.Context, end rebuildEnd, oid uint32, size int64) (bool, error) {
 	var identity rebuildIdentity
 	if end.horizon != 0 && (end.outcome == OutcomeCompleted || end.newOID != 0 && end.newOID == oid) {
@@ -483,8 +486,8 @@ type cleanupEnd struct {
 // runs again at the next pass that admits it, a failure holding the cycle as a failure and a cancel,
 // a termination or a restart as a cancel, unless a give-way recorded since the start says more. Its
 // index scans are the last progress sample's where that sample followed the index phase, and
-// unknown otherwise.
-func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
+// unknown otherwise. It answers true where it left the end undecided, as endRebuild does.
+func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) bool {
 	var claimed bool
 	var err error
 	if end.outcome == OutcomeCompleted || end.outcome == OutcomeCompletedFound {
@@ -494,10 +497,10 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	}
 	if err != nil {
 		u.log().Error(LinePass, "error", fmt.Errorf("record the %s end of %s's cleanup, which a later pass decides: %w", end.outcome, end.table, err))
-		return
+		return true
 	}
 	if !claimed {
-		return
+		return false
 	}
 	var recordErr error
 	switch end.outcome {
@@ -530,6 +533,7 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	} else {
 		u.log().Info(LineCleanup, fields...)
 	}
+	return false
 }
 
 // rebuildWait is a rebuild's lock_timeout: the configuration's RebuildWait, or the constant.

@@ -460,7 +460,9 @@ func (u *Upkeep) changeOptions(ctx context.Context, catalog map[string]*catalogT
 
 // decideStarts decides each start the record holds undecided, with no backend holding UPKP: a
 // start whose backend still runs, by its pid and backend_start both, is running, and the pass then
-// starts nothing; any other is decided by Classify with no response and logged.
+// starts nothing; any other is decided by Classify with no response and logged. Where recording an
+// end fails, the start stays in the record and the pass starts nothing either, so no statement starts
+// over that start and a later pass decides it.
 func (u *Upkeep) decideStarts(ctx context.Context, catalog map[string]*catalogTable, tables map[string]*tableRow, indexes map[string]*indexRow) (bool, error) {
 	var instanceStart time.Time
 	if err := u.store.Pool.QueryRow(ctx, `select pg_postmaster_start_time()`).Scan(&instanceStart); err != nil {
@@ -493,9 +495,11 @@ func (u *Upkeep) decideStarts(ctx context.Context, catalog map[string]*catalogTa
 		if index.rebuildWorkers != nil {
 			workers = int(*index.rebuildWorkers)
 		}
-		u.endRebuild(ctx, rebuildEnd{table: index.table, index: name, oid: index.oid, sizeBefore: start.SizeBefore,
+		if u.endRebuild(ctx, rebuildEnd{table: index.table, index: name, oid: index.oid, sizeBefore: start.SizeBefore,
 			population: start.Population, workers: workers, memory: start.Memory, reading: start.Reading,
-			started: *index.rebuildStartedAt, outcome: outcome, horizon: start.Horizon, newOID: start.NewOID, newFilenode: start.NewFilenode})
+			started: *index.rebuildStartedAt, outcome: outcome, horizon: start.Horizon, newOID: start.NewOID, newFilenode: start.NewFilenode}) {
+			running = true
+		}
 		index.rebuildStartedAt = nil
 	}
 	for _, name := range sortedKeys(tables) {
@@ -527,8 +531,10 @@ func (u *Upkeep) decideStarts(ctx context.Context, catalog map[string]*catalogTa
 		if row.cleanupPhase != nil {
 			phase = *row.cleanupPhase
 		}
-		u.endCleanup(ctx, cleanupEnd{table: name, started: *row.cleanupStartedAt, reading: readings(row.cleanupReadings).Reading,
-			outcome: outcome, phase: phase, scans: row.cleanupIndexScans, sampledAt: row.cleanupSampledAt})
+		if u.endCleanup(ctx, cleanupEnd{table: name, started: *row.cleanupStartedAt, reading: readings(row.cleanupReadings).Reading,
+			outcome: outcome, phase: phase, scans: row.cleanupIndexScans, sampledAt: row.cleanupSampledAt}) {
+			running = true
+		}
 		row.cleanupStartedAt = nil
 		if outcome == OutcomeCompletedFound {
 			row.cycleDueAt, row.rebuilt, row.lastRebuildAt = nil, nil, nil
