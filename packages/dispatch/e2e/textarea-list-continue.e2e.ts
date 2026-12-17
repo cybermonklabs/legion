@@ -125,7 +125,7 @@ for (const box of BOXES) {
     }
   });
 
-  // SLOW(>=2s): Opens the real writing box, presses its newline key inside an item's words, after a fence, on a plain line and before a marker, undoing each, then picks a reference with Enter and sends.
+  // SLOW(>=2s): Opens the real writing box, presses its newline key inside an item's words, after a fence, on a plain line and before a marker, undoing each list key, then picks a reference with Enter and sends.
   test(`${box}: the newline key splits an item's words, reads only the caret's line and makes a plain line elsewhere, and Enter picks and sends as before`, async ({
     page,
   }) => {
@@ -134,13 +134,14 @@ for (const box of BOXES) {
     const newline = newlineKey(box);
     const sent = recordSends(page, world, box);
     // Each press of the newline key at `at` in `before` gives `after` with the caret at `to`, and
-    // one undo takes it back. A fence that opens above the item leaves the item's line a list
-    // item line to the key, which reads no other line.
-    for (const [before, at, after, to] of [
-      ["- Alpha", "- Al".length, "- Al\n- pha", "- Al\n- ".length],
-      ["```\n- b", "```\n- b".length, "```\n- b\n- ", "```\n- b\n- ".length],
-      ["Plain words", "Plain".length, "Plain\n words", "Plain\n".length],
-      ["- One", 0, "\n- One", 1],
+    // one undo takes back each press that continues a list; a plain new line is undone as at
+    // `main`, with the typing before it. A fence that opens above the item leaves the item's line a
+    // list item line to the key, which reads no other line.
+    for (const [before, at, after, to, listed] of [
+      ["- Alpha", "- Al".length, "- Al\n- pha", "- Al\n- ".length, true],
+      ["```\n- b", "```\n- b".length, "```\n- b\n- ", "```\n- b\n- ".length, true],
+      ["Plain words", "Plain".length, "Plain\n words", "Plain\n".length, false],
+      ["- One", 0, "\n- One", 1, false],
     ] as const) {
       await field.fill(before);
       await caret(field, at);
@@ -149,6 +150,7 @@ for (const box of BOXES) {
         after
       );
       await expectCaret(field, to);
+      if (!listed) continue;
       await field.press("ControlOrMeta+z");
       await expect(
         field,
@@ -183,9 +185,6 @@ for (const box of BOXES) {
     await caret(field, "- One".length);
     await field.press("Shift+Enter");
     await expect(field, "Shift+Enter after - One").toHaveValue("- One\n");
-    await field.press("ControlOrMeta+z");
-    await expect(field, "one undo after Shift+Enter").toHaveValue("- One");
-    await field.press("Shift+Enter");
     await field.pressSequentially("Two");
     await expect(field).toHaveValue("- One\nTwo");
     expect(sent, "no key sent anything").toEqual([]);
