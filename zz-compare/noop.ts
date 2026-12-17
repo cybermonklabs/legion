@@ -17,6 +17,7 @@ import {
   proseWords,
   sameItems,
   serializeLeaves,
+  type SourceLeaf,
   tableWords,
 } from "./items.ts";
 import { boxMarkerLines } from "./named.ts";
@@ -2213,55 +2214,106 @@ interface NewlineSplit {
   readonly made?: { readonly line: number; readonly marker: number };
 }
 
+/** An edit of the person's bytes at the cut (`Spelling`): from `from` to `to` of the box reading's
+ *  text, written `insert`. */
+interface DelimiterEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+/** How a split writes the marks it cuts and the delimiters beside its cut (`chosenSpelling`): each cut
+ *  mark's closer on the left and opener on the right, in `splitMarks`' order, empty where the mark is
+ *  dropped on that side, and the person's delimiters it respells, drops or escapes, in text order. */
+interface Spelling {
+  readonly closers: readonly string[];
+  readonly openers: readonly string[];
+  readonly edits: readonly DelimiterEdit[];
+}
+
+/** `text`, which ends with the bytes of the box reading's line from `start` to `end`, with each of
+ *  `edits` (in text order) that stands in that line: R2 rewrites only a line's quotes, indent and
+ *  markers, so each edit keeps its distance from the line's end. */
+function editedLine(text: string, start: number, end: number, edits: readonly DelimiterEdit[]): string {
+  let out = text;
+  for (const edit of edits) {
+    if (edit.from < start || edit.to > end) continue;
+    const at = out.length - (end - edit.from);
+    out = `${out.slice(0, at)}${edit.insert}${out.slice(at + edit.to - edit.from)}`;
+  }
+  return out;
+}
+
+/** Where the run of hard breaks starts that a split at `offset` stands right after (`inline`, the
+ *  words' leaves), or -1. A break inside a link ends no run the caret completes past the link's
+ *  closing delimiter: the split item keeps that link as written. A caret still inside the link
+ *  (`cut`) completes the run. */
+function completedBreakRun(inline: readonly SourceLeaf[], offset: number, cut: readonly CutMark[]): number {
+  let first = inline.findLastIndex((leaf) => leaf.start < offset);
+  const preceding = inline[first];
+  if (preceding?.kind !== "atom" || preceding.value !== HARD_BREAK || preceding.end > offset ||
+    (preceding.marks.some((mark) => mark.startsWith("link:")) && !cut.some((mark) => mark.link))) return -1;
+  while (first > 0 && inline[first - 1].kind === "atom" && inline[first - 1].value === HARD_BREAK) first--;
+  return inline[first].start;
+}
+
 function splitCandidate(
   reading: BoxReading,
   item: ListItem,
   caret: number,
   parse: (text: string) => MdNode,
-  words: MdNode | undefined
+  words: MdNode | undefined,
+  spelling?: Spelling
 ): NewlineSplit {
-  const originalLines = reading.text.split("\n");
-  const lines = [...originalLines];
   const starts = lineStarts(reading.text);
   const quotes = reading.units.find((unit) => unit.node === (words ?? item.node))?.quotes ?? 0;
-  const { at: offset, cut } = splitMarks(reading.text, words, caret, quotes);
+  const { at: offset, cut: asWritten } = splitMarks(reading.text, words, caret, quotes);
   const caretLine = lineOf(starts, offset);
-  let head = lines[caretLine].slice(0, offset - starts[caretLine]);
-  let rest = lines[caretLine].slice(offset - starts[caretLine]);
+  const inline = words === undefined ? [] : markdownLeaves(reading.text, words.children ?? [], reading.definitions);
+  const runStart = completedBreakRun(inline, offset, asWritten);
+  const completedRun = runStart !== -1;
+  const edits = spelling?.edits ?? [];
+  const cut = spelling === undefined
+    ? asWritten
+    : asWritten.map((mark, index) => ({ ...mark, close: spelling.closers[index], open: spelling.openers[index] }));
+  const sourceLines = reading.text.split("\n");
+  const lineBytes = (line: number) => [starts[line], starts[line] + sourceLines[line].length] as const;
+  const originalLines = sourceLines.map((text, line) => editedLine(text, ...lineBytes(line), edits));
+  const lines = [...originalLines];
+  // The column of `at`, an offset of the box reading's text, in the edited `line`.
+  const columnOf = (line: number, at: number) => at - starts[line] + edits.reduce((delta, edit) =>
+    edit.from >= starts[line] && edit.to <= at ? delta + edit.insert.length - (edit.to - edit.from) : delta, 0);
+  const cutColumn = columnOf(caretLine, offset);
+  let head = lines[caretLine].slice(0, cutColumn);
+  let rest = lines[caretLine].slice(cutColumn);
   // A `>` past the list's own quotes that opens a lazy line of the words is a word.
   const blankHead = (text: string) => new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}[ \\t]*$`).test(text);
   const { column, lead, token: next } = newItemStart(lines, reading.items, item);
-  const inline = words === undefined ? [] : markdownLeaves(reading.text, words.children ?? [], reading.definitions);
   // A two-space break that ends the caret's line with only blanks before it goes into the new item,
   // as the editor's Enter carries it, written as a backslash: blanks after the new marker would
   // read as no break.
-  const lineEnd = starts[caretLine] + lines[caretLine].length;
+  const lineEnd = lineBytes(caretLine)[1];
   if (/^[ \t]+$/.test(rest) && inline.some((leaf) => leaf.kind === "atom" && leaf.value === HARD_BREAK && reading.text[leaf.start] !== "\\" &&
     leaf.start < lineEnd && leaf.end > offset && !leaf.marks.some((mark) => mark.startsWith("link:")))) {
     head = head.replace(/[ \t]+$/, "");
     rest = "\\";
   }
-  const precedingIndex = inline.findLastIndex((leaf) => leaf.start < offset);
-  const preceding = inline[precedingIndex];
-  // A break inside a link ends no run the caret completes past the link's closing delimiter: the
-  // split item keeps that link as written. A caret still inside the link completes the run.
-  const completedRun = preceding?.kind === "atom" && preceding.value === HARD_BREAK && preceding.end <= offset &&
-    (!preceding.marks.some((mark) => mark.startsWith("link:")) || cut.some((mark) => mark.link));
+  const paragraphEnd = words?.position?.end?.offset;
+  const lastParagraphLine = paragraphEnd === undefined ? caretLine : lineOf(starts, Math.max(0, paragraphEnd - 1));
+  let opensLater = "";
   if (completedRun) {
-    let firstBreak = precedingIndex;
-    while (firstBreak > 0 && inline[firstBreak - 1].kind === "atom" && inline[firstBreak - 1].value === HARD_BREAK) firstBreak--;
-    const runStart = inline[firstBreak].start;
-    for (const mark of [...cut].reverse()) {
+    // A mark that opens after the run's start opens only in the new item.
+    for (const [index, mark] of [...cut.entries()].reverse()) {
       if (mark.from < runStart) continue;
       const line = lineOf(starts, mark.from);
-      const column = mark.from - starts[line];
-      lines[line] = `${lines[line].slice(0, column)}${lines[line].slice(column + mark.open.length)}`;
+      const column = columnOf(line, mark.from);
+      lines[line] = `${lines[line].slice(0, column)}${lines[line].slice(column + asWritten[index].open.length)}`;
     }
     const spanning = cut.filter((mark) => mark.from < runStart);
     const link = spanning.findLastIndex((mark) => mark.link);
     const closers = (marks: readonly CutMark[]) => marks.map((mark) => mark.close).reverse().join("");
     const runLine = lineOf(starts, runStart);
-    const runColumn = runStart - starts[runLine];
+    const runColumn = columnOf(runLine, runStart);
     // Native breaks have no mark extent; closing after a backslash would escape the closer. A
     // break inside a link stays inside it, and the link and the marks around it close after the
     // break, on the caret's line; the marks inside that link close before the run (v32 O2).
@@ -2279,10 +2331,11 @@ function splitCandidate(
       if (before < boundary) rest = shiftLine(`${" ".repeat(before)}${rest}`, -boundary, "", boundary);
     }
     // A line that goes on with the words and holds none of them before the caret closes the marks
-    // at the end of the line above instead, a code span after a space for the line break its code
-    // reads there and the code's own columns past the item's content column: first on the caret's
-    // line, three backticks or more would open fenced code. A shorter code span closes on the
-    // caret's line, which keeps the line ending in its code.
+    // at the end of the line above instead, before the blanks that end it, as GFM closes no mark
+    // after a blank (a no-break space included), a code span after a space for the line break its
+    // code reads there and the code's own columns past the item's content column: first on the
+    // caret's line, three backticks or more would open fenced code. A shorter code span closes on
+    // the caret's line, which keeps the line ending in its code.
     if (blankHead(head) && caretLine > 0 && !(code && !/^[ \t]*`{3}/.test(close))) {
       let kept = "";
       for (let at = 0, column = 0; code && at < head.length; at++) {
@@ -2290,8 +2343,17 @@ function splitCandidate(
         if (next > boundary) kept += column >= boundary ? head[at] : " ".repeat(next - boundary);
         column = next;
       }
-      lines[caretLine - 1] = `${lines[caretLine - 1]}${code ? ` ${kept}` : ""}${close}`;
+      lines[caretLine - 1] = code ? `${lines[caretLine - 1]} ${kept}${close}` : marksAtSplit(lines[caretLine - 1], "", cut).head;
       rest = marksAtSplit("", rest, cut).rest;
+    } else if (!code && /^\s*$/.test(rest) && lastParagraphLine > caretLine) {
+      // A line that holds no words after the caret, a no-break space at most, leaves its blanks on
+      // the new item's marker line, inside a cut link's brackets (v32 O2), and the marks inside
+      // that link open again where the words go on, on the next line: GFM opens no mark before a
+      // blank or a line's end.
+      const link = cut.findLastIndex((mark) => mark.link);
+      head = marksAtSplit(head, "", cut).head;
+      rest = `${cut.slice(0, link + 1).map((mark) => mark.open).join("")}${rest}`;
+      opensLater = cut.slice(link + 1).map((mark) => mark.open).join("");
     } else ({ head, rest } = marksAtSplit(head, rest, cut));
   }
   const originalFirst = words === undefined ? caret : firstWordOf(reading, words);
@@ -2379,10 +2441,14 @@ function splitCandidate(
   // Lines that keep their column keep their bytes; a moved line is written by R2.
   if (!kept || newColumn !== column + item.width) {
     const padded = paddedLines(reading).lines;
-    for (let line = caretLine + 1; line <= item.endLine; line++) lines[line] = padded[line];
+    for (let line = caretLine + 1; line <= item.endLine; line++) lines[line] = editedLine(padded[line], ...lineBytes(line), edits);
     const placed = [...lines];
     moveLaterLines(lines, reading.literalLines, caretLine + 1, item.endLine, lead, column + item.width, newColumn, moved, true);
     for (const line of moved) lines[line] = movedLine(reading, originalLines, placed, lines[line], line);
+  }
+  if (opensLater !== "") {
+    const content = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}[ \\t]*`).exec(lines[caretLine + 1])?.[0].length ?? 0;
+    lines[caretLine + 1] = `${lines[caretLine + 1].slice(0, content)}${opensLater}${lines[caretLine + 1].slice(content)}`;
   }
   const result = plainLinesOf(reading, {
     inserted: new Map([[caretLine, `${prefix ? `${lead}${" ".repeat(column)}${item.token} \n` : ""}${start}${rest}`]]),
@@ -2420,8 +2486,6 @@ function splitCandidate(
   const sources = plain.map((line) => line.source);
   if (written.length < plain.length) sources.splice(at + 1, plain.length - written.length);
   sources[at] = reading.sourceLines[caretLine];
-  const paragraphEnd = words?.position?.end?.offset;
-  const lastParagraphLine = paragraphEnd === undefined ? caretLine : lineOf(starts, Math.max(0, paragraphEnd - 1));
   for (let line = at + 1; line < written.length; line++) {
     const source = sources[line];
     const originalLine = source === undefined ? -1 : reading.lineIn[source];
@@ -2464,6 +2528,265 @@ function splitCandidate(
     sources,
     text,
   };
+}
+
+/** A strong, emphasis or strikethrough mark of a paragraph: its kind, its opening and closing
+ *  delimiters, and whether it stands right inside a mark of its own kind. */
+interface WordMark {
+  readonly type: string;
+  readonly open: MarkRun;
+  readonly close: MarkRun;
+  readonly nested: boolean;
+}
+
+function wordMarks(paragraph: MdNode): WordMark[] {
+  const marks: WordMark[] = [];
+  const visit = (node: MdNode, parent: string) => {
+    const children = node.children ?? [];
+    const start = node.position?.start.offset;
+    const end = node.position?.end?.offset;
+    if (["strong", "emphasis", "delete"].includes(node.type) && children.length > 0 && start !== undefined && end !== undefined) {
+      const first = children[0].position?.start.offset ?? start;
+      const last = children[children.length - 1].position?.end?.offset ?? end;
+      marks.push({ close: { from: last, to: end, type: node.type }, nested: parent === node.type, open: { from: start, to: first, type: node.type }, type: node.type });
+    }
+    for (const child of children) visit(child, node.type);
+  };
+  visit(paragraph, paragraph.type);
+  return marks;
+}
+
+/** A mark whose delimiters a split chooses on one side (`chosenSpelling`): its index among the cut
+ *  marks of `splitMarks`, or -1 for one that closes (left) or opens (right) in the delimiters that
+ *  touch the cut, both of whose person's delimiters stand on that side. */
+interface SpellingUnknown {
+  readonly index: number;
+  readonly mark: WordMark;
+}
+
+/** One side's delimiters (`chosenSpelling`): the split's own at the cut, closers on the left and
+ *  openers on the right in `splitMarks`' order, and the person's that it changes on that side. */
+interface SideSpelling {
+  readonly blocks: readonly string[];
+  readonly edits: readonly DelimiterEdit[];
+}
+
+/** Each character of `leaves` but a blank, and each atom but a hard break, with the kinds of the
+ *  marks over it, a mark nested in one of its own kind counted again: what R7 keeps of the words'
+ *  marks across a split, the place of a blank at the cut aside. */
+function markedCharacters(leaves: readonly Leaf[]): string {
+  return leaves.flatMap((leaf) => {
+    const marks = [...leaf.marks].sort().join(" ");
+    if (leaf.kind === "atom") return leaf.value === HARD_BREAK ? [] : [`${leaf.value}\t${marks}`];
+    return [...leaf.value].filter((character) => /\S/.test(character)).map((character) => `${character}\t${marks}`);
+  }).join("\n");
+}
+
+function* combinations<T>(list: readonly T[], size: number, from = 0): Generator<T[]> {
+  if (size === 0) {
+    yield [];
+    return;
+  }
+  for (let at = from; at <= list.length - size; at++) for (const rest of combinations(list, size - 1, at + 1)) yield [list[at], ...rest];
+}
+
+/** Each text's and caret's spelling of its split (`markSpelling`), null where the split writes the
+ *  marks as the person did. */
+const spellings = new Map<string, Spelling | null>();
+
+/** How the newline key's split at `caret` writes the strong, emphasis and strikethrough marks at
+ *  its cut (`chosenSpelling`), read once per text and caret: undefined where it writes them as the
+ *  person did. */
+function markSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): Spelling | undefined {
+  const key = `${model.reading.text}\u0000${caret}`;
+  const known = spellings.get(key);
+  if (known !== undefined) return known ?? undefined;
+  const spelling = chosenSpelling(model, caret, parse, build);
+  spellings.set(key, spelling ?? null);
+  return spelling;
+}
+
+/** A newline key's result text and its caret, before the new item's words; undefined where the key
+ *  writes none. */
+interface SplitText {
+  readonly text: string;
+  readonly caret: number;
+}
+
+/** The spelling with which the split at `caret`, written by `build` (the split inside a line,
+ *  `splitCandidate`, or at a line's end, `plainMoveWith`), keeps on each side every character's
+ *  marks as GFM reads the person's text (`markedCharacters`, counted against `paragraphParts`), as
+ *  R7 asks of the editor's Enter. On each side the choices are: the character, `*` or `_`, of each
+ *  cut strong or emphasis and of each that closes (left) or opens (right) in the delimiters that
+ *  touch the cut, its person's delimiters on that side included; backslashes before each run of
+ *  literal `*`, `_` or `~` there, before a literal backtick string that opens the new item's words,
+ *  and before the earlier literal string that one that ends the split item's words would close;
+ *  and, only where no such spelling keeps every mark, the drop of strongs and emphases right inside
+ *  a mark of their own kind and of a strikethrough right inside a strikethrough, whose characters
+ *  are then read with that mark once (rulings A and A′). Each choice is read back from the split's
+ *  own text, the other side written as the person did, and the first with the fewest drops, then
+ *  respellings, then escapes is taken, the innermost mark first among equals. A side with no such
+ *  choice keeps the person's spelling. Undefined where both sides keep it. */
+function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): Spelling | undefined {
+  const { paragraph: words, reading } = model;
+  if (words === undefined) return undefined;
+  const { text } = reading;
+  const quotes = reading.units.find((unit) => unit.node === words)?.quotes ?? 0;
+  const { at, cut } = splitMarks(text, words, caret, quotes);
+  const inline = markdownLeaves(text, words.children ?? [], reading.definitions);
+  const { held, parts } = paragraphParts(model);
+  if (!held[0] || !held[1]) return undefined;
+  const runStart = completedBreakRun(inline, at, cut);
+  const marks = wordMarks(words);
+  const byStart = new Map(marks.map((mark) => [mark.open.from, mark]));
+  const cutMarks = cut.map((mark) => (mark.code || mark.link ? undefined : byStart.get(mark.from)));
+  const isCut = (mark: WordMark) => cutMarks.includes(mark);
+  const texts: (readonly [number, number])[] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "text" && node.position?.end?.offset !== undefined) texts.push([node.position.start.offset ?? 0, node.position.end.offset]);
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(words);
+  const literal = (offset: number) => {
+    let slashes = 0;
+    while (text[offset - 1 - slashes] === "\\") slashes++;
+    return slashes % 2 === 0 && texts.some(([from, to]) => from <= offset && offset < to);
+  };
+  // The delimiters that touch the cut: on the left those before the closers the split writes, past
+  // the blanks before the caret, or the line ending and the caret's line's quotes and indent where
+  // no words stand before it there, or before the run of breaks the caret completes; on the right
+  // those after the openers, past the blanks after the caret and past the line ending to the next
+  // line's words where none stand after it.
+  const paragraphStart = firstWordOf(reading, words);
+  const paragraphEnd = words.position?.end?.offset ?? text.length;
+  const prefix = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}[ \\t]*`);
+  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+  let block = runStart !== -1 ? runStart
+    : lineStart > paragraphStart && prefix.exec(text.slice(lineStart, at))?.[0].length === at - lineStart ? lineStart - 1 : at;
+  while (block > paragraphStart && /\s/.test(text[block - 1])) block--;
+  let resume = at;
+  while (resume < paragraphEnd && /\s/.test(text[resume]))
+    resume = text[resume] === "\n" ? resume + 1 + (prefix.exec(text.slice(resume + 1))?.[0].length ?? 0) : resume + 1;
+  // A code span or a link innermost at the cut writes its own delimiters there, which join no run.
+  const inner = cut.at(-1);
+  const touching = inner === undefined || (!inner.code && !inner.link);
+  const before = (chars: string) => {
+    let from = block;
+    while (touching && from > paragraphStart && chars.includes(text[from - 1])) from--;
+    return from;
+  };
+  const after = (chars: string) => {
+    let to = resume;
+    while (touching && to < paragraphEnd && chars.includes(text[to])) to++;
+    return to;
+  };
+  const literalRuns = (from: number, to: number) => {
+    const runs: DelimiterEdit[] = [];
+    for (let offset = from; offset < to; ) {
+      let end = offset + 1;
+      if (literal(offset)) {
+        while (end < to && text[end] === text[offset] && literal(end)) end++;
+        runs.push({ from: offset, insert: `\\${text[offset]}`.repeat(end - offset), to: end });
+      }
+      offset = end;
+    }
+    return runs;
+  };
+  // A backtick string that ends the split item's words can only close a code span, which a
+  // backslash before it does not stop: the earlier literal string of its length opens it.
+  const tickFrom = before("`");
+  const closingTicks = tickFrom < block && literal(tickFrom)
+    ? literalRuns(paragraphStart, tickFrom).filter((run) => text[run.from] === "`" && run.to - run.from === block - tickFrom && text[run.to] !== "`").slice(-1)
+    : [];
+  const leftFrom = before("*_~");
+  const rightTo = after("*_~");
+  const cutUnknowns: SpellingUnknown[] = cutMarks.flatMap((mark, index) => (mark === undefined ? [] : [{ index, mark }])).reverse();
+  const sides: readonly { readonly escapes: readonly DelimiterEdit[]; readonly unknowns: readonly SpellingUnknown[] }[] = [
+    {
+      escapes: [...literalRuns(leftFrom, block), ...closingTicks],
+      unknowns: [
+        ...marks.filter((mark) => !isCut(mark) && leftFrom <= mark.close.from && mark.close.to <= block).reverse().map((mark) => ({ index: -1, mark })),
+        ...cutUnknowns.filter(({ mark }) => runStart === -1 || mark.open.from < runStart),
+      ],
+    },
+    {
+      escapes: [...literalRuns(resume, rightTo), ...literalRuns(resume, after("`"))],
+      unknowns: [
+        ...marks.filter((mark) => !isCut(mark) && resume <= mark.open.from && mark.open.to <= rightTo).map((mark) => ({ index: -1, mark })),
+        ...cutUnknowns,
+      ],
+    },
+  ];
+  if (sides.every(({ escapes, unknowns }) => escapes.length === 0 && unknowns.length === 0)) return undefined;
+  const sideSpelling = (side: 0 | 1, drops: readonly SpellingUnknown[], respells: readonly SpellingUnknown[], escapes: readonly DelimiterEdit[]): SideSpelling => {
+    const blocks = cut.map((mark) => (side === 0 ? mark.close : mark.open));
+    const edits = [...escapes];
+    for (const { index, mark } of [...drops, ...respells]) {
+      const width = mark.open.to - mark.open.from;
+      const written = drops.some((each) => each.mark === mark) ? "" : (text[mark.open.from] === "*" ? "_" : "*").repeat(width);
+      if (index !== -1) blocks[index] = written;
+      const own = index !== -1 ? [side === 0 ? mark.open : mark.close] : [mark.open, mark.close];
+      for (const run of own) edits.push({ from: run.from, insert: written, to: run.to });
+    }
+    return { blocks, edits };
+  };
+  const spellingOf = (left: SideSpelling, right: SideSpelling): Spelling => ({
+    closers: left.blocks,
+    edits: [...left.edits, ...right.edits].sort((a, b) => a.from - b.from),
+    openers: right.blocks,
+  });
+  const wanted = (side: 0 | 1, drops: readonly SpellingUnknown[]) => markedCharacters(parts[side].map((leaf) => {
+    const kinds = [...leaf.marks];
+    for (const { mark } of drops) {
+      const at = kinds.lastIndexOf(mark.type);
+      if (at !== -1 && mark.open.to <= leaf.start && leaf.end <= mark.close.from) kinds.splice(at, 1);
+    }
+    return { ...leaf, marks: kinds };
+  }));
+  // The marked characters of the split item's last paragraph and of the new item's first.
+  const read = (split: SplitText | undefined) => {
+    if (split === undefined) return [undefined, undefined];
+    const tree = parse(split.text);
+    const definitions = definitionsOf(tree);
+    const newLine = split.text.lastIndexOf("\n", split.caret - 1) + 1;
+    const paragraphs: MdNode[] = [];
+    const collect = (node: MdNode) => {
+      if (node.type === "paragraph") paragraphs.push(node);
+      for (const child of node.children ?? []) collect(child);
+    };
+    collect(tree);
+    return [
+      paragraphs.findLast((each) => (each.position?.end?.offset ?? Infinity) <= newLine),
+      paragraphs.find((each) => (each.position?.start.offset ?? -1) >= newLine),
+    ].map((node) => (node === undefined ? undefined : markedCharacters(markdownLeaves(split.text, node.children ?? [], definitions))));
+  };
+  const asWritten = [sideSpelling(0, [], [], []), sideSpelling(1, [], [], [])] as const;
+  const plainRead = read(build(undefined));
+  const search = (side: 0 | 1) => {
+    if (plainRead[side] === wanted(side, [])) return undefined;
+    const { escapes, unknowns } = sides[side];
+    const droppable = unknowns.filter(({ mark }) => mark.nested);
+    for (let dropCount = 0; dropCount <= droppable.length; dropCount++) {
+      for (const drops of combinations(droppable, dropCount)) {
+        const free = unknowns.filter((unknown) => unknown.mark.type !== "delete" && !drops.includes(unknown));
+        for (let respellCount = 0; respellCount <= free.length; respellCount++) {
+          for (const respells of combinations(free, respellCount)) {
+            for (let escapeCount = 0; escapeCount <= escapes.length; escapeCount++) {
+              for (const escaped of combinations(escapes, escapeCount)) {
+                if (dropCount + respellCount + escapeCount === 0) continue;
+                const choice = sideSpelling(side, drops, respells, escaped);
+                if (read(build(side === 0 ? spellingOf(choice, asWritten[1]) : spellingOf(asWritten[0], choice)))[side] === wanted(side, drops)) return choice;
+              }
+            }
+          }
+        }
+      }
+    }
+    return undefined;
+  };
+  const left = search(0);
+  const right = search(1);
+  return left === undefined && right === undefined ? undefined : spellingOf(left ?? asWritten[0], right ?? asWritten[1]);
 }
 
 /** R7: a caret at the start of an item's words that stands before a mark's opening delimiters
@@ -2597,8 +2920,11 @@ function splitOf(
   const { caret, reading, touched, wordless } = model;
   const item = reading.items[touched[0]];
   if (item === undefined || wordless !== undefined || move.moved.size > 0 || move.inserted.size > 0) return undefined;
-  if (caret !== -1)
-    return splitCandidate(reading, item, Math.max(caret, model.paragraph?.position?.start.offset ?? caret), parse, model.paragraph);
+  if (caret !== -1) {
+    const at = Math.max(caret, model.paragraph?.position?.start.offset ?? caret);
+    const spelling = markSpelling(model, at, parse, (each) => splitCandidate(reading, item, at, parse, model.paragraph, each));
+    return splitCandidate(reading, item, at, parse, model.paragraph, spelling);
+  }
   const first = item.node.children?.[0];
   const sublist = first?.type === "footnoteDefinition" ? first.children?.[0] : first;
   const inner = first?.position?.start.offset;
@@ -2797,18 +3123,25 @@ function movedLine(reading: BoxReading, originalLines: readonly string[], placed
 }
 
 /** The line move of `plainMoveFor`, with or without the join of a sublist's first marker onto the
- *  newline key's new marker line (`join`). */
+ *  newline key's new marker line (`join`), and for a split at a line's end with the marks at its
+ *  cut written as `spelling` says (`markSpelling`). */
 function plainMoveWith(
   places: readonly ItemPlaces[],
   spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
   { onContinuation, reading, roots, touched, wordless, paragraph, offset }: KeyModel,
   parse: (text: string) => MdNode,
-  join: boolean
+  join: boolean,
+  spelling?: Spelling
 ): PlainMove {
   let joined = false;
   const { literalLines, kept } = reading;
-  const originalLines = reading.text.split("\n");
-  const { lines, items } = paddedLines(reading);
+  const edits = spelling?.edits ?? [];
+  const sourceStarts = lineStarts(reading.text);
+  const respelled = (text: string, line: number) => editedLine(text, sourceStarts[line], (sourceStarts[line + 1] ?? reading.text.length + 1) - 1, edits);
+  const originalLines = reading.text.split("\n").map(respelled);
+  const padded = paddedLines(reading);
+  const { items } = padded;
+  const lines = padded.lines.map(respelled);
   const placed = [...lines];
   // Ruling 6, narrowed: Dispatch's reading holds no earlier item of the list a key joins where it
   // starts no item at the marker of the item before, that item's line left with its markers alone
@@ -2963,7 +3296,8 @@ function plainMoveWith(
         // the start of the line that goes on with the words (O2, R7's differences (5) and (6)).
         // Where that line holds none of them, only the marks' closing syntax, the line break is
         // the new item's words, a space inside a link's brackets on the new marker line (v32 O2).
-        const { cut } = splitMarks(reading.text, words, offset, reading.units.find((unit) => unit.node === words)?.quotes ?? 0);
+        const { cut: asWritten } = splitMarks(reading.text, words, offset, reading.units.find((unit) => unit.node === words)?.quotes ?? 0);
+        const cut = spelling === undefined ? asWritten : asWritten.map((mark, index) => ({ ...mark, close: spelling.closers[index], open: spelling.openers[index] }));
         const next = wordless + 1;
         if (cut.length > 0 && !cut.some((mark) => mark.code) && next <= item.endLine && !removed.has(next)) {
           const prefix = lines[next].length - indentOf(lines[next]).rest.length;
@@ -3097,14 +3431,17 @@ function plainMoveFor(
   model: KeyModel,
   parse: (text: string) => MdNode
 ): PlainMove {
-  const move = plainMoveWith(places, spec, model, parse, true);
+  const spelling = spec.key === "Enter" && model.wordless !== undefined
+    ? markSpelling(model, model.caret, parse, (each) => newlineResult(model, plainMoveWith(places, spec, model, parse, true, each), parse))
+    : undefined;
+  const move = plainMoveWith(places, spec, model, parse, true, spelling);
   if (move.joined !== true) return move;
   try {
     if (newlineChoice(model, move, parse)?.form !== undefined) return move;
   } catch (error) {
     if (!String(error).startsWith("Error: unlisted newline intent")) throw error;
   }
-  return plainMoveWith(places, spec, model, parse, false);
+  return plainMoveWith(places, spec, model, parse, false, spelling);
 }
 
 interface NewlineForm {
@@ -3488,9 +3825,9 @@ function spacedForm(form: NewlineForm, blanks: readonly number[], parse: (text: 
   };
 }
 
-function cutLeaves(leaves: readonly Leaf[], offset: number): [Leaf[], Leaf[]] {
-  const left: Leaf[] = [];
-  const right: Leaf[] = [];
+function cutLeaves<T extends Leaf>(leaves: readonly T[], offset: number): [T[], T[]] {
+  const left: T[] = [];
+  const right: T[] = [];
   let size = 0;
   for (const leaf of leaves) {
     const length = leaf.kind === "atom" ? 1 : leaf.value.length;
@@ -3508,16 +3845,21 @@ function codeAsRead<T extends Leaf>(leaves: readonly T[]): T[] {
   return leaves.map((leaf) => (leaf.marks.includes("code") ? { ...leaf, value: leaf.value.replace(/[\r\n]/g, " ") } : leaf));
 }
 
-/** The words of the split paragraph's two parts as the key's form must read them, and whether
- *  each part holds a paragraph at all: a character other than the spaces and tabs CommonMark
- *  strips, or an atom. A split inside a code span keeps in its left part every character of the
- *  code before the caret as Dispatch reads it, the columns past the paragraph's content column
- *  on a line it goes on over included. A blank at the split goes outside a cut strong, emphasis
- *  or strikethrough mark and stays inside a link's brackets, and a hard break before the caret
- *  keeps the links around it and no other mark (`marksAtSplit`). */
-function paragraphParts(model: KeyModel): { readonly words: readonly [string, string]; readonly held: readonly [boolean, boolean] } {
+/** The words of the split paragraph's two parts as the key's form must read them, their leaves,
+ *  and whether each part holds a paragraph at all: a character other than the spaces and tabs
+ *  CommonMark strips, or an atom. A split inside a code span keeps in its left part every character
+ *  of the code before the caret as Dispatch reads it, the columns past the paragraph's content
+ *  column on a line it goes on over included. A blank at the split goes outside a cut strong,
+ *  emphasis or strikethrough mark and stays inside a link's brackets, outside the marks inside the
+ *  innermost link, and a hard break before the caret keeps the links around it and no other mark
+ *  (`marksAtSplit`). */
+function paragraphParts(model: KeyModel): {
+  readonly words: readonly [string, string];
+  readonly parts: readonly [readonly SourceLeaf[], readonly SourceLeaf[]];
+  readonly held: readonly [boolean, boolean];
+} {
   const { paragraph, reading } = model;
-  if (paragraph === undefined) return { held: [false, false], words: ["", ""] };
+  if (paragraph === undefined) return { held: [false, false], parts: [[], []], words: ["", ""] };
   const first = firstWordOf(reading, paragraph);
   // A task's paragraph that opens on the line under its box starts its first text at that line's
   // start, whose quotes and indent its words do not hold.
@@ -3564,15 +3906,20 @@ function paragraphParts(model: KeyModel): { readonly words: readonly [string, st
     for (const [part, edge] of [[left, "end"], [right, "start"]] as const) {
       const index = edge === "end" ? part.length - 1 : 0;
       const leaf = part[index];
-      if (leaf !== undefined && leaf.kind === "text" && leaf.marks.length > 0 && !leaf.marks.some((mark) => mark === "code" || mark.startsWith("link:")))
-        part[index] = { ...leaf, value: edge === "end" ? leaf.value.replace(/\s+$/, "") : leaf.value.replace(/^\s+/, "") };
+      if (leaf === undefined || leaf.kind !== "text" || leaf.marks.includes("code")) continue;
+      const kept = leaf.marks.slice(0, leaf.marks.findLastIndex((mark) => mark.startsWith("link:")) + 1);
+      if (kept.length === leaf.marks.length) continue;
+      const blank = (edge === "end" ? /\s+$/ : /^\s+/).exec(leaf.value)?.[0] ?? "";
+      const marked = { ...leaf, value: edge === "end" ? leaf.value.slice(0, leaf.value.length - blank.length) : leaf.value.slice(blank.length) };
+      const outside = { ...leaf, marks: kept, value: blank };
+      part.splice(index, 1, ...(kept.length === 0 || blank === "" ? [marked] : edge === "end" ? [marked, outside] : [outside, marked]));
     }
   }
   // A link holds even a blank as words (v32 O2: the blank stays inside its brackets), and a part
   // holds a hard break as an atom: a final break keeps an empty link `[]()` after it, so it still
   // breaks a paragraph (`splitCandidate`).
   const holds = (part: readonly Leaf[]) => words(part) || part.some((leaf) => leaf.kind === "atom" || (leaf.value !== "" && leaf.marks.some((mark) => mark.startsWith("link:"))));
-  return { held: [holds(left), holds(right)], words: [proseWords(serializeLeaves(left)), proseWords(serializeLeaves(right))] };
+  return { held: [holds(left), holds(right)], parts: [left, right], words: [proseWords(serializeLeaves(left)), proseWords(serializeLeaves(right))] };
 }
 
 function alignIntent(model: KeyModel, form: NewlineForm, operation: NewlineDecision["operation"], parse: (text: string) => MdNode) {

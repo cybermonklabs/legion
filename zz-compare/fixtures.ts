@@ -369,7 +369,7 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the families from nested marker-words to mark-split, are appended
+// The seeds, and after them the families from nested marker-words to the mark family, are appended
 // after every earlier case so no recorded case id moves, and an appended text that repeats an
 // earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
@@ -379,7 +379,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
-    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run", "mark-split"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
+    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run", "mark-split", "mark-family"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -393,7 +393,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds and the appended families after them (nested marker-words to mark-split) append both phases after every earlier case, each text with every key family", [
+  want("seeds and the appended families after them (nested marker-words to the mark family) append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1925,7 +1925,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/", "/mark-split/"].some((group) => id.includes(group));
+const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/", "/mark-split/", "/mark-family/"].some((group) => id.includes(group));
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
@@ -7535,6 +7535,7 @@ await keptTabBoxControls(root);
 await tabBoxWordsControls(root);
 await taskBelowAndBreakControls(root);
 await markLostControls(root);
+await markFamilyModelControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -8354,4 +8355,108 @@ export async function markLostControls(root: string) {
     strikeSplit("- ~~w~~\n-  ~~x y~~ z"),
     strikeSplit("- w\n-  ~~x y z~~"),
   ], [MARK_LOST_ON_LOAD, "differs", "differs"]);
+}
+
+// The newline key's split inside nested marks (R7, with the architect's rulings A and A′): the
+// model writes a cut mark, or one that closes or opens in the delimiters at the cut, with the
+// other emphasis character on a side where the person's would join, pair otherwise or not pair,
+// escapes a literal run of delimiters there, and only where no such spelling keeps every mark
+// drops the fewest emphases or strongs right inside one of their own kind, or a strikethrough
+// right inside a strikethrough. Without that spelling the model throws on every row's text and
+// caret, so each form row is its own control; the controls beside them read the person's own
+// spelling of the same split, which loses a mark, and the marks each character keeps.
+export async function markFamilyModelControls(root: string) {
+  const { isReference, leaves, parse } = await fixtureHelpers(root);
+  const enterAt = (text: string, caret: number) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    return { places, spec: { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const };
+  };
+  const enter = (text: string, caret: number) => {
+    const { places, spec } = enterAt(text, caret);
+    return [newlineIntentAt(text, parse, places, spec), plainNewlineAt(text, parse, places, spec), readBackRefusalAt(text, parse, places, spec)?.reason ?? null];
+  };
+  const split = (text: string, caret: number) => {
+    const { places, spec } = enterAt(text, caret);
+    return plainNewlineAt(text, parse, places, spec)?.text ?? "";
+  };
+  // Every item's characters but blanks, in order, each with the kinds of the marks over it: a mark
+  // inside one of its own kind counted again, or (`once`) each kind once, as the editor holds it.
+  const characters = (text: string, once = false) => leaves(text).flatMap((paragraph) => paragraph.flatMap((leaf) => {
+    const marks = [...(once ? new Set(leaf.marks) : leaf.marks)].sort().join("+");
+    return (leaf.kind === "atom" ? [leaf.value] : [...leaf.value].filter((character) => /\S/.test(character))).map((character) => `${character}:${marks}`);
+  })).join(" ");
+  const O1 = { form: 1, operation: "O1" };
+  const O2 = { form: 1, operation: "O2" };
+  const v4 = "- *a _b *c _d *e x y* d_ c* b_ a*";
+  const glued = "- *a _b *c _d x y_*_*";
+  const struck = "- [ ] p ~a ~x y~ a~";
+  const nbsp = "1. p **a\u00a0\n   *x\u00a0\n   y*\u00a0\n   a** q";
+  const definitions = "\n\n[1]: /u\n[r]: /v\n[^1]: n";
+  const call = `[^9]: - p *a _x y_ a* q [^1]${definitions}`;
+  const rows: (readonly [string, string, number, unknown, unknown])[] = [
+    ["same-kind nesting at depth 5 respells the fewest marks on the right, the innermost first, and keeps all five", v4, 18, O2,
+      { caret: 26, text: "- *a _b *c _d *e x*_*_*\n-  *____y_ d_ c_ b_ a*" }],
+    ["same-kind nesting at depth 6 in a task", "- [ ] p *a _b *c _d *e _x y_ e* d_ c* b_ a* q", 25, O2,
+      { caret: 38, text: "- [ ] p *a _b *c _d *e _x_*_*_*\n- [ ]  *_____y_ e_ d_ c_ b_ a* q" }],
+    ["four emphases glued at both ends of the right side have no spelling: one inner emphasis drops there (A′)", glued, 15, O2,
+      { caret: 22, text: "- *a _b *c _d x_*_*\n-  _*_y_*_" }],
+    ["the same inside strong keeps the strong", "- **w *a _b *c _d x y_*_* z**", 19, O2,
+      { caret: 28, text: "- **w *a _b *c _d x_*_***\n-  **_*_y_*_ z**" }],
+    ["the same inside strikethrough keeps the strikethrough", "- ~~*a _b *c _d x y_*_*~~", 17, O2,
+      { caret: 26, text: "- ~~*a _b *c _d x_*_*~~\n-  ~~_*_y_*_~~" }],
+    ["two emphases glued at one end respell the inner one, a literal run beside the cut escaped", "- **x * a* y** b", 5, O2,
+      { caret: 10, text: "- *_x_*\n-  **\\* a* y** b" }],
+    ["a run of six delimiters respells the outer emphasis on the left", "> - p ******x y*** a*** q", 13, O2,
+      { caret: 24, text: "> - p _*****x*****_\n> -  ******y*** a*** q" }],
+    ["`***` runs around strong of underscores respell the outer emphasis on both sides", "1. p ***a ***__x y__ b******", 16, O2,
+      { caret: 28, text: "1. p ***a ***__x__******\n2.  _*****__y__ b*****_" }],
+    ["a strikethrough right inside a strikethrough loses its tildes on each side where they would stand beside the outer one's (A)", struck, 13, O2,
+      { caret: 20, text: "- [ ] p ~a x~\n- [ ]  ~y a~" }],
+    ["at a line's end the inner strikethrough that opens the next line loses its tildes in the new item", "- [ ] p ~~a\n  ~~x\n  y~~\n  a~~ q", 11, O2,
+      { caret: 20, text: "- [ ] p ~~a~~\n- [ ] \n  ~~x\n  y\n  a~~ q" }],
+    ["before a no-break space that ends the line the space stays on the new marker line and the marks open on the next", nbsp, 8, O2,
+      { caret: 14, text: "1. p **a**\n2. \u00a0\n   ***x\u00a0\n   y*\u00a0\n   a** q" }],
+    ["at the next line's start the marks close before the no-break space that ends the line above", nbsp, 13, O2,
+      { caret: 18, text: "1. p **a**\u00a0\n2. ***x\u00a0\n   y*\u00a0\n   a** q" }],
+    ["a no-break space at a line's end inside a cut reference stays inside its brackets", `- p __[x\u00a0\n  y][1]\u00a0\n  a__${definitions}`, 8, O2,
+      { caret: 20, text: `- p __[x][1]__\n- __[\u00a0\n  y][1]\u00a0\n  a__${definitions}` }],
+    ["a caret right after a footnote call's `[` stands at its nearer edge, before it", call, 25, O2,
+      { caret: 31, text: `[^9]: - p *a _x y_ a* q \n    - [^1]${definitions}` }],
+    ["a caret as near both edges of a footnote call stands at its start", call, 26, O2,
+      { caret: 31, text: `[^9]: - p *a _x y_ a* q \n    - [^1]${definitions}` }],
+    ["a caret right before a footnote call's `]` stands after it, at the end of the words", call, 27, O1,
+      { caret: 35, text: `[^9]: - p *a _x y_ a* q [^1]\n    - ${definitions}` }],
+    ["a literal run the cut divides takes backslashes where its part would strike", "> - ~~a ~x y~~~", 13, O2,
+      { caret: 19, text: "> - ~~a ~x y\\~\n> - ~~" }],
+    ["a backtick string that ends the split item's words would close a code span: the earlier string takes the backslash", "[^9]: - p ~~a `x y``` a~~ q", 19, O2,
+      { caret: 31, text: "[^9]: - p ~~a \\`x y`~~\n    - ~~`` a~~ q" }],
+    ["after a run of hard breaks the marks closed before it are respelled too", "- **x *  \n  a* y** b", 12, O2,
+      { caret: 23, text: "- *_x *_*  \n  []()\n- **a* y** b" }],
+  ];
+  for (const [name, text, caret, intent, plain] of rows) want(`mark family: ${name}`, enter(text, caret), [intent, plain, null]);
+  want("mark family control: the person's spelling of the depth-5 split reads fewer emphases over y than the model's, and the model's keeps every mark of every character", [
+    characters("- *a _b *c _d *e x*_*_*\n- *_*_*y* d_ c* b_ a*") === characters(v4),
+    characters(split(v4, 18)) === characters(v4),
+  ], [false, true]);
+  const dropped: readonly (readonly [string, number])[] = [[glued, 15], ["- **w *a _b *c _d x y_*_* z**", 19], ["- ~~*a _b *c _d x y_*_*~~", 17]];
+  want("mark family control (A′): where no spelling keeps every emphasis, every character keeps each kind of mark it had, strong and strikethrough included, and only the dropped emphasis is read once", dropped.map(([text, caret]) => {
+    const form = split(text, caret);
+    return [characters(form, true) === characters(text, true), characters(form) === characters(text), characters(form).split(" ").filter((each) => each.startsWith("y:"))];
+  }), [
+    [true, false, ["y:emphasis+emphasis+emphasis"]],
+    [true, false, ["y:emphasis+emphasis+emphasis+strong"]],
+    [true, false, ["y:delete+emphasis+emphasis+emphasis"]],
+  ]);
+  want("mark family control (A): the person's own split of a strikethrough inside a strikethrough strikes neither side's words as GFM read them; the model's strikes every character once", [
+    characters("- [ ] p ~a ~x~~\n- [ ]  ~~y~ a~", true) === characters(struck, true),
+    characters(split(struck, 13), true) === characters(struck, true),
+  ], [false, true]);
+  want("mark family control: the split inside a footnote call reads no call on either side; the model's split before it moves the call whole", [
+    characters(`[^9]: - p *a _x y_ a* q [\n    - ^1]${definitions}`).includes("[^1]"),
+    characters(split(call, 26)).includes("[^1]:"),
+  ], [false, true]);
+  want("mark family control: before a no-break space that ends the line, the person's openers written after it on the marker line open nothing", [
+    characters("1. p **a**\n2. \u00a0**\n   *x\u00a0\n   y*\u00a0\n   a** q") === characters(nbsp),
+    characters(split(nbsp, 8)) === characters(nbsp),
+  ], [false, true]);
 }
