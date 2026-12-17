@@ -17,6 +17,7 @@ import (
 // serviceSubjectLists. The second list's subject, while the readers list is empty, is admitted at
 // its own route alone.
 func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
+	t.Parallel()
 	const (
 		reader       = "system:serviceaccount:cipher:cipherd"
 		account      = "system:serviceaccount:dispatch:envoy-broker"
@@ -47,6 +48,7 @@ func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 		{"the access account from another issuer, at its route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, accountRoute, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			if got := servesServiceToken(at(c.route), lists(c.readers, c.accounts), c.issuer, c.subject); got != c.served {
 				t.Errorf("servesServiceToken(%s, %s/%s) = %t, want %t", c.route, c.issuer, c.subject, got, c.served)
 			}
