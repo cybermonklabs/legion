@@ -173,7 +173,7 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves twelve routes. A github-app profile's installation token is made and spent
+// GitHubStand serves fifteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
@@ -184,11 +184,14 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // makes of a token it minted and will not release; and the three routes a check reads what a
 // token holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and
 // POST /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token,
-// and GET /installation/repositories lists the repositories an installation token reaches. git's
-// smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
+// and so does GET /app/installations/{id}, the installation's grant a key-mode mint reads before
+// each exchange (answerInstallation); GET /installation/repositories lists the repositories an
+// installation token reaches. git's smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
 // /repos/{owner}/{repo}/actions/jobs/{id}/logs, which redirects (answerLogs), serve the two
-// reads of a pod that leave the API. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service
-// answering as one makes a github-app secret mint against this process.
+// reads of a pod that leave the API, and GET / (answerRoot) and the GraphQL repository query
+// (answerGraphQL) the two reads gh makes before it shows a token and before it clones.
+// Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one makes a github-app
+// secret mint against this process.
 //
 // It remembers what each token it minted reaches and holds, since the installation's routes
 // decide on that scope, the token each ETag was given to, and each call it answered (Calls). The
@@ -358,7 +361,7 @@ func (g *GitHubStand) forget(token string) bool {
 	return minted
 }
 
-// Answer is GitHub's answer to each of the twelve routes, and a 404 naming anything else: a caller
+// Answer is GitHub's answer to each of the fifteen routes, and a 404 naming anything else: a caller
 // that called a route this stand-in does not serve reads which one rather than an empty answer.
 // Each answer is recorded as a GitHubCall.
 func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
@@ -395,13 +398,18 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	w.Header().Set("Content-Type", "application/json")
 	switch route := g.route(seen); route.name {
 	case "app":
-		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
+		if !g.appBearer(seen) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 			break
 		}
 		w.WriteHeader(http.StatusOK)
+	case "installation":
+		g.answerInstallation(w, seen, route.owner)
+	case "root":
+		g.answerRoot(w, githubCredential(seen))
+	case "graphql":
+		g.answerGraphQL(w, seen)
 	case "installations":
 		installations := []map[string]any{}
 		for _, owner := range g.owners() {
@@ -429,7 +437,7 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	case "logs":
 		g.answerLogs(w, seen, route)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/ and GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, GET /app/installations/{id}, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/, GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, GET / and POST /graphql of a repository, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 }
 
@@ -442,6 +450,84 @@ type statusWriter struct {
 func (s *statusWriter) WriteHeader(status int) {
 	s.status = status
 	s.ResponseWriter.WriteHeader(status)
+}
+
+// appBearer reports whether a request presented the App's own JSON Web Token as its bearer.
+func (g *GitHubStand) appBearer(seen Request) bool {
+	scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
+	return ok && strings.EqualFold(scheme, "Bearer") && validAppJWT(g.options.AppKey, strings.TrimSpace(token))
+}
+
+// answerInstallation is GitHub's answer to the App's read of one of its installations, which a
+// key-mode mint makes before every exchange to read what the installation is granted (packages/
+// daemon's appauth, grantedPermissions): its id, its account, the permissions it holds and
+// suspended_at null, to the App's JSON Web Token, and 401 to every other credential.
+func (g *GitHubStand) answerInstallation(w http.ResponseWriter, seen Request, owner string) {
+	if !g.appBearer(seen) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id":           g.options.Installations[owner],
+		"account":      map[string]string{"login": owner},
+		"permissions":  g.held(owner),
+		"suspended_at": nil,
+	})
+}
+
+// answerRoot is GitHub's answer to GET /, the API's root, where `gh auth status` reads a token's
+// OAuth scopes (X-OAuth-Scopes) before it shows the token: 200 to a token this stand-in minted,
+// with no scopes header, as GitHub answers an installation token, which has none, and 401 to
+// every other credential.
+func (g *GitHubStand) answerRoot(w http.ResponseWriter, credential string) {
+	if _, minted := g.scopeOf(credential); !minted {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{})
+}
+
+// answerGraphQL is GitHub's answer to the one GraphQL query gh makes of a repository before it
+// clones it (gh repo clone's RepositoryInfo, repository(owner: $owner, name: $name)): the
+// repository's id, names, default branch main and no parent, to a token this stand-in minted whose
+// scope reaches it; data.repository null and a NOT_FOUND error to one whose scope does not, as
+// GitHub answers a repository a token cannot see; 401 to a credential it never minted; and 400 to
+// any other query, which no route of this stand-in answers.
+func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request) {
+	scope, minted := g.scopeOf(githubCredential(seen))
+	if !minted {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	var asked struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	owner, name := "", ""
+	if json.Unmarshal([]byte(seen.Body), &asked) == nil && strings.Contains(asked.Query, "repository(owner: $owner, name: $name)") {
+		owner, name = asked.Variables["owner"], asked.Variables["name"]
+	}
+	if owner == "" || name == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "the GitHub stand-in answers no GraphQL query but a repository's, repository(owner: $owner, name: $name)"})
+		return
+	}
+	if !scope.reaches(owner, name) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":   map[string]any{"repository": nil},
+			"errors": []map[string]any{{"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository with the name '" + owner + "/" + name + "'."}},
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{
+		"id": "R_" + owner + "_" + name, "name": name, "owner": map[string]string{"login": owner},
+		"hasIssuesEnabled": true, "description": "", "hasWikiEnabled": false, "viewerPermission": "WRITE",
+		"defaultBranchRef": map[string]string{"name": "main"}, "parent": nil,
+		"mergeCommitAllowed": true, "rebaseMergeAllowed": true, "squashMergeAllowed": true,
+	}}})
 }
 
 // validAppJWT reports whether key verifies an RS256 token signed for at most ten minutes.
@@ -854,12 +940,25 @@ type githubRoute struct {
 	permission, level           string
 }
 
-// route identifies one of the stand's twelve routes, with its account, repository or required
-// permission where it has one. A token request for an installation id no owner holds is
-// unrecognized, so the minter reads a 404 rather than a token belonging to nobody.
+// route identifies one of the stand's fifteen routes, with its account, repository or required
+// permission where it has one. A token request, or the App's read of an installation, for an
+// installation id no owner holds is unrecognized, so the minter reads a 404 rather than a token or
+// a grant belonging to nobody.
 func (g *GitHubStand) route(seen Request) githubRoute {
 	if (seen.Method == http.MethodGet || seen.Method == http.MethodHead) && seen.Path == "/app" {
 		return githubRoute{name: "app"}
+	}
+	if seen.Method == http.MethodGet && seen.Path == "/" {
+		return githubRoute{name: "root"}
+	}
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return githubRoute{name: "graphql"}
+	}
+	if id, isInstallation := strings.CutPrefix(seen.Path, "/app/installations/"); isInstallation && seen.Method == http.MethodGet && !strings.Contains(id, "/") {
+		if owner := g.installationOwner(id); owner != "" {
+			return githubRoute{name: "installation", owner: owner}
+		}
+		return githubRoute{}
 	}
 	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
 		if repository, _, _ := strings.Cut(rest, "/"); len(repository) > len(".git") && strings.HasSuffix(repository, ".git") {
@@ -896,16 +995,25 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 	if seen.Method != http.MethodPost || !isToken {
 		return githubRoute{}
 	}
-	id, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		return githubRoute{}
-	}
-	for _, owner := range g.owners() {
-		if g.options.Installations[owner] == id {
-			return githubRoute{name: "token", owner: owner}
-		}
+	if owner := g.installationOwner(rest); owner != "" {
+		return githubRoute{name: "token", owner: owner}
 	}
 	return githubRoute{}
+}
+
+// installationOwner is the owner whose installation the stand was given under id, and "" for an id
+// no owner's installation is.
+func (g *GitHubStand) installationOwner(id string) string {
+	number, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return ""
+	}
+	for _, owner := range g.owners() {
+		if g.options.Installations[owner] == number {
+			return owner
+		}
+	}
+	return ""
 }
 
 // heldRoute reads which of the three routes that read what a token holds a request is, and false

@@ -174,8 +174,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "POD_AIRLOCK_EVIDENCE",
-      "timeout_minutes": 30,
-      "why_hosted": "The proof needs sudo, which a hosted runner gives and a Legion pod does not: it lets an unprivileged user bind port 443 (net.ipv4.ip_unprivileged_port_start), where every stand a kind binds listens; it adds 127.0.0.7 github.com api.github.com uploads.github.com to /etc/hosts, so a direct call and the brokers both reach the stand-in GitHub and nothing leaves the runner; and it adds the stands' authority to the system store. Its exit trap restores all three. It builds the broker's local stack with Go, runs it against the job's loopback PostgreSQL service, and downloads only gh 2.98.0 from cli/cli's release, held to its sha256, before GitHub's names point at the stand. A cold run spends about ten minutes on the stack's Go builds and three on the checks.",
+      "timeout_minutes": 45,
+      "why_hosted": "The proof needs sudo, which a hosted runner gives and a Legion pod does not: it lets an unprivileged user bind port 443 (net.ipv4.ip_unprivileged_port_start), where every stand a kind binds listens; it adds 127.0.0.7 github.com api.github.com uploads.github.com to /etc/hosts, so a direct call and the brokers both reach the stand-in GitHub and nothing leaves the runner; it adds the stands' authority to the system store; and it mounts a 1 MiB tmpfs at one role's key directory, as a pod's memory volume. Its exit trap restores all four. It builds the broker's local stack, legion and the daemon's projection driver with Go, runs them against the job's loopback PostgreSQL service, and downloads only gh 2.98.0 from cli/cli's release, held to its sha256, before GitHub's names point at the stand. A cold run spends about twelve minutes on the Go builds and about eight on the checks, two of them waits a token's 30 seconds or a renewal's minute asks for.",
       "jj": false
     },
     {

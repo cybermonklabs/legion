@@ -412,17 +412,34 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
 
 `POD_GITHUB_WRITE` is a pod's GitHub profile, as `GITHUB_WRITE` is a deployment's: a value token
-of `GITHUB_WRITE`'s permissions on the owner `acme` (installation 8, which holds them), asked for
-by the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
+of `GITHUB_WRITE`'s permissions on each of the owners `acme`, `globex` and `initech`
+(installations 8, 9 and 10, each of which holds them; `AIRLOCK_POD_GITHUB_OWNERS`), asked for by
+the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
 `api.github.com` and `uploads.github.com`. Its source is `AIRLOCK_POD_GITHUB_APP`, a copy of the
-App tagged with that kind. Those three names always resolve to 127.0.0.7, so no call of the stack
-reaches GitHub. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand answers them on
-127.0.0.7:443 and the brokers may dial them there; `scripts/e2e/pod-airlock.sh` sets it and
-points the machine's own `/etc/hosts` at that address. `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` (a Go
-duration, an hour unless set) is how long the GitHub stand's installation tokens last. The GitHub
-stand serves git over HTTP for each bare repository under `AIRLOCK_GITHUB_GIT_ROOT`, redirects a
-job's log to S by its address, and answers every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each
-credential named by its SHA-256 alone.
+App tagged with that kind and those owners. `acme` is the owner a check reads a repository of
+(`AIRLOCK_POD_GITHUB_OWNER`); the other two let a role's gh files mark three owners, each of which
+the keeper releases a grant of its own for. Those three names always resolve to 127.0.0.7, so no
+call of the stack reaches GitHub. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand
+answers them on 127.0.0.7:443 and the brokers may dial them there; `scripts/e2e/pod-airlock.sh`
+sets it and points the machine's own `/etc/hosts` at that address. `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME`
+(a Go duration, an hour unless set) is how long the GitHub stand's installation tokens last. The
+GitHub stand serves git over HTTP for each bare repository under `AIRLOCK_GITHUB_GIT_ROOT`,
+redirects a job's log to S by its address, answers an installation's grant to the App's key
+(`AIRLOCK_GITHUB_APP_ID`, `AIRLOCK_GITHUB_APP_KEY_FILE`), the API's root and gh's GraphQL query of a
+repository, and answers every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by
+its SHA-256 alone.
+
+The banner exports what a check needs to enrol pod sessions of its own as the run enrolled its one:
+the pod's uid (`AIRLOCK_POD_UID`) and the registrar's and the pod's token files
+(`AIRLOCK_REGISTRAR_TOKEN_FILE`, `AIRLOCK_POD_TOKEN_FILE`), which `dev-airlock-stands enroll-pod`
+takes, each session in a slot of its own.
+
+The brokers' drill: `SIGUSR1` to the script stops every broker, and `SIGUSR2` starts each again
+with the settings it had, logging on in its own log, on new ports the two fronts are then pointed
+at. The fronts, the stands, the database and the session's renewer stay up throughout, so a
+client meanwhile meets a front with no broker behind it. The script logs
+`dev-airlock: drill: every broker stopped` and `dev-airlock: drill: every broker started again`
+when each step is done; `scripts/e2e/pod-airlock.sh`'s p7 and p7b use it.
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
@@ -437,8 +454,9 @@ database, each taking its intermediate from the `ca` stand on the one clock file
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
-options reaching the brokers, the enrolment written beside the session key, the session's renewer,
-the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
+options reaching the brokers, the enrolment written beside the session key and the exports a check
+enrols with, the session's renewer, the brokers' drill, the usage error, and the cleanup stopping
+everything it started — with no real Postgres, no network
 and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test` in the
 `test-x86_64` legs.
 
