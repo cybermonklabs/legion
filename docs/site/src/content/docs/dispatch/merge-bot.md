@@ -52,6 +52,21 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
+- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
+  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
+  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
+  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push
+  takes `GITHUB_MERGE_BOT_STAGE`, the merge-bot check `GITHUB_DISPATCH_CHECKS`, and a queue entry
+  or removal `GITHUB_MERGE_BOT_QUEUE`. A staging push, a tree check's push or a queue entry whose
+  members change a file under `.github/workflows/` takes the `_WORKFLOWS` profile of the same
+  write, read from the members' changed files; a change list that cannot be read in full holds the
+  write until a later step reads it. A ref delete takes `GITHUB_MERGE_BOT_STAGE`: GitHub needs no
+  workflows permission to delete a ref. Each call and push carries the grant's placeholder through
+  the proxy, which swaps in the token. While a repository is in stage, drain or land mode, startup
+  asks for each of the five profiles once and reads the repository through each, logs
+  `merge bot profile served` or `merge bot profile refused` for each, and refuses to start when a
+  profile the mode needs failed: stage needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and
+  land all five. Off and print need no broker.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. The three reads that show what is in flight take
