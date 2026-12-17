@@ -43,6 +43,7 @@ import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { STRIP_TEST_ID } from "./issues-table-page";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2625,47 +2626,53 @@ function sizeStatusBar(bar: number, names: number) {
 }
 
 const TWO_STATUSES = [issue("CORE-1"), issue("CORE-2", { status: "in_progress" })];
-const LEGEND_LAYOUT = {
-  key: "legend",
+
+/** A layout of the table's own, as a priority's work table and each fault list of the
+ *  priorities page give one. Its status bar is drawn as a project's is: one design for each. */
+const OWN_LAYOUT = {
+  key: "own",
   opens: ["key", "title", "status"],
-  statusLegend: true,
 } as const;
 
-// A table that asks for it (`statusLegend`) draws each segment's count alone where the segments
-// with their names are wider than the bar: each still named by its status, to a reader and in
-// its tooltip, and the names in a legend under the bar, in the bar's order, each beside a swatch
-// of its status's colour.
-test("a status bar narrower than its names draws the counts alone and the names in a legend", async () => {
-  sizeStatusBar(200, 300);
-  table(TWO_STATUSES, "", undefined, { layout: LEGEND_LAYOUT });
-  const bar = await screen.findByRole("group", { name: "Issues by status" });
-  await waitFor(() =>
-    expect(
-      within(bar)
-        .getAllByRole("button")
-        .map((segment) => [segment.textContent, segment.getAttribute("aria-label"), segment.title])
-    ).toEqual([
-      ["1", "Todo 1", "Todo: 1"],
-      ["1", "In progress 1", "In progress: 1"],
-    ])
-  );
-  const legend = bar.nextElementSibling;
-  expect(legend?.tagName).toBe("UL");
-  expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
-    "Todo",
-    "In progress",
-  ]);
-  expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
-});
-
-// Where the names fit, or where the table does not ask for it, as a project's does not, each
-// segment draws its name and its count and no legend stands under the bar.
-for (const [what, layout, names] of [
-  ["a bar its names fit", LEGEND_LAYOUT, 150],
-  ["a project's bar", undefined, 300],
+// Where the segments with their names are wider than the bar, the bar draws each segment's count
+// alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
+// under the bar, in the bar's order, each beside a swatch of its status's colour, on one line.
+// A project's bar and a bar in a layout of the table's own are one design.
+for (const [what, layout] of [
+  ["a project's bar", undefined],
+  ["a bar in a layout of the table's own", OWN_LAYOUT],
 ] as const) {
-  test(`${what} draws each name beside its count, with no legend`, async () => {
-    sizeStatusBar(200, names);
+  test(`${what} narrower than its names draws the counts alone and the names in a legend`, async () => {
+    sizeStatusBar(200, 300);
+    table(TWO_STATUSES, "", undefined, { layout });
+    const bar = await screen.findByRole("group", { name: "Issues by status" });
+    await waitFor(() =>
+      expect(
+        within(bar)
+          .getAllByRole("button")
+          .map((segment) => [
+            segment.textContent,
+            segment.getAttribute("aria-label"),
+            segment.title,
+          ])
+      ).toEqual([
+        ["1", "Todo 1", "Todo: 1"],
+        ["1", "In progress 1", "In progress: 1"],
+      ])
+    );
+    const legend = bar.nextElementSibling;
+    expect(legend?.tagName).toBe("UL");
+    expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
+      "Todo",
+      "In progress",
+    ]);
+    expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
+  });
+
+  // Where the names fit, each segment draws its name and its count, and the legend's line under
+  // the bar stands empty: the strip keeps it, so it is one height whichever the bar draws.
+  test(`${what} its names fit draws each name beside its count, over an empty legend line`, async () => {
+    sizeStatusBar(200, 150);
     table(TWO_STATUSES, "", undefined, { layout });
     const bar = await screen.findByRole("group", { name: "Issues by status" });
     await waitFor(() =>
@@ -2675,9 +2682,59 @@ for (const [what, layout, names] of [
           .map((segment) => segment.textContent)
       ).toEqual(["Todo 1", "In progress 1"])
     );
-    expect(bar.nextElementSibling).toBeNull();
+    const legend = bar.nextElementSibling;
+    expect(legend?.tagName).toBe("UL");
+    expect(legend?.children).toHaveLength(0);
   });
 }
+
+/** The classes of the status strip's lines that set where each stands and how tall it is - its
+ *  height, its margins and its line height - in the strip's order. The hidden copy of the
+ *  segments the bar is measured against takes no height and is not a line. */
+const stripLines = () =>
+  [...screen.getByTestId(STRIP_TEST_ID).children]
+    .filter((line) => !line.classList.contains("invisible"))
+    .map((line) =>
+      [...line.classList].filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading)-/.test(name)).sort()
+    );
+
+// While the rest of a paged listing's issues loads, the strip draws its box and its three lines
+// at the heights they keep once every issue is in, so the rows under it do not move when the
+// counts land: the Counts line says how many issues are in, the bar's line is its empty track,
+// and the legend's line says what waits. No line of either wraps.
+test("the status strip keeps each of its lines' heights while the rest of the issues loads", async () => {
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
+  const later = Promise.withResolvers<void>();
+  table(
+    rows,
+    "?size=25",
+    { whole: later.promise.then(() => rows) },
+    { listing: { advances: "ship-it" } }
+  );
+  try {
+    const counts = await screen.findByText(/Loading the rest of the issues… 200 of 201 in\./);
+    expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
+    const waiting = stripLines();
+    expect(waiting).toEqual([
+      ["h-7", "leading-7", "mb-2"],
+      ["h-11", "md:h-7", "touch-floor:h-11"],
+      ["h-4", "leading-4", "mt-2"],
+    ]);
+    expect(counts.className).toContain("truncate");
+    expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
+      "truncate"
+    );
+    await act(async () => later.resolve());
+    const bar = await screen.findByRole("group", { name: "Issues by status" });
+    expect(stripLines()).toEqual(waiting);
+    expect(bar.className).not.toContain("flex-wrap");
+    expect(bar.nextElementSibling?.className).not.toContain("flex-wrap");
+    expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
+  } finally {
+    await act(async () => later.resolve());
+  }
+});
 
 test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still opens that view", async () => {
   const user = userEvent.setup();
