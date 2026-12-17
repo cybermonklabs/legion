@@ -124,8 +124,9 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 // for index builds. Once sent, the statement outlives ctx: the process's stop neither cancels it
 // nor closes its connection under it, and it finishes alone. Where ctx has ended by the statement's
 // end, the process is stopping, and it leaves that end to a later pass to find, as a stopped
-// process does; otherwise it classifies the end, records it and logs it. Either way it then closes
-// the connection, which frees the key, and gives the slot back.
+// process does; it does the same where the statement lost its connection and the instance's start
+// cannot be read. Otherwise it classifies the end, records it and logs it. Either way it then
+// closes the connection, which frees the key, and gives the slot back.
 func (u *Upkeep) runRebuild(ctx context.Context, b *begun, graph catalogIndex, end rebuildEnd) {
 	defer u.release()
 	locking := u.store.IndexBuildLocking()
@@ -147,21 +148,45 @@ func (u *Upkeep) runRebuild(ctx context.Context, b *begun, graph catalogIndex, e
 		pgmigrate.DiagnoseLockTimeout(finishing, err)
 	}
 	end.took = &took
-	end.outcome, end.err = u.classifyResponse(finishing, StatementRebuild, b, err), err
+	outcome, decided := u.classifyResponse(finishing, StatementRebuild, b, err)
+	if !decided {
+		u.hangUp(b.conn, false)
+		return
+	}
+	end.outcome, end.err = outcome, err
 	u.endRebuild(finishing, end)
 	u.hangUp(b.conn, !b.conn.IsClosed())
 }
 
-// classifyResponse decides the end of a statement whose response this process read.
-func (u *Upkeep) classifyResponse(ctx context.Context, statement Statement, b *begun, err error) Outcome {
-	evidence := Evidence{Statement: statement, Responded: true, Err: err}
-	if err != nil && b.conn.IsClosed() {
+// classifyResponse decides the end of a statement whose response this process read, and answers
+// false where it cannot (responseEvidence): the start stays in the record for a later pass.
+func (u *Upkeep) classifyResponse(ctx context.Context, statement Statement, b *begun, err error) (Outcome, bool) {
+	evidence, decided := responseEvidence(statement, err, b.conn.IsClosed(), b.instanceStart, func() (time.Time, error) {
 		var now time.Time
-		if readErr := u.store.Pool.QueryRow(ctx, `select pg_postmaster_start_time()`).Scan(&now); readErr == nil {
-			evidence.InstanceStartChanged = !now.Equal(b.instanceStart)
-		}
+		return now, u.store.Pool.QueryRow(ctx, `select pg_postmaster_start_time()`).Scan(&now)
+	})
+	if !decided {
+		return "", false
 	}
-	return Classify(evidence)
+	return Classify(evidence), true
+}
+
+// responseEvidence is the evidence of a statement whose response this process read. A lost
+// connection, as a restart of the instance ends one, reads the instance's start (readStart) against
+// the one at the statement's start, so it is a restart or a termination. Where that start cannot be
+// read, as while the instance is still restarting, it answers false: the end is not decided here,
+// and a later pass decides it from the record and the instance's start, as it does for a process
+// that stopped.
+func responseEvidence(statement Statement, err error, closed bool, instanceStart time.Time, readStart func() (time.Time, error)) (Evidence, bool) {
+	evidence := Evidence{Statement: statement, Responded: true, Err: err}
+	if err != nil && closed {
+		now, readErr := readStart()
+		if readErr != nil {
+			return evidence, false
+		}
+		evidence.InstanceStartChanged = !now.Equal(instanceStart)
+	}
+	return evidence, true
 }
 
 // rebuildEnd is a rebuild's end, observed or found, as its record and its line take it.
@@ -398,8 +423,10 @@ func (u *Upkeep) startCleanup(ctx context.Context, table *catalogTable, reading 
 // runCleanup runs the cycle's VACUUM (INDEX_CLEANUP ON, PARALLEL 0) of b's table on b's connection,
 // without VERBOSE, sampling its progress meanwhile (sampleProgress). It sends the statement on
 // ctx with its cancellation removed, so the process's stop neither cancels it nor writes to its
-// client before it ends; where ctx has ended by then, it leaves the end to a later pass, which
-// finds it from the table's vacuum_count. Otherwise it classifies the end, records it and logs it.
+// client before it ends; where ctx has ended by then, or the statement lost its connection and the
+// instance's start cannot be read, it leaves the end to a later pass, which finds it from the
+// record, the instance's start and the table's vacuum_count. Otherwise it classifies the end,
+// records it and logs it.
 func (u *Upkeep) runCleanup(ctx context.Context, b *begun) {
 	defer u.release()
 	samples := &progressSamples{}
@@ -425,7 +452,11 @@ func (u *Upkeep) runCleanup(ctx context.Context, b *begun) {
 	}
 	finishing, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionTimeout)
 	defer cancel()
-	outcome := u.classifyResponse(finishing, StatementCleanup, b, err)
+	outcome, decided := u.classifyResponse(finishing, StatementCleanup, b, err)
+	if !decided {
+		u.hangUp(b.conn, false)
+		return
+	}
 	phase, scans, at := samples.last()
 	u.endCleanup(finishing, cleanupEnd{table: b.table.qualified(), started: b.at, reading: b.reading, outcome: outcome, err: err,
 		took: took, phase: phase, scans: scans, sampledAt: at})

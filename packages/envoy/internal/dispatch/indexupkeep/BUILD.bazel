@@ -54,6 +54,7 @@ go_test(
         "option_test.go",
         "outcome_test.go",
         "progress_test.go",
+        "response_test.go",
         "statement_test.go",
         "upkeep_test.go",
         "want_test.go",

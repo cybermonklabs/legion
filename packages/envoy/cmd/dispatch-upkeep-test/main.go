@@ -8,6 +8,8 @@
 //     and --scale, and a server whose own cycle must complete within --cycle-limit.
 //   - copy-inputs builds the same copy and runs the writer for --window after its warm-up, with no
 //     server: the copy's inputs checked alone.
+//   - mutants writes, under --output, the source overlay of each of cf-rebuild's wrong builds
+//     (mutants.go), from the checkout at --root; it reads no database.
 //
 // cycle-copy and copy-inputs require --pgvector-version, the version the scratch server's extension
 // files must ship; every verdict and the run's first progress line print it. The login must create
@@ -49,7 +51,7 @@ import (
 
 type options struct {
 	mode, which, binary, root, output, mix, pgvectorVersion, setupMemory, buildWorkers, buildMemory string
-	timeout, window, cycleLimit                                                                     time.Duration
+	timeout, caseTimeout, window, cycleLimit                                                        time.Duration
 	liveRows, parts                                                                                 int
 	scale                                                                                           float64
 }
@@ -64,12 +66,15 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-upkeep-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy or copy-inputs")
+	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs or mutants")
 	flags.StringVar(&o.which, "case", "all", "rebuild: a through p, or all")
 	flags.StringVar(&o.binary, "binary", "", "rebuild and cycle-copy: the head's envoy-dispatch binary")
 	flags.StringVar(&o.root, "root", "", "checkout root")
 	flags.StringVar(&o.output, "output", "", "durable evidence directory")
 	flags.DurationVar(&o.timeout, "timeout", 4*time.Hour, "whole proof deadline")
+	// A case that waits for what never comes, as a wrong build's may, ends at this bound and the run
+	// goes on to the next case.
+	flags.DurationVar(&o.caseTimeout, "case-timeout", 45*time.Minute, "rebuild: each case's deadline")
 	flags.IntVar(&o.liveRows, "live-rows", 0, "cycle-copy and copy-inputs: live rows of the copy")
 	flags.StringVar(&o.mix, "mix", "today", "the writer's mix: today or post6816")
 	flags.Float64Var(&o.scale, "scale", 1.0, "the writer's rate as a multiple of production's")
@@ -87,6 +92,17 @@ func run(ctx context.Context, args []string) (code int) {
 			return 0
 		}
 		return 2
+	}
+	if o.mode == "mutants" {
+		if flags.NArg() != 0 || o.root == "" || o.output == "" {
+			fmt.Fprintln(os.Stderr, "mutants requires --root and --output, with no positional arguments")
+			return 2
+		}
+		if err := writeMutants(o.root, o.output); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if refusal := o.refusal(flags.NArg()); refusal != "" {
 		fmt.Fprintln(os.Stderr, refusal)
@@ -157,7 +173,12 @@ func run(ctx context.Context, args []string) (code int) {
 	for _, which := range cases {
 		dir := filepath.Join(o.output, which)
 		endCase := stage(which)
-		result, caseErr := drive(ctx, *config, *serverURL, o, which, dir)
+		caseCtx, cancelCase := ctx, context.CancelFunc(func() {})
+		if o.mode == "rebuild" {
+			caseCtx, cancelCase = context.WithTimeout(ctx, o.caseTimeout)
+		}
+		result, caseErr := drive(caseCtx, *config, *serverURL, o, which, dir)
+		cancelCase()
 		endCase(caseErr)
 		result["mode"], result["case"], result["pass"] = o.mode, which, caseErr == nil
 		if o.pgvectorVersion != "" {
@@ -201,9 +222,9 @@ func (o options) refusal(positional int) string {
 	case positional != 0:
 		return "no positional arguments"
 	case o.mode != "rebuild" && o.mode != "cycle-copy" && o.mode != "copy-inputs":
-		return "--mode must be rebuild, cycle-copy or copy-inputs"
-	case o.root == "" || o.output == "" || o.timeout <= 0:
-		return "--root and --output are required and --timeout must be positive"
+		return "--mode must be rebuild, cycle-copy, copy-inputs or mutants"
+	case o.root == "" || o.output == "" || o.timeout <= 0 || o.caseTimeout <= 0:
+		return "--root and --output are required and --timeout and --case-timeout must be positive"
 	case o.mode != "copy-inputs" && o.binary == "":
 		return "--binary is required for " + o.mode
 	case o.mode == "rebuild" && o.which != "all" && !slices.Contains(upkeeptest.Cases, o.which):
@@ -306,10 +327,16 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 		endDatabase(err)
 		return result, err
 	}
+	// The drop opens a connection of its own: a case that restarts PostgreSQL has ended conn.
 	defer func() {
 		db.Pool.Close()
-		if err == nil {
-			_, err = conn.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+		if err != nil {
+			return
+		}
+		drop, connectErr := pgx.ConnectConfig(ctx, &admin)
+		if err = connectErr; err == nil {
+			_, err = drop.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+			drop.Close(context.Background())
 		}
 	}()
 	if err = db.Migrate(ctx); err == nil {
@@ -340,8 +367,8 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 	if err != nil {
 		return result, err
 	}
-	copyOptions := upkeeptest.CopyOptions{Root: o.root, Dir: dir, LibPQ: libpq, LiveRows: o.liveRows, Parts: o.parts,
-		SetupMemory: o.setupMemory, Migrated: true, Output: os.Stdout}
+	copyOptions := upkeeptest.CopyOptions{Root: o.root, Dir: dir, LibPQ: libpq, Path: os.Getenv("PATH"), TempDir: os.Getenv("TMPDIR"),
+		LiveRows: o.liveRows, Parts: o.parts, SetupMemory: o.setupMemory, Migrated: true, Output: os.Stdout}
 	switch o.mode {
 	case "rebuild":
 		err = h.Rebuild(ctx, which)

@@ -55,7 +55,9 @@ const catalogTables = `select n.nspname, c.relname, c.oid,
 	where ` + hnswfreeze.FreezePopulation + ` and (` + hnswfreeze.HNSWIndexed + ` or n.nspname || '.' || c.relname = any($1))`
 
 // catalogGraphs reads each valid HNSW index of the tables $1 with its size, file node and predicate.
-const catalogGraphs = `select i.indrelid, n.nspname, ic.relname, ic.oid, ic.relfilenode, pg_catalog.pg_relation_size(ic.oid),
+// An index a concurrent swap drops between the catalog scan and its size read, as a running
+// rebuild's own swap does beside a pass, has no size and reads 0, so the pass goes on.
+const catalogGraphs = `select i.indrelid, n.nspname, ic.relname, ic.oid, ic.relfilenode, coalesce(pg_catalog.pg_relation_size(ic.oid), 0),
 	coalesce(pg_catalog.pg_get_expr(i.indpred, i.indrelid), '')
 	from pg_catalog.pg_index i
 	join pg_catalog.pg_class ic on ic.oid = i.indexrelid
@@ -225,10 +227,11 @@ func (u *Upkeep) otherBuilds(ctx context.Context) ([]uint32, error) {
 	return tables, nil
 }
 
-// indexNow reads the OID and size of the index named qualified, 0 and 0 where none has that name.
+// indexNow reads the OID and size of the index named qualified, 0 and 0 where none has that name,
+// and size 0 where a concurrent drop removed it after the catalog scan.
 func (u *Upkeep) indexNow(ctx context.Context, qualified string) (oid uint32, size int64, err error) {
 	schema, name, _ := strings.Cut(qualified, ".")
-	err = u.store.Pool.QueryRow(ctx, `select c.oid, pg_catalog.pg_relation_size(c.oid) from pg_catalog.pg_class c
+	err = u.store.Pool.QueryRow(ctx, `select c.oid, coalesce(pg_catalog.pg_relation_size(c.oid), 0) from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind = 'i'`,
 		schema, name).Scan(&oid, &size)
 	if err == pgx.ErrNoRows {

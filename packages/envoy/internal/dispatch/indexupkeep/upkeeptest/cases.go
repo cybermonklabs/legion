@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 )
@@ -102,8 +103,11 @@ func (t table) hnswNames() []string {
 }
 
 // start starts a server that names tables (a comma-separated setting, empty for none) with the
-// case defaults: the fixed gauge, a one-second pass, builds with no workers and 64 MB, and a freeze
-// threshold no scratch table reaches. A value of extra replaces a default, and an empty one drops it.
+// case defaults: the fixed gauge, a one-second pass, builds with no workers and 64 MB, a freeze
+// threshold no scratch table reaches, and one signing key for every server of the run, as every
+// process of a deployment carries: a server refuses to start beside a live one whose key set it does
+// not share, and waits out a killed one's registry row (processes.Register). A value of extra
+// replaces a default, and an empty one drops it.
 func (h Harness) start(label, tables string, extra map[string]string) (Process, error) {
 	env := map[string]string{
 		"DISPATCH_TEST_DATABASE_GAUGE_FILE":   h.GaugeFile,
@@ -111,6 +115,7 @@ func (h Harness) start(label, tables string, extra map[string]string) (Process, 
 		"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "0",
 		"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY":  "64MB",
 		"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": "1000000000",
+		"DISPATCH_SIGNING_KEY":                "upkeep-proof-signing-key",
 	}
 	if tables != "" {
 		env["DISPATCH_INDEX_UPKEEP_TABLES"] = tables
@@ -260,12 +265,14 @@ func (h Harness) holdSnapshot(ctx context.Context) (func() error, error) {
 }
 
 // backendOf waits for the backend running a maintenance statement named application whose query
-// names name, and returns its pid.
+// names name, and returns its pid. The leftover check's drops run under the same identity and name
+// the table's index, so a drop is never taken for the statement.
 func (h Harness) backendOf(ctx context.Context, application, name string) (int32, error) {
 	var pid int32
 	err := h.wait(ctx, "a "+application+" backend on "+name, func() (bool, error) {
 		err := h.DB.Pool.QueryRow(ctx, `select pid from pg_catalog.pg_stat_activity
-			where application_name = $1 and state = 'active' and query like '%' || $2 || '%' limit 1`, application, name).Scan(&pid)
+			where application_name = $1 and state = 'active' and query like '%' || $2 || '%'
+			and query !~* '^\s*drop\s' limit 1`, application, name).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -316,12 +323,37 @@ func (h Harness) waitRecorded(ctx context.Context, name string, names []string) 
 // round, and analyzes it, so h1 gains an element per row and round at an unchanged population.
 func (h Harness) grow(ctx context.Context, name string, rounds int, where string) error {
 	for range rounds {
-		if err := h.exec(ctx, `update `+qualified(name)+` set embedding = array[random(), random(), random()]::vector(3)`+where,
-			`analyze `+qualified(name)); err != nil {
+		if err := h.exec(ctx, `update `+qualified(name)+` set embedding = array[random(), random(), random()]::vector(3)`+where); err != nil {
+			return err
+		}
+		if err := h.analyze(ctx, qualified(name)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// analyze refreshes a table's statistics. A round of grow can make the table's graph due, and the
+// rebuild the server then starts holds the table's lock: a concurrent index build waits for every
+// session that holds or awaits a lock it conflicts with, the waiting ANALYZE among them, so
+// PostgreSQL's deadlock check ends one of the two. An ANALYZE it ends is tried again until the
+// build no longer holds the lock; a rebuild it ends is the server's to retry.
+func (h Harness) analyze(ctx context.Context, name string) error {
+	for {
+		_, err := h.DB.Pool.Exec(ctx, `analyze `+name)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+			if err != nil {
+				return fmt.Errorf("fixture SQL analyze %s: %w", name, err)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("fixture SQL analyze %s: %w", name, errors.Join(err, ctx.Err()))
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // bounded runs a wait under its own bound, so a case that waits for something that must not
@@ -334,7 +366,9 @@ func bounded(ctx context.Context, d time.Duration) (context.Context, context.Can
 func (h Harness) caseA(ctx context.Context) (err error) {
 	absent := table{name: "a_absent", hnsw: 2, rows: 400}
 	off := table{name: "a_off", hnsw: 4, rows: 400, optionOff: true}
-	other := table{name: "a_other", hnsw: 1, rows: 200}
+	// The table no setting names has its option off, as a named table's would make every graph due
+	// at once: a server that took it for named would rebuild it at its first pass.
+	other := table{name: "a_other", hnsw: 1, rows: 200, optionOff: true}
 	for _, t := range []table{absent, off, other} {
 		if err = h.makeTable(ctx, t); err != nil {
 			return err
@@ -406,6 +440,13 @@ func (h Harness) caseA(ctx context.Context) (err error) {
 	}
 	firstLogs := p.Logs()
 	if err = p.Stop(); err != nil {
+		return err
+	}
+	afterFirst, err := h.read(ctx, other.name)
+	if err != nil {
+		return err
+	}
+	if err = judgeUntouched(beforeOther, afterFirst, upkeepLines(naming(firstLogs, qualified(other.name)))); err != nil {
 		return err
 	}
 	// a_off leaves the setting while another session holds a lock its option's reset waits for: the
@@ -542,11 +583,23 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 		return err
 	}
 	// Updates inside the predicate grow the index past twice its size by its population, which
-	// stays 2000, and below the six times that scaling by the table's rows would ask for.
+	// stays 2000, and below the six times that scaling by the table's rows would ask for. The server
+	// may rebuild it at the pass after it passes twice, before the harness reads it, so the rounds
+	// stop at a rebuild or at two and a half times, and the size the rebuild started from, which its
+	// line names, is what is judged.
+	mark = from(p)
 	var size int64
+	rebuiltEarly := false
 	for range 6 {
 		if err = h.grow(ctx, name, 1, ` where kind = 'in'`); err != nil {
 			return err
+		}
+		now, err := h.read(ctx, name)
+		if err != nil {
+			return err
+		}
+		if rebuiltEarly = now.HNSW["b_pop_h1"] != below.HNSW["b_pop_h1"]; rebuiltEarly {
+			break
 		}
 		if err = h.DB.Pool.QueryRow(ctx, `select pg_catalog.pg_relation_size('upkeep_proof.b_pop_h1')`).Scan(&size); err != nil {
 			return err
@@ -555,7 +608,7 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 			break
 		}
 	}
-	if size <= baseline*5/2 || size >= baseline*6 {
+	if !rebuiltEarly && (size <= baseline*5/2 || size >= baseline*6) {
 		return fmt.Errorf("the index grew to %d bytes from its baseline %d, not between 2.5 and 6 times it", size, baseline)
 	}
 	waitCtx, cancel := bounded(ctx, 2*time.Minute)
@@ -565,10 +618,14 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 	if len(polls) > 0 {
 		last = polls[len(polls)-1]
 	}
-	if err = judgeRebuilt("size_by_predicate", below, last, "b_pop_h1", nil); err != nil {
+	var line Line
+	if len(changed(below.HNSW, last.HNSW)) > 0 {
+		line, _ = h.rebuildLine(waitCtx, p, mark, name, "b_pop_h1", indexupkeep.OutcomeCompleted)
+	}
+	if err = judgeRebuiltBySize(below, last, "b_pop_h1", line, baseline); err != nil {
 		return errors.Join(err, waitErr)
 	}
-	return h.record("b", map[string]any{"baseline_bytes": baseline, "grown_bytes": size})
+	return h.record("b", map[string]any{"baseline_bytes": baseline, "grown_bytes": size, "rebuild": line})
 }
 
 // partition makes a partition of public.meaning_vectors for project key, with rows rows and, where
@@ -616,6 +673,20 @@ func (h Harness) caseC(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// c takes updates and deletes before the server first sees it, so its baseline counters are above
+	// zero and the reset below takes them under it; a reset of zero counters changes nothing. They
+	// are 3% of its rows, below the partition bound.
+	if err = h.exec(ctx,
+		`update public.`+c+` set author_kind = 'agent' where id in (select id from public.`+c+` order by id limit 10)`,
+		`delete from public.`+c+` where id in (select id from public.`+c+` order by id desc limit 5)`); err != nil {
+		return err
+	}
+	if err = h.wait(ctx, c+"'s update and delete counted", func() (bool, error) {
+		counters, err := h.TableCounters(ctx, "public."+c)
+		return counters.Upd > 0 && counters.Del > 0, err
+	}); err != nil {
+		return err
+	}
 	beforeB, err := h.readPublic(ctx, b)
 	if err != nil {
 		return err
@@ -650,14 +721,22 @@ func (h Harness) caseC(ctx context.Context) (err error) {
 	if err = judgeFirstSight(beforeB, seenB, records); err != nil {
 		return err
 	}
-	// Inserts alone, 10% of b's rows, start nothing.
-	mark = from(p)
+	// Inserts alone, 100 rows, a sixth of b's population after them, start nothing: counted as
+	// writes they would pass the 10% bound. The passes are counted once pg_stat_user_tables holds
+	// all 600 of b's inserts, since a backend's counts reach it only when it flushes them.
 	if err = h.exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 		select 'UPKEEPB', 'issue', 'UPKEEPB-new-' || i, 'owner', 'model',
 		(select array_agg(random())::real[] from generate_series(1, 1536) where i > 0)::halfvec(1536)
-		from generate_series(1, 50) i`, `analyze public.`+b); err != nil {
+		from generate_series(1, 100) i`, `analyze public.`+b); err != nil {
 		return err
 	}
+	if err = h.wait(ctx, b+"'s inserts counted", func() (bool, error) {
+		counters, err := h.TableCounters(ctx, "public."+b)
+		return counters.Ins >= 600, err
+	}); err != nil {
+		return err
+	}
+	mark = from(p)
 	if err = h.waitPasses(ctx, p, mark, 5); err != nil {
 		return err
 	}
@@ -668,10 +747,10 @@ func (h Harness) caseC(ctx context.Context) (err error) {
 	if err = judgeNoStart("inserts_start_nothing", after(p, mark, indexupkeep.LineStarted, "public."+b), seenB, inserted); err != nil {
 		return err
 	}
-	// Updates and deletes of 10% of b's rows start b's cycle and not c's.
+	// Updates and deletes of more than 10% of b's 600 rows start b's cycle and not c's.
 	if err = h.exec(ctx,
-		`update public.`+b+` set author_kind = 'agent' where id in (select id from public.`+b+` order by id limit 30)`,
-		`delete from public.`+b+` where id in (select id from public.`+b+` order by id desc limit 25)`); err != nil {
+		`update public.`+b+` set author_kind = 'agent' where id in (select id from public.`+b+` order by id limit 40)`,
+		`delete from public.`+b+` where id in (select id from public.`+b+` order by id desc limit 30)`); err != nil {
 		return err
 	}
 	waitCtx, cancel := bounded(ctx, 2*time.Minute)
@@ -701,7 +780,9 @@ func (h Harness) caseC(ctx context.Context) (err error) {
 	if err = h.exec(ctx, `select pg_catalog.pg_stat_reset_single_table_counters('public.`+c+`'::regclass)`); err != nil {
 		return err
 	}
-	if _, err = h.waitLine(ctx, "a refusal of "+c+"'s rebuild", p, mark, indexupkeep.LineRefused, "public."+c,
+	refusalCtx, cancelRefusal := bounded(ctx, 2*time.Minute)
+	defer cancelRefusal()
+	if _, err = h.waitLine(refusalCtx, "a refusal of "+c+"'s rebuild", p, mark, indexupkeep.LineRefused, "public."+c,
 		field("guard", string(indexupkeep.GuardGauge))); err != nil {
 		return failed("counters_reset_due", "%v", err)
 	}

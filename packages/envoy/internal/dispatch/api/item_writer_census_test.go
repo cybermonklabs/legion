@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"path/filepath"
 	"regexp"
@@ -21,12 +22,18 @@ var itemRowTables = []string{
 	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
+// tableQualifier is what may stand between a write's verb and its table in a statement this scan
+// reads: ONLY, then the schema the table is qualified by and its dot - a name (`public.`), a quoted
+// name (`"upkeep_proof".`) or a format verb (`%s.`). A write of public.comments, or of `public.` +
+// a runtime name, is a write of the table it names unqualified.
+const tableQualifier = `(?:only )?(?:(?:\w+|"[^"]+"|%[sq])\.)?`
+
 var (
 	// itemRowWrite matches a statement that writes an item row by name, wherever in the
 	// statement it sits: a data-modifying common table expression writes one as readily as a
 	// top-level statement, so the match is over the whole statement rather than its opening.
 	itemRowWrite = regexp.MustCompile(
-		`\b(?:insert into|update|delete from) (?:` + strings.Join(itemRowTables, "|") + `)\b`)
+		`\b(?:insert into|update|delete from) ` + tableQualifier + `(?:` + strings.Join(itemRowTables, "|") + `)\b`)
 	// formattedTableWrite matches a write whose table is a format verb (`update %s as target`,
 	// docs/anchor_refresh.go): the statement writes a table this scan cannot read, which may be
 	// an item row, so its function is on the census like any other writer. The verb must be a
@@ -34,12 +41,12 @@ var (
 	// error message counting a document's updates ("the room took the update %s ago",
 	// docs/append_gate.go) is not read as one.
 	formattedTableWrite = regexp.MustCompile(
-		`\b(?:insert into|delete from) %[sq]\b|\bupdate %[sq]\b[^%]*\bset\b`)
+		`\b(?:insert into|delete from) ` + tableQualifier + `%[sq]\b|\bupdate ` + tableQualifier + `%[sq]\b[^%]*\bset\b`)
 	// writeKeywordTail matches the left half of a concatenation whose next operand is the table:
-	// `update ` + tables.state + ` set ...` (refs/item_blocks.go). An operand this scan cannot
-	// spell leaves no table word in the assembled statement at all, so the shape is read off the
-	// expression rather than off the text (unspelledTableWrites).
-	writeKeywordTail = regexp.MustCompile(`\b(?:insert into|update|delete from)\s+$`)
+	// `update ` + tables.state + ` set ...` (refs/item_blocks.go), or `update public.` + name. An
+	// operand this scan cannot spell leaves no table word in the assembled statement at all, so
+	// the shape is read off the expression rather than off the text (unspelledTableWrites).
+	writeKeywordTail = regexp.MustCompile(`\b(?:insert into|update|delete from)\s+` + tableQualifier + `$`)
 )
 
 // itemOwnerLockRule is what an unlisted writer is told: the rule it broke, and where the rule is
@@ -65,9 +72,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
+// Twenty-five entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three
+// loaders share one, the migration runners' four writers of their version tables share another,
+// the broker's hold store's five writers share a third and the index upkeep's proof harness's
+// seven writers share a fourth - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
 // holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
@@ -183,6 +191,20 @@ var itemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/hnswfreeze/freezetest/scenarios.go": {
+		"makeTable": "none, and none to take: the table is a scratch table of the HNSW freeze's " +
+			"proof harness, in its own schema, freeze_proof, which it names at run time, never an " +
+			"item row",
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     upkeepProofException,
+		"caseC":     upkeepProofException,
+		"grow":      upkeepProofException,
+		"makeTable": upkeepProofException,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -427,6 +449,19 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
+// upkeepProofException is why the index upkeep's proof harness's writers are on the census with no
+// lock. Each writes a scratch table that a case of the proof makes for itself and names at run
+// time, so this scan cannot read it (unspelledTableWrites, formattedTableWrite): a table of the
+// harness's own schema, upkeep_proof (upkeeptest's qualified), or a partition of
+// public.meaning_vectors under a project key no project holds (upkeeptest's partition, which caseC
+// writes). None is an item row: cmd/dispatch-upkeep-test runs each case in a migrated database it
+// makes for that case, and the item rows there are the servers' own, which the harness never
+// writes.
+const upkeepProofException = "none, and none to take: the table is a scratch table that a case " +
+	"of the index upkeep's proof makes and names at run time, in the harness's own schema, " +
+	"upkeep_proof, or a partition of meaning_vectors under a project key no project holds, never " +
+	"an item row"
+
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
 // block-state rows takes that item's owner lock (itemOwnerLockRule), and this half is that every
@@ -439,10 +474,10 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the seventeen entries here that take
-// no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
-// a `delete from comments` added tomorrow reds here until its function is on the census with the
-// lock it takes.
+// does not drive (itemRowLockNoRow names each with why), and the twenty-five entries here that
+// take no owner lock each say why they take none. What this test keeps out is a writer arriving
+// unnamed: a `delete from comments` added tomorrow reds here until its function is on the census
+// with the lock it takes.
 //
 // What it catches is a missing name, in either direction: a writer the scan finds that no entry
 // names, and an entry whose function no longer exists. What it does not catch is the lock. The
@@ -477,6 +512,11 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // reds beside the statement it labels. The tell is the entry itself - the function named is a
 // writer whatever its label does - and a function on the census for a table that is never an
 // item row says so in its reason.
+//
+// Every shape, a table named by a literal among them, is read under the ONLY and the schema
+// that may qualify its table (tableQualifier): `update public.comments` is a write of comments,
+// and `update public.` + name a write of a table the scan cannot read, as the same writes are
+// unqualified (TestTheCensusSeesAWriteOfAQualifiedTable).
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills cursorFillTables
@@ -513,12 +553,7 @@ func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
 			}
 			answered[file][function] = true
 		}
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
-			if writesAnItemRow(located.statement) {
-				account(located)
-			}
-		}
-		for _, located := range unspelledTableWrites(source.file, constants) {
+		for _, located := range itemRowWritesOf(source.file, constants) {
 			account(located)
 		}
 	}
@@ -539,6 +574,55 @@ func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
 	if len(stale) > 0 {
 		t.Errorf("a census entry answers no writer of an item row, so it says nothing:\n\t%s\n"+
 			"Delete it, or name the function that writes the row now.", strings.Join(stale, "\n\t"))
+	}
+}
+
+// TestTheCensusSeesAWriteOfAQualifiedTable plants a writer of each shape a schema or ONLY can
+// qualify a write's table in, and requires the census's scan (itemRowWritesOf) to find its
+// function, on no census entry, so the census would refuse it as it refuses an unlisted writer of
+// the module. A read of the same tables, and a statement of another verb, find nothing.
+func TestTheCensusSeesAWriteOfAQualifiedTable(t *testing.T) {
+	t.Parallel()
+	const path = "internal/dispatch/planted/planted.go"
+	writers := func(t *testing.T, body string) []string {
+		t.Helper()
+		file, err := parser.ParseFile(token.NewFileSet(), path, "package planted\n\nfunc plantedWriter() {\n"+body+"\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		var found []string
+		for _, located := range itemRowWritesOf(file, map[string]string{}) {
+			found = append(found, located.function)
+		}
+		return slices.Compact(found)
+	}
+	for _, shape := range []struct{ name, body string }{
+		{"an update of a schema's item row", `exec("update public.comments set body = $2 where id = $1")`},
+		{"a delete from only a quoted schema's item row", `exec("delete from only \"public\".asks where id = $1")`},
+		{"an insert into a schema's table a format verb names", `exec(fmt.Sprintf("insert into public.%s (id) values ($1)", table))`},
+		{"an update of a table a format verb names in a schema a verb names", `exec(fmt.Sprintf("update %s.%s set body = $2", schema, table))`},
+		{"an update of a schema's table a runtime value names", `exec("update public." + table + " set body = $2 where id = $1")`},
+		{"a delete from a quoted schema's table a runtime value names", `exec("delete from \"upkeep_proof\"." + table + " where id = $1")`},
+		{"an insert into a schema's table a runtime value names", `exec("insert into public." + table + " (id) values ($1)")`},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			if found := writers(t, shape.body); !slices.Equal(found, []string{"plantedWriter"}) {
+				t.Errorf("the census's scan finds %q in the planted writer, want plantedWriter", found)
+			}
+			if file, _ := censusEntry(path, "plantedWriter"); file != "" {
+				t.Errorf("the census names the planted writer under %s, so it would not refuse it", file)
+			}
+		})
+	}
+	quiet := strings.Join([]string{
+		`query("select body from public.comments where id = $1")`,
+		`query("select id from public." + table + " where id = $1")`,
+		`exec("analyze public." + table)`,
+		`exec("alter table public." + table + " set (autovacuum_enabled = false)")`,
+		`exec(fmt.Sprintf("create index on public.%s (id)", table))`,
+	}, "\n")
+	if found := writers(t, quiet); len(found) > 0 {
+		t.Errorf("the census's scan reads a read or another verb of a qualified table as a write, in %q", found)
 	}
 }
 
@@ -619,6 +703,16 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": itemRowNoOwnerLock,
 		"RunIdentityChecks":              itemRowNoOwnerLock,
 	},
+	"internal/dispatch/hnswfreeze/freezetest/scenarios.go": {"makeTable": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     itemRowNoOwnerLock,
+		"caseC":     itemRowNoOwnerLock,
+		"grow":      itemRowNoOwnerLock,
+		"makeTable": itemRowNoOwnerLock,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": itemRowNoOwnerLock},
 	"internal/dispatch/refs/rebuild.go": {
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
@@ -700,6 +794,19 @@ func TestTheLockTablePlacesEveryWriterTheCensusNames(t *testing.T) {
 // a table this scan cannot read, which may be one.
 func writesAnItemRow(statement string) bool {
 	return itemRowWrite.MatchString(statement) || formattedTableWrite.MatchString(statement)
+}
+
+// itemRowWritesOf is every write of file the census accounts for: each statement that writes an
+// item row by name or a table a format verb fills (writesAnItemRow), and each whose table a
+// runtime value fills (unspelledTableWrites).
+func itemRowWritesOf(file *ast.File, constants map[string]string) []locatedStatement {
+	var writes []locatedStatement
+	for _, located := range sqlStatementsByFunction(file, constants) {
+		if writesAnItemRow(located.statement) {
+			writes = append(writes, located)
+		}
+	}
+	return append(writes, unspelledTableWrites(file, constants)...)
 }
 
 // censusEntry is the entry of itemRowWriters that covers function, declared in the file at path,

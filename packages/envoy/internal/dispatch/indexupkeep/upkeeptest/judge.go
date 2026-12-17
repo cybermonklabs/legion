@@ -205,6 +205,21 @@ func judgeRebuilt(predicate string, before, after TableState, index string, keep
 	return nil
 }
 
+// judgeRebuiltBySize: once index passes twice its baseline size at an unchanged population, the
+// cycle rebuilds it, and its rebuild line starts from more than twice the baseline size and less
+// than six times it, which scaling by the table's tripled rows would ask for.
+func judgeRebuiltBySize(before, after TableState, index string, line Line, baseline int64) error {
+	if before.HNSW[index] == after.HNSW[index] {
+		return failed("size_by_predicate", "%s kept OID %d", index, before.HNSW[index])
+	}
+	sizeBefore, err := strconv.ParseInt(line.Field("size_before"), 10, 64)
+	if err != nil || sizeBefore <= 2*baseline || sizeBefore >= 6*baseline {
+		return failed("size_by_predicate", "the rebuild started from size_before=%q, not between 2 and 6 times the baseline %d: %s",
+			line.Field("size_before"), baseline, line)
+	}
+	return nil
+}
+
 // judgeRefusal: under one guard no rebuild starts, and each refusal line names that guard and
 // carries the reading fields want holds, each with its value where want gives one.
 func judgeRefusal(predicate string, guard indexupkeep.Guard, refusals, started []Line, want map[string]string) error {

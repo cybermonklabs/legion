@@ -409,6 +409,9 @@ func (h Harness) caseI(ctx context.Context) (err error) {
 	if err = h.RestartPostgres(ctx); err != nil {
 		return err
 	}
+	// The restart ended the snapshot's transaction; its rollback, which then fails, still gives its
+	// connection back to the pool, whose close at the case's end waits for every connection.
+	_ = release()
 	release = func() error { return nil }
 	ended, err := h.endLine(ctx, p, mark, table, qualified(index))
 	if err != nil {

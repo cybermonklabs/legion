@@ -21,10 +21,14 @@ type CopyOptions struct {
 	Dir  string // the run's evidence directory
 	// LibPQ names the copy's database to the Python children by libpq's own variables (PGHOST,
 	// PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE), so no connection string is on a command line.
-	LibPQ       map[string]string
-	LiveRows    int
-	Parts       int    // setup.py's load and update sessions
-	SetupMemory string // setup.py's own maintenance_work_mem for its builds (SETUP_MWM)
+	LibPQ map[string]string
+	// Path and TempDir are the PATH and TMPDIR the Python children run with, which the driver reads
+	// from its own environment and hands over: a file under internal/dispatch reads no environment of
+	// its own (textcheck's TestNoReaderBypassesTheSettingsTable).
+	Path, TempDir string
+	LiveRows      int
+	Parts         int    // setup.py's load and update sessions
+	SetupMemory   string // setup.py's own maintenance_work_mem for its builds (SETUP_MWM)
 	// Migrated builds the copy in the embeddings table the server's migrations made, with every index
 	// they made (setup.py's SETUP_TABLE=migrated), rather than in schema.sql's table.
 	Migrated bool
@@ -43,7 +47,7 @@ func (o CopyOptions) command(ctx context.Context, label string, args ...string) 
 	}
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir = o.port()
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "PYTHONUNBUFFERED=1",
+	cmd.Env = []string{"PATH=" + o.Path, "TMPDIR=" + o.TempDir, "PYTHONUNBUFFERED=1",
 		"SETUP_MWM=" + o.SetupMemory}
 	if o.Migrated {
 		cmd.Env = append(cmd.Env, "SETUP_TABLE=migrated")
