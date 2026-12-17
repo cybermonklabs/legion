@@ -588,9 +588,9 @@ test("a Send the earlier release recorded handled and never accepted stays unres
     )
     try {
       for (let frame = 1; frame <= 2; frame++) {
-        await expect(
-          pane.channel.enqueue(personSend(S2, 1), openDelivery),
-        ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+        await expect(pane.channel.enqueue(personSend(S2, 1), openDelivery)).rejects.toBeInstanceOf(
+          UserTurnAcceptanceUnresolvedError,
+        )
       }
       expect(pane.lines).toEqual([])
       expect(fake.accepts).toEqual([])
@@ -664,9 +664,9 @@ test("a Send the earlier release recorded handled and never accepted stays unres
   const fake = dispatchFake({ acceptance: "none", threadFails: () => ++threads === 1 })
   const pane = await restartedPane(fake, [], { waiting: true })
   try {
-    await expect(
-      pane.channel.enqueue(personSend(S2, 1), openDelivery),
-    ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    await expect(pane.channel.enqueue(personSend(S2, 1), openDelivery)).rejects.toBeInstanceOf(
+      UserTurnAcceptanceUnresolvedError,
+    )
     expect(pane.lines).toEqual([])
     expect(fake.accepts).toEqual([])
     await waitFor(async () => pane.announcements.length > 0, "S2 announced to the bridge")

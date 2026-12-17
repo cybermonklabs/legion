@@ -196,7 +196,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The bridge holds an announced frame by the same 20 s rule and decides nothing of it, since only the plugin delivers it.
   The hold ends when the announcement ends, unless a line of the frame has come, which then governs the hold: the plugin ends a line's announcement only once the bridge has answered that line.
   A waiting line with reason `undecided_input` announces a person's Send its plugin cannot yet tell Claude Code has, which it keeps unresolved and hands over in no way: the bridge holds it `undecided_input` at once, counted in the session's holds, and ends that hold when the announcement ends, whether or not a line of it came first, since the plugin ends it once it has decided the Send.
-  A plugin that takes no receipts (every claude-envoy from 7.3.0 to 10.0.6) accepts a person's Send at Dispatch before it writes the line and posts no written receipt, so Dispatch would show the Send delivered from that acceptance on.
+
+- A plugin that takes no receipts (every claude-envoy from 7.3.0 to 10.0.6) accepts a person's Send at Dispatch before it writes the line and posts no written receipt, so Dispatch would show the Send delivered from that acceptance on.
   The bridge therefore holds each such line `awaiting_take` from the moment its queue holds it, behind a running turn or at its handover, until its take is durable and an fsync covers its row; that hold shows the waiting line alone and counts in no session's holds.
   A restart keeps the hold of such a take an earlier bridge recorded until an fsync covers its row, as the live path does, and keeps it for Dispatch's settlement where the restored transcript holds no row of it.
   A line that another attempt of its message supersedes is never written, so its hold ends there, and the Send is held, where at all, as the line that writes it.

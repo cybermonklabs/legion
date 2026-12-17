@@ -51,9 +51,9 @@ import {
   savedSendOutcome,
   stopAnswerOwed,
   UserTurnAcceptanceUnresolvedError,
-  UserTurnUndecidedError,
   type UserTurnAcceptFrame,
   type UserTurnReservations,
+  UserTurnUndecidedError,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
@@ -202,9 +202,7 @@ function rowShowsPictures(text: string, pictures: readonly string[], messageId: 
   return lines.some((line, index) => {
     if (line !== "envoy:") return false
     const card = readInboundCard(lines.slice(index).join("\n"))
-    return (
-      card?.bodyNote !== undefined && card.words === undefined && card.messageId === messageId
-    )
+    return card?.bodyNote !== undefined && card.words === undefined && card.messageId === messageId
   })
 }
 
