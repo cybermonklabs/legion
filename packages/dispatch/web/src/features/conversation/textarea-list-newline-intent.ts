@@ -7,9 +7,9 @@ import {
   putAt,
   type SourceEdit,
 } from "./textarea-list-edits";
-import { taskBoxAt } from "./textarea-list-marker";
+import { markerAt, taskBoxAt } from "./textarea-list-marker";
 import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
-import { intentFault } from "./textarea-list-newline-caret-check";
+import { emptiedLineEnd, intentFault } from "./textarea-list-newline-caret-check";
 import type {
   Failure,
   Named,
@@ -244,7 +244,9 @@ function leftEmptyAt(
  *  right before each as the box does (`rawReadsNamed`), micromark keeps each block it read as the
  *  box did (`rawKeepsAgreed`), and a word typed at the caret the form leaves keeps every later
  *  block (`typedWord`). On an empty item right after an HTML block of kinds 1 to 5 that stays open
- *  there (`followsOpenHtml`), the key tries no form and changes nothing. Where no form passes, the
+ *  there (`followsOpenHtml`), the key tries no form and changes nothing, where the plain form
+ *  writes only the lines the intent writes and leaves the caret where the intent puts it; any other
+ *  plan there is judged by its forms, as after a closed block. Where no form passes, the
  *  key changes nothing for one of four reasons (`refusal`): every form that passed the first three
  *  checks failed the typed word; micromark still holds indented code open at the empty marker's
  *  place, or at the item a lift leaves empty (`leftEmptyAt`); every form moves a task's `[\t]` box
@@ -277,12 +279,22 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
   }
   // Right after an open HTML block of kinds 1 to 5 only the empty item's marker ends that block,
   // and the blank lines or the line a form leaves there would join it, so the key tries no form
-  // there and changes nothing, even where a form would pass.
+  // there and changes nothing, even where a form would pass. The forms' readings fail on the block
+  // for any plan there, so only the item, the plain form's bytes and its caret tell the key's plan
+  // from one that errs.
   if (
     (intent.kind === "lift" || intent.kind === "remove") &&
     followsOpenHtml(text, before.raw, intent.item)
   ) {
-    return { caret, end: caret, start: caret, text: "" };
+    const head = markerAt(text, intent.item);
+    if (
+      head?.empty === true &&
+      names.item.end <= head.end &&
+      keepsOtherLines(text, plan.edits, names, before.box) === undefined &&
+      plan.caret === emptiedLineEnd(plain, placeAfter(plan.edits), intent.item)
+    ) {
+      return { caret, end: caret, start: caret, text: "" };
+    }
   }
   const agreed = agreedBefore(text, before, names);
   const failed: { readonly form: string; readonly failure: Failure }[] = [];

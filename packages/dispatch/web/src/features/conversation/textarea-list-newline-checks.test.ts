@@ -301,8 +301,10 @@ for (const [name, caret, plan] of [
 // Every line outside the lines the key writes keeps its bytes, also inside an item that the key
 // moves where no column of it moves, and outside the blank lines that a list's end puts around the
 // emptied line. A later line of a block the key moves moves as far as that block's first line, no
-// further. None of the plans below changes a reading: one rewrites a moved item's later line, one
-// loosens a later list, two move a later line of the split item past its first block's move.
+// further. A backslash goes in only before what can open block syntax, and before a task's box
+// only where GFM reads it as one. None of the plans below changes a reading: one rewrites a moved
+// item's later line, one loosens a later list, two move a later line of the split item past its
+// first block's move, and one escapes a `[\t]` box that GFM reads as words either way.
 for (const [name, text, caret, plan] of [
   [
     "a later line of a moved item rewritten",
@@ -409,6 +411,28 @@ for (const [name, text, caret, plan] of [
         lead: 0,
         start: true,
         words: 3,
+      },
+    },
+  ],
+  [
+    "a backslash before a tab box that GFM reads as words either way",
+    "- a b\n  - [\t] c",
+    0,
+    {
+      caret: 5,
+      edits: [
+        { end: 2, start: 2, text: "\n- " },
+        { end: 10, start: 10, text: "\\" },
+      ],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 2,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 2,
       },
     },
   ],
@@ -802,6 +826,63 @@ for (const [text, caret, written] of [
   test(`the newline key keeps a list on a footnote's first line in the definition an item holds: ${JSON.stringify(text)} at ${caret}`, () => {
     expect(pressedNewline(text, caret)).toEqual(written);
   });
+}
+
+// A task on a footnote definition's first line whose words open on the next line, split before
+// those words, keeps its box on a new marker line that takes the definition's four columns in
+// place of its label, and its words move only as far as a number that gains a digit moves them:
+// GFM reads the result as it reads the editor's Enter there, `[^9]: 99.` over `100. [ ] a`. A
+// `[\t]` box that the move makes words keeps its bytes, so the key changes nothing there.
+for (const [text, carets, written] of [
+  [
+    "[^9]: 99. [ ]\n        a",
+    [0, 6, 13, 22],
+    { caret: 37, text: "[^9]: 99. [ ] \n    100. [ ]\n         a" },
+  ],
+  ["[^9]: 9. [ ]\n       a", [0, 20], { caret: 34, text: "[^9]: 9. [ ] \n    10. [ ]\n        a" }],
+  [
+    "[^9]: 99) [ ]\n        a",
+    [0, 22],
+    { caret: 37, text: "[^9]: 99) [ ] \n    100) [ ]\n         a" },
+  ],
+  [
+    "[^9]: 99. [x]\n        a b",
+    [0, 22],
+    { caret: 37, text: "[^9]: 99. [ ] \n    100. [x]\n         a b" },
+  ],
+  [
+    "[^9]:  9. [ ]\n        a",
+    [0, 22],
+    { caret: 36, text: "[^9]:  9. [ ] \n    10. [ ]\n         a" },
+  ],
+  [
+    "[^9]: 99. [ ]\n        a\n        b",
+    [0, 22],
+    { caret: 37, text: "[^9]: 99. [ ] \n    100. [ ]\n         a\n         b" },
+  ],
+  [
+    "> [^9]: 99. [ ]\n>         a",
+    [0, 26],
+    { caret: 43, text: "> [^9]: 99. [ ] \n>     100. [ ]\n>          a" },
+  ],
+  [
+    "- [^9]: 99. [ ]\n          a",
+    [2, 26],
+    { caret: 43, text: "- [^9]: 99. [ ] \n      100. [ ]\n           a" },
+  ],
+  ["[^9]: 99. [\t]\n        a", [0, 22], undefined],
+  ["[^9]: 99) [\t]\n        a", [0, 22], undefined],
+  ["[^9]: 1. [ ]\n       a", [0], { caret: 32, text: "[^9]: 1. [ ] \n    2. [ ]\n       a" }],
+  ["[^9]: 10. [ ]\n        a", [0], { caret: 35, text: "[^9]: 10. [ ] \n    11. [ ]\n        a" }],
+  ["[^9]: - [ ]\n      a", [0], { caret: 29, text: "[^9]: - [ ] \n    - [ ]\n      a" }],
+  ["[^9]: 99. [ ] a", [6], { caret: 28, text: "[^9]: 99. [ ] \n    100. [ ] a" }],
+  ["[^9]: 99. a\n        b", [6], { caret: 20, text: "[^9]: 99. \n    100. a\n         b" }],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key splits before a definition's task's words below its box: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual(written ?? { caret, text });
+    });
+  }
 }
 
 // At the start of a later line of marked words, Unicode whitespace that ends the line above, which

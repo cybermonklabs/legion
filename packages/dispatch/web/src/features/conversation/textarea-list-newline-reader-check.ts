@@ -415,13 +415,17 @@ export function holdsCodeOpen(plain: string, raw: readonly ReadBlock[], at: numb
 
 /** CommonMark's HTML blocks of kinds 1 to 5, by how each opens and the condition that ends it,
  *  past which the block goes on over blank lines until its container ends: a `script`, `pre`,
- *  `style` or `textarea` tag, a comment, a processing instruction, a declaration and CDATA. */
+ *  `style` or `textarea` tag, a comment, a processing instruction, a declaration and CDATA. Each
+ *  opening pattern takes only what micromark reads before it starts to look for the end, so the
+ *  end may share characters with the opening: micromark ends `<!-->` and `<!--->` from the comment's
+ *  `--` and `<?>` from the instruction's `?`. It reads the `]` before CDATA's `>` in pairs, so
+ *  `]]]>` ends no CDATA. */
 const ENDED_HTML: readonly (readonly [RegExp, RegExp])[] = [
   [/^<(?:script|pre|style|textarea)(?=[\s>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
-  [/^<!--/, /-->/],
-  [/^<\?/, /\?>/],
+  [/^<!(?=--)/, /-->/],
+  [/^<(?=\?)/, /\?>/],
   [/^<![A-Za-z]/, />/],
-  [/^<!\[CDATA\[/, /\]\]>/],
+  [/^<!\[CDATA\[/, /(?:^|[^\]])(?:\]\])+>/],
 ];
 
 /** Whether micromark's reading of `text` (`raw`) holds an HTML block of kinds 1 to 5 whose last

@@ -631,7 +631,8 @@ for (const [before, carets] of [
 // the key changes nothing there, as a change on an empty item alters no block it does not move,
 // also where it would lift the item out of a sublist: at the top level, in an item, in an item's
 // quote and in a definition, for a bullet, a number and a task, also at the list's end. A quote's
-// `>` on a later line of the block ends no declaration.
+// `>` on a later line of the block ends no declaration, and `]]]>` ends no CDATA: micromark reads
+// the `]` before `>` in pairs.
 for (const [before, carets] of [
   ["- y\n  <!--\n- \n- x", [11, 13]],
   ["- y\n  <pre>\n- \n- x", [12]],
@@ -654,6 +655,7 @@ for (const [before, carets] of [
   ["- y\n  <!--\n- ", [11]],
   ["> - y\n>   <!DOCTYPE\n> \n> - \n> - x", [25]],
   ["> - y\n>   <!--\n>   z\n> - \n> - x", [23]],
+  ["- y\n  <![CDATA[ ]]]>\n- \n- x", [22]],
 ] as const) {
   for (const at of carets) {
     test(`the newline key on an empty item changes nothing right after an open HTML block: ${JSON.stringify(before)} at ${at}`, () => {
@@ -663,8 +665,9 @@ for (const [before, carets] of [
 }
 
 // An HTML block that its end condition closes, on its own line or a later one, also past a
-// quote's `>`, or that a blank line ends, as a `<div>`, stays out of the blank lines the key puts
-// in.
+// quote's `>`, or where that condition shares characters with the block's opening, as in `<!-->`,
+// `<!--->` and `<?>`, or that a blank line ends, as a `<div>`, stays out of the blank lines the key
+// puts in, and the key lifts or removes the empty item after it.
 for (const [before, at, after, caret] of [
   ["- y\n  <!-- x -->\n- \n- x", 17, "- y\n  <!-- x -->\n\n\n\n- x", 18],
   ["- y\n  <!--\n  -->\n- \n- x", 17, "- y\n  <!--\n  -->\n\n\n\n- x", 18],
@@ -676,8 +679,20 @@ for (const [before, at, after, caret] of [
     29,
   ],
   ["- y\n  <div>\n- \n- x", 12, "- y\n  <div>\n\n\n\n- x", 13],
+  ["- y\n  <!-->\n  - ", 16, "- y\n  <!-->\n- ", 14],
+  ["- y\n  <!-->\n- \n- x", 14, "- y\n  <!-->\n\n\n\n- x", 13],
+  ["> - y\n>   <!-->\n> - \n> - x", 20, "> - y\n>   <!-->\n>\n> \n>\n> - x", 20],
+  ["[^1]: - y\n      <!-->\n    - ", 28, "[^1]: - y\n      <!-->\n\n    ", 27],
+  ["- y\n  <!--->\n  - ", 17, "- y\n  <!--->\n- ", 15],
+  ["- y\n  <!--->\n- \n- x", 15, "- y\n  <!--->\n\n\n\n- x", 14],
+  ["> - y\n>   <!--->\n> - \n> - x", 21, "> - y\n>   <!--->\n>\n> \n>\n> - x", 21],
+  ["[^1]: - y\n      <!--->\n    - ", 29, "[^1]: - y\n      <!--->\n\n    ", 28],
+  ["- y\n  <?>\n  - ", 14, "- y\n  <?>\n- ", 12],
+  ["- y\n  <?>\n- \n- x", 12, "- y\n  <?>\n\n\n\n- x", 11],
+  ["> - y\n>   <?>\n> - \n> - x", 18, "> - y\n>   <?>\n>\n> \n>\n> - x", 18],
+  ["[^1]: - y\n      <?>\n    - ", 26, "[^1]: - y\n      <?>\n\n    ", 25],
 ] as const) {
-  test(`the newline key takes the marker off an empty item after a closed HTML block: ${JSON.stringify(before)}`, () => {
+  test(`the newline key acts on an empty item after a closed HTML block: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
   });
 }

@@ -2,9 +2,11 @@ import { sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import {
   lineColumn,
+  markerAt,
   markerToken,
   numberedMarker,
   TASK_BOX_WIDTH,
+  taskBoxAt,
   taskBoxState,
 } from "./textarea-list-marker";
 import { caretPlaced } from "./textarea-list-newline-caret-check";
@@ -93,31 +95,58 @@ function escapesAt(edits: readonly SourceEdit[], at: number): number {
 
 /** How many columns the lines of `block`, an affected block, move: those of the split item as far
  *  as its first block, which the key writes on a new marker line where it splits at the start, but
- *  for the columns the split item's marker moves there, `lead` characters into that line: a
- *  footnote definition's first line takes the definition's indent in place of its label, which
- *  its later lines keep. A backslash the key puts in right at the block's start escapes it and
- *  moves no column. */
+ *  for the columns the split item's marker moves there, to `lead` characters into that line, or to
+ *  the marker that line holds where the split keeps a task's box whose words open on the next line
+ *  (`lead` negative): a footnote definition's first line takes the definition's indent in place of
+ *  its label, which its later lines keep. A backslash the key puts in right at the block's start
+ *  escapes it and moves no column. */
 function moveOf({ before, edits, names, place, result, text }: ByteRule, block: ReadBlock): number {
   const { intent, item } = names;
   const split = intent.kind === "split" && block === item;
   const lead = split ? (before.find((each) => each.holder === item) ?? item) : block;
   const at = place(lead.at) - escapesAt(edits, lead.at);
+  const line = lineStart(result, at);
+  const newMarker =
+    split && intent.start && lead !== item
+      ? intent.lead >= 0
+        ? line + intent.lead
+        : sourceLine(result, line).pieces.find((piece) => piece.kind === "list")?.start
+      : undefined;
   const marker =
-    split && intent.start && intent.lead >= 0 && lead !== item
-      ? lineColumn(result, lineStart(result, at) + intent.lead) - lineColumn(text, item.at)
-      : 0;
+    newMarker === undefined ? 0 : lineColumn(result, newMarker) - lineColumn(text, item.at);
   const start = startColumn(result, at) - startColumn(text, lead.at) - marker;
   // A tab after an empty item's marker can take up the columns a move adds, so the column the
   // block starts at shows the move where its line's content column does not.
   return start !== 0
     ? start
-    : sourceLine(result, lineStart(result, at)).contentColumn -
+    : sourceLine(result, line).contentColumn -
         sourceLine(text, lineStart(text, lead.at)).contentColumn -
         marker;
 }
 
+/** The characters that can open block syntax at the start of a line's words, as CommonMark and
+ *  Dispatch read them: a list's bullet, a heading, a heading's underline, a thematic break, a
+ *  quote, a code fence, an HTML block, a table's row, a directive or a reference definition. */
+const BLOCK_OPENERS = /^[-+*#=_>`~<|:[]/;
+
+/** Whether the backslash that `edit` puts in at the content of a line of an affected block escapes
+ *  what the key's escape pass escapes there: a character that can open block syntax
+ *  (`BLOCK_OPENERS`), but a task's box only where GFM reads it as one at the column the backslash
+ *  takes, before a blank or the line's end, as a move can make words a task's box. Whether the
+ *  escaped character would open block syntax without it is left to check 1's readings. */
+function escapesOpening({ edits, place, result, text }: ByteRule, edit: SourceEdit): boolean {
+  const escaped = text.slice(edit.start, lineEndAt(text, edit.start));
+  if (!/^\[[ \txX]\]/.test(escaped)) return BLOCK_OPENERS.test(escaped);
+  const box = place(edit.start);
+  const column = lineColumn(result, box - escapesAt(edits, edit.start));
+  return (
+    taskBoxAt(result, box, "gfm", column) && /^(?:[ \t]|$)/.test(escaped.slice(TASK_BOX_WIDTH))
+  );
+}
+
 /** Whether `edit` changes `line`, a line of an affected block that the intent does not write, only
- *  in its columns before its content: by a backslash, or where it moves the line's content, or the
+ *  in its columns before its content: by a backslash, after an ordered marker's number or before
+ *  what the escape pass escapes (`escapesOpening`), or where it moves the line's content, or the
  *  first of what stands after it on a line that holds none, as an empty item's marker, as far as
  *  the innermost affected block that holds the line moves (`moveOf`). An edit with only blanks
  *  after it on such a line moves no column. */
@@ -137,7 +166,7 @@ function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
       undefined
     );
   if (innermost === undefined) return false;
-  if (backslash) return true;
+  if (backslash) return delimiter || (edit.start === content && escapesOpening(rule, edit));
   const move = moveOf(rule, innermost);
   const lineEnd = lineEndAt(text, line);
   const rest = /[^ \t]/.test(text.slice(content, lineEnd))
@@ -178,13 +207,17 @@ function namedEdit({ before, names, text }: ByteRule, edit: SourceEdit): boolean
  *  Another line of an affected block changes only in its columns before its content (`inPrefix`):
  *  where the block moves to another column, as far as it moves, as a split moves the split item's
  *  later lines as far as its first block moves, and each block it moves into the new item as far
- *  as that block's first line; and by a backslash put in before the block syntax its content or
- *  its markers open with, as the editor's writer escapes a line that would read otherwise once the
- *  key moves the lines around it, which check 1's readings then judge. The intent's own blank line
- *  after a removal and bullets (`namedEdit`), with `before`, the box's reading of `text`, are
- *  allowed too. The blank lines of the forms after the plain form are blank by construction.
- *  Literal code and HTML inside the affected items keep their values by check 1's readings, which
- *  leave out the columns a list key writes. */
+ *  as that block's first line; and by a backslash put in before what can open block syntax, after
+ *  an ordered marker's number or before a task's box GFM reads at that column (`escapesOpening`),
+ *  as the editor's writer escapes a line that would read otherwise once the key moves the lines
+ *  around it. Where a block a split moves into the new item lands, its first line, and whether a
+ *  backslash before what can open block syntax is needed there, are not bytes this check judges:
+ *  check 1's readings judge them, so a block one column further, or left where it stood, passes
+ *  where both readings read it as the key's plan does. The intent's own blank line after a removal
+ *  and bullets (`namedEdit`), with `before`, the box's reading of `text`, are allowed too. The
+ *  blank lines of the forms after the plain form are blank by construction. Literal code and HTML
+ *  inside the affected items keep their values by check 1's readings, which leave out the columns
+ *  a list key writes. */
 export function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
@@ -288,7 +321,11 @@ function take(matched: Matched, block: ReadBlock): boolean {
  *  the form leaves, after quotes and blanks alone, where `lead` is not negative, or the plan errs
  *  (`misplaced`). Its bytes are judged first, as a marker written off its lead can leave its
  *  holder, where no item would match it, while a marker the readers do not read as an item at all
- *  is no error of the plan. The split item keeps its task state, and the item the split adds takes
+ *  is no error of the plan. On a new marker line with no words and on the one that leads the split
+ *  item at its start, the plan errs too where that marker takes other columns of blanks after it
+ *  than the key writes there: one space on a new marker line with no words and on a line that
+ *  holds nothing past the marker, and else the padding that keeps the split item's content column
+ *  after a marker as wide. The split item keeps its task state, and the item the split adds takes
  *  an unchecked box where the intent asks for one and none otherwise. */
 function matchSplitItem(
   check: CheckOne,
@@ -329,6 +366,19 @@ function matchSplitItem(
   const marker = split.start ? kept : fresh;
   if (split.lead >= 0 && marker.at - lineStart(written, marker.at) !== split.lead) {
     return { ...failure(names.item, reason, block), misplaced: true };
+  }
+  if (split.lead >= 0 && (split.bare || split.start)) {
+    const token = markerToken(written, marker.at) ?? "";
+    const tokenEnd = marker.at + token.length;
+    const lineEnd = lineEndAt(written, tokenEnd);
+    const blanks = /^[ \t]*/.exec(written.slice(tokenEnd, lineEnd))?.[0] ?? "";
+    const holds = !split.bare && tokenEnd + blanks.length < lineEnd;
+    const width = holds ? (markerAt(text, names.item.at)?.width ?? 0) : 0;
+    const padding = lineColumn(written, tokenEnd + blanks.length) - lineColumn(written, tokenEnd);
+    if (padding !== Math.max(1, width - token.length)) {
+      const padded = "the marker the key writes is padded otherwise than its item";
+      return { ...failure(names.item, padded, block), misplaced: true };
+    }
   }
   matched.images.set(block, kept);
   matched.added = fresh;
@@ -711,14 +761,15 @@ function matchPlacements(
  *  its words and its holder, which is compared as the image of the holder it had, never as a depth
  *  (`matchBlock`). Groups left in original lists stay intact and separate (`listsKept`). The
  *  paragraph a split cuts keeps its words (`matchSplitWords`). The new item stands in the split
- *  item's list (`splitItemsKept`), and the box of a lifted empty task may become unchecked. Each
- *  item holds the task state GFM reads that the intent gives it (`taskStatesKept`): its own, the
- *  box's for the item of a box intent, an unchecked box for a new item where the intent asks for
- *  one and none otherwise, and no state compared for a box alone, which GFM reads as words
- *  (`boxAlone`). Each list starts with the kind, delimiter and number the intent gives its first
- *  item (`listStartsKept`). The caret, `caret`, stands where the intent puts it (`caretPlaced`).
- *  Returns what check 2 compares (`read`, `comparedBlocks`); the first failure where the box reads
- *  anything else (`failed`). */
+ *  item's list (`splitItemsKept`), and the box of a lifted empty task may become unchecked. The
+ *  caret, `caret`, stands where the intent puts it (`caretPlaced`), judged before task states, so
+ *  a task's kept `[\t]` box, which changes nothing, hides no misplaced caret. Each item holds the
+ *  task state GFM reads that the intent gives it (`taskStatesKept`): its own, the box's for the
+ *  item of a box intent, an unchecked box for a new item where the intent asks for one and none
+ *  otherwise, and no state compared for a box alone, which GFM reads as words (`boxAlone`). Each
+ *  list starts with the kind, delimiter and number the intent gives its first item
+ *  (`listStartsKept`). Returns what check 2 compares (`read`, `comparedBlocks`); the first failure
+ *  where the box reads anything else (`failed`). */
 export function boxReadsIntent(
   text: string,
   written: string,
@@ -758,9 +809,9 @@ export function boxReadsIntent(
     movedBesideKept(check, matched) ??
     splitItemsKept(check, matched, split) ??
     noExtraBlock(check, matched) ??
+    caretPlaced({ ...check, added: matched.added, kept: matched.images.get(names.item) }) ??
     taskStatesKept(check, matched) ??
-    listStartsKept(check, matched, split) ??
-    caretPlaced({ ...check, added: matched.added, kept: matched.images.get(names.item) });
+    listStartsKept(check, matched, split);
   return failed === undefined
     ? comparedBlocks(check, matched)
     : { failure: failed, kind: "failed" };
