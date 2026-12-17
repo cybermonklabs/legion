@@ -1241,10 +1241,15 @@ var claimStatement = `
 		from owned where owned.nothing and e.kind = owned.kind and e.id = owned.id
 		returning e.kind, e.id
 	),
+	moved as (
+		update embeddings e set next_attempt_at = now() + $2
+		from picked p join owned o on o.kind = p.kind and o.id = p.id
+		where not o.nothing and e.kind = p.kind and e.id = p.id
+		returning e.kind, e.id
+	),
 	claiming as materialized (
 		select p.kind, p.id, p.text_snapshot, p.content_hash, p.attempt_count, p.confirmed_failures
-		from picked p join owned o on o.kind = p.kind and o.id = p.id
-		where not o.nothing
+		from picked p join moved m on m.kind = p.kind and m.id = p.id
 	),
 	present as materialized (
 		select c.kind, c.id from embeddings_claims c join claiming k on c.kind = k.kind and c.id = k.id
