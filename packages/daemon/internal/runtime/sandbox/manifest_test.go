@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghairlock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -219,10 +220,28 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
 		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
+		// implementer-airlock is a pod the airlock switch maps: its launch is told the mirror in its
+		// start command (TestAnAirlockLaunchIsToldItsMirror), and its pod is the one it would be
+		// without the switch, so turning the switch on or off replaces no pod.
+		"implementer-airlock": {spec: childSpec(t), agentSecrets: airlockEnrolled()},
 	}
 }
 
 const goldenControllerAccount = "legion-controller"
+
+// airlockEnrolled is rootEnrolled under the airlock switch's implement profile.
+func airlockEnrolled() *AgentSecrets {
+	enrolled := rootEnrolled()
+	enrolled.GitHubAirlock = &GitHubAirlock{Implement: "GITHUB_WRITE"}
+	return enrolled
+}
+
+// withBothAirlockProfiles is enrolled under the airlock switch with a profile for each App, so
+// every role of a pod, the controller's aside, is told the airlock's mirror.
+func withBothAirlockProfiles(enrolled *AgentSecrets) *AgentSecrets {
+	enrolled.GitHubAirlock = &GitHubAirlock{Implement: "GITHUB_WRITE", Review: "GITHUB_REVIEW"}
+	return enrolled
+}
 
 type manifestCase struct {
 	spec              runtime.SpawnSpec
@@ -1498,7 +1517,8 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 // recorded head and base. Published Git environment names also stay reserved without being set
 // (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent, a
 // Claude Code worker and the controller, under an enrollment that names an exchange audience
-// and one that names none, which tells no role either exchange variable. A name added to the
+// and one that names none, which tells no role either exchange variable, each with the airlock
+// switch naming both Apps' profiles, so a role is told the airlock's mirror. A name added to the
 // environment and in no reservation is one a spec could override; any other absent reservation
 // is a mismatch. The sets are kept apart by what an operator may do
 // with a name, not by who writes the value the container carries: a composed name reaches the
@@ -1512,8 +1532,8 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 		name         string
 		agentSecrets *AgentSecrets
 	}{
-		{"the exchange identity on", exchangeEnrolled()},
-		{"the exchange identity off", rootEnrolled()},
+		{"the exchange identity on", withBothAirlockProfiles(exchangeEnrolled())},
+		{"the exchange identity off", withBothAirlockProfiles(rootEnrolled())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
@@ -2175,8 +2195,9 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // agent's and the probe's), with every optional piece the runtime adds configured and nothing of a
 // spec's or the operator's but the operator's own settings overlays, a composed name a role is
 // told only where something names one, under an enrollment that names an exchange audience and
-// under one that names none, whose pods carry none of the exchange identity, and under a session
-// store that names a writer audience and one that names none. Among the goldens' cases is a Claude
+// under one that names none, whose pods carry none of the exchange identity, each with the airlock
+// switch naming both Apps' profiles, and under a session store that names a writer audience and
+// one that names none. Among the goldens' cases is a Claude
 // Code worker, which alone is told three of the variables; none of them works a repository the
 // project names, so the worker below, which does, is built here for the one variable such a pod
 // alone carries. The image probe's own names join the names a spec may not set (specOwned) in the
@@ -2194,8 +2215,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
 	for name, agentSecrets := range map[string]*AgentSecrets{
-		"the exchange identity on":  exchangeEnrolled(),
-		"the exchange identity off": rootEnrolled(),
+		"the exchange identity on":  withBothAirlockProfiles(exchangeEnrolled()),
+		"the exchange identity off": withBothAirlockProfiles(rootEnrolled()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var r *Runtime
@@ -3790,4 +3811,82 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 			}
 		}
 	}
+}
+
+// airlockTold reports whether start tells its role the airlock's mirror, failing the test where it
+// names any other directory than the role's own state volume's.
+func airlockTold(t *testing.T, start shimwire.LauncherStart) bool {
+	t.Helper()
+	value, told := startEnv(start)[ghairlock.DirVar]
+	if told && value != StateDir+"/gh-airlock" {
+		t.Errorf("the start tells %s=%q, want %s/gh-airlock, the role's own state volume", ghairlock.DirVar, value, StateDir)
+	}
+	return told
+}
+
+// A launch is told the airlock's mirror (ghairlock.DirVar) in its role's own state volume only where
+// the role holds the broker's enrollment and the switch maps the App its credential is minted as:
+// an implementer under the implement profile and a review role under the review profile, in a pod
+// the launch builds and in one it keeps. A launch of an App the switch does not map, every launch
+// with the switch off, the controller, and a launch into a kept pod built without the enrollment
+// are told nothing of it, so their relay goes direct at once.
+func TestAnAirlockLaunchIsToldItsMirror(t *testing.T) {
+	t.Parallel()
+	serving := servingWith(ghrepo.Renames{}, recordedSmoke)
+	implement, review := &GitHubAirlock{Implement: "GITHUB_WRITE"}, &GitHubAirlock{Review: "GITHUB_REVIEW"}
+	for _, tc := range []struct {
+		name    string
+		airlock *GitHubAirlock
+		spec    func(*testing.T) runtime.SpawnSpec
+		token   claim.Token
+		told    bool
+	}{
+		{"an implementer under the implement profile", implement, childSpec, childToken, true},
+		{"an implementer under the review profile alone", review, childSpec, childToken, false},
+		{"an implementer with the switch off", nil, childSpec, childToken, false},
+		{"a tester under the review profile", review, workerSpec, workerToken, true},
+		{"a tester under the implement profile alone", implement, workerSpec, workerToken, false},
+		{"the controller under the review profile", review, controllerSpec, controllerToken, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(serving), withOptions(airlockSwitch(tc.airlock)))
+			g.spawn(tc.spec(t))
+			if told := airlockTold(t, lastStart(t, g, tc.token)); told != tc.told {
+				t.Errorf("the start tells the mirror: %t, want %t", told, tc.told)
+			}
+		})
+	}
+	reviewed := func(o *Options) {
+		serving(o)
+		airlockSwitch(review)(o)
+	}
+	t.Run("a tester in a kept pod under the review profile", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil, withOptions(reviewed))
+		loc := g.spawn(workerSpec(t))
+		r2 := restartedOver(t, g, loc, reviewed)
+		if next := resumeTester(t, g, r2, loc); next.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume replaced the pod; this case is about the pod a launch keeps")
+		}
+		if !airlockTold(t, startSent(t, g, 2)) {
+			t.Error("the kept pod's start tells no mirror, want the review profile's role told it")
+		}
+	})
+	t.Run("a tester in a kept pod built without the enrollment", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil, withOptions(serving))
+		loc := g.spawn(workerSpec(t))
+		r2 := restartedOver(t, g, loc, reviewed)
+		if next := resumeTester(t, g, r2, loc); next.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume replaced the pod; this case is about the pod a launch keeps")
+		}
+		start := startSent(t, g, 2)
+		if agentSecretsFlags(start, r2) {
+			t.Fatal("the start carries the agent-secrets flags, so the kept pod does carry the enrollment and the case proves nothing")
+		}
+		if airlockTold(t, start) {
+			t.Error("the start tells the mirror to a role that holds no enrollment, want nothing")
+		}
+	})
 }

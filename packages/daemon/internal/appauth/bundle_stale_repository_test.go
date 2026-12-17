@@ -69,6 +69,9 @@ func TestARepositoryOutsideTheInstallationLeavesTheRestOfTheClaimServed(t *testi
 	if got, want := bundleTokens(t, bundle)["staleowner"], "implement-token-for-staleowner:gadgets,widgets"; got != want {
 		t.Fatalf("the staleowner directory holds %q, want %q: the lease of the claim's repositories but the one outside the installation", got, want)
 	}
+	if rendered := bundle.Dirs["staleowner"]; rendered.Owner != "staleowner" || !slices.Equal(rendered.Repositories, []string{"gadgets", "widgets"}) {
+		t.Errorf("the staleowner directory says its lease reaches %s's %q, want staleowner's gadgets and widgets, the repositories it was minted for", rendered.Owner, rendered.Repositories)
+	}
 	if !strings.Contains(said.String(), "staleowner/gone") {
 		t.Errorf("the bundle said %q, want the repository it left out named", said.String())
 	}
@@ -99,6 +102,9 @@ func TestTheIssuesOwnerFallsBackToTheIssuesRepositoryAlone(t *testing.T) {
 	minted := bundleTokens(t, bundle)
 	if got, want := minted["fallbackowner"], "implement-token-for-fallbackowner:widgets"; got != want {
 		t.Fatalf("the fallbackowner directory holds %q, want %q", got, want)
+	}
+	if rendered := bundle.Dirs["fallbackowner"]; rendered.Owner != "fallbackowner" || !slices.Equal(rendered.Repositories, []string{"widgets"}) {
+		t.Errorf("the fallbackowner directory says its lease reaches %s's %q, want fallbackowner's widgets alone, the repository it was minted for", rendered.Owner, rendered.Repositories)
 	}
 	if _, held := minted["otherowner"]; held {
 		t.Errorf("the bundle holds otherowner's directory %q, want it left out: no repository of the issue is there", minted["otherowner"])

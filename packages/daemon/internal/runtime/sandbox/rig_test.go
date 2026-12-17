@@ -326,10 +326,14 @@ func claimsOfListed(repos func() []ghrepo.Repository) appauth.ClaimRepositories 
 // served predicate (servesOneOf), each asked one repository at a time, and the cache set its
 // sweep reads is repos, so the four are one view of those repositories.
 func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
+	return servingWith(ghrepo.MustRenames(smokeRename), repos...)
+}
+
+// servingWith is servingRenamed under the configured renames renames.
+func servingWith(renames ghrepo.Renames, repos ...ghrepo.Repository) func(*Options) {
 	return func(o *Options) {
 		listed := func() []ghrepo.Repository { return repos }
 		served := servesOneOf(listed)
-		renames := ghrepo.MustRenames(smokeRename)
 		// The two records the bundles write, as the daemon builds one pair per project and
 		// hands them to both credentials and the directory set alike: the owners each App's
 		// last bundle read installed, and what the mints found GitHub refuses.
@@ -342,6 +346,14 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
 		}
+	}
+}
+
+// airlockSwitch is a deployment enrolled with the secrets broker under the github_airlock switch
+// airlock, nil for the switch off.
+func airlockSwitch(airlock *GitHubAirlock) func(*Options) {
+	return func(o *Options) {
+		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubAirlock: airlock}
 	}
 }
 

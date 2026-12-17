@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -334,6 +335,13 @@ func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
 			t.Errorf("exchange %d named the repositories %q, want %q", i+1, asked[i].Repositories, want)
 		}
 	}
+	// Each directory says what its lease reaches: the owner it was minted on and that owner's
+	// repositories of the claim, as the exchange named them.
+	for dir, want := range map[string][]string{"acme": {"gadgets", "widgets"}, "sjawhar": {"tools"}} {
+		if rendered := bundle.Dirs[dir]; rendered.Owner != dir || !slices.Equal(rendered.Repositories, want) {
+			t.Errorf("%s's lease says it reaches %s's %q, want %s's %q", dir, rendered.Owner, rendered.Repositories, dir, want)
+		}
+	}
 	roles := []AppRole{Implement}
 	if dirs := GitHubDirs(served, ghrepo.Renames{}, installed, nil, nil, roles, issue); !slices.Equal(dirs, []string{"acme"}) || !heldBy(dirs, bundle) {
 		t.Errorf("GitHubDirs = %q, want acme, the directory of the repository the bundle is built for", dirs)
@@ -599,8 +607,11 @@ func TestGitHubCredentialBundlesARenamedPairAsOneOwner(t *testing.T) {
 			// Every pair of directories that shares a lease holds the one entry, minted once.
 			for _, pair := range tc.oneLease {
 				from, to := bundle.Dirs[pair[0]], bundle.Dirs[pair[1]]
-				if from != to {
+				if !reflect.DeepEqual(from, to) {
 					t.Errorf("%s's entry = %+v and %s's = %+v, want the one entry in both directories", pair[0], from, pair[1], to)
+				}
+				if from.Owner != pair[1] {
+					t.Errorf("%s's lease says it was minted on %q, want %s, the owner the repository moved to", pair[0], from.Owner, pair[1])
 				}
 			}
 			for dir, rendered := range bundle.Dirs {

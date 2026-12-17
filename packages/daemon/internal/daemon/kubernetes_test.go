@@ -1228,7 +1228,9 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 
 // sandboxOptions carries runtime.kubernetes.agent_secrets straight into the runtime's Options,
 // nil when the configuration sets no block, and the worker image's agent-secrets binary is
-// always the tools path (Task 11 mounts it there whether or not the deployment enrolls).
+// always the tools path (Task 11 mounts it there whether or not the deployment enrolls). The
+// block's github_airlock switch reaches the runtime with each App's profile and its target form,
+// and a block without it reaches the runtime with no switch.
 func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1") // the file's fixture (`:32-41`): testConfig under runtime: kubernetes
@@ -1245,6 +1247,20 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	}
 	if opts.Tools.AgentSecrets != "/opt/legion/bin/agent-secrets" {
 		t.Fatalf("Tools.AgentSecrets = %q", opts.Tools.AgentSecrets)
+	}
+	if opts.AgentSecrets.GitHubAirlock != nil {
+		t.Fatalf("AgentSecrets.GitHubAirlock = %+v without the switch", opts.AgentSecrets.GitHubAirlock)
+	}
+	for targets, owner := range map[string]bool{config.AirlockTargetsRepositories: false, config.AirlockTargetsOwner: true} {
+		cfg.Runtime.Kubernetes.AgentSecrets.GitHubAirlock = &config.GitHubAirlockConfig{Implement: "GITHUB_WRITE", Review: "GITHUB_REVIEW", Targets: targets}
+		opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := sandbox.GitHubAirlock{Implement: "GITHUB_WRITE", Review: "GITHUB_REVIEW", Owner: owner}
+		if got := opts.AgentSecrets.GitHubAirlock; got == nil || *got != want {
+			t.Fatalf("targets %s: AgentSecrets.GitHubAirlock = %+v, want %+v", targets, got, want)
+		}
 	}
 	cfg.Runtime.Kubernetes.AgentSecrets = nil
 	opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())

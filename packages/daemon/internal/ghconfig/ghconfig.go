@@ -145,12 +145,17 @@ func DirToken(dir string) (string, error) {
 
 // Rendered is one role's two gh files, ready to write under its GH_CONFIG_DIR, with the label of
 // the App the token belongs to ("implement" or "review") and the lease's expiry, so the daemon's
-// log line can say whose token it wrote and how long it lasts.
+// log line can say whose token it wrote and how long it lasts, and the lease's reach: Owner, the
+// account whose installation minted it, which differs from the directory's name for a configured
+// rename's alias directory, and Repositories, the names of Owner's repositories it names,
+// lowercased and sorted, which the airlock marker's targets are read from (RenderAirlock).
 type Rendered struct {
-	Hosts     string
-	Config    string
-	App       string
-	ExpiresAt time.Time
+	Hosts        string
+	Config       string
+	App          string
+	ExpiresAt    time.Time
+	Owner        string
+	Repositories []string
 }
 
 // Render is Rendered for one lease: hosts.yml for token, the fixed config.yml, and the App and

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghairlock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1319,22 +1320,24 @@ const providerKeyFilePrefix = "file:"
 // providerKeysShape is the refusal for anything but the mapping.
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// PaneGitHubNames are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
-// sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
-// files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
-// the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
-// empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux in the one rule boot and `legion config check` run
-// (tmux.CheckOperatorNames), kubernetes in CheckPod — so the loader refuses it first, where
-// `legion config check` sees it: the shim refuses to start over a provider key its own environment
-// already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
-// stop every pane.
+// PaneGitHubNames are the gh variables the daemon sets itself: on every pane and pod (tmux's
+// panePairs, the sandbox runtime's ghAgentEnv), LEGION_GH_OWNERS_DIR, the role's gh bundle (one
+// directory of gh files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory,
+// LEGION_GH_PATH, the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST
+// set to the empty string so nothing outranks the files; and on an enrolled pod role whose App
+// runtime.kubernetes.agent_secrets.github_airlock names a profile for, LEGION_GH_AIRLOCK_DIR, the
+// mirror of the broker grants its `legion gh` sends its calls through (ghairlock.DirVar). Each
+// runtime's runtimeOwned holds the names it sets and refuses a provider key named for one — tmux
+// in the one rule boot and `legion config check` run (tmux.CheckOperatorNames), kubernetes in
+// CheckPod — so the loader refuses it first, where `legion config check` sees it: the shim refuses
+// to start over a provider key its own environment already names, an empty value included
+// (shim.ReadProviderEnv, LEGION-186), so such a key would stop every pane.
 //
 // The list is exported because `legion config check`'s inventory of the names the boot refuses
 // makes one row per name of each list that refuses one (cmd/legion's
-// TestConfigCheckRefusesWhatTheBootRefuses), and these six are the names the loader refuses in
+// TestConfigCheckRefusesWhatTheBootRefuses), and these seven are the names the loader refuses in
 // its own words rather than the tmux runtime's.
-var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
+var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", ghairlock.DirVar}
 
 // readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
 // it, both sides environment variable names, or to `file:` and the absolute path of the file that
@@ -1364,7 +1367,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
 		if slices.Contains(PaneGitHubNames, env) {
-			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
+			return nil, fmt.Errorf("%s names %s, which the daemon sets itself (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them; %s is the mirror of the broker grants an enrolled pod role's `legion gh` calls through), so a provider key may not use that name", key, env, ghairlock.DirVar)
 		}
 		if earlier, twice := seen[env]; twice {
 			if tokenShaped(env) {
