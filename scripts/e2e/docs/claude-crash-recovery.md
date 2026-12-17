@@ -26,14 +26,16 @@ legion-remote-test.sh --ref <commit> --namespace builds-linux --class build-long
   --sh 'bash scripts/e2e/claude-crash-recovery.sh --out /work/crash-artifacts'
 ```
 
+The rows that fail Claude Code's own transcript write (`lost-write-probe`, the `owned-` rows, `taken-unsaved` and `taken-unsaved-owed`) need `/dev/shm` to be a tmpfs of a bounded size, which gVisor's is not: run them with `--class build-nosandbox`.
+
 ## What it builds and fetches
 
 The script builds `legion` from the checkout, whose `claude-bridge` is the bridge of a release row.
 It copies `claude-crash-recovery/crashfixture_test.go.txt` into `packages/daemon/internal/claudebridge` as `crashfixture_test.go`, builds that package's test binary with `go test -c`, and removes the copy, also when a step fails.
 The copy's `TestCrashFixtureBridge` runs the bridge's own `Configure` and `Run` over the claude command line the fixture gives it, with the journal's store opened from the environment as `legion claude-bridge` opens it, and with two of `Config`'s test seams wired to a control socket.
-`journalFile` fails or holds the journal's syncs on the fixture's word and keeps a copy of each image a sync committed.
+`journalFile` fails or holds the journal's syncs on the fixture's word, either from the start (`CF_FAULT`, since a start's own repair runs before the control socket can be dialled) or once a sync that carries a take has committed, and keeps a copy of each image a sync committed.
 `pipeRead` holds the bridge's reader of Claude Code's stdout before its syscall, so what Claude Code writes stays unread in the kernel's pipe, and copies those bytes with `tee(2)`, which leaves them there.
-The copy also wraps the journal's store, so it can hold the bridge once the store has appended a take, before the bridge answers on it.
+The copy also wraps the journal's store, so it can hold the bridge once the store has appended a take, before the bridge answers on it, or keep a batch that carries a lost-row repair's record, answer it with an error and refuse every append after it.
 `CF_MANAGED_DIR` sets one more: where the bridge reads managed settings, since the account a build Job runs the fixture as cannot write `/etc/claude-code`.
 
 It copies `claude-crash-recovery/crashkeeper_test.go.txt` into `packages/daemon/internal/launcher` the same way and builds that package's test binary.
@@ -49,6 +51,7 @@ It builds the claude-envoy plugin from the checkout with `packages/claude-envoy/
 
 `claude-crash-recovery/fetch-claude.py` fetches `@anthropic-ai/claude-code-linux-x64` 2.1.310 and 2.1.311 from the npm registry, checks each tarball against the registry's integrity value and each `claude` binary against its pinned SHA-256, and refuses either on a mismatch.
 These are the releases `coverage-versions.json` lists, the only ones a restart replays a hand-over to.
+Where a row given runs a generation under strace (`fixture.py --traced <rows>`), `claude-crash-recovery/fetch-strace.sh` fetches Debian's strace and the libraries it needs as the Job's account, checked against apt's signed index, and runs it through the system's loader, so a traced program inherits no library path of strace's.
 
 ## How a row runs
 
@@ -71,7 +74,8 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 
 ## The bridge each row runs on
 
-Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first`, `taken-at-answer`, the four `reoffer-` rows, `stop-window`, `undecided-pass`, `running-turn` and `steady-traffic`.
+Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first`, `taken-at-answer`, the four `reoffer-` rows, `stop-window`, `undecided-pass`, `running-turn`, `steady-traffic`, `lost-write-probe`, the `owned-` rows, `taken-unsaved`, `taken-unsaved-owed` and the two `stalled-take-` rows.
+A lost write is an outside fault on the released bridge: the transcript's path is swapped, atomically, for a symbolic link to a copy of the file on a filled `/dev/shm`, so each batch Claude Code opens the path for fails with ENOSPC, as on a full disk, while a reader of the path reads the copy; the path is swapped back after the turn.
 The rest run on the test binary, each for a fault no release path reaches:
 
 - `unread-own` (`arm_pipe`, `snapshot_pipe`): the held reader keeps Claude Code's whole turn unread in the stdout pipe at the kill, as a hand-over record waiting for its sync holds the bridge's loop.
@@ -95,6 +99,10 @@ The rest run on the test binary, each for a fault no release path reaches:
 - `refused-fold` (`arm_pipe`, `snapshot_pipe`) and `refused-fold-identical` (`arm_pipe`): the held reader keeps P1's lines and the drop unread, so the journal holds no record of them at the kill.
 
 - `taken-before-answer` (`hold_after_take`): the bridge answers a take in the journal writer's pass that appended its record, so no outside act places a kill after the store holds the take and before the answer.
+
+- `taken-incomplete-failed` (`fail_evidence_after_take`) and `taken-incomplete-held` (`hold_evidence_after_take`): the take's sync commits, then the next sync of the turn's records fails or is in flight at the kill, while the capture's records are synced; Claude Code shows its echo and its first answer line back to back, so no outside kill falls between the take's record and the output's.
+
+- The start of an `owned-` row's `-interrupted` variant (`hold_repair`) and of its `-unanswered` variant (`fail_repair_store`): a start writes the repair's record within microseconds of its rows, before Claude Code starts, so no outside kill lands between them, and no outside act makes the session table keep that record and answer it with an error.
 
 Wherever the reader is held, a release bridge would read Claude Code's stdout at once and its journal's syncs would end at once, so no outside act keeps the bridge from acting on Claude Code's lines while they are written.
 
@@ -207,9 +215,40 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   No Send that Claude Code takes, by its own row, a fold or a row under a row id of the bridge's own, is answered not taken or refused on its receipts line; each is answered taken, at once or on its settled line; and none has two rows.
   The row needs one Send at least that waited while another turn's result came.
 
+- `lost-write-probe`: each method of losing a write, the filled `/dev/shm` and `/dev/full`, holds the transcript's path while a Send's whole turn runs, with strace of the bridge as the witness, then a later Send.
+  A method works where Claude Code's own threads' writes of the path failed, Claude Code lives on and the file holds no row of the Send; the later Send is taken by the same Claude Code.
+  Under `/dev/full` every reader of the path reads zeros without end, so only `/dev/shm` is used by the rows below.
+
+- `owned-turn-start`, `owned-unnamed-answer`, `owned-fold`, `owned-folds` and `owned-killed-turn`: the named test `a Legion-owned recovery record preserves a lost write through every consumer`, one fixture each.
+  The lost write holds a Send's row, its answer's Bash call, the tool's result and the closing answer (`turn-start`); a Send whose closing answer names no message id (`unnamed-answer`); a Send folded as a `queued_command` attachment at a tool result of the turn Claude Code runs for its own finished background task, with the task's notice, the call, the result and the closing answer (`fold`); that fold beside a second task's notice folded at the same result (`folds`), since the released bridge hands one Send over at each turn's end; or the rows Claude Code writes as it resumes a turn a kill cut during its tool call, with the next Send's rows (`killed-turn`).
+  The session goes on with a later Send, then a kill, the launcher's restore and the start's repair of the lost rows from the journal's observed rows.
+  Claims: each lost row is back once, labelled as Legion's, under the uuid and with the content of Claude Code's failed write, an answer with the message id its line named and, where it named none, with a display id and no made-up one (`repair`); a repaired row whose parent the transcript holds rests on it (`branch`); the walk by parent from the later Send's row reaches the repaired rows (`continuity`); each lost Send gets one settled line and none after its ack (`settled`); a probe Send's next model request carries the lost turn as the live session carried it, once, in order, with no made-up notice and no tool call twice (`resume`); the launcher's save holds each repaired row once (`save`); a later restart writes nothing again, hands nothing over, and the claims hold again (`later`).
+  The row records each row of the failed write that Claude Code never shows on its stdout, which no source the repair reads keeps: a hook's error note, the token reminder, the turn's closing stop-hook summary and a cut turn's synthetic answer.
+  Claude Code rests the later Send's row on that stop-hook summary, so the `continuity` claim fails on every fixture.
+  Each fixture has a `-interrupted` variant, whose start is killed while the sync of the repair's record is held and whose next start finishes the repair with each row once, and a `-unanswered` variant, whose session table keeps the repair's record, answers it with an error and refuses every append after it, so that start's capture cannot start and its Claude Code calls its model directly.
+
+- `owned-task-notice` and `owned-plugin-prompt`: a turn with no hand-over whose write is lost: Claude Code's own turn for a finished background task, or an agent's message sent through the Envoy listener.
+  The bridge records no observed row of a turn with no hand-over, so the restart brings none of it back, and `owned-task-notice` fails, naming the rows the session lost; decision 12(a) leaves such a turn outside the merge set.
+  In a Legion launch the claude-envoy server writes an agent's message into the bridge's inbox, so the bridge hands it over and records it, and `owned-plugin-prompt` stops at its setup, naming that hand-over: only claude-envoy's mod in a session with no bridge inbox submits it as a prompt without `asUser`.
+
+- `taken-incomplete-failed` and `taken-incomplete-held`: a person's Send whose answer calls Bash, the tool's result held so the turn never ends; the take's sync commits, then every later sync of the turn's records fails (`-failed`) or the first of them is in flight at the kill (`-held`), while the capture's records of the model's answers are synced.
+  The tool runs once; the restart gets the journal the store held and the transcript from before the Send.
+  It replays nothing and runs no tool again, takes the Send with its turn incomplete, on the capture's model response after the hand-over, and the offer of the Send again carries the report whose words, as Dispatch's `takenText` gives them, are "Taken by the session; the session stopped before this turn finished. The session may have started tools that Legion could not record. The restarted session's history does not hold this message."
+
+- `taken-unsaved`: the Send's turn shows a Bash call and reaches its own result while every write of the turn to the transcript fails; the start after the kill writes the turn back from the journal's observed rows, and the restart takes the Send from that row, written once, and hands nothing over.
+
+- `taken-unsaved-owed`: `taken-unsaved`'s turn, then the start's own write of the lost rows fails too, the restored transcript's path pointing at its copy on the filled `/dev/shm`, so the repair stays owed.
+  The restart replays nothing and takes the Send with its turn incomplete, on the output record that names Bash; the report reads "Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted session's history does not hold this message."
+  No fault of the journal's syncs builds this cut: the turn's observed rows go in the batch that carries its output record, so a fault that loses the rows loses the record that names Bash.
+
+- `stalled-take-start` and `stalled-take-delta`: a person's Send whose model answer reaches Claude Code as far as its `message_start`, or through its first block's delta, and then stalls; Claude Code has written the Send's row by then and shows no line of it on stdout until the first block ends.
+  The journal takes the Send within 1.5 s of the model request, while the answer still stalls: the row comes up to 64 ms after the request, the read the request starts can miss it, and the next comes one 1 s read gap later.
+  The Send is answered taken, and once the answer goes on the transcript holds one row of it.
+
 ## Negative controls
 
 Each control removes the rule under test inside its row, after the row's claim passed, and the row then requires the claim to fail with the bridge's own outcome.
+An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the control and passes once the control breaks the claim it names.
 
 - `remove-producer-responses`, in `unsynced-effect`: the journal is restored without its response records, and the transcript to the baseline.
   The restart hands the frame over once more, Claude Code runs the tool again, and the claim fails on an effect count of 2.
@@ -259,7 +298,7 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `hook-removal-decides-nothing`, in `refused-fold`: a restart decides nothing on a hook's removal of a Send from Claude Code's queue, so it leaves D2 undecided on P1's output, hands nothing over, and the claim of one safe hand-over fails.
 
-- `answer-before-take`, in both `taken-` rows: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
+- `answer-before-take`, in `taken-before-answer` and `taken-at-answer`: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
 
 - `rehand-same-uuid`, in the four `reoffer-` rows, after a restart and one more sign: the bridge writes the frame again under the uuid Claude Code read, which Claude Code skips, so the frame never runs again and the claim of a row id of the bridge's own fails.
 
@@ -270,6 +309,26 @@ Each control removes the rule under test inside its row, after the row's claim p
 - `release-during-turn`, in `running-turn`, after a restart: the bridge hands a queued frame over while a turn runs, so the later Send goes to Claude Code during the running turn, and the claim of a wait for that turn fails.
 
 - `foreign-result-ends-step`, in `steady-traffic`, after a restart: a result of another turn ends a queued Send's step, and the read after it answers a Send it finds no row of not taken; a Send that waited behind Claude Code's own turn is answered not taken and then taken by Claude Code, and the claim fails.
+
+- `parents-from-order`, in `owned-turn-start-ctl-parents-from-order`: a lost row's parent is the row Claude Code showed before it, so a repaired row rests on that row though the transcript holds the parent Claude Code gave it, and the `branch` claim fails.
+
+- `repair-as-new-leaf`, in `owned-turn-start-ctl-new-active-leaf`: the repair rests its first row on the transcript's last row, so the probe's request carries the lost turn after the later Send, and the `resume` claim fails.
+
+- `false-native-id`, in `owned-unnamed-answer-ctl-false-native-id`: the repair gives an answer whose line named no message id one made from its display id, and the `repair` claim fails.
+
+- `duplicate-on-retry`, in `owned-turn-start-interrupted-ctl-duplicate-retry`: the repair writes every recorded row without reading the transcript for it, and the finishing start's `repair` claim fails.
+
+- `owned-turn-start-ctl-keeper-old-transcript`: the later restart's restore brings back the transcript from before the repair and drops the journal's row, as a keeper that kept neither would, so the repaired rows are in no transcript and the `later` claim fails.
+
+- `owned-turn-start-ctl-no-tool-result`: the later restart's transcript lacks the repaired tool result while the Send keeps its row; the start writes the result back, and the `later` claim of no second repair fails.
+
+- `turn-ended-always`, in both `taken-incomplete-` rows: a report of a take with its turn incomplete says the turn reached its own result, so the words read that the transcript record was not saved, and the claim fails.
+
+- `held-take-incomplete`, in `taken-unsaved`: a restart takes a taken Send with its turn incomplete even where the restored transcript holds its row, and the claim of a take from the row the start wrote back fails.
+
+- `turn-ended-never`, in `taken-unsaved-owed`: a report of a take with its turn incomplete never says the turn reached its own result, so the words read that the session stopped before the turn finished, and the claim fails.
+
+- The `stalled-take-` rows have no patch: a bridge that reads no transcript row of a started Send while its step is open takes it only at its echo, once the answer goes on, and fails them.
 
 ## Evidence and exit
 
