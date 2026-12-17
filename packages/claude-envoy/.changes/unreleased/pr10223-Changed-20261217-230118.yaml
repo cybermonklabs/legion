@@ -7,4 +7,4 @@ body: |-
   also when an agent or an audit asks it to post the correction.
 time: 2026-12-17T23:01:18Z
 custom:
-    Issue: INFRA-3570
+    Issue: pr10223
