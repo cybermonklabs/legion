@@ -111,22 +111,6 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
-    name = "nats_server_2_15_1_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-2.15.1",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_2_15_1_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-2.15.1-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
-
-ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -450,10 +434,10 @@ npm_pinned_tarball(
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 
-# The modules go.work and its modules' go.sum files name, and those of the nats-server releases
-# forced-order.sh builds a hooked copy of (bazel/tools/nats-server-modules), as the
-# GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): a build action, keyed on
-# those files, in a repository of its own.
+# The modules go.work and its modules' go.sum files name, and those of the nats-server release
+# forced-order.sh builds a hooked copy of that no module links (bazel/tools/nats-server-modules), as
+# the GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): a build action, keyed
+# on those files, in a repository of its own.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(
@@ -462,8 +446,18 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-        "@@//bazel/tools:nats-server-modules/v2.15.3/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.15.3/go.sum",
+    ],
+)
+
+# The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
+# tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
+# alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
+# their module zips nor changes its key when a served commit is added.
+go_module_proxy_repository(
+    name = "go_module_proxy_served",
+    srcs = [
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
     ],
 )
 
@@ -564,6 +558,24 @@ http_archive(
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
+# The source of each commit production Dispatch served that pi-legion's replay tests build a parser
+# of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
+# its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
+# and no build action reaches GitHub.
+http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
+)
+
 # The checkout install uses @bun_deps' existing public manifest, with its actual
 # dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
@@ -591,4 +603,12 @@ change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
+)
+
+# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
+# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
 )

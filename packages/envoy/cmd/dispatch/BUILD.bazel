@@ -187,6 +187,7 @@ go_library(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -441,6 +442,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
@@ -735,6 +737,15 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = ["README.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+# The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
+# path, named in its bun_test data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/status-frames/*.trace"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
