@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
@@ -65,12 +69,16 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	defer stopped(&err, p)
-	// releaseArm holds the rebuild at its old-snapshot wait, runs waiter, and judges that the rebuild
-	// ended cancelled within one watch interval, that waiter finished, that the canceller recorded
-	// the give-way, and that the next pass leaves no leftover. The held rebuild is whichever graph
-	// the cycle runs then, read from its start line by its backend: after an earlier arm the cycle
-	// may have rebuilt one graph and gone on to the next.
-	releaseArm := func(label string, interval time.Duration, waiter func() (time.Duration, error)) error {
+	// releaseArm holds the rebuild, runs waiter, and judges that the rebuild ended cancelled within
+	// one watch interval, that waiter finished, that the canceller recorded the give-way, and that the
+	// next pass leaves no leftover. Where phase is set, waiter starts once the rebuild reports it: the
+	// retired drop's, at its wait for old snapshots, which the held snapshot keeps, so the drop is no
+	// transaction that wait outlasts (deadlockArm drives that case). The migration's starts at once,
+	// with the rebuild held at its wait for the writer's open transaction: a migration's watch reads
+	// every 200 ms, before any deadlock check. The held rebuild is whichever graph the cycle runs
+	// then, read from its start line by its backend: after an earlier arm the cycle may have rebuilt
+	// one graph and gone on to the next.
+	releaseArm := func(label string, interval time.Duration, phase string, waiter func() (time.Duration, error)) error {
 		release, err := h.holdSnapshot(ctx)
 		if err != nil {
 			return err
@@ -84,6 +92,14 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		index, err := h.startedIndex(ctx, p, name, pid)
 		if err != nil {
 			return err
+		}
+		if phase != "" {
+			phaseCtx, cancelPhase := bounded(ctx, 2*time.Minute)
+			err = h.atPhase(phaseCtx, pid, phase)
+			cancelPhase()
+			if err != nil {
+				return err
+			}
 		}
 		waited, waiterErr := waiter()
 		endCtx, cancel := bounded(ctx, interval+2*time.Minute)
@@ -124,7 +140,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	var commitErr error
-	if err = releaseArm("migration", migrationWatch, func() (time.Duration, error) {
+	if err = releaseArm("migration", migrationWatch, "", func() (time.Duration, error) {
 		migrated := make(chan error, 1)
 		var took time.Duration
 		go func() {
@@ -147,7 +163,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	// The drop of a retired index, through the store's watched drop.
-	if err = releaseArm("retired_drop", buildWatch, func() (time.Duration, error) { return h.dropRetired(ctx, retired) }); err != nil {
+	if err = releaseArm("retired_drop", buildWatch, phaseOldSnapshots, func() (time.Duration, error) { return h.dropRetired(ctx, retired) }); err != nil {
 		return err
 	}
 	mark := from(p)
@@ -182,6 +198,11 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err = judgeCompletesAfterGiveWays(len(h.gaveWay()), after(p, 0, indexupkeep.LineCleanup, name)); err != nil {
 		return err
 	}
+	for _, kind := range []string{deadlockDrop, deadlockBuild} {
+		if err = h.deadlockArm(ctx, p, t, kind, evidence); err != nil {
+			return err
+		}
+	}
 	// A rebuild whose server was killed gives way to a migration too: the watch reads the key and
 	// the name, never the process. The table grows under the pause, before the snapshot is held, as
 	// in case l: grow's ANALYZE would otherwise wait for a rebuild the snapshot holds.
@@ -205,6 +226,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err = h.atPhase(orphanCtx, pid, phaseOldSnapshots); err != nil {
+		return err
+	}
 	if err = p.Kill(); err != nil {
 		return err
 	}
@@ -225,6 +249,225 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	return h.record("g", evidence)
+}
+
+// The two releases deadlockArm starts during a rebuild's build phase: the drop of a retired index,
+// through the store's watched drop under the runner's retry (RetryLockTimeouts), and a concurrent
+// build of an index of the same table, through the store's watched build path under
+// RetryMaintenanceDeadlocks.
+const (
+	deadlockDrop  = "retired_drop"
+	deadlockBuild = "concurrent_build"
+)
+
+// deadlockRuns bounds how often deadlockArm runs a release again after a run in which PostgreSQL
+// ended the rebuild, not the release, or neither.
+const deadlockRuns = 3
+
+// deadlockArm is case g's deadlock arm for one release, kind. A release that starts during the
+// rebuild's build waits for the rebuild's table lock, and is among the transactions the rebuild's
+// later wait for old snapshots must outlast. PostgreSQL's deadlock check ends one of the two with
+// SQLSTATE 40P01: the release where the rebuild reaches that wait within deadlock_timeout (1 s) of
+// the release's own wait, before the release's lock watch's first reading, one 25th of
+// IndexBuildLockTimeout into its wait; the rebuild where it reaches it later. So two writers hold the
+// rebuild in turn, at its waits for the table's writers before its build and before its validation,
+// and the release starts at the second, just before the validation of a small partial graph and the
+// wait for old snapshots after it. The release tries again; a reader keeps the rebuild at a later
+// wait (deadlockRun), so the retry waits for the rebuild's lock under the lock watch, whose give-way
+// then cancels the rebuild. Each run records which statement got the 40P01, and only a run in which
+// the release got
+// it is judged; a run in which PostgreSQL ended the rebuild instead, or neither, runs again, up to
+// deadlockRuns runs.
+func (h Harness) deadlockArm(ctx context.Context, p Process, t table, kind string, evidence map[string]any) error {
+	var runs []map[string]any
+	for run := 1; run <= deadlockRuns; run++ {
+		record, counted, err := h.deadlockRun(ctx, p, t, kind, run)
+		runs = append(runs, record)
+		evidence["deadlock_"+kind] = runs
+		if err != nil || counted {
+			return err
+		}
+	}
+	return fmt.Errorf("case g's %s arm: PostgreSQL ended no release with SQLSTATE 40P01 in %d runs: %v", kind, deadlockRuns, runs)
+}
+
+// deadlockRun is one run of deadlockArm. It answers what it recorded, whether the run counts (the
+// release got the 40P01) and the judgement of a run that counts.
+func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind string, run int) (record map[string]any, counted bool, err error) {
+	name := qualified(t.name)
+	target := fmt.Sprintf("%s_deadlock_%d", t.name, run)
+	record = map[string]any{"run": run, "release": kind, "target": target}
+	// The table grows under the pause, before the snapshot is held, as in case l, once no rebuild of
+	// an earlier run runs on; the index the drop removes is made then too, since a plain CREATE INDEX
+	// waits for a running rebuild's lock.
+	if err = h.SetPaused(ctx, true); err != nil {
+		return record, false, err
+	}
+	quietCtx, cancelQuiet := bounded(ctx, 2*time.Minute)
+	err = h.wait(quietCtx, "no rebuild on "+name, func() (bool, error) {
+		var running bool
+		err := h.DB.Pool.QueryRow(quietCtx, `select exists (select from pg_catalog.pg_stat_activity
+			where application_name = $1 and state = 'active' and query like '%' || $2 || '%')`, storeReindex, t.name).Scan(&running)
+		return !running, err
+	})
+	cancelQuiet()
+	if err != nil {
+		return record, false, err
+	}
+	if kind == deadlockDrop {
+		if err = h.exec(ctx, `create index `+target+` on `+name+` (id)`); err != nil {
+			return record, false, err
+		}
+	}
+	// Four rounds over half of g_t's 20,000 rows add 40,000 elements to the whole-table graph just
+	// rebuilt, three times its population, so the cycle is due again whatever an earlier run left;
+	// three rounds over a third of the rows left it below twice its size.
+	if err = h.grow(ctx, t.name, 4, ` where id % 2 = 0`); err != nil {
+		return record, false, err
+	}
+	// No snapshot of the harness's is held: a REINDEX waits for its older transactions one after
+	// another, in the server's order of backends, and one it waited for first would keep it from the
+	// release's, so no cycle would form. A reader instead holds the rebuild after that wait, at its
+	// wait for readers before it marks the old index dead: READ COMMITTED and idle, it holds ACCESS
+	// SHARE on the table and no snapshot, so no wait for old snapshots counts it. The release's retry
+	// then waits for the rebuild's lock under its watch, which cancels the rebuild.
+	reader, err := h.DB.Pool.Begin(ctx)
+	if err != nil {
+		return record, false, err
+	}
+	defer func() { _ = reader.Rollback(context.Background()) }()
+	if _, err = reader.Exec(ctx, `select 1 from `+name+` limit 1`); err != nil {
+		return record, false, err
+	}
+	writer, err := h.DB.Pool.Begin(ctx)
+	if err != nil {
+		return record, false, err
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err = writer.Exec(ctx, `insert into `+name+` (id, kind, embedding) values (-3, 'out', '[1,0,0]')`); err != nil {
+		return record, false, err
+	}
+	mark := from(p)
+	if err = h.SetPaused(ctx, false); err != nil {
+		return record, false, err
+	}
+	armCtx, cancel := bounded(ctx, 5*time.Minute)
+	defer cancel()
+	pid, err := h.backendOf(armCtx, storeReindex, t.name)
+	if err != nil {
+		return record, false, err
+	}
+	index, err := h.startedIndex(armCtx, p, name, pid)
+	if err != nil {
+		return record, false, err
+	}
+	record["index"] = index
+	if err = h.atPhase(armCtx, pid, phaseWritersBeforeBuild); err != nil {
+		return record, false, err
+	}
+	// The second writer begins while the rebuild waits for the first, so the rebuild's wait before
+	// its build does not hold it, and its wait before validation does.
+	second, err := h.DB.Pool.Begin(armCtx)
+	if err != nil {
+		return record, false, err
+	}
+	defer func() { _ = second.Rollback(context.Background()) }()
+	if _, err = second.Exec(armCtx, `insert into `+name+` (id, kind, embedding) values (-4, 'out', '[1,0,0]')`); err != nil {
+		return record, false, err
+	}
+	if err = writer.Commit(armCtx); err != nil {
+		return record, false, err
+	}
+	if err = h.atPhase(armCtx, pid, phaseWritersBeforeValidation); err != nil {
+		return record, false, err
+	}
+	attempts := make(chan error, 64)
+	done := make(chan error, 1)
+	started := time.Now()
+	go func() { done <- h.deadlockRelease(armCtx, kind, t.name, target, attempts) }()
+	waitErr := h.wait(armCtx, "the release's wait for "+name, func() (bool, error) {
+		var waiting bool
+		err := h.DB.Pool.QueryRow(armCtx, `select exists (select from pg_catalog.pg_locks
+			where relation = $1::regclass and not granted and mode = 'ShareUpdateExclusiveLock' and pid <> $2)`, name, pid).Scan(&waiting)
+		return waiting, err
+	})
+	commitErr := second.Commit(armCtx)
+	// The reader ends once the rebuild has ended, or the release has: a drop's retry waits for it too
+	// once it has the table's lock.
+	var releaseErr error
+	released := false
+	endedErr := h.wait(armCtx, "the rebuild's end of "+index+" or the release's", func() (bool, error) {
+		select {
+		case releaseErr = <-done:
+			released = true
+			return true, nil
+		default:
+		}
+		return slices.ContainsFunc(after(p, mark, indexupkeep.LineRebuild, name), func(l Line) bool { return l.Field("index") == index }), nil
+	})
+	readerErr := reader.Commit(armCtx)
+	if !released {
+		releaseErr = <-done
+	}
+	close(attempts)
+	var each []error
+	for e := range attempts {
+		each = append(each, e)
+	}
+	ended, endErr := h.endLine(armCtx, p, mark, name, index)
+	endErr = errors.Join(endErr, endedErr, readerErr)
+	releaseDeadlock := len(each) > 0 && isDeadlock(each[0])
+	rebuildDeadlock := ended.Field("sqlstate") == "40P01"
+	record["release_seconds"] = time.Since(started).Seconds()
+	record["release_attempts"] = len(each)
+	record["release_error"] = fmt.Sprint(releaseErr)
+	record["release_got_40P01"] = releaseDeadlock
+	record["rebuild_got_40P01"] = rebuildDeadlock
+	record["ended"] = ended
+	if releaseDeadlock || errors.Join(waitErr, commitErr, endErr) != nil {
+		if err = judgeReleaseAfterDeadlock(errors.Join(releaseErr, waitErr, commitErr, endErr), ended, h.gaveWay(), pid); err != nil {
+			return record, true, err
+		}
+	}
+	atEnd, err := h.leftovers(ctx, name, []string{unqualified(index)})
+	if err != nil {
+		return record, releaseDeadlock, err
+	}
+	return record, releaseDeadlock, h.waitNoLeftover(ctx, p, mark, name, []string{unqualified(index)}, atEnd)
+}
+
+// deadlockRelease runs deadlockArm's release of kind on target, an index of table, through the
+// store's own watched path under the retry the store runs it with, and sends each attempt's error
+// to attempts, in order.
+func (h Harness) deadlockRelease(ctx context.Context, kind, table, target string, attempts chan<- error) error {
+	locking := h.DB.IndexBuildLocking()
+	attempt := func(statement func(context.Context, *pgx.Conn) error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			conn, err := h.DB.Pool.Acquire(ctx)
+			if err == nil {
+				err = statement(ctx, conn.Conn())
+				conn.Release()
+			}
+			attempts <- err
+			return err
+		}
+	}
+	if kind == deadlockDrop {
+		drop := pgmigrate.IndexDrop{Name: "retire " + target, Schema: schema, Index: target}
+		return locking.RetryLockTimeouts(ctx, drop.Name, attempt(func(ctx context.Context, conn *pgx.Conn) error {
+			return locking.ExecIndexDrop(ctx, conn, drop, nil)
+		}))
+	}
+	build := pgmigrate.IndexBuild{Name: "build " + target, Schema: schema, Table: table, Index: target, Definition: "(id)"}
+	return locking.RetryMaintenanceDeadlocks(ctx, build.Name, attempt(func(ctx context.Context, conn *pgx.Conn) error {
+		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, nil)
+	}))
+}
+
+// isDeadlock reports whether err carries PostgreSQL's SQLSTATE 40P01.
+func isDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
 
 // searchBuildArm is case g's search-index arm, on a server that names s alone.

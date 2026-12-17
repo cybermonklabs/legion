@@ -30,9 +30,10 @@ const (
 	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
 	fixedGauge      = "dispatch/dbgauge/fixed.go"
 	lockWatch       = "pgmigrate/lock.go"
+	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's twenty wrong builds, each named as Verification's negative
+// rebuildWrongBuilds are cf-rebuild's twenty-one wrong builds, each named as Verification's negative
 // control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its
 // named predicate.
 var rebuildWrongBuilds = []wrongBuild{
@@ -132,6 +133,11 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\t\t_, _ = u.store.Pool.Exec(ctx, `select pg_catalog.pg_cancel_backend(pid) from pg_catalog.pg_locks\n" +
 			"\t\t\twhere locktype = 'advisory' and granted and classid = $1 and objid = 0 and objsubid = 2`, uint32(KeyNamespace))\n" +
 			"\t\theld, heldAt, heldReading := heldFields(row.held)\n"}}},
+	// A deadlock with a maintenance backend is never tried again: only lock timeouts are. Case g's
+	// retired drop runs in the driver, so its control builds the driver from this build too.
+	{"retries-lock-timeouts-only", []substitution{{lockDeadlock,
+		"\treturn errors.As(err, &deadlock)\n",
+		"\treturn false && errors.As(err, &deadlock)\n"}}},
 }
 
 // cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With

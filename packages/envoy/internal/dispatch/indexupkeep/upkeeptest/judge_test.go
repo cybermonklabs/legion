@@ -169,6 +169,13 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 			func() error {
 				return judgeReleaseFirst(5*time.Minute, 12*time.Second, errors.New("lock timeout"), line(rebuild, "outcome", "completed"), nil)
 			}},
+		{"release_after_deadlock", // a release that dies of a deadlock with the rebuild is not tried again (g)
+			func() error {
+				return judgeReleaseAfterDeadlock(nil, line(rebuild, "outcome", "cancelled"), []Line{line(gave, "pid", 7)}, 7)
+			},
+			func() error {
+				return judgeReleaseAfterDeadlock(errors.New("ERROR: deadlock detected (SQLSTATE 40P01)"), line(rebuild, "outcome", "completed"), nil, 7)
+			}},
 		{"foreign_lock_kept",
 			func() error { return judgeForeignLockKept(nil, []Line{line(gave, "pid", 9)}, 8) },
 			func() error { return judgeForeignLockKept(errors.New("terminated"), []Line{line(gave, "pid", 8)}, 8) }},
