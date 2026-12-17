@@ -1,4 +1,3 @@
-import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import {
   composeEdits,
   editedText,
@@ -6,7 +5,7 @@ import {
   placeAfter,
   placeBefore,
 } from "./textarea-list-edits";
-import { marker, markerLine, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
+import { marker, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
@@ -20,80 +19,18 @@ import {
   splitLaterParagraph,
 } from "./textarea-list-newline-split";
 import {
-  type NewlineItem,
   type SplitContext,
   type SplitForm,
   type SplitOutcome,
   splitContext,
 } from "./textarea-list-newline-split-context";
-import {
-  blockLines,
-  caretLineItem,
-  continuedLine,
-  itemPlace,
-  laterParagraph,
-  openingWords,
-  ownLineItem,
-} from "./textarea-list-place";
-import { lineStart } from "./textarea-list-reading";
+import { type NewlineItem, newlineItem } from "./textarea-list-place";
 import { blockEnd } from "./textarea-list-tree";
 
 /**
  * The newline key on a list item's line: the plan of its edit, which names what the key means
  * (`NewlineIntent`) before the one contract judges it (`checkedNewline`).
  */
-
-/** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it
- *  (`NewlineItem`). On the item's own line, a caret before its words stands at their start
- *  (`itemPlace`). Where that line holds none of the item's words, a task's box aside, and the
- *  item's first paragraph opens on a later line (`openingWords`), every caret on it stands at the
- *  start of that paragraph, where the editor's caret enters the item, and the key acts as it does
- *  there, but for a caret at that line's end, which stands after a hard break the words open with,
- *  as at the end of any line a hard break ends. On a later line of one of its paragraphs, lazy or
- *  indented, a line that only looks like a marker included, on the first line of its first
- *  paragraph where its marker line holds nothing after the marker (`continuedLine`), and on the
- *  first line of a later paragraph that it holds right among its own blocks (`laterParagraph`),
- *  the caret stands in that paragraph's words, as the Proof editor's does: the editor holds the
- *  line break, with the quotes and indent after it, as one space of the words, so a caret in those
- *  quotes and indent stands at the start of the line's words. Undefined on any other line: on a
- *  line that is no list item line (`blockLines`), a line of a heading, a quote, a table or code
- *  inside the item, its marker line included where that block starts there. The key reads the
- *  whole text as the box reads it (`boxBlocks`), tables included, so a line of markers alone
- *  under an item's words holds the empty items the box reads there, and each item stands in the
- *  item the box puts it in and ends where the box ends it. */
-function newlineItem(text: string, caret: number): NewlineItem | undefined {
-  const caretLine = lineStart(text, caret);
-  const candidate = markerLine(text, caretLine);
-  const tree = boxBlocks(text);
-  if (blockLines(text, tree).has(caretLine)) return undefined;
-  const held = continuedLine(text, caretLine, tree, true) ?? laterParagraph(text, caretLine, tree);
-  if (held !== undefined) {
-    const own = ownLineItem(text, held.item, tree);
-    const { words } = held;
-    if (own === undefined || words.type !== "paragraph") return undefined;
-    const offset = Math.max(caret, sourceLine(text, caretLine).contentStart);
-    return {
-      ...own,
-      nodes: words.children,
-      offset,
-      paragraph: words,
-      tree,
-    };
-  }
-  if (candidate === undefined || caret > candidate.end) return undefined;
-  const located = caretLineItem(text, caretLine, caret, tree);
-  if (located === undefined) return undefined;
-  const opening = openingWords(text, located.found.item, located.head);
-  if (opening !== undefined) {
-    const opened = newlineItem(text, opening);
-    return opened === undefined || caret >= candidate.end
-      ? opened
-      : { ...opened, opensWords: true };
-  }
-  const offset = itemPlace(text, located.head, caret);
-  const paragraph = located.found.item.children[0];
-  return { ...located, offset, paragraph, start: caretLine, tree };
-}
 
 /** The tail every branch of the split shares, for the branch's `form`: the item's later lines move
  *  by the difference between the new and old content columns (`shiftLaterLines`), so a wider

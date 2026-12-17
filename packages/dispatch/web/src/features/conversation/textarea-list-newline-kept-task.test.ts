@@ -147,3 +147,44 @@ for (const [before, carets, after, states] of [
     });
   }
 }
+
+// So it does where that box ends its line and the words open on the next: before the words, on the
+// marker line, on the box's line or in the next line's indent, the key puts a new empty task above,
+// with the task's box on its new marker line, and the caret ends at the start of the words, as at
+// a box that ends its marker line; at the end of the words, the new item takes an unchecked box.
+// `|` marks the caret after the key; `states` are the task states GFM reads after it.
+for (const [before, carets, after, states] of [
+  ["-\n  [ ]\n  q", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "- [ ] \n- [ ]\n  |q", [null, false]],
+  ["-\n  [x]\n  q", [0, 4, 7, 10], "- [ ] \n- [x]\n  |q", [null, true]],
+  ["1.\n   [X]\n   q", [0, 2, 6, 9, 13], "1. [ ] \n2. [X]\n   |q", [null, true]],
+  ["> -\n>   [ ]\n>   q", [2, 3, 8, 11, 16], "> - [ ] \n> - [ ]\n>   |q", [null, false]],
+  [
+    "- z\n-\n  [ ]\n  q\n- y",
+    [4, 10, 14],
+    "- z\n- [ ] \n- [ ]\n  |q\n- y",
+    [null, null, false, null],
+  ],
+  ["-\n  [ ]  \n  q", [0, 6, 8], "- [ ] \n- [ ]  \n  |q", [null, false]],
+  ["-\n  [ ]\n  q", [11], "-\n  [ ]\n  q\n- [ ] |", [false, null]],
+  ["-\n  [ ]\n  q r", [12], "-\n  [ ]\n  q \n- [ ] |r", [false, false]],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key keeps a task whose box alone opens the line after a bare marker: ${JSON.stringify(before)} at ${at}`, () => {
+      const text = after.replace("|", "");
+      expect(pressedNewline(before, at)).toEqual({ caret: after.indexOf("|"), text });
+      expect(gfmItems(text).map((item) => item[3])).toEqual([...states]);
+    });
+  }
+}
+
+// In a footnote's definition, which GFM without footnotes reads as no list, the key writes the same
+// lines, past the definition's four columns.
+for (const at of [9, 14, 20, 23, 31]) {
+  test(`the newline key keeps a task whose box alone opens the line after a bare marker in a definition: at ${at}`, () => {
+    const after = "[^1]: a\n\n    - [ ] \n    - [ ]\n      |q";
+    expect(pressedNewline("[^1]: a\n\n    -\n      [ ]\n      q", at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}

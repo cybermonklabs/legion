@@ -9,7 +9,7 @@ import {
 } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
 import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
-import { splitFault } from "./textarea-list-newline-caret-check";
+import { intentFault } from "./textarea-list-newline-caret-check";
 import type {
   Failure,
   Named,
@@ -253,11 +253,11 @@ function leftEmptyAt(
  *  still holds indented code open at the empty marker's place, or at the item a lift leaves empty
  *  (`leftEmptyAt`); or a change on an empty item, or a
  *  new item whose marker line holds no words, would change a later block that no form keeps. The
- *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). A split whose new
- *  marker's lead or cut stands elsewhere than the caret before the key puts them (`splitFault`),
- *  and any other case where no form passes, throws `unlisted`'s error. Each text is read once,
- *  both views together: the text before the key, each form and each typed word, nine readings at
- *  most. */
+ *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). An intent whose item is
+ *  not the one the caret before the key stands in, or a split whose new marker's lead or cut stands
+ *  elsewhere than that caret puts them (`intentFault`), and any other case where no form passes,
+ *  throws `unlisted`'s error. Each text is read once, both views together: the text before the
+ *  key, each form and each typed word, nine readings at most. */
 export function checkedNewline(text: string, plan: NewlinePlan, caret: number): NewlineEdit {
   const { intent } = plan;
   const before = readings(text);
@@ -272,7 +272,7 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
   if (before === undefined || names === undefined) {
     throw unlisted(text, caret, intent, ["the box reads no block the intent names"]);
   }
-  const fault = splitFault(text, before, names, caret);
+  const fault = intentFault(text, names, caret);
   if (fault !== undefined) throw unlisted(text, caret, intent, [`the intent: check 1, ${fault}`]);
   if (first === undefined || plan.edits.length === 0) {
     const reason = first === undefined ? unplaced.reason : "the form writes no edit";

@@ -1,38 +1,25 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { afterOpeners, codeBetween, splitMarks, trailingBreakAt } from "./textarea-list-inline";
+import { markerAt, markerToken, TASK_BOX_WIDTH, uncheckedBox } from "./textarea-list-marker";
+import type { Failure, FormReading, Named, SplitIntent } from "./textarea-list-newline-contract";
 import {
-  innerLead,
-  type ListMarker,
-  markerAt,
-  markerToken,
-  TASK_BOX_WIDTH,
-  uncheckedBox,
-} from "./textarea-list-marker";
-import type { Failure, Named, Readings, SplitIntent } from "./textarea-list-newline-contract";
-import { itemPlace, markerLineBox, openingWords, wordsSplitPlace } from "./textarea-list-place";
+  markerLineBox,
+  type NewlineItem,
+  newlineItem,
+  wordsSplitPlace,
+} from "./textarea-list-place";
 import type { ReadBlock } from "./textarea-list-readback";
-import { type Block, type Inline, type Item, lineEndAt, lineStart } from "./textarea-list-reading";
-import { itemAt } from "./textarea-list-tree";
+import { lineEndAt, lineStart } from "./textarea-list-reading";
 
 /** Where the newline key's contract (`checkedNewline`) puts the caret: the caret a form leaves,
  *  which check 1 compares with the place the intent names (`caretPlaced`), and the caret before the
- *  key, from which a split's intent takes its cut and its new marker's lead (`splitFault`). */
+ *  key, from which the intent takes its item and a split its cut and its new marker's lead
+ *  (`intentFault`). */
 
 /** What the caret's check reads of a form that check 1 matched to the intent (`boxReadsIntent`):
- *  the text before the key and the form (`written`), the box's reading of each (`before`,
- *  `after`), the node of the box's reading that each block of those that holds no other stands for
- *  (`leafOf`), where each offset of `text` stands in `written` (`place`), the caret the form leaves,
- *  the blocks the intent names (`names`), and the images in the form of the item a split names
- *  (`kept`) and of the item it adds (`added`). */
-export interface CaretForm {
-  readonly text: string;
-  readonly written: string;
-  readonly before: readonly ReadBlock[];
-  readonly after: readonly ReadBlock[];
-  readonly leafOf: (block: ReadBlock) => Block | undefined;
-  readonly place: (offset: number) => number;
-  readonly caret: number;
-  readonly names: Named;
+ *  the form (`FormReading`) and the images in it of the item a split names (`kept`) and of the item
+ *  it adds (`added`). */
+export interface CaretForm extends FormReading {
   readonly kept: ReadBlock | undefined;
   readonly added: ReadBlock | undefined;
 }
@@ -56,6 +43,24 @@ function itemOpening(check: CaretForm, item: ReadBlock): number {
   const from = first.at + Math.min(box?.length ?? 0, TASK_BOX_WIDTH + 1);
   const node = leafOf(first);
   return node?.type === "paragraph" ? afterOpeners(written, node.children, from) : from;
+}
+
+/** Where a word typed at the start of the words of `item`, a task of the form whose words open on
+ *  the line after its kept box, begins: past the quotes and indent of that line and the opening
+ *  delimiters of the marks the words open with (`afterOpeners`), where the key leaves the caret.
+ *  The end of the box's line where the words do not go on past it. */
+function keptBoxCaret(check: CaretForm, item: ReadBlock): number {
+  const { after, leafOf, written } = check;
+  const first = after.find((each) => each.holder === item);
+  const lineEnd = lineEndAt(written, first?.at ?? item.at);
+  const node = first === undefined ? undefined : leafOf(first);
+  if (first === undefined || node?.type !== "paragraph" || first.end <= lineEnd) return lineEnd;
+  const line = lineEnd + 1;
+  return afterOpeners(
+    written,
+    node.children,
+    Math.max(line, sourceLine(written, line).contentStart)
+  );
 }
 
 /** Where a word typed at the start of the words of `fresh`, the item a split inside the words
@@ -114,17 +119,18 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
 /** Where the intent puts the caret in the form: past the space a box intent puts after the box; at
  *  the end of the line a removal empties or a lifted item's marker line; where a word typed at the
  *  start of the split item begins, for a split at the start (`itemOpening`), but for a task whose
- *  words open on the line after its kept box (`lead` negative), where the key leaves the caret in
- *  those words; there in the new item for a split whose new marker line holds no words; and at the
- *  start of the new item's words for any other split (`newWordsCaret`). Undefined where the intent
- *  names no place. */
+ *  words open on the line after its kept box (`lead` negative), in those words (`keptBoxCaret`);
+ *  there in the new item for a split whose new marker line holds no words; and at the start of the
+ *  new item's words for any other split (`newWordsCaret`). Undefined where the intent names no
+ *  place. */
 function namedCaret(check: CaretForm): number | undefined {
   const { names, place, written } = check;
   const { intent } = names;
   if (intent.kind === "box") return place(intent.words + TASK_BOX_WIDTH);
   if (intent.kind !== "split") return lineEndAt(written, place(intent.item));
   const item = intent.start ? check.kept : check.added;
-  if (item === undefined || intent.lead < 0) return undefined;
+  if (item === undefined) return undefined;
+  if (intent.lead < 0) return keptBoxCaret(check, item);
   if (intent.start || intent.bare) return itemOpening(check, item);
   return newWordsCaret(check, item, intent);
 }
@@ -142,41 +148,16 @@ export function caretPlaced(check: CaretForm): Failure | undefined {
   };
 }
 
-/** Where the newline key splits the words `nodes` of the item `item`, whose marker `head` reads,
- *  for `caret`, the caret before the key, as it moves that caret: on the marker line, to where the
- *  words open on the next line (`openingWords`), or else past what stands before them
- *  (`itemPlace`); on a later line, past its quotes and indent (`contentStart`); then as the plan
- *  splits there (`wordsSplitPlace`). */
-function caretPlace(
-  text: string,
-  item: Item,
-  head: ListMarker,
-  nodes: readonly Inline[],
-  caret: number
-): number {
-  const line = lineStart(text, caret);
-  const offset =
-    line !== lineStart(text, head.at)
-      ? Math.max(caret, sourceLine(text, line).contentStart)
-      : (openingWords(text, item, head) ?? itemPlace(text, head, caret));
-  return wordsSplitPlace(text, item, head, nodes, offset).place;
-}
-
-/** The places where the newline key may cut the words `nodes` of the item `item`, whose marker
- *  `head` reads, for `caret`, the caret before the key: where it moves that caret (`caretPlace`),
- *  and where it splits at an edge of what that place stands in: the start of a hard break of
- *  spaces it stands before or among (`trailingBreakAt`), with which the new item's words open; the
- *  end of the link it stands in where nothing but blanks of the link's words follows it, after
- *  which the new item starts; and the places for a caret at the start of the mark it stands in
- *  where nothing but blanks of the mark's words stands before it, where the editor's caret stands. */
-function caretCuts(
-  text: string,
-  item: Item,
-  head: ListMarker,
-  nodes: readonly Inline[],
-  caret: number
-): Set<number> {
-  const place = caretPlace(text, item, head, nodes, caret);
+/** The places where the newline key may cut the words of the item `located` reads for a caret
+ *  before the key (`newlineItem`): where it splits them (`wordsSplitPlace`), and where it splits at
+ *  an edge of what that place stands in: the start of a hard break of spaces it stands before or
+ *  among (`trailingBreakAt`), with which the new item's words open; the end of the link it stands
+ *  in where nothing but blanks of the link's words follows it, after which the new item starts;
+ *  and the places for a caret at the start of the mark it stands in where nothing but blanks of
+ *  the mark's words stands before it, where the editor's caret stands. */
+function caretCuts(text: string, located: NewlineItem): Set<number> {
+  const { found, head, nodes, offset } = located;
+  const { place } = wordsSplitPlace(text, found.item, head, nodes, offset);
   const cuts = new Set([place]);
   const spaces = trailingBreakAt(text, nodes, place);
   if (spaces !== undefined) cuts.add(spaces.start);
@@ -184,37 +165,37 @@ function caretCuts(
   if (inner === undefined) return cuts;
   const blank = (from: number, to: number) => /^\s*$/u.test(codeBetween(text, from, to));
   if (!inner.flanking && !inner.code && blank(place, inner.wordsEnd)) cuts.add(inner.end);
-  if (blank(inner.wordsStart, place)) {
-    for (const cut of caretCuts(text, item, head, nodes, inner.start)) cuts.add(cut);
-  }
+  const outer = blank(inner.wordsStart, place) ? newlineItem(text, inner.start) : undefined;
+  if (outer !== undefined) for (const cut of caretCuts(text, outer)) cuts.add(cut);
   return cuts;
 }
 
-/** Why the intent of a split errs, the plan's own error that no refusal takes, or undefined: the
- *  marker the key writes stands `lead` characters into its line, which for a split inside or at
- *  the end of the words is what goes before a new marker of the item's list (`innerLead`) and for
- *  a split at the start that, or what stands before the item's own marker on its line; and the
- *  words are cut where the caret before the key, `caret`, splits them (`caretCuts`). `before`
- *  reads `text`, the text before the key. */
-export function splitFault(
-  text: string,
-  before: Readings,
-  names: Named,
-  caret: number
-): string | undefined {
-  const { intent, item, paragraph } = names;
+/** Why the intent errs, the plan's own error that no refusal takes, or undefined: the item it
+ *  names, of the blocks `names` holds of the box's reading of `text`, the text before the key, is
+ *  the one the newline key acts on for the caret before the key, `caret` (`newlineItem`). For a
+ *  split, the marker the key writes stands `lead` characters into its line, which for a split
+ *  inside or at the end of the words is what goes before a new marker of the item's list (`lead`)
+ *  and for a split at the start that, or what stands before the item's own marker on its line,
+ *  where no footnote's label stands there; and the words are cut where that caret splits them
+ *  (`caretCuts`). */
+export function intentFault(text: string, names: Named, caret: number): string | undefined {
+  const { intent, item } = names;
+  const located = newlineItem(text, caret);
+  const at = located?.found.item.position?.start.offset;
+  if (located === undefined || at !== item.at) {
+    return `the caret stands in the item at ${at ?? "none"}, not the intent's at ${item.at}`;
+  }
   if (intent.kind !== "split") return undefined;
-  const node = itemAt(before.tree, item.at);
-  const head = markerAt(text, item.at);
-  if (node === undefined || head === undefined) return "the split item has no marker";
+  const { head, lead } = located;
   const start = lineStart(text, head.at);
-  const leads = [innerLead(text, start, head).length, ...(intent.start ? [head.at - start] : [])];
+  const labeled = sourceLine(text, start).pieces.some(
+    (piece) => piece.kind === "label" && piece.end <= head.at
+  );
+  const leads = [lead.length, ...(intent.start && !labeled ? [head.at - start] : [])];
   if (intent.lead >= 0 && !leads.includes(intent.lead)) {
     return `the new marker's lead ${intent.lead} is none of ${leads.join(", ")}`;
   }
-  const words = paragraph === undefined ? undefined : before.leaves.get(paragraph);
-  const nodes = words?.type === "paragraph" ? words.children : [];
-  const cuts = caretCuts(text, node, head, nodes, caret);
+  const cuts = caretCuts(text, located);
   if (cuts.has(intent.cut)) return undefined;
   return `the intent's cut ${intent.cut} is none of the caret's cuts ${[...cuts].join(", ")}`;
 }

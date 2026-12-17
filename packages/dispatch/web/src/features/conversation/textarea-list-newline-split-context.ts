@@ -10,34 +10,14 @@ import {
 } from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
-import { wordsSplitPlace } from "./textarea-list-place";
-import { type Block, type Inline, type Item, lineEndAt } from "./textarea-list-reading";
-import type { Located } from "./textarea-list-tree";
+import { type NewlineItem, wordsSplitPlace } from "./textarea-list-place";
+import { type Block, type Item, lineEndAt } from "./textarea-list-reading";
 
 /**
  * What the newline key's split reads once for every branch (`splitContext`), from the item the key
  * acts on (`NewlineItem`), what a branch writes (`SplitForm`), with the line openings whose escape
  * it knows (`LineOpenings`), and what it returns to the dispatcher (`SplitOutcome`).
  */
-
-/** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
- *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`), where
- *  its marker line starts (`start`), the block of its words that holds the caret's line
- *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`),
- *  whether it stood on a marker line that holds none of those words, before that line's end,
- *  where it stands at their very start, before a hard break they open with (`opensWords`), and
- *  the box's reading of the text (`tree`). */
-export interface NewlineItem {
-  readonly found: Located;
-  readonly head: ListMarker;
-  readonly lead: string;
-  readonly start: number;
-  readonly paragraph: Block | undefined;
-  readonly nodes: readonly Inline[];
-  readonly offset: number;
-  readonly opensWords?: boolean;
-  readonly tree: readonly Block[];
-}
 
 /** What the newline key reads of a split once, for every branch: the item the caret stands in
  *  (`NewlineItem`), where its words start after the marker and its padding (`words`) and after a

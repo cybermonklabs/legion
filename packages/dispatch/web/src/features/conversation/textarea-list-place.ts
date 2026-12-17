@@ -252,21 +252,25 @@ export function opensTaskWords(text: string, itemAt: number, at: number, end: nu
 }
 
 /** The task's box that opens the words of `item`, whose marker `head` reads, on the line after a
- *  marker that nothing follows, at the item's first content (`opensItemContent`), with the blanks
- *  after it, where words follow it on its line: where it starts (`at`) and its source (`box`), as
- *  `markerLineBox` gives a box on the marker line. GFM and the Proof editor read it as the item's
- *  task box. Undefined for any other item. */
+ *  marker that nothing follows, where GFM reads it as the item's task box (`boxOpensBelow`): where
+ *  it starts (`at`), its source with the blanks after it on its line (`box`), as `markerLineBox`
+ *  gives a box on the marker line, and, where it ends its line, where GFM's words start on the next
+ *  line (`opening`, `afterTaskBox`), as after a box alone on the marker line. GFM and the Proof
+ *  editor read it as the item's task box. Undefined for any other item. */
 export function boxBelowMarker(
   text: string,
   item: Item,
   head: ListMarker
-): { readonly at: number; readonly box: string } | undefined {
-  const at = item.children[0]?.position?.start.offset;
-  if (at === undefined || !boxOpensBelow(text, item, head)) return undefined;
-  const end = lineEndAt(text, at);
-  const blanks = /^[ \t]*/.exec(text.slice(at + TASK_BOX_WIDTH, end))?.[0] ?? "";
-  if (blanks === "" || at + TASK_BOX_WIDTH + blanks.length >= end) return undefined;
-  return { at, box: text.slice(at, at + TASK_BOX_WIDTH + blanks.length) };
+): { readonly at: number; readonly box: string; readonly opening: number | undefined } | undefined {
+  const first = item.children[0];
+  const at = first?.position?.start.offset;
+  const end = first?.position?.end.offset;
+  if (at === undefined || end === undefined || !boxOpensBelow(text, item, head)) return undefined;
+  const lineEnd = lineEndAt(text, at);
+  const blanks = /^[ \t]*/.exec(text.slice(at + TASK_BOX_WIDTH, lineEnd))?.[0] ?? "";
+  const box = text.slice(at, at + TASK_BOX_WIDTH + blanks.length);
+  const opening = at + box.length < lineEnd ? undefined : afterTaskBox(text, at, end);
+  return { at, box, opening };
 }
 
 /** Where the words of `item`, whose marker `head` reads, start past the task's box that opens
@@ -314,9 +318,10 @@ export function openingWords(text: string, item: Item, head: ListMarker): number
  *  delimiters (`splitMarks`, `marks`), and past a run of hard breaks it stands right after, at the
  *  end of the line that run ends (`completedBreakRun`, `completed`), but where a link that closes
  *  right after the run takes the split past it and keeps the run. The box opens the words on the
- *  line after the marker (`boxBelowMarker`), at `words`, or on the marker line (`markerLineBox`),
- *  where the words can open on the next line (`opening`). The newline key's plan sets its cut
- *  there, and its contract judges that cut from the caret before the key the same way. */
+ *  line after the marker (`boxBelowMarker`), at `words`, or on the marker line (`markerLineBox`);
+ *  where it ends its line, or where that line holds nothing, the words open on the next line
+ *  (`opening`). The newline key's plan sets its cut there, and its contract judges that cut from
+ *  the caret before the key the same way. */
 export function wordsSplitPlace(
   text: string,
   item: Item,
@@ -326,7 +331,7 @@ export function wordsSplitPlace(
 ) {
   const below = boxBelowMarker(text, item, head);
   const words = below?.at ?? head.wordsStart;
-  const opening = below === undefined ? openingWords(text, item, head) : undefined;
+  const opening = below === undefined ? openingWords(text, item, head) : below.opening;
   const box = below?.box ?? markerLineBox(text, head, opening !== undefined);
   const boxEnd = words + (box?.length ?? 0);
   let { marks, place } = splitMarks(
@@ -529,4 +534,79 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
   const words = head.wordsStart;
   const own = caretLineItem(text, start, words, tree);
   return own?.found.item === item ? { ...own, start } : undefined;
+}
+
+/** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
+ *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`), where
+ *  its marker line starts (`start`), the block of its words that holds the caret's line
+ *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`),
+ *  whether it stood on a marker line that holds none of those words, or on the line of a task's
+ *  box that opens them, before that line's end, where it stands at their very start, before a
+ *  hard break they open with (`opensWords`), and the box's reading of the text (`tree`). */
+export interface NewlineItem {
+  readonly found: Located;
+  readonly head: ListMarker;
+  readonly lead: string;
+  readonly start: number;
+  readonly paragraph: Block | undefined;
+  readonly nodes: readonly Inline[];
+  readonly offset: number;
+  readonly opensWords?: boolean;
+  readonly tree: readonly Block[];
+}
+
+/** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it
+ *  (`NewlineItem`). On the item's own line, a caret before its words stands at their start
+ *  (`itemPlace`). Where that line holds none of the item's words, a task's box aside, and the
+ *  item's first paragraph opens on a later line (`openingWords`), every caret on it stands at the
+ *  start of that paragraph, where the editor's caret enters the item, and the key acts as it does
+ *  there, but for a caret at that line's end, which stands after a hard break the words open with,
+ *  as at the end of any line a hard break ends. So does a caret on the line of a task's box that
+ *  opens the item's words below such a marker line (`wordsAfterBoxBelow`), before those words. On
+ *  a later line of one of its paragraphs, lazy or indented, a line that only looks like a marker
+ *  included, on the first line of its first paragraph where its marker line holds nothing after
+ *  the marker (`continuedLine`), and on the first line of a later paragraph that it holds right
+ *  among its own blocks (`laterParagraph`), the caret stands in that paragraph's words, as the
+ *  Proof editor's does: the editor holds the line break, with the quotes and indent after it, as
+ *  one space of the words, so a caret in those quotes and indent stands at the start of the line's
+ *  words. Undefined on any other line: on a line that is no list item line (`blockLines`), a line
+ *  of a heading, a quote, a table or code inside the item, its marker line included where that
+ *  block starts there. The key reads the whole text as the box reads it (`boxBlocks`), tables
+ *  included, so a line of markers alone under an item's words holds the empty items the box reads
+ *  there, and each item stands in the item the box puts it in and ends where the box ends it. The
+ *  newline key's plan acts on this item, and its contract judges the plan's item from the caret
+ *  before the key the same way. */
+export function newlineItem(text: string, caret: number): NewlineItem | undefined {
+  const caretLine = lineStart(text, caret);
+  const candidate = markerLine(text, caretLine);
+  const tree = boxBlocks(text);
+  if (blockLines(text, tree).has(caretLine)) return undefined;
+  const held = continuedLine(text, caretLine, tree, true) ?? laterParagraph(text, caretLine, tree);
+  if (held !== undefined) {
+    const own = ownLineItem(text, held.item, tree);
+    const { words } = held;
+    if (own === undefined || words.type !== "paragraph") return undefined;
+    const first = held.item.children[0]?.position?.start.offset;
+    const boxWords =
+      first !== undefined && lineStart(text, first) === caretLine
+        ? wordsAfterBoxBelow(text, held.item, own.head)
+        : undefined;
+    const opensWords =
+      boxWords !== undefined && caret < boxWords && caret < lineEndAt(text, caretLine);
+    const offset = Math.max(caret, sourceLine(text, caretLine).contentStart, boxWords ?? caret);
+    return { ...own, nodes: words.children, offset, opensWords, paragraph: words, tree };
+  }
+  if (candidate === undefined || caret > candidate.end) return undefined;
+  const located = caretLineItem(text, caretLine, caret, tree);
+  if (located === undefined) return undefined;
+  const opening = openingWords(text, located.found.item, located.head);
+  if (opening !== undefined) {
+    const opened = newlineItem(text, opening);
+    return opened === undefined || caret >= candidate.end
+      ? opened
+      : { ...opened, opensWords: true };
+  }
+  const offset = itemPlace(text, located.head, caret);
+  const paragraph = located.found.item.children[0];
+  return { ...located, offset, paragraph, start: caretLine, tree };
 }

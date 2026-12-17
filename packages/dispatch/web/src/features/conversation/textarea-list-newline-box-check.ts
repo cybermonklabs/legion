@@ -8,7 +8,13 @@ import {
   taskBoxState,
 } from "./textarea-list-marker";
 import { caretPlaced } from "./textarea-list-newline-caret-check";
-import type { Failure, Named, Readings, SplitIntent } from "./textarea-list-newline-contract";
+import type {
+  Failure,
+  FormReading,
+  Named,
+  Readings,
+  SplitIntent,
+} from "./textarea-list-newline-contract";
 import {
   inlineRuns,
   keptAcross,
@@ -28,7 +34,7 @@ import {
   sibling,
   taskState,
 } from "./textarea-list-readback";
-import { type Block, lineEndAt, lineStart, linesBetween } from "./textarea-list-reading";
+import { lineEndAt, lineStart, linesBetween } from "./textarea-list-reading";
 
 /** Check 1 of the newline key's contract (`checkedNewline`): the box reads the intent, and no line
  *  outside the items it names changes but as the intent names. */
@@ -223,21 +229,10 @@ function listMarks(token: string | undefined): string | undefined {
     : token;
 }
 
-/** What every step of check 1 reads (`boxReadsIntent`): the text before the key and the form of
- *  its result (`written`), the box's reading of each (`before`, `after`), the node of the box's
- *  reading that each block of those that holds no other stands for (`leafOf`), where each offset
- *  of `text` stands in `written` (`place`), the caret the form leaves, the blocks the intent names
- *  (`names`), the marker a lift writes for each item it moves, by where its marker starts
- *  (`markers`), and the blocks of `after` by identity (`form`, `blockImages`). */
-interface CheckOne {
-  readonly text: string;
-  readonly written: string;
-  readonly before: readonly ReadBlock[];
-  readonly after: readonly ReadBlock[];
-  readonly leafOf: (block: ReadBlock) => Block | undefined;
-  readonly place: (offset: number) => number;
-  readonly caret: number;
-  readonly names: Named;
+/** What every step of check 1 reads (`boxReadsIntent`): the form (`FormReading`), the marker a
+ *  lift writes for each item it moves, by where its marker starts (`markers`), and the blocks of
+ *  `after` by identity (`form`, `blockImages`). */
+interface CheckOne extends FormReading {
   readonly markers: ReadonlyMap<number, string | undefined>;
   readonly form: BlockImages;
 }
@@ -293,9 +288,12 @@ function firstIn(blocks: readonly ReadBlock[], holder: ReadBlock): ReadBlock | u
  *  by the intent, not by the caret. In a split at the start, the old marker is the new empty item
  *  and the split item is the block right after it, led by the marker the key writes; in any other
  *  split the new item, whose marker is the one the key writes, is the block right after the split
- *  item. That marker stands `lead` characters past the start of its line, where `lead` is not
- *  negative, or the plan errs (`misplaced`). The split item keeps its task state, and the item the
- *  split adds takes an unchecked box where the intent asks for one and none otherwise. */
+ *  item. That marker stands `lead` characters past the start of its line, the line of the caret
+ *  the form leaves, after quotes and blanks alone, where `lead` is not negative, or the plan errs
+ *  (`misplaced`). Its bytes are judged first, as a marker written off its lead can leave its
+ *  holder, where no item would match it, while a marker the readers do not read as an item at all
+ *  is no error of the plan. The split item keeps its task state, and the item the split adds takes
+ *  an unchecked box where the intent asks for one and none otherwise. */
 function matchSplitItem(
   check: CheckOne,
   matched: Matched,
@@ -303,7 +301,16 @@ function matchSplitItem(
   block: ReadBlock,
   expected: ReadBlock | undefined
 ): Failure | undefined {
-  const { after, before, form, names, text, written } = check;
+  const { after, before, caret, form, names, text, written } = check;
+  const reason = "the marker the key writes stands elsewhere than its lead";
+  const line = lineStart(written, caret);
+  const leadAt = line + split.lead;
+  if (
+    split.lead >= 0 &&
+    (!/^[ \t>]*$/.test(written.slice(line, leadAt)) || markerToken(written, leadAt) === undefined)
+  ) {
+    return { ...failure(names.item, reason, block), misplaced: true };
+  }
   const placed = form.image(block, expected);
   const next = placed === undefined ? undefined : sibling(after, placed, 1);
   const [kept, fresh] = split.start ? [next, placed] : [placed, next];
@@ -325,7 +332,6 @@ function matchSplitItem(
   }
   const marker = split.start ? kept : fresh;
   if (split.lead >= 0 && marker.at - lineStart(written, marker.at) !== split.lead) {
-    const reason = "the marker the key writes stands elsewhere than its lead";
     return { ...failure(names.item, reason, block), misplaced: true };
   }
   matched.images.set(block, kept);

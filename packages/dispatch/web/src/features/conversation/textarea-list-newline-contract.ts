@@ -5,7 +5,7 @@ import type { Block } from "./textarea-list-reading";
 /** The terms of the newline key's contract that its plan, its one check (`checkedNewline`) and the
  *  checks and forms that check runs share: what the key means to do (`NewlineIntent`) and the plan
  *  that names it (`NewlinePlan`), both readings of a text (`Readings`), the blocks the intent names
- *  (`Named`) and why a form fails (`Failure`). */
+ *  (`Named`), what check 1 reads of a form (`FormReading`) and why a form fails (`Failure`). */
 
 /** What the newline key means to do. Offsets are those of the text before the key.
  *
@@ -88,6 +88,22 @@ export interface Named {
   readonly into: ReadonlySet<ReadBlock>;
   readonly moved: ReadonlyMap<ReadBlock, Destination>;
   readonly respelled: ReadBlock | undefined;
+}
+
+/** What check 1 reads of a form of the result (`boxReadsIntent`): the text before the key and the
+ *  form (`written`), the box's reading of each (`before`, `after`), the node of the box's reading
+ *  that each block of those that holds no other stands for (`leafOf`), where each offset of `text`
+ *  stands in `written` (`place`), the caret the form leaves, and the blocks the intent names
+ *  (`names`). */
+export interface FormReading {
+  readonly text: string;
+  readonly written: string;
+  readonly before: readonly ReadBlock[];
+  readonly after: readonly ReadBlock[];
+  readonly leafOf: (block: ReadBlock) => Block | undefined;
+  readonly place: (offset: number) => number;
+  readonly caret: number;
+  readonly names: Named;
 }
 
 /** Why a form fails the contract: the check it fails, 1 to 4, what failed there, and whether it
