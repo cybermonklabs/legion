@@ -22,7 +22,8 @@ const meaningVectorOwnerRepairWindows = 100
 // (meaningVectorOwnerRepairBounds).
 const meaningVectorOwnerRepairStatementBound = 5 * time.Second
 
-const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
+var meaningVectorOwnerRepairBounds = fmt.Sprintf(`set local lock_timeout = '100ms'; set local statement_timeout = '%dms'`,
+	meaningVectorOwnerRepairStatementBound.Milliseconds())
 
 // ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
 // start cannot be read, so the worker must leave the observed repairs queued.
@@ -87,45 +88,9 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return false, 0, fmt.Errorf("clear transaction statistics snapshot: %w", err)
 	}
-	// A same-login backend normally exposes xact_start. If it instead has no
-	// readable start but holds a virtual transaction lock, and was not observed
-	// idle, its age is unknown; do not treat that as a drained horizon.
-	// The prewarm pass's own sessions (MeaningVectorPassApplicationName) are left out: they write
-	// no embeddings row and no copy, so no copy a repair makes can race one of theirs, and their
-	// VACUUMs and prewarm reads run for minutes, which would hold every repair observed after they
-	// began for as long.
-	// So is a backend running a command PostgreSQL refuses inside a transaction block, found by
-	// what it runs, with its parallel workers (leader_pid): a VACUUM (pg_stat_progress_vacuum), and
-	// a CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY (pg_stat_progress_create_index). Its
-	// transaction is the command's own and writes no embeddings row and no copy, while a VACUUM of
-	// a large table or a concurrent build of a graph runs for minutes to hours; the stall warning
-	// names none of them either. A plain CREATE INDEX or REINDEX is counted: it can run in a
-	// transaction that wrote rows. A command still waiting for its table's lock has not begun its
-	// progress report, so it is counted while it waits. A login reads the command of its own
-	// backends in these views as it reads their xact_start, and one statistics snapshot gives
-	// pg_stat_activity and the progress views the same copy of each backend.
-	var oldest *time.Time
-	var oldestPID *int32
-	var unknown bool
-	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
-		select distinct pid from pg_locks where locktype = 'virtualxid'
-	), maintenance as materialized (
-		select pid from pg_stat_progress_vacuum
-		union
-		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
-	)
-	select min(a.xact_start),
-	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
-	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
-	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
-	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
-	  and a.application_name is distinct from $1
-	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`, MeaningVectorPassApplicationName).Scan(&oldest, &unknown, &oldestPID); err != nil {
-		return false, 0, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
-	}
-	if unknown {
-		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+	oldest, oldestPID, err := meaningVectorRepairWaitsFor(ctx, tx)
+	if err != nil {
+		return false, 0, err
 	}
 	// Read this after activity: a transaction seen active above can prepare
 	// before this statement. Blocking every prepared transaction closes that gap.
@@ -148,7 +113,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[]))
-		order by coalesce(order_at, seen_at), id limit 1 for update skip locked`, oldest, skipped, meaningVectorRepairFailingAfter.Seconds()).Scan(&id, &kind, &owner, &overdue)
+		order by coalesce(order_at, seen_at), id limit 1 for update skip locked`, oldest, skipped, MeaningVectorRepairStallBound.Seconds()).Scan(&id, &kind, &owner, &overdue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if oldest != nil {
 			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
@@ -193,20 +158,73 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	return true, 0, nil
 }
 
-// meaningVectorRepairFailingAfter is how long after its queueing a repair that still fails is
-// warned of: the stall warning's bound (warnStalledMeaningVectorRepair).
-const meaningVectorRepairFailingAfter = 10 * time.Minute
+// meaningVectorRepairWaitsFor answers the oldest transaction start of another backend of this
+// login in this database that a repair must wait for, and that backend's pid, both nil where none
+// is open, read on tx after its statistics snapshot is cleared.
+//
+// A same-login backend normally exposes xact_start. If it instead has no readable start but holds a
+// virtual transaction lock, and was not observed idle, its age is unknown, and the answer is
+// ErrMeaningVectorOwnerRepairStatisticsUnavailable rather than a drained horizon.
+//
+// Two kinds of backend are left out, since neither writes an embeddings row or a copy, so no copy a
+// repair makes can race one of theirs, and each can run for minutes to hours, which would hold
+// every repair observed after it began for as long; the stall warning names none of them either:
+//   - a maintenance backend, whose application_name begins with MaintenanceApplicationPrefix: the
+//     freeze's VACUUM, the index upkeep's rebuilds and cleanups, a server-side index build, a
+//     leftover's drop, and the prewarm pass's own transactions (MeaningVectorPassApplicationName);
+//   - a backend running a command PostgreSQL refuses inside a transaction block, found by what it
+//     runs, with its parallel workers (leader_pid): a VACUUM (pg_stat_progress_vacuum), and a
+//     CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY (pg_stat_progress_create_index), whoever
+//     runs it. A plain CREATE INDEX or REINDEX is counted: it can run in a transaction that wrote
+//     rows. A command still waiting for its table's lock has not begun its progress report, so it
+//     is counted while it waits.
+//
+// A login reads the command of its own backends in these views as it reads their xact_start, and
+// one statistics snapshot gives pg_stat_activity and the progress views the same copy of each
+// backend.
+func meaningVectorRepairWaitsFor(ctx context.Context, tx pgx.Tx) (*time.Time, *int32, error) {
+	var oldest *time.Time
+	var oldestPID *int32
+	var unknown bool
+	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
+		select distinct pid from pg_locks where locktype = 'virtualxid'
+	), maintenance as materialized (
+		select pid from pg_stat_progress_vacuum
+		union
+		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
+	)
+	select min(a.xact_start),
+	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
+	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
+	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
+	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
+	  and not starts_with(a.application_name, $1)
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`, MaintenanceApplicationPrefix).Scan(&oldest, &unknown, &oldestPID); err != nil {
+		return nil, nil, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
+	}
+	if unknown {
+		return nil, nil, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+	}
+	return oldest, oldestPID, nil
+}
 
-const (
-	meaningVectorRepairFailedLine  = "dispatch: a meaning vector owner repair failed; the repairs after it go on, and it stays queued for a later pass"
-	meaningVectorRepairFailingLine = "dispatch: a meaning vector owner repair queued over 10 minutes ago still fails; a partition whose dirty rows wait on it stays out of search until it succeeds"
-)
+// MeaningVectorRepairStallBound is how long after its queueing a repair still queued is warned of:
+// the stall warning's bound (warnStalledMeaningVectorRepair), one a repair that still fails is
+// warned of past too (skipFailedMeaningVectorRepair), and the one past which the prewarm pass warns
+// of a partition still held.
+const MeaningVectorRepairStallBound = 10 * time.Minute
+
+const meaningVectorRepairFailedLine = "dispatch: a meaning vector owner repair failed; the repairs after it go on, and it stays queued for a later pass"
+
+var meaningVectorRepairFailingLine = fmt.Sprintf("dispatch: a meaning vector owner repair queued over %d minutes ago still fails; a partition whose dirty rows wait on it stays out of search until it succeeds",
+	int(MeaningVectorRepairStallBound/time.Minute))
 
 // skipFailedMeaningVectorRepair is repairOneMeaningVectorOwner's answer for a repair whose own work
 // failed with an error other than 55P03, such as 57014 from its statement bound: the repair stays
 // queued and is skipped for the rest of the pass, as a busy one is, so it does not hold the repairs
 // behind it, and the failure is logged, as a warning once the repair was queued longer than
-// meaningVectorRepairFailingAfter ago. A failure the pass's own deadline or cancellation caused
+// MeaningVectorRepairStallBound ago. A failure the pass's own deadline or cancellation caused
 // ends the pass instead.
 func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner string, overdue bool, err error) (bool, int64, error) {
 	if ctx.Err() != nil {
@@ -223,9 +241,9 @@ func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner st
 func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {
 	var queued *time.Time
 	err := tx.QueryRow(ctx, `select min(queued_at) from meaning_vectors_owner_repairs
-		where seen_at is not null and queued_at < clock_timestamp() - interval '10 minutes'
+		where seen_at is not null and queued_at < clock_timestamp() - $3::double precision * interval '1 second'
 		  and ($1::boolean or ($2::timestamptz is not null and seen_at > $2::timestamptz))`,
-		preparedGID != nil, oldest).Scan(&queued)
+		preparedGID != nil, oldest, MeaningVectorRepairStallBound.Seconds()).Scan(&queued)
 	if err != nil {
 		return fmt.Errorf("read stalled meaning vector repair: %w", err)
 	}

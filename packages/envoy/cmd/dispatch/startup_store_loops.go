@@ -84,10 +84,10 @@ func (startup *startupState) startStoreLoops() {
 	// partition into shared buffers: the first pass at start, bounded and logged, then every
 	// minute for graphs built or rebuilt since and after a server restart (api.MeaningVectorResidency).
 	// A process with no embedder runs no meaning search, so it reads none of them. A dirty
-	// partition is cleaned through the process's index upkeep (startup.built.IndexUpkeep), the one
-	// owner of maintenance on the partitions; with none, it stays out of search.
+	// partition is walked again once the index upkeep has rebuilt its graph past its hidden
+	// owners, which the pass asks it for (store.CleanMeaningVectorPartition).
 	if startup.embedder != nil {
-		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors, api.MeaningVectorUpkeepVacuum(startup.built.IndexUpkeep))
+		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
 	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and

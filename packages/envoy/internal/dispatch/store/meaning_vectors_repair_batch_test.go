@@ -67,14 +67,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			}
 			exec("clear the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 			exec("move the comment's issue to MVTO", `update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1'`)
-			labl := func() MeaningVectorIndex {
-				t.Helper()
-				read, err := ReadMeaningVectorIndexes(ctx, db.Pool, []string{"LABL"})
-				if err != nil || len(read) != 1 {
-					t.Fatalf("read LABL's graph: %v, %v", read, err)
-				}
-				return read[0]
-			}
+			labl := func() MeaningVectorIndex { return labelIndex(t, db) }
 			if index := labl(); len(index.Dirty) == 0 || !index.RepairsPending {
 				t.Fatalf("after the move LABL has dirty rows %v and a repair pending: %t, want both", index.Dirty, index.RepairsPending)
 			}
@@ -85,14 +78,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				}
 				return
 			}
-			queued := func() int {
-				t.Helper()
-				var n int
-				if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
+			queued := func() int { return repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`) }
 			steps := 0
 			sweptWhileQueued := 0
 			var slowest time.Duration
@@ -171,14 +157,7 @@ func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
 		end $$;
 		create trigger refuse_meaning_vector_copy before insert on meaning_vectors for each row execute function refuse_meaning_vector_copy()`)
 	exec("queue A's repair, then B's", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1), ('comment_block', 'comment/' || $2)`, failing, behind)
-	queued := func(comment string) bool {
-		t.Helper()
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n != 0
-	}
+	queued := func(comment string) bool { return commentRepairQueued(t, db, comment) }
 	copied := func(comment string) bool {
 		t.Helper()
 		var n int
@@ -318,14 +297,7 @@ func TestALargeRepairGoesBehindTheRepairsQueuedAfterIt(t *testing.T) {
 	// observed here, A first, as a pass of the full batch observes them.
 	execFixture(t, ctx, db, "observe A's repair, then B's", `update meaning_vectors_owner_repairs
 		set seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, large)
-	queued := func(comment string) bool {
-		t.Helper()
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n != 0
-	}
+	queued := func(comment string) bool { return commentRepairQueued(t, db, comment) }
 	pass := func() {
 		t.Helper()
 		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 1); err != nil {
@@ -387,14 +359,7 @@ func TestALargeRepairKeepsItsFirstObservation(t *testing.T) {
 	if _, err := open.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	queued := func(comment string) bool {
-		t.Helper()
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n != 0
-	}
+	queued := func(comment string) bool { return commentRepairQueued(t, db, comment) }
 	logs := captureLogs(t)
 	pass := func() {
 		t.Helper()

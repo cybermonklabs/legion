@@ -1,9 +1,9 @@
 -- A project's partition of meaning_vectors is walked by a search only while every copy it holds is
 -- of an owner every reader of that project may read, and its graph holds no entry of a copy since
 -- deleted: rows outside a reader's access change no search result. An HNSW walk visits a deleted
--- copy's entry until VACUUM removes it, and a crowd of such entries near a query ends the walk
--- before it reaches the readable windows, so a hidden owner's copies change answers until their
--- partition is vacuumed, deleted or not.
+-- copy's entry until a VACUUM with index cleanup removes it or a rebuild of the graph leaves it
+-- out, and a crowd of such entries near a query ends the walk before it reaches the readable
+-- windows, so a hidden owner's copies change answers until their graph is cleaned, deleted or not.
 --
 -- So every write that hides an owner from the readers of its project marks that project's
 -- partition dirty here, in its own transaction (meaning_vectors_owner_changed queues the owner's
@@ -17,20 +17,23 @@
 -- copies it covers, and each repair carries queued_xid, the transaction that queued it, and
 -- swept_at, set once a call of it has deleted the owner's copies that no longer belong where they
 -- stand. The prewarm pass cleans a dirty partition once no repair queued by the transaction of one
--- of its dirty rows is still unswept: it VACUUMs the partition with index cleanup on and accepts
--- the partition only where that VACUUM's removable cutoff is past every dirty row's xid, which is
--- where VACUUM removed every copy those transactions deleted, whatever login's snapshot was open;
--- then it reads the partition, records it, and deletes the dirty rows it read, by their ids. A row
--- a writer committed since stays, whatever its id, and keeps the partition out of search until a
--- later pass. The table is logged: a dirty row outlives a restart, where the residency record does
--- not.
+-- of its dirty rows is still unswept: the first pass to find so sets each row's clean_after to the
+-- xmax of its own snapshot, past every transaction that committed before it, and the pass accepts
+-- the partition once the index upkeep's horizon for it (the oldest snapshot xmin its last rebuild
+-- of each of its graphs began at) reaches the rows' newest clean_after, which is where no graph of
+-- it holds an entry of a copy those transactions deleted; then it reads the partition, records it,
+-- and deletes the dirty rows it read, by their ids. A row a writer committed since stays, whatever
+-- its id, and keeps the
+-- partition out of search until a later pass. The table is logged: a dirty row and its mark
+-- outlive a restart, where the residency record does not.
 set local lock_timeout = '500ms';
 
 create table public.meaning_vectors_dirty (
   id bigint generated always as identity primary key,
   project_key text not null,
   xid xid8 not null default pg_current_xact_id(),
-  marked_at timestamptz not null default clock_timestamp()
+  marked_at timestamptz not null default clock_timestamp(),
+  clean_after xid8
 );
 create index meaning_vectors_dirty_project_idx on public.meaning_vectors_dirty (project_key);
 
@@ -215,6 +218,20 @@ for each row when (old.deleted_at is not null) execute function public.meaning_v
 -- progress is the copies already made. The first call's deletes sweep the owner from the
 -- partitions it left, and the worker records that call in swept_at, so a partition a move left
 -- waits for that call alone, not for the copies into the new one.
+--
+-- meaning_vectors_window_copied is the one test, shared by the batch and by
+-- meaning_vectors_owner_copied, of whether a project's partition holds a window with its current
+-- vector: were the two to differ, a queue row would be dropped with windows left uncopied, or
+-- moved behind the queue for ever.
+create function public.meaning_vectors_window_copied(p_project text, p_kind text, p_id text, p_model text, p_embedding public.vector)
+returns boolean
+language sql stable as $$
+  select exists (
+    select 1 from public.meaning_vectors c
+     where c.project_key = p_project and c.kind = p_kind and c.id = p_id
+       and c.model = p_model and c.embedding = p_embedding::public.halfvec(1536))
+$$;
+
 create function public.meaning_vectors_repair_owner_batch(p_kind text, p_owner text, p_limit integer) returns void
 language plpgsql as $$
 declare
@@ -258,10 +275,7 @@ begin
     from unnest(v_locked_kinds, v_locked_ids) as k(kind, id)
     join public.embeddings e on e.kind = k.kind and e.id = k.id
    where e.embedding is not null and e.model is not null
-     and not exists (
-       select 1 from public.meaning_vectors c
-        where c.project_key = v_metadata.project_key and c.kind = e.kind and c.id = e.id
-          and c.model = e.model and c.embedding = e.embedding::public.halfvec(1536))
+     and not public.meaning_vectors_window_copied(v_metadata.project_key, e.kind, e.id, e.model, e.embedding)
    order by e.kind, e.id limit p_limit
   on conflict (project_key, kind, id) do update
      set model = excluded.model, embedding = excluded.embedding,
@@ -295,8 +309,5 @@ language sql stable as $$
         on e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
            or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
      where e.embedding is not null and e.model is not null
-       and not exists (
-         select 1 from public.meaning_vectors c
-          where c.project_key = o.project_key and c.kind = e.kind and c.id = e.id
-            and c.model = e.model and c.embedding = e.embedding::public.halfvec(1536)))
+       and not public.meaning_vectors_window_copied(o.project_key, e.kind, e.id, e.model, e.embedding))
 $$;

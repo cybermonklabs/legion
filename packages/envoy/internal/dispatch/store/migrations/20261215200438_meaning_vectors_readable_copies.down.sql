@@ -94,5 +94,6 @@ begin
 end;
 $$;
 drop function public.meaning_vectors_repair_owner_batch(text, text, integer);
+drop function public.meaning_vectors_window_copied(text, text, text, text, public.vector);
 alter table public.meaning_vectors_owner_repairs drop column queued_xid, drop column swept_at, drop column order_at;
 drop table public.meaning_vectors_dirty;

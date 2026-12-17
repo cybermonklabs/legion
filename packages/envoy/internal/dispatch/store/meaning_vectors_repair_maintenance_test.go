@@ -66,12 +66,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	}
 	logs := captureLogs(t)
 	queued := func(t *testing.T) bool {
-		t.Helper()
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n != 0
+		return repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`) != 0
 	}
 	// pass queues a repair of the comment as one queued 11 minutes ago, when what is not empty, runs
 	// a maintenance pass, and answers what the pass logged.

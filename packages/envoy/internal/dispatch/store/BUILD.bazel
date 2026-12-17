@@ -35,7 +35,6 @@ go_library(
         "meaning_vectors_residency.go",
         "microsecond_ceiling.go",
         "moment.go",
-        "notice_routes.go",
         "operating_limits.go",
         "ownerlock.go",
         "people.go",
