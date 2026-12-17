@@ -157,12 +157,13 @@ start() {
   # an action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
   # any other lookup as a miss.
-  # Never print its log: its lines name the bucket.
+  # Never print its log: its lines name the bucket. Its directory holds at most
+  # BAZEL_REMOTE_MAX_SIZE GiB (default 20, a runner's), which bazel/prepush.sh lowers for a pod.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$LEGION_CACHE_R2_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
     BAZEL_REMOTE_S3_SESSION_TOKEN="" \
     nohup "$binary" \
-      --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode=zstd \
+      --dir="$RUNNER_TEMP/bazel-remote" --max_size="${BAZEL_REMOTE_MAX_SIZE:-20}" --storage_mode=zstd \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
       --s3.auth_method=access_key --s3.region=auto \
       --s3.bucket="$LEGION_CACHE_R2_BUCKET" --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" --s3.prefix="$prefix" \

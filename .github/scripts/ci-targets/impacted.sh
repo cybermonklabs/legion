@@ -17,6 +17,13 @@
 # different Bazel versions in .bazelversion, bazel-diff's hashes of one would not be the other's,
 # so it writes the one pattern //... and targets.py selects every test, as the planner did.
 #
+# IMPACTED_STATE, which bazel/prepush.sh sets and CI does not, names a directory this script keeps
+# between its runs on one machine: <dir>/base, a worktree it checks out at each run's base and
+# leaves, so its Bazel server and output base stay warm, and <dir>/hashes/<base sha>.json, the
+# base's hashes, which it writes once and reads in each later run with that base. The caller names
+# a directory of its own for each bazel-diff and each set of Bazel options, as the hashes depend on
+# both. Without it, each run hashes its base in a worktree it makes and removes.
+#
 # Usage: impacted.sh <base sha> <out file>   (run from the repository's root, HEAD checked out)
 # BAZEL names the Bazel command (default: the bazel on PATH); BAZEL_DIFF the bazel-diff command
 # (default: bazel-diff, which setup-bazel installs with `bazel-diff: true`). The out file holds one
@@ -48,7 +55,7 @@ fi
 scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/impacted.XXXXXX")
 worktree=$scratch/base
 cleanup() {
-  if [ -d "$worktree" ]; then
+  if [ -d "$worktree" ] && [ -z "${IMPACTED_STATE:-}" ]; then
     (cd "$worktree" && "$bazel" clean --expunge 1>&2) || true
     git -C "$root" worktree remove --force "$worktree" 1>&2 || true
   fi
@@ -56,12 +63,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git -C "$root" worktree add --quiet --detach "$worktree" "$base" >&2
-"$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json" >&2
-"$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$scratch/base.json" \
+base_hashes=$scratch/base.json
+if [ -n "${IMPACTED_STATE:-}" ]; then
+  mkdir -p "$IMPACTED_STATE/hashes"
+  base_hashes=$IMPACTED_STATE/hashes/$base.json
+  worktree=$IMPACTED_STATE/base
+fi
+if [ -s "$base_hashes" ]; then
+  echo "impacted.sh: the base's hashes are those an earlier run wrote, $base_hashes" >&2
+else
+  if [ -z "${IMPACTED_STATE:-}" ]; then
+    git -C "$root" worktree add --quiet --detach "$worktree" "$base" >&2
+  # A linked worktree's .git is a file; a directory without one, or another repository's
+  # worktree, is made again.
+  elif [ -f "$worktree/.git" ] &&
+    [ "$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$worktree" && pwd -P)" ]; then
+    rm -f "$(git -C "$worktree" rev-parse --absolute-git-dir)/index.lock"
+    git -C "$worktree" checkout --quiet --detach --force "$base" >&2
+    git -C "$worktree" clean -ffdq >&2
+  else
+    rm -rf "$worktree"
+    git -C "$root" worktree add --quiet --force --detach "$worktree" "$base" >&2
+  fi
+  "$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json" >&2
+  [ "$base_hashes" = "$scratch/base.json" ] || mv -f "$scratch/base.json" "$base_hashes"
+fi
+"$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$base_hashes" \
   --partialGraphRebuildPattern go.mod --partialGraphRebuildPattern go.sum --partialGraphRebuildPattern go.work.sum \
   "$scratch/head.json" >&2
-"$tool" get-impacted-targets --startingHashes "$scratch/base.json" --finalHashes "$scratch/head.json" \
+"$tool" get-impacted-targets --startingHashes "$base_hashes" --finalHashes "$scratch/head.json" \
   --output "$scratch/impacted.txt" >&2
 tr -s ' \t' '\n\n' < "$scratch/impacted.txt" | sed '/^$/d' > "$out"
 echo "impacted.sh: bazel-diff found $(wc -l < "$out") impacted targets between $base and HEAD" >&2

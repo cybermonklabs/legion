@@ -18,7 +18,8 @@
 #
 # The tools and their readers:
 #   bazelisk, bazel-remote     tools/bazelci/cmd/bazel-capture, where --bazel or --bazel-remote
-#                              names no binary
+#                              names no binary; bazel-remote also bazel/prepush.sh
+#   bazel-diff                 bazel/prepush.sh, for .github/scripts/ci-targets/impacted.sh
 #   changie                    README.md's changelog command
 #   helm                       packages/envoy/loadtest/cluster/render-nats.sh, where no helm on PATH
 #                              answers its HELM version, and the natslive tests of
@@ -50,6 +51,8 @@ fi
 case "$tool:$machine" in
   bazelisk:x86_64) row=bazelisk arch=amd64 ;;
   bazelisk:aarch64) row=bazelisk-aarch64 arch=arm64 ;;
+  bazel-diff:x86_64) row=bazel-diff arch=amd64 ;;
+  bazel-diff:aarch64) row=bazel-diff-aarch64 arch=arm64 ;;
   bazel-remote:x86_64) row=bazel-remote arch=amd64 ;;
   bazel-remote:aarch64) row=bazel-remote-aarch64 arch=arm64 ;;
   changie:x86_64) row=changie arch=amd64 ;;
@@ -76,7 +79,7 @@ version=$(ci_tools_field "$row" version)
 [ -n "$version" ] || { echo "fetch-ci-tool.sh: the $row row of .github/ci-tools.yaml names no version" >&2; exit 1; }
 # Where each release keeps its executable: the archive member, or nothing for a bare binary.
 case $tool in
-  bazelisk | bazel-remote | shfmt) member='' ;;
+  bazelisk | bazel-diff | bazel-remote | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
   nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;
