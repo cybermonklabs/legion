@@ -2981,8 +2981,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       held !== undefined && !repeat && btw !== undefined && btwFile !== undefined && !relayed.late
         ? () => {
             if (relayOpen(owner)) return false;
-            // The same callback fences the queued handoff and the full body read. Once closure
-            // takes it, neither continuation can reply, even if the host returns to this id.
+            // The same callback fences the handoff's start, the full body read and the side turn.
+            // Once closure takes it, none of them can reply, even if the host returns to this id.
             if (owner.waitingHandoffs.delete(held)) {
               rememberMovedBtw(btwFile, "pending");
               held.release();
@@ -3202,6 +3202,46 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       throw error;
     }
+  };
+
+  // A frame the relay client held behind another one when the relay of `session` closed, which
+  // this host was never handed (`ConsumerDeliveryHost.returned`). Each is logged, so the session's
+  // own log names the frames a leave gave back unseen. A live BTW among them is refused on
+  // Dispatch, as one the host held is (`returnBtw` in `deliver`): its copy comes back late, which
+  // shows it as an inert card and answers nobody. Every other frame goes back to the stream
+  // alone, and so does a copy this session already took or is taking.
+  const returnHeldFrame = (
+    session: string,
+    frame: Pick<ConsumerFrame, "data" | "late" | "streamID" | "streamSeq" | "subject">,
+    refusal: CloseRefusal
+  ): void => {
+    const rendered = renderFrame(frame.data, session, frame.subject);
+    const parsed = ClaimIdentitySchema.safeParse(rendered.envelope);
+    const identity = parsed.success ? parsed.data : undefined;
+    const eventID = identity?.event_id;
+    logger.debug("envoy: a frame this host was never handed goes back to the stream", {
+      eventID,
+      refusal,
+      streamSeq: frame.streamSeq,
+    });
+    if (frame.late || rendered.skip || rendered.delivery?.mode !== "btw") return;
+    const btw = rendered.delivery;
+    const btwFile = movedBtwFile(
+      session,
+      eventID === undefined ? `frame:${frame.streamID}:${frame.streamSeq}` : `event:${eventID}`
+    );
+    // A refusal already answered is this one's; one still to post is joined, or posted again.
+    const receipt = readMovedBtw(btwFile);
+    if (receipt === "answered") return;
+    if (receipt === undefined) {
+      // The repeat test `deliver` makes: a claim the dedupe refuses, or a take the ledger holds.
+      if (identity !== undefined && ledger?.delivered(identity) === true) return;
+      const held = delivered.claim(identity);
+      if (held === undefined) return;
+      held.release();
+      rememberMovedBtw(btwFile, "pending");
+    }
+    void replyToMovedBtw(session, btw, btwFile);
   };
 
   // Every reply and read names the addressed session, even if the host moved while the frame
@@ -3606,7 +3646,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const { turn } = accepted;
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
           // beside their text.
-          if (input?.cancellation.signal.aborted) return;
           const pictures = relayOpen(owner)
             ? withDeliveredPictures(
                 turn.body,
@@ -3991,10 +4030,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
-    // Ordered calls into the host, independent of the consumer's serial accept stage.
+    // The host work of the frame handed last. A frame placed inside its own handoff (its claim
+    // settled there, as for a card nothing waits on) has the relay client hand the next frame
+    // inside that call; the next frame's host work chains behind the rest of this handoff, such
+    // as the pictures it marks shown and the typed input it starts.
     handoff: Promise<void>;
-    // Claims awaiting handoff or a command reply. Live BTWs and confirmed plain turns have
-    // callbacks to reply when returned. Closure releases claims so the next relay can take them.
+    // The claim of the frame in its accept or handoff, and of each command whose reply is out.
+    // Live BTWs and confirmed plain turns have callbacks to reply when returned. Closure
+    // releases claims so the next relay can take them.
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
     // Per delivery attempt, not per message id: a retry must not replace a pending claim.
@@ -4105,6 +4148,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
+        returned: (frame, refusal) => returnHeldFrame(id, frame, refusal),
         undeliverable: (frame) => answerUndeliverable(id, frame),
         gap: tellGapNotice,
         log: (message, error) =>

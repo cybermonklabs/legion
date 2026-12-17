@@ -4,8 +4,11 @@ body: |-
   the session refuses (a controller's start turn), holds every frame after it and goes to the host
   again after 1, 2, 4, 8 and 15 s, the last try 30 s after its first refusal, instead of the next
   frame going first and the refused one coming back after it. The session lets the next frame go
-  only once its handoff of the current one ends, not as soon as it queued it; a side question and a
-  Dispatch command's answer still run after their handoff and hold nothing. A frame still refused
+  only once its handoff of the current one ends, not as soon as it queued it, so a Send waiting
+  behind a card, a picture load or another Send's accept is accepted only once the frames before it
+  are placed; a side question and a Dispatch command's answer still run after their handoff and
+  hold nothing. A live side question still waiting behind another frame when the session leaves is
+  refused on Dispatch, as one the session held is. A frame still refused
   at its last try is undeliverable: the session is shown the card naming it, and a Dispatch
   delivery's attempt gets an error reply, so the person who sent it sees it failed; the session
   file owes that reply until Dispatch takes it or refuses it for good, and the session's next

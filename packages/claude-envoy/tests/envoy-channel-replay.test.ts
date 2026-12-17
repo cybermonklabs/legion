@@ -643,15 +643,17 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
         shown.push(entry)
         return
       }
-      // The earlier write: queued from inside the old frame's fifth and last failed card, so it
-      // stands in the queue ahead of the notice the frame's undeliverable answer queues next, and
-      // it is not done until the row lets it go.
+      // The earlier write: queued from inside the old frame's sixth and last failed card, at the
+      // bound, so it stands in the queue ahead of the notice the frame's undeliverable answer
+      // queues next, and it is not done until the row lets it go. Queued at an earlier failed
+      // card, it would hold the frame's next hand-off behind it, and no undeliverable end would
+      // come.
       if (entry.eventId === blocker.eventId) {
         holding.resolve()
         await held.promise
         throw new Error("the session refused the write")
       }
-      if (entry.eventId === old.eventId && ++refusedOfOld === 5) {
+      if (entry.eventId === old.eventId && ++refusedOfOld === 6) {
         session?.delivery
           .enqueue({ subject: legacyAgentSubject("ses_old"), raw: blocker.raw }, openDelivery)
           .catch(() => undefined)

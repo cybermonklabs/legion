@@ -134,7 +134,7 @@ export function relayRetryDelay(retries: number): number {
  * server, and the server holds at most the session consumer's limit of unacked frames
  * (`bus.SessionConsumerMaxAckPending`, 1,024).
  */
-const PLACED_KEYS_KEPT = 1_024;
+export const PLACED_KEYS_KEPT = 1_024;
 
 /**
  * How many keys of frames made undeliverable the snapshot keeps, oldest dropped first: a copy of
@@ -221,6 +221,14 @@ export interface ConsumerDeliveryHost {
    * that restores the snapshot. A throw or a rejection counts as `again`. No frame waits for it.
    */
   undeliverable?(frame: UndeliverableFrame): UndeliverableAnswer | Promise<UndeliverableAnswer>;
+  /**
+   * Called by `close` for each frame the host was never handed (it waited behind another
+   * frame), just before that frame's `refused:<class>` and `nak`, so the host can answer a sender
+   * that would otherwise get nothing: the frame comes back to the session's next process as a
+   * frame delivered before (`late`). `late` is the frame's own, fixed when it arrived. A throw is
+   * logged and stops nothing.
+   */
+  returned?(frame: RelayFrame & { readonly late: boolean }, refusal: CloseRefusal): void;
   /** Tells the session once that messages may be missing. */
   gap(notice: ConsumerGapNotice): void;
   log(message: string, error?: unknown): void;
@@ -1332,7 +1340,17 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       const at = monotonic();
       for (const entry of unsettled) addRefusal(entry, refusal, at);
       endEpisode("closed", unsettled[0]?.replies ?? [], at);
-      for (const entry of unsettled) settle(entry, "nak", refusal);
+      for (const entry of unsettled) {
+        // A frame that waited behind another was never the host's: the host is told of it here,
+        // so it can answer a sender that would otherwise get nothing (a side question).
+        if (entry.handOffs === 0 && host.returned !== undefined) {
+          const returning = host.returned;
+          safely(`handing back frame ${entry.frame.streamSeq}, which the host never got,`, () =>
+            returning.call(host, { ...entry.frame, late: entry.late }, refusal)
+          );
+        }
+        settle(entry, "nak", refusal);
+      }
       blocking = undefined;
       // An owed answer is asked no more here: the snapshot keeps it for the next process.
       for (const stop of retries) stop();

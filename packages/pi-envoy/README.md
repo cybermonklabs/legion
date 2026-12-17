@@ -323,7 +323,7 @@ that Stop is unavailable.
 
 On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
 and Asides, then aborts the turn without awaiting anything between those steps.
-This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
+This includes an accepted input whose pictures are still loading or whose handoff has not
 started.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the

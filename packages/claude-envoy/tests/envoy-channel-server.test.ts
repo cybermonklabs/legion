@@ -923,6 +923,46 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
+  // A BTW that waits behind another relay frame is never handed to this host, so the relay
+  // client hands it back at the close (`ConsumerDeliveryHost.returned`), and the person who asked
+  // it is still told on Dispatch, as for a BTW the host held itself.
+  test(`a closed ${host} relay refuses on Dispatch a BTW the relay client held behind another frame`, async () => {
+    const reply = Promise.withResolvers<void>()
+    const { accepts, firstWrite, move, nats, replies, sideTurns, stop, writes } =
+      await paneSendHarness({ host, replyGate: reply.promise })
+    const recipient = "ses_claude"
+    const frame = listenerSend("held-side", { messageId: FIRST_SEND, recipient, mode: "btw" })
+    try {
+      relayed(nats, 1, deliveryRaw)
+      await waitFor(async () => writes.length === 1, "the first frame's write to start")
+      relayed(nats, 2, frame)
+      await waitFor(async () => nats.repliesOn("_INBOX.2").includes("received"), "the BTW")
+      await settled()
+      // The BTW waits in the relay client, behind the frame whose write is still out.
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      await move("ses_new")
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "refused:switch", "nak"])
+      await waitFor(async () => replies.length === 1, "the held BTW's refusal to reach Dispatch")
+      expect(replies).toEqual([
+        {
+          messageId: FIRST_SEND,
+          query: "",
+          request: {
+            actor: { kind: "session", id: recipient },
+            attempt: 1,
+            error: MOVED_BTW_REFUSAL,
+          },
+        },
+      ])
+      expect(sideTurns).toEqual([])
+      expect(accepts).toEqual([])
+    } finally {
+      reply.resolve()
+      firstWrite.resolve()
+      await stop()
+    }
+  })
+
   test(`a closed ${host} relay returns an accepted slash command to the stream and refuses it on Dispatch`, async () => {
     const reply = Promise.withResolvers<void>()
     const {

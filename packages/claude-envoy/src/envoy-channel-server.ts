@@ -1849,6 +1849,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     restored: ConsumerDeliverySnapshot | undefined,
   ): void => {
     closeRelay()
+    // The BTW attempts this relay's close answered for frames the host never got (`returned`).
+    const returnedAttempts = new Set<string>()
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
       ledger,
@@ -1876,6 +1878,32 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             )
           }
           return "done"
+        },
+        // A live BTW the relay client held behind another frame never reached this host, and the
+        // session's next process takes its copy as a late one, which runs no side turn: refuse
+        // it on Dispatch now, as for a BTW this host held itself, so the person is told. Each
+        // attempt is answered once: a copy of one, or a frame of it the host holds, which its own
+        // close answers, is passed over.
+        returned: (frame) => {
+          if (frame.late || options.router === undefined) return
+          const btw = renderInbound(frame.data, owner.sessionID, frame.subject).delivery
+          if (btw?.mode !== "btw") return
+          const attempt = `${btw.id}:${btw.attempt}`
+          const held = [...owner.handoffs].some((handoff) => {
+            const delivery = renderInbound(
+              handoff.frame.data,
+              owner.sessionID,
+              handoff.frame.subject,
+            ).delivery
+            return delivery !== undefined && `${delivery.id}:${delivery.attempt}` === attempt
+          })
+          if (held || returnedAttempts.has(attempt)) return
+          returnedAttempts.add(attempt)
+          void replyAs(btw, { error: MOVED_BTW_REFUSAL }, owner.sessionID).catch(
+            (error: unknown) => {
+              sessionStderr(`envoy-channel: ${replyWarning(btw.id, error)}\n`)
+            },
+          )
         },
         gap: tellGapNotice,
         log: (message, error) => {

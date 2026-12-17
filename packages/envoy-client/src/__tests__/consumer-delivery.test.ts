@@ -12,6 +12,7 @@ import {
   deliverSubject,
   FOLLOW_CLOCK_ALLOWANCE_MS,
   OWED_ANSWERS_KEPT,
+  PLACED_KEYS_KEPT,
   RELAY_PROGRESS_INTERVAL_MS,
   RELAY_REFUSAL_BOUND_MS,
   type RefusalClass,
@@ -174,6 +175,10 @@ function setup(
   const persistedAfter: number[] = [];
   // The delivery events the client recorded, in order (`ConsumerDeliveryOptions.record`).
   const recorded: DeliveryEvent[] = [];
+  // The frames `close` handed back unhanded (`ConsumerDeliveryHost.returned`), with the class and
+  // how many replies were out when each came; `throwWith` makes the hook throw.
+  const returned: { seq: number; refusal: string; late: boolean; repliesBefore: number }[] = [];
+  const returning = { throwWith: undefined as Error | undefined };
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
   };
@@ -187,6 +192,15 @@ function setup(
         return result;
       },
       gap: (notice) => gaps.push(notice),
+      returned: (frame, refusal) => {
+        returned.push({
+          seq: frame.streamSeq,
+          refusal,
+          late: frame.late,
+          repliesBefore: replies.length,
+        });
+        if (returning.throwWith !== undefined) throw returning.throwWith;
+      },
       log: (message) => {
         if (options.refuseLog?.(message) === true) throw new Error("the host's log refused it");
         logs.push(message);
@@ -256,6 +270,8 @@ function setup(
     timers,
     replies,
     recorded,
+    returned,
+    returning,
     handed,
     gaps,
     failed,
@@ -721,6 +737,33 @@ describe("strict order", () => {
     expect(repliesTo(replies, "_INBOX.after")).toEqual(["nak"]);
   });
 
+  // A frame that waited behind another was never the host's, so a host that leaves cannot answer
+  // its sender from what it saw: `close` hands it back first, then naks it.
+  test("a refused frame holds the frames after it: a host that leaves is handed back each frame it never got, before that frame's nak, and a throw stops nothing", async () => {
+    const { delivery, logs, replies, returned, returning, state, step } = setup();
+    returning.throwWith = new Error("the host could not answer the sender");
+    state.deliver = refusingFirst;
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+    delivery.receive(relay({ seq: 3, reply: "_INBOX.third" }));
+    await step(500);
+    const before = replies.length;
+
+    delivery.close("switch");
+
+    // Frame 1 went to the host, which refused it; only 2 and 3 never did.
+    expect(returned).toEqual([
+      { seq: 2, refusal: "switch", late: false, repliesBefore: before + 3 },
+      { seq: 3, refusal: "switch", late: false, repliesBefore: before + 5 },
+    ]);
+    expect(repliesTo(replies, "_INBOX.next")).toEqual(["received", "refused:switch", "nak"]);
+    expect(repliesTo(replies, "_INBOX.third")).toEqual(["received", "refused:switch", "nak"]);
+    expect(logs.filter((line) => line.includes("handing back"))).toEqual([
+      "consumer delivery: handing back frame 2, which the host never got, failed",
+      "consumer delivery: handing back frame 3, which the host never got, failed",
+    ]);
+  });
+
   // The episode clock stands still here, so the bound is not reached before the 20 s heartbeat.
   test("a refused frame holds the frames after it: progress goes on for it and for each frame behind it", async () => {
     const { delivery, replies, state, step } = setup({ monotonic: () => T0 });
@@ -1137,6 +1180,29 @@ describe("a frame below a placed frame", () => {
     expect(failed).toEqual([]);
     expect(hostAnswered).toEqual([]);
     expect(persisted).toEqual([]);
+  });
+
+  // The keys of placed frames are kept to the latest 1,024, the most frames the server holds
+  // unacked for a session, so a copy of an older one is no longer known as one the session has:
+  // it is told as a frame below a placed one that the session never saw.
+  test("a frame below a placed frame: the placed keys are kept to the latest 1,024, and a copy of an older one is told as a frame never seen", async () => {
+    const { delivery, failed, handed, hostAnswered, replies, settled } = setup();
+    expect(PLACED_KEYS_KEPT).toBe(1_024);
+    for (let seq = 1; seq <= PLACED_KEYS_KEPT + 1; seq += 1) {
+      delivery.receive(relay({ seq }));
+      handed.at(-1)?.done();
+    }
+
+    delivery.receive(relay({ seq: 2, delivered: 2, reply: "_INBOX.kept" }));
+    delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.forgotten" }));
+    await settled();
+
+    expect(handed).toHaveLength(PLACED_KEYS_KEPT + 1);
+    expect(repliesTo(replies, "_INBOX.kept")).toEqual(["received", "undeliverable", "done"]);
+    expect(repliesTo(replies, "_INBOX.forgotten")).toEqual(["received", "undeliverable", "done"]);
+    // Only the copy whose key was let go is told as a frame the session never saw.
+    expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
+    expect(hostAnswered).toEqual([1]);
   });
 
   test("a frame below a placed frame: one that arrived while a later frame was in the host's hands is undeliverable once that frame is placed", async () => {

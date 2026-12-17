@@ -8,8 +8,9 @@ body: |-
   the listener why (`busy`, `switch` or `shutdown`). A frame still refused at its last try is
   undeliverable: the session is told it missed it, the attempt of a Dispatch delivery is answered
   with an error that says the session did not receive it (asked again, also after a restart, until
-  Dispatch takes it or refuses it for good), and the frames after it go on. A `/clear` or a stop
-  closes the relay
+  Dispatch takes it or refuses it for good), and the frames after it go on. A live BTW still waiting
+  behind another frame when the relay closes is refused on Dispatch, as one the session held is. A
+  `/clear` or a stop closes the relay
   first, so each frame it holds goes back to the stream once, with the class of the close. A
   returned command whose Dispatch answer is still out, and a BTW, still let the next frame go; a
   returned command whose refusal did not reach Dispatch goes back to the stream as `other`.

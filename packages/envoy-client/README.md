@@ -188,7 +188,10 @@ agent subject, and at the stream's end only when it holds none, so a message sto
 registered reaches it. A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame (the one the host holds, one it refused, and each behind them), and
-every later one, `nak`, and starts no hand-off the host has not started.
+every later one, `nak`, and starts no hand-off the host has not started. Just before it naks a
+frame the host was never handed (it waited behind another), it hands that frame back to the
+host's optional `returned(frame, refusal)`, with the frame's own `late`, so the host can answer a
+sender who would otherwise get nothing (a live side question); a throw is logged.
 The delivery tells the listener why each frame is refused, and measures each refusal episode. A
 host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
 `claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a

@@ -623,22 +623,24 @@ describe("Codex delivery transcript synchronization", () => {
     await run.record(B, "beta", "startup", runningTranscript)
     await until(run, () => restoring, "the new legacy record's pending take restoration")
     releaseRead.resolve()
+    // The delivery is refused: the relay client holds the frame and gives it again, so the
+    // refusal is the frame's `refused:` class, with no `nak`, and it is answered nothing more yet.
     await until(
       run,
       () =>
         run.hub.published.some(
           (frame) =>
-            frame.subject === "_INBOX.before-binding" &&
-            (frame.payload === "done" || frame.payload === "nak"),
+            frame.subject === "_INBOX.before-binding" && frame.payload.startsWith("refused:"),
         ),
       "the delivery's binding decision",
     )
     expect(run.queued()).toEqual([])
-    expect(
-      run.hub.published
-        .filter((frame) => frame.subject === "_INBOX.before-binding")
-        .map((frame) => frame.payload),
-    ).toContain("nak")
+    const decided = run.hub.published
+      .filter((frame) => frame.subject === "_INBOX.before-binding")
+      .map((frame) => frame.payload)
+    expect(decided.filter((payload) => payload.startsWith("refused:")).length).toBeGreaterThan(0)
+    expect(decided).not.toContain("done")
+    expect(decided).not.toContain("nak")
     const inbox = codexInboxDirectory(join(run.root, "state"), B)
     expect(await takeInbox(inbox, "hook")).toEqual([])
 
@@ -749,20 +751,32 @@ describe("under Codex's shared app server", () => {
     )
   })
 
-  test("an unreadable transcript rejects repeated deliveries, then replays a late file before delivering", async () => {
+  // A frame the session refuses while its transcript cannot be read holds every frame after it:
+  // the relay client gives it to the session again, and the frames behind it wait. Once the
+  // transcript is there, the first frame waits for its active turn and the three go in stream
+  // order.
+  test("an unreadable transcript refuses a delivery and holds the ones after it, then replays a late file before delivering them in order", async () => {
     const run = await startSharedAppServer(1)
     const transcript = join(run.root, "late-transcript.jsonl")
     await run.record(A, "alpha", "startup", transcript)
     await until(run, () => run.live(A), "thread A registered, with its relay subject")
-    for (const seq of [1, 2]) {
-      const reply = `_INBOX.unreadable${seq}`
-      run.send(A, seq, `unreadable-${seq}`, reply)
-      await until(
-        run,
-        () => run.hub.published.some((frame) => frame.subject === reply && frame.payload === "nak"),
-        "the unreadable transcript's delivery refused",
-      )
-    }
+    const bodies = (reply: string) =>
+      run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
+    run.send(A, 1, "unreadable-1", "_INBOX.unreadable1")
+    await until(
+      run,
+      () => bodies("_INBOX.unreadable1").includes("refused:busy"),
+      "the unreadable transcript's delivery refused",
+    )
+    run.send(A, 2, "unreadable-2", "_INBOX.unreadable2")
+    await until(
+      run,
+      () => bodies("_INBOX.unreadable1").filter((body) => body === "refused:busy").length >= 2,
+      "the refused delivery given again",
+    )
+    // The frame behind the refused one went to no host.
+    expect(bodies("_INBOX.unreadable2")).toEqual(["received"])
+    expect(bodies("_INBOX.unreadable1")).not.toContain("nak")
     expect(run.queued()).toEqual([])
 
     writeFileSync(
@@ -789,16 +803,28 @@ describe("under Codex's shared app server", () => {
     )
     await until(
       run,
-      () =>
-        run.hub.published.some(
-          (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
-        ),
+      () => bodies("_INBOX.late").includes("done"),
       "the late transcript's delivery completed",
     )
+    // `run.queued()` lists the calls in the order of their directories' random names, so the
+    // order the frames went in is read from the order of their `done`s on the relay.
     const queued = run.queued()
-    expect(queued).toHaveLength(1)
-    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
-    expect(queued[0]?.join(" ")).toContain("after-late-replay")
+    expect(queued.map((command) => command.slice(0, 3))).toEqual([
+      ["queue", "--thread", A],
+      ["queue", "--thread", A],
+      ["queue", "--thread", A],
+    ])
+    const summaries = queued.map((command) => /summary: (\S+)/.exec(command.join(" "))?.[1])
+    expect(summaries.toSorted()).toEqual(["after-late-replay", "unreadable-1", "unreadable-2"])
+    expect(
+      run.hub.published
+        .filter((frame) => frame.payload === "done")
+        .map((frame) => frame.subject)
+        .filter((subject) =>
+          ["_INBOX.unreadable1", "_INBOX.unreadable2", "_INBOX.late"].includes(subject),
+        ),
+    ).toEqual(["_INBOX.unreadable1", "_INBOX.unreadable2", "_INBOX.late"])
+    expect(bodies("_INBOX.unreadable2")).toEqual(["received", "done"])
   })
 
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {

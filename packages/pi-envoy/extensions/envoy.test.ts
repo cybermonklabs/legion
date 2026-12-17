@@ -738,20 +738,6 @@ describe("the live view's stop", () => {
       .filter((packet) => packet.subject === subject)
       .map((packet) => new TextDecoder().decode(packet.data));
 
-  /**
-   * Waits until Dispatch's stand-in has been asked to accept `count` Sends, which is when the
-   * session holds them as accepted: the stand-in answers each accept at once, and the session
-   * marks the Send accepted before any timer or I/O callback runs. The handled-attempt record
-   * cannot stand for that: `acceptUserTurn` writes it before it reads the session's Dispatch
-   * configuration from disk and asks for the accept, and Stop withdraws only an accepted Send
-   * (`withdrawForStop`), so a Stop between the two leaves that Send to its accept. A row whose
-   * stand-in holds or delays its answer to an accept must not use this wait: it would end while
-   * that Send still waits for its answer. The count is this row's own: the harness's `fetch`
-   * refuses every request from a session whose row has ended (`recordingFetch`).
-   */
-  const accepted = (what: string, accepts: readonly unknown[], count: number) =>
-    until(what, () => accepts.length === count);
-
   const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 
   function holdDispatchPicture(slug: string) {
@@ -1014,14 +1000,27 @@ describe("the live view's stop", () => {
     }
   });
 
-  test.each([false, true])(
-    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
-    async (synchronousEnd) => {
+  // Stop is handled while the frame's handoff still runs, or once the frame is placed. The host
+  // returns from a typed Send at once, so the first order is driven from inside the host's own
+  // input call, before the handoff can return, and the second by letting the handoff end first.
+  test.each([
+    [false, "before"],
+    [false, "after"],
+    [true, "before"],
+    [true, "after"],
+  ] as const)(
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s, Stop %s the frame is placed)",
+    async (synchronousEnd, order) => {
       const hostAnswer = Promise.withResolvers<UserInputResult>();
-      const host = createQueuedInputHost(() => hostAnswer.promise);
+      let stopFromInput: (() => void) | undefined;
+      const host = createQueuedInputHost(() => {
+        stopFromInput?.();
+        stopFromInput = undefined;
+        return hostAnswer.promise;
+      });
       let end: (() => void) | undefined;
       const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-        `withdraw-abort-throws-${synchronousEnd}`,
+        `withdraw-abort-throws-${synchronousEnd}-${order}`,
         {
           ...host,
           abort: () => {
@@ -1036,12 +1035,22 @@ describe("the live view's stop", () => {
       );
       if (synchronousEnd) end = () => void emit("agent_end");
       const message = directDispatchEnvelope("steer", "withdraw-abort-throws");
+      const claimAnswers = () => relayAnswers("withdraw-abort-throws-claim");
       await watch();
       await emit("agent_start");
+      const turnId = running();
+      if (order === "before") {
+        stopFromInput = () =>
+          control().push(
+            JSON.stringify({ type: "interrupt", turnId, v: protocol }),
+            "withdraw-abort-throws"
+          );
+      }
       agent.push(message, "withdraw-abort-throws-claim");
       await delivered(1);
       try {
-        await interrupt(running(), "withdraw-abort-throws");
+        await settle();
+        if (order === "after") await interrupt(turnId, "withdraw-abort-throws");
         const failure = {
           outcome: "cannot_stop",
           reason: "Oh My Pi's abort failed: abort failed after host withdrawal",
@@ -1049,11 +1058,14 @@ describe("the live view's stop", () => {
         };
         expect(answers("withdraw-abort-throws")).toEqual([failure]);
         expect(host.queued).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
-          "received",
-          "refused:claim_release",
-          "nak",
-        ]);
+        // Released before its placement, the frame is a refusal: the relay client holds it and
+        // gives it to the session again itself, with no `nak`. Released after it, the frame goes
+        // back to the stream with `nak`, and the listener sends it again.
+        const released =
+          order === "before"
+            ? ["received", "refused:claim_release"]
+            : ["received", "refused:claim_release", "nak"];
+        expect(claimAnswers()).toEqual(released);
         expect(stopEntries(fixture)).toEqual([]);
         expect(
           fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
@@ -1061,16 +1073,38 @@ describe("the live view's stop", () => {
         hostAnswer.resolve({ handled: "prompt" });
         await settle();
         expect(replies).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
-          "received",
-          "refused:claim_release",
-          "nak",
-        ]);
-        agent.push(message, "withdraw-abort-throws-redelivered");
-        await settled("the released frame to return as a card", delivered(2));
+        expect(claimAnswers()).toEqual(released);
+        const again =
+          order === "before" ? "withdraw-abort-throws-claim" : "withdraw-abort-throws-redelivered";
+        if (order === "after") agent.push(message, again);
+        await settled("the released frame given again, as a card", delivered(2));
+        // Placing the card ends the refusal; the card's claim, as every card's, settles only once
+        // the host writes the card.
+        await until("the card's placement", () =>
+          relayAnswers(again).some((body) => body.startsWith("refusal:"))
+        );
+        const placed = expect.stringMatching(/^refusal:taken:\d+:0:1:claim_release$/);
+        const [card] = fixture.deliveries;
+        await emit("message_end", { message: { ...card, role: "custom", timestamp: 10 } });
+        await until("the card's done", () => relayAnswers(again).includes("done"));
+        if (order === "before") {
+          expect(claimAnswers()).toEqual([...released, placed, "done"]);
+        } else {
+          expect(claimAnswers()).toEqual(released);
+          expect(relayAnswers(again)).toEqual(["received", placed, "done"]);
+        }
+        // Nothing went twice: one accept, one input, one card, one ledger record, and no private
+        // entry.
         expect(accepts).toHaveLength(1);
         expect(inputs).toHaveLength(1);
         expect(fixture.deliveries).toHaveLength(1);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([
+          expect.objectContaining({
+            data: expect.objectContaining({ event_id: "dispatch-withdraw-abort-throws" }),
+          }),
+        ]);
         expect(stopEntries(fixture)).toEqual([]);
         await emit("agent_end");
         expect(answers("withdraw-abort-throws")).toEqual([failure]);
@@ -1199,7 +1233,7 @@ describe("the live view's stop", () => {
     }
   });
 
-  test("a throwing abort releases accepted picture and ordered-handoff inputs without recording or handing them", async () => {
+  test("a throwing abort releases an accepted picture input without recording or handing it, and the Send held behind it goes on after", async () => {
     const host = createQueuedInputHost();
     const picture = holdDispatchPicture("abort-throws-before-handoff");
     const { accepts, agent, emit, fixture, inputs, delivered, replies } = await bootStop(
@@ -1230,15 +1264,22 @@ describe("the live view's stop", () => {
       );
       await settled("the picture read before the throwing abort", picture.reading);
       agent.push(
-        directDispatchEnvelope("steer", "abort-throws-ordered", { messageID: NEXT_MESSAGE_ID }),
-        "abort-throws-ordered-claim"
+        directDispatchEnvelope("steer", "abort-throws-held", { messageID: NEXT_MESSAGE_ID }),
+        "abort-throws-held-claim"
       );
-      await accepted("both inputs to be accepted before the throwing abort", accepts, 2);
+      await until("the second Send's receipt", () =>
+        relayAnswers("abort-throws-held-claim").includes("received")
+      );
+      await settle();
+      // The first Send is placed only when its handoff ends, after its pictures: the relay
+      // client holds the second until then, so it is neither accepted nor withdrawn.
+      expect(relayAnswers("abort-throws-held-claim")).toEqual(["received"]);
+      expect(accepts).toHaveLength(1);
       await interrupt(turnId, "abort-throws-before-handoff");
       expect(host.calls).toEqual([
         {
           kind: "withdraw",
-          tags: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID],
+          tags: [DIRECT_MESSAGE_ID],
           options: { forInterrupt: true },
           sessionID: session,
         },
@@ -1252,31 +1293,33 @@ describe("the live view's stop", () => {
           v: protocol,
         },
       ]);
-      await until(
-        "both canceled inputs to release their frames",
-        () =>
-          relayAnswers("abort-throws-picture-claim").includes("nak") &&
-          relayAnswers("abort-throws-ordered-claim").includes("nak")
+      await until("the canceled input to release its frame", () =>
+        relayAnswers("abort-throws-picture-claim").includes("refused:claim_release")
       );
+      // Released before the host placed it: a refusal, so the relay client holds the frame, and
+      // the Send behind it, and gives the frame to the session again itself, with no `nak`.
       expect(relayAnswers("abort-throws-picture-claim")).toEqual([
         "received",
         "refused:claim_release",
-        "nak",
       ]);
-      expect(relayAnswers("abort-throws-ordered-claim")).toEqual([
-        "received",
-        "refused:claim_release",
-        "nak",
-      ]);
+      expect(relayAnswers("abort-throws-held-claim")).toEqual(["received"]);
       expect(inputs).toEqual([]);
       expect(stopEntries(fixture)).toEqual([]);
       expect(
         fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
       ).toEqual([]);
-      const messageID = queuedMessageID(3);
-      agent.push(directDispatchEnvelope("steer", "after-abort-throws", { messageID }));
-      await settled("a new input to pass the canceled picture and ordered handoffs", delivered(1));
-      expect(inputs.map((input) => input.options)).toEqual([{ tag: messageID }]);
+      picture.release();
+      // The released Send's attempt is spent, so the frame given again is a card; the Send held
+      // behind it then reaches the host as the turn it was sent as.
+      await settled("the released frame as a card, then the held Send", delivered(2));
+      expect(fixture.deliveries).toHaveLength(1);
+      expect(accepts).toHaveLength(2);
+      expect(inputs.map((input) => input.options)).toEqual([{ tag: NEXT_MESSAGE_ID }]);
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual([
+        "received",
+        "refused:claim_release",
+        expect.stringMatching(/^refusal:taken:\d+:0:1:claim_release$/),
+      ]);
       expect(replies).toEqual([]);
     } finally {
       picture.release();
@@ -1286,46 +1329,81 @@ describe("the live view's stop", () => {
     expect(stopEntries(fixture)).toEqual([]);
   });
 
-  test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
+  test("Stop withdraws a host-queued Send and a Send whose pictures load, in acceptance order, the second before it reaches the host; the Send held behind them reaches the host after Stop", async () => {
     const host = createQueuedInputHost();
     const slug = "stop-before-picture-handoff";
     const picture = holdDispatchPicture(slug);
     const { address, body } = picture;
-    const { accepts, agent, context, emit, fixture, inputs, replies } = await bootStop(slug, {
-      ...host,
-      accept: (count) => ({ accepted: true, body: count === 1 ? body : "Waiting behind pictures" }),
-      dispatch: picture.dispatch,
-      idle: () => false,
-    });
+    const { accepts, agent, context, delivered, emit, fixture, inputs, replies } = await bootStop(
+      slug,
+      {
+        ...host,
+        accept: (count) => ({ accepted: true, body: count === 2 ? body : `Queued Send ${count}` }),
+        dispatch: picture.dispatch,
+        idle: () => false,
+      }
+    );
     await watch();
     await emit("agent_start");
     const turnId = running();
-    const first = directDispatchEnvelope("steer", slug, { body });
-    const second = directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID });
+    const heldID = queuedMessageID(3);
+    const queued = directDispatchEnvelope("steer", `${slug}-queued`);
+    const loading = directDispatchEnvelope("steer", slug, { body, messageID: NEXT_MESSAGE_ID });
+    const held = directDispatchEnvelope("steer", `${slug}-held`, { messageID: heldID });
     try {
-      agent.push(first, "picture-stop-claim");
-      await settled("the accepted Send's picture load", picture.reading);
-      agent.push(second, "ordered-stop-claim");
-      await accepted("both Sends to be accepted before ordered handoff", accepts, 2);
-      expect(inputs).toEqual([]);
+      agent.push(queued, "queued-stop-claim");
+      await settled("the first Send to reach the host's queue", delivered(1));
+      agent.push(loading, "picture-stop-claim");
+      await settled("the second Send's picture load", picture.reading);
+      agent.push(held, "held-stop-claim");
+      await until("the third Send's receipt", () =>
+        relayAnswers("held-stop-claim").includes("received")
+      );
+      await settle();
+      // The picture Send is placed only when its handoff ends, after its pictures: the relay
+      // client holds the third Send until then, so Stop finds it neither accepted nor handed.
+      expect(relayAnswers("held-stop-claim")).toEqual(["received"]);
+      expect(accepts).toHaveLength(2);
+      expect(inputs.map((input) => input.options)).toEqual([{ tag: DIRECT_MESSAGE_ID }]);
       await interrupt(turnId, "before-handoff-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
       expect(answers("before-handoff-stop")).toEqual([
         { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID] },
       ]);
+      // The held Send was never offered for withdrawal: it goes on once the picture Send settles.
+      expect(host.calls[0]).toEqual({
+        kind: "withdraw",
+        tags: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID],
+        options: { forInterrupt: true },
+        sessionID: session,
+      });
     } finally {
       picture.release();
     }
     await until(
-      "both withdrawn pre-handoff claims to settle",
+      "both withdrawn claims to settle",
       () =>
-        relayAnswers("picture-stop-claim").includes("done") &&
-        relayAnswers("ordered-stop-claim").includes("done")
+        relayAnswers("queued-stop-claim").includes("done") &&
+        relayAnswers("picture-stop-claim").includes("done")
     );
-    agent.push(first, "picture-stop-repeat");
-    agent.push(second, "ordered-stop-repeat");
-    await settle();
-    expect(inputs).toEqual([]);
+    await settled("the held Send to reach the host after Stop", delivered(2));
+    expect(accepts).toHaveLength(3);
+    expect(inputs.map((input) => input.options)).toEqual([
+      { tag: DIRECT_MESSAGE_ID },
+      { tag: heldID },
+    ]);
+    expect(host.queued.map((input) => input.tag)).toEqual([heldID]);
+    agent.push(queued, "queued-stop-repeat");
+    agent.push(loading, "picture-stop-repeat");
+    await until(
+      "both repeats of the withdrawn Sends to be answered",
+      () =>
+        relayAnswers("queued-stop-repeat").includes("done") &&
+        relayAnswers("picture-stop-repeat").includes("done")
+    );
+    expect(relayAnswers("queued-stop-repeat")).toEqual(["received", "done"]);
+    expect(relayAnswers("picture-stop-repeat")).toEqual(["received", "done"]);
+    expect(inputs).toHaveLength(2);
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([]);
     expect(stopEntries(fixture)).toHaveLength(1);
@@ -1333,15 +1411,16 @@ describe("the live view's stop", () => {
     expect(
       matchInjectedUserTurn(session, {
         role: "user",
-        tag: DIRECT_MESSAGE_ID,
+        tag: NEXT_MESSAGE_ID,
         timestamp: 10,
       })
     ).toBeUndefined();
     expect(
       await fixture.handlers.get("input")?.({ source: "extension", text: body }, context)
     ).toBeUndefined();
+    expect(relayAnswers("queued-stop-claim")).toEqual(["received", "done"]);
     expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
-    expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("held-stop-claim")).toEqual(["received"]);
   });
 
   test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
@@ -1374,7 +1453,7 @@ describe("the live view's stop", () => {
     expect(replies).toEqual([]);
   });
 
-  test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
+  test("an old host keeps a Send accepted while its pictures load, and the Send held behind it, after Stop", async () => {
     const host = createQueuedInputHost();
     const slug = "old-host-stop-before-handoff";
     const picture = holdDispatchPicture(slug);
@@ -1393,8 +1472,18 @@ describe("the live view's stop", () => {
     try {
       agent.push(directDispatchEnvelope("steer", slug, { body: picture.body }));
       await settled("the old host's accepted picture Send", picture.reading);
-      agent.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
-      await accepted("both old-host Sends to be accepted", accepts, 2);
+      agent.push(
+        directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }),
+        "old-host-next-claim"
+      );
+      await until("the second Send's receipt", () =>
+        relayAnswers("old-host-next-claim").includes("received")
+      );
+      await settle();
+      // The first Send is placed only when its handoff ends, after its pictures: the relay
+      // client holds the second until then, so Stop finds it neither accepted nor handed.
+      expect(relayAnswers("old-host-next-claim")).toEqual(["received"]);
+      expect(accepts).toHaveLength(1);
       await interrupt(running(), "old-host-before-handoff");
       await emit("agent_end");
       expect(answers("old-host-before-handoff")).toEqual([stopped]);
@@ -1403,7 +1492,8 @@ describe("the live view's stop", () => {
     } finally {
       picture.release();
     }
-    await settled("both accepted Sends to reach the old host after Stop", delivered(2));
+    await settled("both Sends to reach the old host after Stop, in order", delivered(2));
+    expect(accepts).toHaveLength(2);
     expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]);
     expect(host.calls).toEqual([{ kind: "abort" }]);
     expect(replies).toEqual([]);
@@ -1582,7 +1672,7 @@ describe("the live view's stop", () => {
     ).toBe(NEXT_MESSAGE_ID);
   });
 
-  test("the 101st eligible Send is refused before accept while 100 slots include host promises, pictures and ordered handoffs; Stop frees them all", async () => {
+  test("the 101st eligible Send is refused before accept while 100 host promises fill the slots, among them Sends the relay client held behind a picture load; Stop frees them all", async () => {
     const hostAnswer = Promise.withResolvers<UserInputResult>();
     const host = createQueuedInputHost(() => hostAnswer.promise);
     const slug = "stop-queue-bound";
@@ -1607,11 +1697,26 @@ describe("the live view's stop", () => {
       await settled("50 host calls whose answers are still pending", delivered(50));
       agent.push(directDispatchEnvelope("steer", `${slug}-50`, { messageID: ids[50] }));
       await settled("the 51st accepted Send's picture load", picture.reading);
-      for (const [index, messageID] of ids.slice(51).entries()) {
+      for (const [index, messageID] of ids.slice(51, 99).entries()) {
         agent.push(directDispatchEnvelope("steer", `${slug}-${index + 51}`, { messageID }));
       }
-      await accepted("all 100 accepted Sends, including ordered handoffs", accepts, 100);
+      agent.push(
+        directDispatchEnvelope("steer", `${slug}-99`, { messageID: ids[99] }),
+        `${slug}-last-claim`
+      );
+      await until("the 100th Send's receipt", () =>
+        relayAnswers(`${slug}-last-claim`).includes("received")
+      );
+      await settle();
+      // The 51st Send is placed only when its handoff ends, after its pictures: the relay client
+      // holds the 49 Sends behind it until then, and none of them is accepted.
+      expect(relayAnswers(`${slug}-last-claim`)).toEqual(["received"]);
+      expect(accepts).toHaveLength(51);
       expect(inputs).toHaveLength(50);
+      picture.release();
+      await settled("all 100 Sends handed to the host, its answers pending", delivered(100));
+      expect(accepts).toHaveLength(100);
+      expect(inputs.map((input) => input.options)).toEqual(ids.map((tag) => ({ tag })));
       const refused = queuedMessageID(101);
       agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
       // An erroneous accept is a completed disposition too: fail here, not on a missing reply.
@@ -1637,7 +1742,7 @@ describe("the live view's stop", () => {
       expect(
         fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
       ).toHaveLength(100);
-      expect(inputs).toHaveLength(50);
+      expect(inputs).toHaveLength(100);
 
       await interrupt(turnId, "bound-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
@@ -1656,14 +1761,10 @@ describe("the live view's stop", () => {
       expect(host.queued).toEqual([]);
       const resend = queuedMessageID(102);
       agent.push(directDispatchEnvelope("steer", `${slug}-resend`, { messageID: resend }));
-      await until(
-        "a new Send to be accepted after Stop frees the slots",
-        () => accepts.length === 101
-      );
-      picture.release();
-      await settled("only the new Send to pass the withdrawn ordered handoffs", delivered(51));
+      await settled("a new Send to reach the host once Stop frees the slots", delivered(101));
+      expect(accepts).toHaveLength(101);
       expect(inputs.map((input) => input.options)).toEqual([
-        ...ids.slice(0, 50).map((tag) => ({ tag })),
+        ...ids.map((tag) => ({ tag })),
         { tag: resend },
       ]);
       expect(replies).toHaveLength(1);
@@ -3497,18 +3598,14 @@ describe("envoy OMP extension", () => {
       }),
     });
 
-  test("accepts two Sends while a preceding human card waits on Open Asks, then hands them over in order", async () => {
+  test("holds two Sends unaccepted while a preceding human card waits on Open Asks, then accepts and hands them over in order", async () => {
     const readingAsks = Promise.withResolvers<void>();
     const releaseAsks = Promise.withResolvers<void>();
-    const requestedBoth = Promise.withResolvers<"accepts">();
     const firstBody = "First stored Send";
     const secondBody = "Second stored Send";
     const { accepts, agent, context, delivered, fixture, posts, recordedWhenDelivered, sends } =
       await bootDirectSession("send-accept-before-card-arming", {
-        accept: (count) => {
-          if (count === 2) requestedBoth.resolve("accepts");
-          return { accepted: true, body: count === 1 ? firstBody : secondBody };
-        },
+        accept: (count) => ({ accepted: true, body: count === 1 ? firstBody : secondBody }),
         dispatch: async (url) => {
           if (url.pathname !== "/api/v1/asks/open") return undefined;
           readingAsks.resolve();
@@ -3543,18 +3640,10 @@ describe("envoy OMP extension", () => {
         `${inbox}second`
       );
 
-      // If the card's read times out instead of letting the accepts through, the host handoff
-      // wins this race; the test cannot pass by waiting for the read's own timeout.
-      expect(
-        await settled(
-          "the two accept requests or the first host handoff",
-          Promise.race([requestedBoth.promise, delivered(1).then(() => "handoff")])
-        )
-      ).toBe("accepts");
-      expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
-      ]);
+      await settle();
+      // The card is placed only when its handoff ends, so the relay client gives the host
+      // neither Send while the card's Open Asks read runs, and neither is accepted yet.
+      expect(accepts).toEqual([]);
       expect(sends).toEqual([]);
       expect(repliesFor("received")).toEqual(["card", "first", "second"]);
       expect(repliesFor("done")).toEqual([]);
@@ -3564,12 +3653,18 @@ describe("envoy OMP extension", () => {
     }
 
     await settled("the card and both Sends to be handed to the host", delivered(3));
+    expect(accepts.map((accept) => accept.path)).toEqual([
+      `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+      `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
+    ]);
     expect(sends.map((send) => send.content)).toEqual([
       expect.stringContaining("Comment card-before-sends"),
       firstBody,
       secondBody,
     ]);
-    expect(recordedWhenDelivered).toEqual([2, 2, 2]);
+    // Each Send is accepted, and writes its handled attempt, only once the frame before it was
+    // handed over: the card went out before any accept, each Send right after its own.
+    expect(recordedWhenDelivered).toEqual([0, 1, 2]);
     expect(posts).toEqual([]); // The accepted Send uses the stored body, not a separate GET.
     expect(repliesFor("done")).toEqual([]);
 
@@ -3587,19 +3682,34 @@ describe("envoy OMP extension", () => {
     expect(repliesFor("done")).toEqual(["card", "first", "second"]);
   });
 
+  /** The event ids of the frames the relay client gave back at a leave that `leave` makes, as the
+   *  host logs each frame it was never handed (`returnHeldFrame`), in the order the client held
+   *  them. A frame handed to the host before the leave is not among them. */
+  const returnedAt = async (leave: () => unknown): Promise<unknown[]> => {
+    const returned: unknown[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.message !== "envoy: a frame this host was never handed goes back to the stream") {
+        return;
+      }
+      returned.push((entry.context as { eventID?: unknown } | undefined)?.eventID);
+    });
+    try {
+      await leave();
+    } finally {
+      stopSink();
+    }
+    return returned;
+  };
+
   for (const move of ["leaves", "leaves and resumes"] as const) {
     test(`does not start an old relay's queued card when the host ${move}`, async () => {
       const readingAsks = Promise.withResolvers<void>();
       const releaseAsks = Promise.withResolvers<void>();
-      const accepting = Promise.withResolvers<void>();
       let host = "ses_delivery";
       let started = false;
       const query = move === "leaves" ? "queued-card-move" : "queued-card-resume";
-      const { agent, context, fixture, replied, replies } = await bootDirectSession(query, {
-        accept: () => {
-          accepting.resolve();
-          return { accepted: true };
-        },
+      const { accepts, agent, context, fixture, replies } = await bootDirectSession(query, {
+        accept: () => ({ accepted: true }),
         dispatch: async (url) => {
           if (url.pathname !== "/api/v1/asks/open") return undefined;
           if (host === "ses_delivery" && !started) {
@@ -3616,21 +3726,34 @@ describe("envoy OMP extension", () => {
       const queued = personStatusEvent("queued-card");
       const queuedWrites = () =>
         fixture.deliveries.filter(({ content }) => content.includes("dispatch-queued-card"));
+      const cardInbox = "_INBOX.queued-card-move";
+      const sendInbox = "_INBOX.queued-card-send";
+      const answers = (subject: string) =>
+        natsState.published
+          .filter((published) => published.subject === subject)
+          .map(({ data }) => new TextDecoder().decode(data));
       try {
         agent.push(personStatusEvent("held-card"));
         await settled("the first card's Open Asks request", readingAsks.promise);
-        agent.push(queued, "_INBOX.queued-card-move");
-        agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
-        // The consumer can start this accept only after the second card queued its handoff.
-        await settled("the accept behind the queued card", accepting.promise);
+        agent.push(queued, cardInbox);
+        agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"), sendInbox);
+        // The first card is placed only when its handoff ends, so the relay client holds the
+        // second card and the Send behind it: each has its `received`, and the host has neither,
+        // which the leave proves by giving both back as frames the host was never handed.
+        await until("the second card's and the Send's received", () =>
+          [cardInbox, sendInbox].every((subject) => answers(subject).includes("received"))
+        );
+        expect(answers(cardInbox)).toEqual(["received"]);
+        expect(answers(sendInbox)).toEqual(["received"]);
 
         host = "ses_after_card";
-        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
         expect(
-          natsState.published
-            .filter(({ subject }) => subject === "_INBOX.queued-card-move")
-            .map(({ data }) => new TextDecoder().decode(data))
-        ).toEqual(["received", "refused:switch", "nak"]);
+          await returnedAt(() =>
+            fixture.handlers.get("session_switch")?.({ reason: "new" }, context)
+          )
+        ).toEqual(["dispatch-queued-card", "dispatch-accept-after-queued-card"]);
+        expect(answers(cardInbox)).toEqual(["received", "refused:switch", "nak"]);
+        expect(answers(sendInbox)).toEqual(["received", "refused:switch", "nak"]);
 
         if (move === "leaves and resumes") {
           host = "ses_delivery";
@@ -3641,24 +3764,15 @@ describe("envoy OMP extension", () => {
           await until("the new relay to hand over the card", () => queuedWrites().length === 1);
         }
 
-        const returned = deliveryHandback("dispatch-accept-after-queued-card");
         releaseAsks.resolve();
-        await returned;
-        await settled("the accepted Send's reply", replied(1));
-        expect(replies).toEqual([
-          {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
-            body: {
-              actor: { id: "ses_delivery", kind: "session" },
-              attempt: 1,
-              body: MOVED_ACCEPTED_SEND_REPLY,
-            },
-          },
-        ]);
-        expect(queuedWrites()).toHaveLength(move === "leaves" ? 0 : 1);
-        expect(
+        // The card already in the host's hands finishes across the move.
+        await until("the held card after its read is released", () =>
           fixture.deliveries.some(({ content }) => content.includes("dispatch-held-card"))
-        ).toBe(true);
+        );
+        // The Send never reached the old relay's host: nothing accepted it or answers it there.
+        expect(accepts).toEqual([]);
+        expect(replies).toEqual([]);
+        expect(queuedWrites()).toHaveLength(move === "leaves" ? 0 : 1);
       } finally {
         releaseAsks.resolve();
       }
@@ -3673,36 +3787,34 @@ describe("envoy OMP extension", () => {
       const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
       const reading = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
-      const acceptingNext = Promise.withResolvers<void>();
       const replying = Promise.withResolvers<void>();
       const releaseReply = Promise.withResolvers<void>();
       const prompts: string[] = [];
       let host = "ses_delivery";
       let heldRead = false;
-      const { agent, context, delivered, fixture, replies, sends } = await bootDirectSession(slug, {
-        accept: () => {
-          acceptingNext.resolve();
-          return { status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" };
-        },
-        dispatch: async (url) => {
-          const openAsks = url.pathname === "/api/v1/asks/open";
-          const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
-          if (!heldRead && (queued ? openAsks : wholeBody)) {
-            heldRead = true;
-            reading.resolve();
-            await releaseRead.promise;
-          }
-          if (openAsks) return noOpenAsks(host);
-          if (wholeBody) return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
-          return undefined;
-        },
-        hostSessionID: () => host,
-        idle: () => true,
-        sideTurn: (prompt) => {
-          prompts.push(prompt);
-          return "This session's answer.";
-        },
-      });
+      const { accepts, agent, context, delivered, fixture, replies, sends } =
+        await bootDirectSession(slug, {
+          accept: () => ({ status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" }),
+          dispatch: async (url) => {
+            const openAsks = url.pathname === "/api/v1/asks/open";
+            const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+            if (!heldRead && (queued ? openAsks : wholeBody)) {
+              heldRead = true;
+              reading.resolve();
+              await releaseRead.promise;
+            }
+            if (openAsks) return noOpenAsks(host);
+            if (wholeBody)
+              return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+            return undefined;
+          },
+          hostSessionID: () => host,
+          idle: () => true,
+          sideTurn: (prompt) => {
+            prompts.push(prompt);
+            return "This session's answer.";
+          },
+        });
       const dispatchFetch = rowFetch();
       globalThis.fetch = standInFetch(async (input, init) => {
         if (new URL(input.toString()).pathname === replyPath) {
@@ -3712,6 +3824,7 @@ describe("envoy OMP extension", () => {
         return dispatchFetch(input, init);
       });
       const inbox = `_INBOX.${slug}`;
+      const sendInbox = `${inbox}.send`;
       const resumedInbox = `${inbox}.returned`;
       const repeatedInbox = `${inbox}.repeated`;
       const answers = (subject: string) =>
@@ -3728,10 +3841,16 @@ describe("envoy OMP extension", () => {
         agent.push(btw, inbox, frame);
         if (queued) {
           agent.push(
-            directDispatchEnvelope("steer", "accept-after-btw", { messageID: NEXT_MESSAGE_ID })
+            directDispatchEnvelope("steer", "accept-after-btw", { messageID: NEXT_MESSAGE_ID }),
+            sendInbox
           );
-          // A later accept proves the live BTW reached the ordered handoff behind the held card.
-          await settled("the accept behind the queued BTW", acceptingNext.promise);
+          // The card is placed only when its handoff ends, so the relay client holds the live
+          // BTW and the Send behind it: each has its `received`, and the host has neither, which
+          // the leave proves by giving both back as frames the host was never handed.
+          await until("the BTW's and the Send's received", () =>
+            [inbox, sendInbox].every((subject) => answers(subject).includes("received"))
+          );
+          expect(answers(sendInbox)).toEqual(["received"]);
         } else {
           await settled("the live BTW's full-body read", reading.promise);
         }
@@ -3739,7 +3858,12 @@ describe("envoy OMP extension", () => {
         expect(sends).toEqual([]);
 
         host = "ses_elsewhere";
-        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        // The BTW in its full-body read is the host's, so that leave gives nothing back.
+        expect(
+          await returnedAt(() =>
+            fixture.handlers.get("session_switch")?.({ reason: "new" }, context)
+          )
+        ).toEqual(queued ? [`dispatch-${slug}`, "dispatch-accept-after-btw"] : []);
         expect(agent.active()).toBe(false);
         // The switch's close naks every frame of the relay, its refusal summary just before the
         // first: behind a held card that is the card's frame, and the BTW's own otherwise.
@@ -3752,6 +3876,9 @@ describe("envoy OMP extension", () => {
             ? ["received", "refused:switch", "nak"]
             : ["received", "refusal:closed:0:0:1:switch", "refused:switch", "nak"]
         );
+        if (queued) expect(answers(sendInbox)).toEqual(["received", "refused:switch", "nak"]);
+        // Behind the card the host was never handed the BTW: the close gives it back to the host,
+        // which refuses it on Dispatch as it refuses one it holds.
         expect(
           await settled(
             "the moved refusal request before the held handoff can finish",
@@ -3790,7 +3917,9 @@ describe("envoy OMP extension", () => {
         await until("the duplicate BTW's terminal acknowledgment", () =>
           answers(repeatedInbox).includes("done")
         );
-        expect(answers(repeatedInbox)).toEqual(["received", "done"]);
+        // The copy is below the card the resumed relay placed after the BTW, so the relay client
+        // answers it itself and the host never sees it.
+        expect(answers(repeatedInbox)).toEqual(["received", "undeliverable", "done"]);
         expect(replies).toEqual([
           {
             path: replyPath,
@@ -3803,6 +3932,7 @@ describe("envoy OMP extension", () => {
         ]);
         expect(prompts).toEqual([]);
         expect(sends.filter(({ content }) => String(content).includes(slug))).toEqual([]);
+        expect(accepts).toEqual([]);
       } finally {
         releaseRead.resolve();
         releaseReply.resolve();
@@ -3811,9 +3941,17 @@ describe("envoy OMP extension", () => {
     });
   }
 
+  // The relay client hands the host one frame at a time, so an accepted Send whose handoff still
+  // runs and an Aside whose accept is still out are never at one leave together: the Send's
+  // picture read holds its handoff at the first leave, and the Aside, held unaccepted behind it,
+  // is accepted by the next relay, which the host leaves inside that accept.
   test("answers an accepted Send and Aside when the relay closes, then shows them as cards on return", async () => {
-    const readingAsks = Promise.withResolvers<void>();
-    const releaseAsks = Promise.withResolvers<void>();
+    const slug = "accepted-send-return";
+    const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
+    const sendBody = `Look:\n\n![shot.png](${address})`;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const readingPicture = Promise.withResolvers<void>();
+    const picture = Promise.withResolvers<Response>();
     const acceptingAside = Promise.withResolvers<void>();
     const releaseAccept = Promise.withResolvers<void>();
     const replyingSend = Promise.withResolvers<void>();
@@ -3822,23 +3960,29 @@ describe("envoy OMP extension", () => {
     const sendReply = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
     const asideReply = `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`;
     let host = "ses_delivery";
-    let started = false;
     const { accepts, agent, context, fixture, inputs, replied, replies, sends } =
-      await bootDirectSession("accepted-send-return", {
+      await bootDirectSession(slug, {
         accept: async (count) => {
-          if (count === 1) return { accepted: true };
+          if (count === 1) return { accepted: true, body: sendBody };
           acceptingAside.resolve();
           await releaseAccept.promise;
           return { accepted: true, body: asideBody, delivery: "aside" };
         },
         dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
-          if (host === "ses_delivery" && !started) {
-            started = true;
-            readingAsks.resolve();
-            await releaseAsks.promise;
+          if (url.pathname === "/api/v1/asks/open") return noOpenAsks(host);
+          if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
+            return Response.json({
+              id: `${slug}-id`,
+              kind: "image",
+              name: "shot.png",
+              versions: [{ mime: "image/png", number: 1, size: png.length }],
+            });
           }
-          return noOpenAsks(host);
+          if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+            readingPicture.resolve();
+            return picture.promise;
+          }
+          return undefined;
         },
         hostSessionID: () => host,
         idle: () => true,
@@ -3874,36 +4018,62 @@ describe("envoy OMP extension", () => {
       attempt: 1,
       body: MOVED_ACCEPTED_SEND_REPLY,
     };
+    const resumedRelay = () => {
+      const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+      if (resumed?.active() !== true) throw new Error("no resumed relay");
+      return resumed;
+    };
     try {
-      agent.push(personStatusEvent("held-card"));
-      await settled("the card's Open Asks request", readingAsks.promise);
       agent.push(send, inbox);
       agent.push(aside, asideInbox);
-      // The next request proves Pi received the Send's answer while handoff is still held.
-      await settled("the Aside's accept request", acceptingAside.promise);
+      await settled("the accepted Send's picture read", readingPicture.promise);
+      await settle();
+      // The Send is placed only when its handoff ends, so the Aside waits unaccepted behind it.
+      expect(accepts).toHaveLength(1);
+      expect(answers(asideInbox)).toEqual(["received"]);
       expect(shown(DIRECT_MESSAGE_BODY)).toBe(0);
 
       host = "ses_elsewhere";
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
       await settled(
-        "the accepted Send's reply before the earlier card can finish",
+        "the accepted Send's reply before its picture read can finish",
         replyingSend.promise
       );
-      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+      // The close's refusal summary goes just before the first frame it naks: the Send's.
+      expect(answers(inbox)).toEqual([
+        "received",
+        "refusal:closed:0:0:2:switch",
+        "refused:switch",
+        "nak",
+      ]);
       expect(answers(asideInbox)).toEqual(["received", "refused:switch", "nak"]);
+      const handedBack = deliveryHandback("dispatch-accepted-before-leaving");
+      picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
+      await handedBack;
+      expect(inputs).toEqual([]);
+      expect(replies).toEqual([]);
+
+      host = "ses_delivery";
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      const resumed = resumedRelay();
+      resumed.push(send, `${inbox}.again`);
+      resumed.push(aside, `${asideInbox}.again`);
+      await settled("the Aside's accept request", acceptingAside.promise);
+      expect(shown(DIRECT_MESSAGE_BODY)).toBe(1);
+
+      host = "ses_elsewhere";
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+      expect(answers(`${asideInbox}.again`)).toEqual(["received", "refused:switch", "nak"]);
       releaseAccept.resolve();
       await settled("the reply to the Aside whose accept answered after closure", replied(1));
       expect(replies).toEqual([{ path: asideReply, body: reply }]);
 
       host = "ses_delivery";
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-      const resumed = natsState.controls.get("notifications.agent.ses_delivery");
-      if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
-      resumed.push(send, `${inbox}.again`);
-      resumed.push(aside, `${asideInbox}.again`);
+      resumedRelay().push(aside, `${asideInbox}.returned`);
       await until(
-        "both returned messages to reach the host as cards while the Send reply is held",
-        () => shown(DIRECT_MESSAGE_BODY) > 0 && shown(asideBody) > 0
+        "the returned Aside to reach the host as a card while the Send reply is held",
+        () => shown(asideBody) > 0
       );
       expect(inputs).toEqual([]);
       expect(shown(DIRECT_MESSAGE_BODY)).toBe(1);
@@ -3918,41 +4088,54 @@ describe("envoy OMP extension", () => {
       ]);
       expect(replyQueries).toEqual(["", ""]);
     } finally {
-      releaseAsks.resolve();
+      picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
       releaseAccept.resolve();
       releaseReply.resolve();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
 
+  // A Send that Dispatch confirmed as a command, recorded pending and not handed over yet. The
+  // relay client gives the host no frame while an earlier frame's handoff runs, so the one wait
+  // left between the accept and the handoff is the pending receipt's flush, which this holds.
   async function queueConfirmedCommand(
     slug: string,
     body: string,
     cwd?: string,
     trade?: (url: URL, init?: RequestInit) => Promise<Response | undefined>
   ) {
-    const readingAsks = Promise.withResolvers<void>();
-    const releaseAsks = Promise.withResolvers<void>();
-    let hold = true;
+    const flushing = Promise.withResolvers<void>();
+    const releaseFlush = Promise.withResolvers<void>();
+    let shouldHoldFlush = (): boolean => false;
     const first = await bootDirectSession(slug, {
       accept: acceptOnce(body),
       ...(cwd !== undefined && { cwd }),
-      ...(trade !== undefined && { dispatchCredential: "broker" as const }),
-      dispatch: async (url, init) => {
-        const credential = await trade?.(url, init);
-        if (credential !== undefined) return credential;
-        if (url.pathname !== "/api/v1/asks/open") return undefined;
-        if (hold) {
-          hold = false;
-          readingAsks.resolve();
-          await releaseAsks.promise;
-        }
-        return noOpenAsks("ses_delivery");
+      ...(trade !== undefined && { dispatchCredential: "broker" as const, dispatch: trade }),
+      ensureOnDisk: async () => {
+        if (!shouldHoldFlush()) return;
+        shouldHoldFlush = () => false;
+        flushing.resolve();
+        await releaseFlush.promise;
       },
-      idle: () => true,
-      sideTurn: () => "PROCEEDING",
       sendUserInput: async () => ({ handled: "prompt" }),
     });
+    const pendingConfirmedAt = (): number | undefined => {
+      for (const { customType, data } of first.fixture.entries) {
+        if (
+          customType === COMMAND_RECEIPT_ENTRY &&
+          typeof data === "object" &&
+          data !== null &&
+          "state" in data &&
+          data.state === "pending" &&
+          "confirmed_at_ms" in data &&
+          typeof data.confirmed_at_ms === "number"
+        ) {
+          return data.confirmed_at_ms;
+        }
+      }
+      return undefined;
+    };
+    shouldHoldFlush = () => pendingConfirmedAt() !== undefined;
     const inbox = `_INBOX.${slug}`;
     const frame = (text = body, key = slug) => directDispatchEnvelope("steer", key, { body: text });
     const answers = (subject: string) =>
@@ -3960,32 +4143,17 @@ describe("envoy OMP extension", () => {
         .filter((published) => published.subject === subject)
         .map(({ data }) => new TextDecoder().decode(data));
     try {
-      first.agent.push(targetedCommentEnvelope("aside", `${slug}-held-card`));
-      await settled("the preceding card's Open Asks request", readingAsks.promise);
       first.agent.push(frame(), inbox);
       // The accept callback alone signals that the request arrived, not that Pi got its
-      // answer. This is the receipt of that answer, while the prior card still holds handoff.
-      const confirmedAt = await until("Pi to record the confirmed command as pending", () => {
-        for (const { customType, data } of first.fixture.entries) {
-          if (
-            customType === COMMAND_RECEIPT_ENTRY &&
-            typeof data === "object" &&
-            data !== null &&
-            "state" in data &&
-            data.state === "pending" &&
-            "confirmed_at_ms" in data &&
-            typeof data.confirmed_at_ms === "number"
-          ) {
-            return data.confirmed_at_ms;
-          }
-        }
-        return undefined;
-      });
+      // answer. The held flush is of the receipt of that answer, before the handoff starts.
+      await settled("the confirmed command's receipt flush", flushing.promise);
+      const confirmedAt = pendingConfirmedAt();
+      if (confirmedAt === undefined) throw new Error("no pending command receipt");
       expect(first.sends).toEqual([]);
       expect(answers(inbox)).toEqual(["received"]);
-      return { session: first, answers, confirmedAt, frame, inbox, release: releaseAsks.resolve };
+      return { session: first, answers, confirmedAt, frame, inbox, release: releaseFlush.resolve };
     } catch (error) {
-      releaseAsks.resolve();
+      releaseFlush.resolve();
       throw error;
     }
   }
@@ -4035,9 +4203,12 @@ describe("envoy OMP extension", () => {
             original.context
           );
         }
+        // The close naks the frame, its refusal summary and its class just before.
+        const refusal = kind === "restart" ? "shutdown" : "switch";
         expect(answers(inbox)).toEqual([
           "received",
-          kind === "restart" ? "refused:shutdown" : "refused:switch",
+          `refusal:closed:0:0:1:${refusal}`,
+          `refused:${refusal}`,
           "nak",
         ]);
         expect(original.replies).toEqual([]);
@@ -4113,7 +4284,13 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             sessionContext("ses_after_shell_age")
           );
-          expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+          // The switch's close naks the frame, its refusal summary and its class just before.
+          expect(answers(inbox)).toEqual([
+            "received",
+            "refusal:closed:0:0:1:switch",
+            "refused:switch",
+            "nak",
+          ]);
           release();
           now += age;
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -4179,7 +4356,13 @@ describe("envoy OMP extension", () => {
       try {
         const moved = sessionContext("ses_after_unreturned_shell");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-        expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+        // The switch's close naks the frame, its refusal summary and its class just before.
+        expect(answers(inbox)).toEqual([
+          "received",
+          "refusal:closed:0:0:1:switch",
+          "refused:switch",
+          "nak",
+        ]);
         release();
         await turn();
         // Let another registration finish after the original relay and its host work are gone.
@@ -4722,11 +4905,17 @@ describe("envoy OMP extension", () => {
         sessionContext("ses_after_queued_slash")
       );
       await settled(
-        "the slash refusal before the earlier card or session returns",
+        "the slash refusal before the receipt flush ends or the session returns",
         original.replied(1)
       );
       expect(original.sends).toEqual([]);
-      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+      // The switch's close naks the frame, its refusal summary and its class just before.
+      expect(answers(inbox)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:switch",
+        "refused:switch",
+        "nak",
+      ]);
       await original.fixture.handlers.get("session_switch")?.(
         { reason: "resume" },
         original.context
@@ -4875,7 +5064,7 @@ describe("envoy OMP extension", () => {
     const broker = stubBroker("accept-before-first-post");
     const trading = Promise.withResolvers<void>();
     const releaseTrade = Promise.withResolvers<void>();
-    const answered = Promise.withResolvers<string>();
+    const refused = Promise.withResolvers<void>();
     const inbox = "_INBOX.accept-before-first-post";
     let host = "ses_delivery";
     try {
@@ -4895,10 +5084,14 @@ describe("envoy OMP extension", () => {
           sendUserInput: async () => ({ handled: "prompt" }),
         }
       );
+      const answers = () =>
+        natsState.published
+          .filter((published) => published.subject === inbox)
+          .map(({ data }) => new TextDecoder().decode(data));
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply === "done" || reply === "nak") answered.resolve(reply);
+        if (reply === "refused:switch") refused.resolve();
       };
       const frame = directDispatchEnvelope("steer", "accept-before-first-post");
       agent.push(frame, inbox);
@@ -4910,8 +5103,18 @@ describe("envoy OMP extension", () => {
       // The host moved, but no switch event has updated the plugin or closed the relay yet.
       host = "ses_after_trade";
       releaseTrade.resolve();
-      expect(await settled("the relay's disposition of the Send", answered.promise)).toBe("nak");
+      // The session the frame names is not the host's any more: a refusal before the host placed
+      // the frame, which the relay client holds, with no `nak`, until the switch's close naks it.
+      await settled("the session's refusal of the Send", refused.promise);
+      expect(answers()).toEqual(["received", "refused:switch"]);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
+      expect(answers()).toEqual([
+        "received",
+        "refused:switch",
+        expect.stringMatching(/^refusal:closed:(\d+):\1:2:switch$/),
+        "refused:switch",
+        "nak",
+      ]);
       host = "ses_delivery";
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4972,9 +5175,12 @@ describe("envoy OMP extension", () => {
           ).toHaveLength(1);
           host = "ses_after_command_trade";
           releaseTrade.resolve();
-          await until("the recipient check to return the original frame", () =>
-            answers(inbox).includes("nak")
+          // The recipient check refuses the frame before the host placed it: the relay client
+          // holds it, with no `nak`, until the switch's close below returns it.
+          await until("the recipient check to refuse the original frame", () =>
+            answers(inbox).includes("refused:switch")
           );
+          expect(answers(inbox)).toEqual(["received", "refused:switch"]);
           expect(
             readLateCommandReceipt(process.env, {
               session_id: "ses_delivery",
@@ -4988,6 +5194,13 @@ describe("envoy OMP extension", () => {
             state: "refuse",
           });
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
+          expect(answers(inbox)).toEqual([
+            "received",
+            "refused:switch",
+            expect.stringMatching(/^refusal:closed:(\d+):\1:2:switch$/),
+            "refused:switch",
+            "nak",
+          ]);
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
           const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -13161,24 +13374,35 @@ describe("envoy OMP extension", () => {
     );
     // The parent's agent subject is in the registration the session made, so its consumer's
     // relay carries the frame (`relayControls`). The host is on the fork and the switch's event
-    // has not run, so the session cannot take it: it is naked, for whoever takes the session
-    // next, and nothing is shown.
+    // has not run, so the session refuses it: the relay client holds it, and nothing is shown.
     const parent = natsState.controls.get("notifications.agent.ses_fe");
     if (parent === undefined) throw new Error("the parent's agent subject reaches no relay");
     const frame = forwardedRoleEnvelope("legion-controller", "frame for the parent", "fe-parent");
+    const answers = () =>
+      natsState.published
+        .filter((published) => published.subject === "_INBOX.fe")
+        .map((published) => new TextDecoder().decode(published.data));
     parent.push(frame, "_INBOX.fe");
     for (let step = 0; step < 20; step += 1) await new Promise<void>((r) => setImmediate(r));
     expect(fixture.messages.some((message) => message.includes("frame for the parent"))).toBe(
       false
     );
+    expect(answers()).toEqual(["received", "refused:switch"]);
 
-    // Naked, not dropped: the listener sends it again, and the session the host is on now
-    // registers only its own agent subject, so no frame of the parent's lands in it.
-    expect(
-      natsState.published
-        .filter((published) => published.subject === "_INBOX.fe")
-        .map((published) => new TextDecoder().decode(published.data))
-    ).toContain("nak");
+    // Naked, not dropped: the switch's event closes the parent's relay, whose `nak` has the
+    // listener send the frame again, and the session the host is on now registers only its own
+    // agent subject, so no frame of the parent's lands in it.
+    await fixture.handlers.get("session_switch")?.({ reason: "fork" }, forked);
+    expect(fixture.messages.some((message) => message.includes("frame for the parent"))).toBe(
+      false
+    );
+    expect(answers()).toEqual([
+      "received",
+      "refused:switch",
+      expect.stringMatching(/^refusal:closed:(\d+):\1:2:switch$/),
+      "refused:switch",
+      "nak",
+    ]);
   });
 
   test("a hand-back the listener fails under the session's own id is made by a later pass", async () => {
@@ -14490,8 +14714,9 @@ describe("envoy OMP extension", () => {
   });
 
   // A relay frame is taken only while the host is still on the session it is for
-  // (`deliverRelayed`): a switch that moved the host leaves it naked, for whoever takes that
-  // session next, and one the host never moved for is shown at once.
+  // (`deliverRelayed`): a switch that moved the host refuses it, so the relay client holds it
+  // until the switch's event closes that session's relay, whose `nak` leaves it for whoever takes
+  // that session next; one the host never moved for is shown at once.
   for (const { name, reason, moves } of [
     { name: "a /new replaces", reason: "new", moves: true },
     { name: "a resume replaces", reason: "resume", moves: true },
@@ -14504,18 +14729,33 @@ describe("envoy OMP extension", () => {
       const subject = natsState.controls.get("notifications.agent.ses_in");
       if (subject === undefined) throw new Error("the session's agent subject reaches no relay");
       await fixture.handlers.get("session_before_switch")?.({ reason }, context);
-      if (moves) live("ses_in_next", { fresh: reason === "new" });
+      const moved = moves ? live("ses_in_next", { fresh: reason === "new" }) : undefined;
       const inbox = `_INBOX.${slug}`;
       subject.push(forwardedRoleEnvelope("legion-controller", `frame ${slug}`, slug), inbox);
       for (let drain = 0; drain < 20; drain += 1) {
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      expect(fixture.messages.some((message) => message.includes(`frame ${slug}`))).toBe(!moves);
-      const answered = natsState.published
-        .filter((published) => published.subject === inbox)
-        .map((published) => new TextDecoder().decode(published.data));
-      // `received` at decode; `done` follows only once the host writes the card.
-      expect(answered).toContain(moves ? "nak" : "received");
+      const shown = () => fixture.messages.some((message) => message.includes(`frame ${slug}`));
+      const answered = () =>
+        natsState.published
+          .filter((published) => published.subject === inbox)
+          .map((published) => new TextDecoder().decode(published.data));
+      expect(shown()).toBe(!moves);
+      if (moved === undefined) {
+        // `received` at decode; `done` follows only once the host writes the card.
+        expect(answered()).toContain("received");
+        return;
+      }
+      expect(answered()).toEqual(["received", "refused:switch"]);
+      await fixture.handlers.get("session_switch")?.({ reason }, moved);
+      expect(shown()).toBe(false);
+      expect(answered()).toEqual([
+        "received",
+        "refused:switch",
+        expect.stringMatching(/^refusal:closed:(\d+):\1:2:switch$/),
+        "refused:switch",
+        "nak",
+      ]);
     });
   }
 
@@ -20238,16 +20478,20 @@ describe("envoy OMP extension", () => {
             sendUserInput: async () => ({ handled: "prompt" }),
           }
         );
+        const answers = () =>
+          natsState.published
+            .filter((published) => published.subject === inbox)
+            .map(({ data }) => new TextDecoder().decode(data));
         natsState.onPublish = (subject) => {
           if (subject !== inbox) return;
           const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
           if (reply === "received") host = "ses_after_send";
-          else if (reply === "nak") refused.resolve();
+          else if (reply === "refused:switch") refused.resolve();
         };
         const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept");
 
         agent.push(frame, inbox, DIRECT_SEND_RELAY_HEADERS);
-        await settled("the closed session to nak the frame", refused.promise);
+        await settled("the left session to refuse the frame", refused.promise);
 
         // The attempt was not spent. Nothing reached the host or replied to the person.
         expect(accepts).toEqual([]);
@@ -20257,10 +20501,23 @@ describe("envoy OMP extension", () => {
         expect(
           fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
         ).toEqual([]);
+        // A refusal: the relay client holds the frame while the relay is open, with no `nak`.
+        expect(answers()).toEqual(["received", "refused:switch"]);
+
+        // The switch's event closes the left session's relay, whose `nak` has the listener send
+        // the frame again.
+        await moveHost(fixture, "ses_after_send");
+        expect(answers()).toEqual([
+          "received",
+          "refused:switch",
+          expect.stringMatching(/^refusal:closed:(\d+):\1:2:switch$/),
+          "refused:switch",
+          "nak",
+        ]);
+        expect(accepts).toEqual([]);
 
         // The session the message names is open again, and the copy the listener sends again
         // is taken: accepted as that session, and run as the person typed it.
-        await moveHost(fixture, "ses_after_send");
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
         await until(
@@ -21665,10 +21922,15 @@ describe("envoy OMP extension", () => {
       ["a card", false],
       ["a person's own turn", true],
     ] as const) {
-      test(`${name} whose send the host refused leaves its picture unshown, and Dispatch's retry shows it`, async () => {
+      test(`${name} whose send the host refused leaves its picture unshown, and the frame's next hand-off shows it`, async () => {
         const slug = turn ? "refused-turn-png" : "refused-card-png";
         const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
         const body = `Look:\n\n![shot.png](${address})`;
+        const inbox = `_INBOX.${slug}`;
+        const answers = () =>
+          natsState.published
+            .filter((published) => published.subject === inbox)
+            .map(({ data }) => new TextDecoder().decode(data));
         let refusing = true;
         const refused = Promise.withResolvers<void>();
         const { agent, delivered, fixture } = await bootDirectSession(`pictures-${slug}`, {
@@ -21684,31 +21946,37 @@ describe("envoy OMP extension", () => {
         });
         const warn = spyOn(console, "warn").mockImplementation(() => undefined);
         try {
-          agent.push(directDispatchEnvelope("steer", `${slug}-1`, { body }));
+          agent.push(directDispatchEnvelope("steer", `${slug}-1`, { body }), inbox);
           await refused.promise;
-          // The model never saw it, so Dispatch's retry must carry it again.
+          // The model never saw it, so the frame's next hand-off must carry it again.
           expect(shownPictures("ses_delivery").has(address)).toBe(false);
-
-          agent.push(directDispatchEnvelope("steer", `${slug}-2`, { attempt: 2, body }));
+          // A refusal keeps the frame on the relay client, which hands it to the host again after
+          // its first retry step rather than sending it back to the stream.
           await delivered(1);
         } finally {
           warn.mockRestore();
         }
 
-        const sent: readonly { readonly content: unknown }[] = turn
-          ? fixture.userMessages
-          : fixture.deliveries;
-        expect(sent).toHaveLength(1);
-        expect(sent[0]?.content).toEqual([
+        // A card either way: the person's first accept spent their attempt, so the same attempt
+        // makes no second turn.
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries).toHaveLength(1);
+        expect(fixture.deliveries[0]?.content).toEqual([
           {
             type: "text",
-            text: turn
-              ? body
-              : expect.stringContaining(`- image 1: ${address} (shot.png, image/png, 10 bytes)`),
+            text: expect.stringContaining(`- image 1: ${address} (shot.png, image/png, 10 bytes)`),
           },
           image,
         ]);
         expect(shownPictures("ses_delivery").has(address)).toBe(true);
+        // Refused once and then placed, with no `nak`; `done` follows only once the host writes
+        // the card.
+        await until("the placed card's refusal summary", () => answers().length === 3);
+        expect(answers()).toEqual([
+          "received",
+          "refused:busy",
+          expect.stringMatching(/^refusal:taken:\d+:0:1:busy$/),
+        ]);
       });
     }
 
@@ -25274,18 +25542,21 @@ describe("envoy OMP extension", () => {
           context: { error: "injection rejected mid-compaction" },
         },
       ]);
-      // Each frame travels the session's relay and is answered there: the failed attempt is
-      // naked, so the listener sends it again, and the redelivery is taken.
-      expect(
+      // The failed injection is a refusal: the relay client holds the frame, sends no `nak`, and
+      // hands it to the host again after its first retry step, where it is taken. The copy of
+      // the same event behind it is answered `done` as taken, and only then is the next frame
+      // handed; a card's own `done` follows only once the host writes it.
+      const answers = (inbox: string) =>
         natsState.published
-          .filter((published) => published.subject === "_INBOX.failed")
-          .map((published) => new TextDecoder().decode(published.data))
-      ).toContain("nak");
-      expect(
-        natsState.published
-          .filter((published) => published.subject === "_INBOX.retried")
-          .map((published) => new TextDecoder().decode(published.data))
-      ).toContain("received");
+          .filter((published) => published.subject === inbox)
+          .map(({ data }) => new TextDecoder().decode(data));
+      expect(answers("_INBOX.failed")).toEqual([
+        "received",
+        "refused:busy",
+        expect.stringMatching(/^refusal:taken:\d+:0:1:busy$/),
+      ]);
+      expect(answers("_INBOX.retried")).toEqual(["received", "done"]);
+      expect(answers("_INBOX.after")).toEqual(["received"]);
     } finally {
       stopSink();
     }

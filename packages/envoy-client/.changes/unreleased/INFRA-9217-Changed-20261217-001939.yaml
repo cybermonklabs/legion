@@ -15,7 +15,9 @@ body: |-
   placed the frame, and a host releases a frame only once it placed it. This replaces the give-up
   after a frame's third failure. Each delivery event goes through one place, which hands it to the
   new optional `record` option (`DeliveryEvent`); `dispatchRefusedForGood` says whether Dispatch
-  refused a request for good. Hosts pass the new `after` option only in tests.
+  refused a request for good. `close` hands each frame the host was never given back to the new
+  optional host `returned(frame, refusal)` before its `nak`, so a host can still refuse a live side
+  question on Dispatch. Hosts pass the new `after` option only in tests.
 time: 2026-12-17T00:19:39Z
 custom:
   Issue: INFRA-9217
