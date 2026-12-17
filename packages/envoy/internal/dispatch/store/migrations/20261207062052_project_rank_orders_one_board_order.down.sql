@@ -16,8 +16,9 @@
 -- look, every 5 seconds, reads this narrowed check from the catalogue and refuses, changing
 -- nothing, on an empty database too. A process of this migration's release that restarts after
 -- the script applies nothing at its boot, since the version is recorded, so the check stays
--- narrowed and its cutover refuses too, as long as the fleet's latest announced agreement
--- (server_build_announcements) is on a build of this release. The release before boots on the
+-- narrowed, and the cutover of its build refuses too, as long as the fleet's latest announced
+-- agreement (server_build_announcements) is on that build; a later agreement on another build, the
+-- release before's or another build of this release, ends the hold. The release before boots on the
 -- row, which names a version its set does not hold (pgmigrate.Reconcile leaves such a row as it
 -- is). Once that release has served alone, its agreement announced, the next agreement of the
 -- fleet on a build of this release widens the check again, with this migration's own text, and

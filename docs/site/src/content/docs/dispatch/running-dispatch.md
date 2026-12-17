@@ -1188,13 +1188,36 @@ A server of this release that still serves tries the cutover again at the announ
 every five seconds, and the narrowed check refuses it: the cutover reads the check from the
 catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
 restarts after the script applies nothing at its boot, since the version is recorded, so its
-cutover is refused too: the rollback holds across restarts while the fleet's latest announced
-agreement is on a build of this release. The earlier release boots on the version's row, a version
-it does not hold, as on every database a later release migrated. Once the earlier release has
-served alone and announced its build, the fleet's next agreement on a build of this release
-widens the check again and makes the cutover again. Any other build's agreement ends the hold the
-same way, so deploying another build of this release after the script, rather than the earlier
-release, rolls forward.
+cutover is refused too: the rollback holds across restarts of that build while the fleet's latest
+announced agreement is on it. The earlier release boots on the version's row, a version it does
+not hold, as on every database a later release migrated. Once the earlier release has served alone
+and announced its build, the fleet's next agreement on a build of this release widens the check
+again and makes the cutover again. Any other build's agreement ends the hold the same way, so
+deploying another build of this release after the script, rather than the earlier release, rolls
+forward.
+
+Run the script only while one build serves, the build `/healthz` reports as `fleet_commit`. During
+a roll between two builds of this release, the latest announced agreement is on the older build,
+so once the newer build serves alone, its first agreement ends the hold: it widens the check and
+makes the cutover again in the middle of the rollback.
+
+If the build that served when the script ran keeps serving, or restarts, and no other build
+follows it, the hold does not end on its own: every announcer pass that holds the announcer's lock
+finds the fleet agreeing on that build, is refused and rolls back. So a server restarted on that
+build records no fleet build, and its `/healthz` reports `fleet_commit` as `null` until one of its
+passes finds another server holding the announcer's lock, which at one copy never happens. To end
+the hold, deploy another build: the earlier release, which completes the rollback, or another build
+of this release, which rolls forward. Or roll forward on the same build: from a checkout of this
+release, run the migration's `.up.sql` by hand,
+
+```sh
+PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
+  psql '<the database URL, with no search_path parameter>' -v ON_ERROR_STOP=1 \
+  -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
+```
+
+which widens the check as the cutover's own widening does, so the announcer's next pass makes the
+cutover again.
 
 ## The HTTP API
 
