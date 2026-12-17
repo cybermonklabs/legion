@@ -112,6 +112,7 @@ if (import.meta.main) {
     const page = await browser.newPage();
     await page.addScriptTag({ content: script });
     for (const { alignment, m, n } of ALIGNMENTS) {
+      // One answer is the row: the page times every run inside this call and keeps nothing after.
       const times = await page.evaluate(
         (input) => {
           const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -122,6 +123,7 @@ if (import.meta.main) {
       const sizes = { entries: (m + 1) * (n + 1), target: n, unit: m };
       cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, ALIGNMENT_GATE_MS, times));
     }
+    // One answer is the row: the page times every run inside this call and keeps nothing after.
     const { times, tokens } = await page.evaluate(
       (input) => {
         const { carryTiming } = globalThis as unknown as CarryTimingPage;
