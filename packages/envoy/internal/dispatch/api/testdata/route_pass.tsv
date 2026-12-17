@@ -241,8 +241,8 @@ pattern	reads	checked	leak
 /api/v2/projects/{key}/legion/observations	P	yes	
 /api/v2/projects/{key}/near-copy-checks	P	yes	
 /api/v2/projects/{key}/plans	P	yes	
-/api/v1/reference-reads	M	yes	
-/api/v2/reference-reads	M	yes	
+/api/v1/reference-reads	M	no	
+/api/v2/reference-reads	M	no	
 /api/v2/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
 /api/v2/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
 /api/v2/related-check-stats	P	no	

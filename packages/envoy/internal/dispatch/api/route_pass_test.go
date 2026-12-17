@@ -74,16 +74,21 @@ var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:on
 // (store.RowSecurityClassLive), which a route that reads no such table meets. The walk does not
 // enter the caller's resolution ((*server).optionalActor): it reads a credential's row
 // (agent_tokens, class W), which authenticates the caller and is no project's row, and every
-// authenticated route reaches it. The test fails where a route's checked differs from the ledger's,
-// where the count of routes that read project rows with no check rises past the ledger's, and where
-// a route and a ledger row do not pair up, and it logs the pair: that count, and the checked routes
-// whose ledger row names a leak over every checked route.
+// authenticated route reaches it. A route that serves other routes through a mux
+// (routePassDispatches) reads what they read and is checked only where each of them is. The test
+// fails where a route's checked differs from the ledger's, where the count of routes that read
+// project rows with no check rises past the ledger's, where a route and a ledger row do not pair
+// up, where a route is checked because it reads no table (or only live ones) while its walk leaves
+// a call it cannot resolve, and where a checked route that composes a leaking route names no leak;
+// and it logs the pair: that count, and the checked routes whose ledger row names a leak over
+// every checked route.
 func TestTheRoutePassPairIsTheLedgers(t *testing.T) {
 	t.Parallel()
 	pass := loadRoutePass(t)
 	ledger := readRoutePassLedger(t)
 
 	var computed []routePassRow
+	byName := map[string]*routePassRow{}
 	var faults []string
 	for _, route := range (&server{}).routes() {
 		if route.Method != http.MethodGet {
@@ -95,6 +100,39 @@ func TestTheRoutePassPairIsTheLedgers(t *testing.T) {
 			continue
 		}
 		computed = append(computed, row)
+	}
+	for index := range computed {
+		byName[http.MethodGet+" "+computed[index].pattern] = &computed[index]
+	}
+	// A route that serves other routes through a mux (routePassDispatches) answers each of them as
+	// its single read answers it: it reads what they read, and it is checked only where each of them
+	// is and its own handler is.
+	for index := range computed {
+		row := &computed[index]
+		for _, name := range row.composes {
+			child, mounted := byName[name]
+			if !mounted {
+				faults = append(faults, fmt.Sprintf("GET %s: it composes %s, which is no GET route the table mounts", row.pattern, name))
+				continue
+			}
+			if len(child.composes) > 0 {
+				faults = append(faults, fmt.Sprintf("GET %s: it composes %s, which composes routes in turn", row.pattern, name))
+				continue
+			}
+			for table := range child.tables {
+				if _, held := row.tables[table]; !held {
+					row.tables[table] = name
+				}
+			}
+			for sink := range child.sinks {
+				if _, held := row.sinks[sink]; !held {
+					row.sinks[sink] = name
+				}
+			}
+			if !child.checked && row.checked {
+				row.checked, row.why = false, "composes "+name+", which "+child.why
+			}
+		}
 	}
 	if len(faults) > 0 {
 		t.Fatalf("the route pass cannot walk %d GET routes:\n%s", len(faults), strings.Join(faults, "\n"))
@@ -120,6 +158,17 @@ func TestTheRoutePassPairIsTheLedgers(t *testing.T) {
 		case held.checked != row.checked:
 			t.Errorf("GET %s: the ledger says checked=%s and the pass reads checked=%s (%s); tables %s; sinks %s",
 				row.pattern, yesNo(held.checked), yesNo(row.checked), row.why, row.tableList(), row.sinkList())
+		}
+		if row.checked && row.vacuous && len(row.unresolved) > 0 {
+			t.Errorf("GET %s %s, and its walk leaves %d call(s) it cannot resolve, any of which may read a project's rows: %s",
+				row.pattern, row.why, len(row.unresolved), strings.Join(row.unresolved, "; "))
+		}
+		if row.checked && held.leak == "" {
+			for _, name := range row.composes {
+				if child := ledger[strings.TrimPrefix(name, http.MethodGet+" ")]; child.leak != "" {
+					t.Errorf("GET %s composes %s, whose ledger row names a leak, and its own row names none", row.pattern, name)
+				}
+			}
 		}
 	}
 	ledgerUnchecked := 0
@@ -150,6 +199,15 @@ type routePassRow struct {
 	handler string
 	tables  map[string]string
 	sinks   map[string]string
+	// vacuous says the route is checked because it reads no table of a class other than N, or only
+	// tables whose class has a live policy: a reading only a complete walk proves.
+	vacuous bool
+	// unresolved is each call the walk could not follow, with the function that makes it: a call
+	// of a function value of unknown origin, or a dispatch through http.ServeMux, an
+	// http.HandlerFunc or an http.Handler.
+	unresolved []string
+	// composes is each route, "GET <pattern>", the route serves through a mux (routePassDispatches).
+	composes []string
 }
 
 func yesNo(value bool) string {
@@ -228,9 +286,10 @@ func writeRoutePassComputed(t *testing.T, rows []routePassRow) {
 		return
 	}
 	var text strings.Builder
-	text.WriteString("pattern\tchecked\twhy\thandler\ttables\tsinks\n")
+	text.WriteString("pattern\tchecked\twhy\thandler\ttables\tsinks\tcomposes\tunresolved\n")
 	for _, row := range rows {
-		fmt.Fprintf(&text, "%s\t%s\t%s\t%s\t%s\t%s\n", row.pattern, yesNo(row.checked), row.why, row.handler, row.tableList(), row.sinkList())
+		fmt.Fprintf(&text, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.pattern, yesNo(row.checked), row.why, row.handler, row.tableList(), row.sinkList(),
+			strings.Join(row.composes, " "), strings.Join(row.unresolved, "; "))
 	}
 	if err := os.WriteFile(filepath.Join(dir, "route_pass_computed.tsv"), []byte(text.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -247,21 +306,45 @@ type routePass struct {
 	sinks  map[*ssa.Function]string
 	// callerResolution is (*server).optionalActor, the caller's resolution, which no walk enters.
 	callerResolution *ssa.Function
+	// dispatches is each function of routePassDispatches, with the routes it serves.
+	dispatches map[*ssa.Function][]string
+	// implementers is, by method name, each type of the module whose method set holds a method of
+	// that name, read once, for the calls of a method of an interface the module declares.
+	implementers map[string][]types.Type
+	// implementations is each such method's implementations, by the interface's method.
+	implementations map[*types.Func][]*ssa.Function
 
 	nodes   map[*ssa.Function]*routePassNode
 	globals map[*ssa.Global]*routePassNode
 	inits   map[*ssa.Package]map[*ssa.Global][]ssa.Instruction
 }
 
+// routePassDispatches is each method of *server that serves other routes through a mux, with the
+// routes it serves: the mux hands each request to a handler a field holds, which no static call
+// reaches. A read of several records answers each of its members as that member's single read
+// answers it (referenceReadsMux).
+var routePassDispatches = map[string][]string{
+	"referenceRead": referenceReadRoutes,
+}
+
+// routePassDispatchers are the functions of net/http that hand a request to a handler a value
+// holds: a call of one is a dispatch the walk cannot follow.
+var routePassDispatchers = map[string]bool{
+	"(*net/http.ServeMux).ServeHTTP":   true,
+	"(net/http.HandlerFunc).ServeHTTP": true,
+}
+
 // routePassNode is one function's part of a walk, or one package-level variable's: the functions
 // it calls or takes as a value, the viewer sinks among them, the classed tables its string
-// constants name, and the package-level variables it reads. A variable's part is what its package's
-// initializer does to compute its value (routePass.globalNode).
+// constants name, the package-level variables it reads, and the calls it makes that the walk
+// cannot follow. A variable's part is what its package's initializer does to compute its value
+// (routePass.globalNode).
 type routePassNode struct {
-	next    []*ssa.Function
-	sinks   []string
-	tables  []string
-	globals []*ssa.Global
+	next       []*ssa.Function
+	sinks      []string
+	tables     []string
+	globals    []*ssa.Global
+	unresolved []string
 }
 
 // routePassModulePrefix is the import path prefix of the module's packages: the walk follows calls
@@ -304,11 +387,13 @@ func loadRoutePass(t *testing.T) *routePass {
 	}
 	wait.Wait()
 	pass := &routePass{
-		prog:    prog,
-		api:     initial[0],
-		nodes:   map[*ssa.Function]*routePassNode{},
-		globals: map[*ssa.Global]*routePassNode{},
-		inits:   map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
+		prog:            prog,
+		api:             initial[0],
+		dispatches:      map[*ssa.Function][]string{},
+		implementations: map[*types.Func][]*ssa.Function{},
+		nodes:           map[*ssa.Function]*routePassNode{},
+		globals:         map[*ssa.Global]*routePassNode{},
+		inits:           map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
 	}
 	named, ok := pass.api.Pkg.Scope().Lookup("server").Type().(*types.Named)
 	if !ok {
@@ -319,6 +404,16 @@ func loadRoutePass(t *testing.T) *routePass {
 	pass.callerResolution, err = pass.method("optionalActor")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, routes := range routePassDispatches {
+		fn, err := pass.method(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pass.node(fn).unresolved) == 0 {
+			t.Fatalf("(*server).%s makes no dispatch the walk cannot follow; routePassDispatches names it as the dispatch of %v", name, routes)
+		}
+		pass.dispatches[fn] = routes
 	}
 	return pass
 }
@@ -363,14 +458,15 @@ func (pass *routePass) row(route apiRoute) (routePassRow, error) {
 		return routePassRow{}, err
 	}
 	row := routePassRow{pattern: route.Pattern, handler: handler.String(), tables: map[string]string{}, sinks: map[string]string{}}
-	pass.walk(handler, pass.callerResolution, row.tables, row.sinks)
-	row.checked, row.why = routePassVerdict(route, row.tables, row.sinks)
+	row.unresolved, row.composes = pass.walk(handler, pass.callerResolution, row.tables, row.sinks)
+	row.checked, row.vacuous, row.why = routePassVerdict(route, row.tables, row.sinks)
 	return row, nil
 }
 
-// routePassVerdict is whether route, whose handler reads tables and reaches sinks, is checked, and
-// why.
-func routePassVerdict(route apiRoute, tables, sinks map[string]string) (bool, string) {
+// routePassVerdict is whether route, whose handler reads tables and reaches sinks, is checked,
+// whether only because it reads no table of a class other than N or only tables whose class has a
+// live policy, and why.
+func routePassVerdict(route apiRoute, tables, sinks map[string]string) (checked, vacuous bool, why string) {
 	var notLive []string
 	readsProjectRows := false
 	for name := range tables {
@@ -386,17 +482,17 @@ func routePassVerdict(route apiRoute, tables, sinks map[string]string) (bool, st
 	slices.Sort(notLive)
 	switch {
 	case len(sinks) > 0:
-		return true, "reaches " + strings.Join(slices.Sorted(maps.Keys(sinks)), " ")
+		return true, false, "reaches " + strings.Join(slices.Sorted(maps.Keys(sinks)), " ")
 	case routePassDocumentGate(route):
-		return true, "passes withinSeenDocument"
+		return true, false, "passes withinSeenDocument"
 	case route.Sight == sightPath:
-		return true, "is classed sightPath"
+		return true, false, "is classed sightPath"
 	case !readsProjectRows:
-		return true, "reads no table of a class other than N"
+		return true, true, "reads no table of a class other than N"
 	case len(notLive) == 0:
-		return true, "reads only tables whose class has a live policy"
+		return true, true, "reads only tables whose class has a live policy"
 	}
-	return false, "reads " + strings.Join(notLive, " ") + ", whose class has no live policy, and reaches no check"
+	return false, false, "reads " + strings.Join(notLive, " ") + ", whose class has no live policy, and reaches no check"
 }
 
 // routePassDocumentGate reports whether withinSeenDocument holds route: it answers the handler it
@@ -451,18 +547,22 @@ func (pass *routePass) method(name string) (*ssa.Function, error) {
 }
 
 // walk follows root through every function it calls statically or takes as a value (a method
-// value, a closure, a function handed to another), within the module's packages, and through every
-// package-level variable such a function reads, and records each classed table a string constant
-// names and each viewer sink reached, with the function that names or reaches it. It does not walk
-// into a sink, whose own statements are the check, nor into stop.
-func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]string) {
+// value, a closure, a function handed to another), every implementation in the module of a method
+// of an interface the module declares that it calls, within the module's packages, and through
+// every package-level variable such a function reads, and records each classed table a string
+// constant names and each viewer sink reached, with the function that names or reaches it. It does
+// not walk into a sink, whose own statements are the check, nor into stop. It answers each call it
+// could not follow, and each route a dispatch it reaches serves (routePassDispatches), whose call
+// it does not count as unfollowed.
+func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]string) (unresolved, composes []string) {
 	seenFns := map[*ssa.Function]bool{root: true, stop: true}
 	seenGlobals := map[*ssa.Global]bool{}
 	type step struct {
 		node *routePassNode
+		fn   *ssa.Function
 		at   string
 	}
-	queue := []step{{pass.node(root), root.String()}}
+	queue := []step{{pass.node(root), root, root.String()}}
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
@@ -476,19 +576,25 @@ func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]s
 				sinks[sink] = current.at
 			}
 		}
+		if routes, dispatch := pass.dispatches[current.fn]; dispatch {
+			composes = append(composes, routes...)
+		} else {
+			unresolved = append(unresolved, current.node.unresolved...)
+		}
 		for _, fn := range current.node.next {
 			if !seenFns[fn] {
 				seenFns[fn] = true
-				queue = append(queue, step{pass.node(fn), fn.String()})
+				queue = append(queue, step{pass.node(fn), fn, fn.String()})
 			}
 		}
 		for _, global := range current.node.globals {
 			if !seenGlobals[global] {
 				seenGlobals[global] = true
-				queue = append(queue, step{pass.globalNode(global), global.String()})
+				queue = append(queue, step{pass.globalNode(global), nil, global.String()})
 			}
 		}
 	}
+	return unresolved, composes
 }
 
 // follows reports whether the walk reads fn's body: a function of the module's packages, or a
@@ -528,9 +634,7 @@ func (pass *routePass) read(node *routePassNode, instructions []ssa.Instruction)
 	tables := map[string]bool{}
 	for _, instruction := range instructions {
 		if call, ok := instruction.(ssa.CallInstruction); ok {
-			if callee := call.Common().StaticCallee(); callee != nil {
-				pass.reach(node, callee)
-			}
+			pass.call(node, call)
 		}
 		operands = instruction.Operands(operands[:0])
 		for _, operand := range operands {
@@ -567,6 +671,131 @@ func (pass *routePass) reach(node *routePassNode, fn *ssa.Function) {
 	if !slices.Contains(node.next, fn) {
 		node.next = append(node.next, fn)
 	}
+}
+
+// call adds to node what one call reaches. A static call reaches its callee, and a call of one of
+// routePassDispatchers is a dispatch the walk cannot follow. A call of a method of an interface
+// the module declares reaches each implementation the module holds. A call of http.Handler's
+// ServeHTTP is a dispatch the walk cannot follow; a call of another interface's method goes past
+// the module, into the standard library's or a dependency's types, or the module's adapters of
+// them (an io.Writer, an http.ResponseWriter, an error), and is no read. A call of a function value
+// reaches it where the value is a function, a closure, or a function handed in by a caller (whose
+// operand the caller's own walk reaches), and is a call the walk cannot follow otherwise: a
+// function a field, a map or a call answers.
+func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
+	common := call.Common()
+	switch {
+	case common.StaticCallee() != nil:
+		callee := common.StaticCallee()
+		pass.reach(node, callee)
+		if routePassDispatchers[callee.String()] {
+			node.unresolved = append(node.unresolved, pass.site(call, callee.String()))
+		}
+	case common.IsInvoke():
+		method := common.Method
+		switch {
+		case method.FullName() == "(net/http.Handler).ServeHTTP":
+			node.unresolved = append(node.unresolved, pass.site(call, method.FullName()))
+		case routePassModuleInterface(method):
+			for _, fn := range pass.implementationsOf(method) {
+				pass.reach(node, fn)
+			}
+		}
+	case !routePassKnownValue(common.Value, map[ssa.Value]bool{}):
+		node.unresolved = append(node.unresolved, pass.site(call, "a "+common.Value.Type().String()))
+	}
+}
+
+// site names a call the walk cannot follow: what it calls, the function that makes it, and where.
+func (pass *routePass) site(call ssa.CallInstruction, what string) string {
+	position := pass.prog.Fset.Position(call.Pos())
+	return fmt.Sprintf("%s in %s (%s:%d)", what, call.Parent().String(), filepath.Base(position.Filename), position.Line)
+}
+
+// routePassModuleInterface reports whether method is a method of an interface a package of the
+// module declares.
+func routePassModuleInterface(method *types.Func) bool {
+	signature, ok := method.Type().(*types.Signature)
+	if !ok || signature.Recv() == nil {
+		return false
+	}
+	if named, ok := types.Unalias(signature.Recv().Type()).(*types.Named); ok && named.Obj().Pkg() != nil {
+		return strings.HasPrefix(named.Obj().Pkg().Path()+"/", routePassModulePrefix)
+	}
+	return method.Pkg() != nil && strings.HasPrefix(method.Pkg().Path()+"/", routePassModulePrefix)
+}
+
+// implementationsOf is each method of a type of the module that implements the interface method
+// belongs to, for method.
+func (pass *routePass) implementationsOf(method *types.Func) []*ssa.Function {
+	if fns, ok := pass.implementations[method]; ok {
+		return fns
+	}
+	if pass.implementers == nil {
+		pass.implementers = map[string][]types.Type{}
+		for _, pkg := range pass.prog.AllPackages() {
+			if !strings.HasPrefix(pkg.Pkg.Path()+"/", routePassModulePrefix) {
+				continue
+			}
+			for _, member := range pkg.Members {
+				declared, ok := member.(*ssa.Type)
+				if !ok {
+					continue
+				}
+				named, ok := declared.Type().(*types.Named)
+				if !ok || named.TypeParams().Len() > 0 || types.IsInterface(named) {
+					continue
+				}
+				for _, typ := range []types.Type{named, types.NewPointer(named)} {
+					set := pass.prog.MethodSets.MethodSet(typ)
+					for index := range set.Len() {
+						name := set.At(index).Obj().Name()
+						pass.implementers[name] = append(pass.implementers[name], typ)
+					}
+				}
+			}
+		}
+	}
+	var fns []*ssa.Function
+	iface, ok := method.Type().(*types.Signature).Recv().Type().Underlying().(*types.Interface)
+	if ok {
+		for _, typ := range pass.implementers[method.Name()] {
+			if !types.Implements(typ, iface) {
+				continue
+			}
+			if selection := pass.prog.MethodSets.MethodSet(typ).Lookup(method.Pkg(), method.Name()); selection != nil {
+				if fn := pass.prog.MethodValue(selection); fn != nil {
+					fns = append(fns, fn)
+				}
+			}
+		}
+	}
+	pass.implementations[method] = fns
+	return fns
+}
+
+// routePassKnownValue reports whether the walk reaches every function value may hold: a function,
+// a closure, or a parameter or a captured variable, whose function a caller hands in as an operand
+// the caller's walk reads.
+func routePassKnownValue(value ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[value] {
+		return true
+	}
+	seen[value] = true
+	switch value := value.(type) {
+	case *ssa.Function, *ssa.MakeClosure, *ssa.Parameter, *ssa.FreeVar:
+		return true
+	case *ssa.ChangeType:
+		return routePassKnownValue(value.X, seen)
+	case *ssa.Phi:
+		for _, edge := range value.Edges {
+			if !routePassKnownValue(edge, seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // globalNode is a package-level variable's part of a walk: what its package's initializer does to
@@ -643,6 +872,8 @@ func (pass *routePass) globalNode(global *ssa.Global) *routePassNode {
 		}
 		pass.read(node, instructions)
 		node.globals = slices.DeleteFunc(node.globals, func(other *ssa.Global) bool { return other == global })
+		// A call the initializer makes runs once, before any request, so no request reads through it.
+		node.unresolved = nil
 	}
 	return node
 }
