@@ -169,6 +169,9 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		left = time.Until(deadline)
 	}
 	if left <= 0 {
+		if reservation != nil {
+			reservation.Settle(0)
+		}
 		return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", context.DeadlineExceeded)}
 	}
 	c.Attempts++

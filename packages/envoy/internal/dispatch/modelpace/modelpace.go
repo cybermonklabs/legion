@@ -15,11 +15,15 @@
 // the call is made (Charge).
 //
 // A call's charge holds its whole reply bound, since the reply's length is not known until the
-// reply ends; a provider's own output limit is counted the same way, from max_tokens at the start
-// of a request, and corrected at its end. So once a call ends, its caller settles the charge to
-// the tokens the provider reported the call used (Reservation.Settle): the unused rest goes back
-// to the limiters at once, and the calls waiting on them go as soon as it serves them, rather than
-// when the limiters refill.
+// reply ends; the provider itself counts only the tokens a call used. So once a call ends, its
+// caller settles the charge to the tokens the provider reported the call used
+// (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls waiting on
+// them go as soon as it serves them, rather than when the limiters refill.
+//
+// A call waits in the line of each of its limiters. Each limiter gives the call its tokens as soon
+// as it serves the call and every call before it in its line, and keeps them for the call while it
+// waits for its other limiter, so a call held back by its own caller's ceiling holds no other
+// caller of its deployment back.
 package modelpace
 
 import (
@@ -165,14 +169,14 @@ func (p *Pacer) Join(share Share) *Caller {
 }
 
 // Reserve waits until the caller's share serves a call charged Charge(promptRunes, replyBound),
-// the deployment's limiter and the caller's own ceiling at once, and takes that charge from both.
-// A call waits in line: it takes none of the tokens a call that waits before it on either limiter
-// needs, and it goes once both hold its tokens and theirs, which a refund (Reservation.Settle)
-// can bring before the limiters refill. A call neither could ever serve, or one they cannot serve
-// inside the time ctx has left as they stand, is refused with ErrPastDeadline rather than waited
-// on, since waiting would spend the caller's whole window to make no call; a ctx that ends during
-// the wait ends it with ctx's error. A refused or abandoned call takes no tokens and leaves the
-// line.
+// the deployment's limiter and the caller's own ceiling, and takes that charge from both. A call
+// waits in each limiter's line: it takes none of the tokens a call that waits before it there
+// needs, takes the limiter's tokens as soon as the limiter serves it, and goes once both have,
+// which a refund (Reservation.Settle) can bring before the limiters refill. A call neither could
+// ever serve, or one they cannot serve inside the time ctx has left as they stand, is refused
+// with ErrPastDeadline when it asks rather than waited on, since waiting would spend the caller's
+// whole window to make no call; a ctx that ends during the wait ends it with ctx's error. A
+// refused or abandoned call gives back the tokens it took and leaves the lines.
 func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Reservation, error) {
 	p := c.pacer
 	tokens := Charge(promptRunes, replyBound)
@@ -185,38 +189,52 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 			return nil, ErrPastDeadline
 		}
 	}
-	w := &waiter{tokens: tokens}
-	for _, b := range c.buckets {
+	w := &waiter{tokens: tokens, owed: slices.Clone(c.buckets)}
+	for _, b := range w.owed {
 		b.line = append(b.line, w)
 	}
 	for {
 		now := p.now()
-		var delay time.Duration
-		for _, b := range c.buckets {
-			delay = max(delay, b.wait(now, w))
-		}
-		if delay == 0 {
-			for _, b := range c.buckets {
+		// longest is when the last limiter serves the call, and soonest when the next one does,
+		// at which the call wakes to take that one's tokens.
+		var longest, soonest time.Duration
+		w.owed = slices.DeleteFunc(w.owed, func(b *bucket) bool {
+			delay := b.wait(now, w)
+			if delay == 0 {
 				b.take(w)
+				return true
 			}
+			longest = max(longest, delay)
+			if soonest == 0 || delay < soonest {
+				soonest = delay
+			}
+			return false
+		})
+		if len(w.owed) == 0 {
 			return &Reservation{caller: c, tokens: tokens, waited: now.Sub(start)}, nil
 		}
-		if deadline, ok := ctx.Deadline(); ok && now.Add(delay).After(deadline) {
+		if deadline, ok := ctx.Deadline(); ok && now.Add(longest).After(deadline) {
 			c.leave(w)
 			return nil, ErrPastDeadline
 		}
-		if err := p.sleepLocked(ctx, w, delay); err != nil {
+		if err := p.sleepLocked(ctx, w, soonest); err != nil {
 			c.leave(w)
 			return nil, err
 		}
 	}
 }
 
-// leave takes w out of the line of each of the caller's limiters, and wakes the calls behind it,
-// which no longer wait for its tokens.
+// leave gives back w's tokens to each of the caller's limiters that served w, takes w out of the
+// line of each other one, and wakes the calls waiting on each.
 func (c *Caller) leave(w *waiter) {
+	now := c.pacer.now()
 	for _, b := range c.buckets {
-		b.line = slices.DeleteFunc(b.line, func(waiting *waiter) bool { return waiting == w })
+		if slices.Contains(w.owed, b) {
+			b.line = slices.DeleteFunc(b.line, func(waiting *waiter) bool { return waiting == w })
+		} else {
+			b.refill(now)
+			b.give(w.tokens)
+		}
 		b.wake()
 	}
 }
@@ -272,6 +290,8 @@ func (r *Reservation) Settle(tokens int) {
 // waiter is one call in the line of each limiter it waits on.
 type waiter struct {
 	tokens int
+	// owed are the limiters that have not served the call yet, in whose lines it waits.
+	owed []*bucket
 	// wake ends the waiter's sleep, nil while it is not asleep; woken says a wake ended it.
 	wake  context.CancelFunc
 	woken bool

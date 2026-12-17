@@ -332,3 +332,23 @@ func TestAnInterruptedStreamKeepsItsReservation(t *testing.T) {
 		t.Error("the deployment serves a token after a try whose stream broke, want its whole charge kept")
 	}
 }
+
+// A try the pacer served when the call's time was already spent is never sent, so it gives back
+// its whole charge.
+func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
+	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	m := pacedOn(chatModel(stand.URL, "rewriter"), fake, charge)
+	m.Timeout = time.Nanosecond
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	if !errors.Is(err, context.DeadlineExceeded) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 0 {
+		t.Fatalf("Rewrite = %+v, %v, want one call of no try, ended on its deadline", rewritten.Calls, err)
+	}
+	if requests := len(stand.Requests()); requests != 0 {
+		t.Fatalf("the stand-in got %d requests, want none", requests)
+	}
+	if !holds(t, m.Pace, fake, charge) {
+		t.Errorf("the deployment does not serve its whole quota of %d after a try that was never sent", charge)
+	}
+}

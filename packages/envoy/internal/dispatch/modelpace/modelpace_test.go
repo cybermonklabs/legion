@@ -525,3 +525,63 @@ func TestAnAbandonedWaitHoldsNoCallBehindIt(t *testing.T) {
 		}
 	})
 }
+
+// A caller held back by its own ceiling holds back no other caller of its deployment: the
+// answerer, with the deployment's quota as its own, beside Rewrite and Define's group under a
+// lower ceiling, as the server joins the two, goes once the deployment has refilled what the calls
+// before it took, however long the group's calls wait on the group's ceiling; and a call the
+// deployment cannot serve inside its deadline is refused when it asks, not after it has waited.
+// Each group call is charged a rewrite's 34,000 tokens and each answerer call 10,000.
+func TestACallHeldByItsCeilingHoldsBackNoOtherCallerOfItsDeployment(t *testing.T) {
+	const groupCall, answererCall = 34_000, 10_000
+	for _, row := range []struct {
+		name                    string
+		quota, ceiling, calls   int
+		groupBound, answerBound time.Duration
+		served                  time.Duration
+		refused                 bool
+	}{
+		{name: "no deadlines", quota: 100_000, ceiling: 40_000, calls: 4, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
+		{name: "the answerer's run window", quota: 100_000, ceiling: 40_000, calls: 4, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
+		{name: "a larger quota", quota: 200_000, ceiling: 40_000, calls: 7, answerBound: 30 * time.Second, served: tokensTime(7*groupCall+answererCall-200_000, 200_000)},
+		{name: "group calls bounded at 120 s", quota: 100_000, ceiling: 46_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
+		{name: "a higher ceiling", quota: 100_000, ceiling: 50_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
+		{name: "a deadline the deployment cannot meet", quota: 100_000, ceiling: 40_000, calls: 4, answerBound: 20 * time.Second, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pacer := New(Config{})
+				deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
+				answerer := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.quota, StatesQuota: true})
+				group := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.ceiling})
+				start := time.Now()
+				for range row.calls {
+					go func() {
+						ctx := t.Context()
+						if row.groupBound > 0 {
+							var cancel context.CancelFunc
+							ctx, cancel = context.WithTimeout(ctx, row.groupBound)
+							defer cancel()
+						}
+						_, _ = group.Reserve(ctx, 0, groupCall)
+					}()
+					synctest.Wait()
+				}
+				ctx := t.Context()
+				if row.answerBound > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, row.answerBound)
+					defer cancel()
+				}
+				_, err := answerer.Reserve(ctx, 0, answererCall)
+				took := time.Since(start)
+				switch {
+				case row.refused && (!errors.Is(err, ErrPastDeadline) || took != 0):
+					t.Errorf("the answerer's call ended with %v after %s, want ErrPastDeadline when it asked", err, took)
+				case !row.refused && (err != nil || took != row.served):
+					t.Errorf("the answerer's call ended with %v after %s, want served after %s, once the deployment refilled", err, took, row.served)
+				}
+			})
+		})
+	}
+}
