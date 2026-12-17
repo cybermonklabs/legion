@@ -436,7 +436,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
       A term that comes back to the same pod, as a lease that lapsed and was resumed does, restarts a session's relay only once the run the ended term stopped has handed that session's frames back:
       its naks name the consumer, which the restart creates again under the same name, and a nak that reached the new consumer after it had delivered that message would deliver it once more;
 
-    - the session moves to another machine, or its record leaves consumer delivery: its relay here gives back nothing it held, since the consumer is no longer this listener's to act on, and the relay that takes the session next restarts the consumer at the floor;
+    - the session moves to another machine, or its record leaves consumer delivery or goes (a clean stop, a reap or a lapse): its relay here gives back nothing it held and passes on only the session's `done`, since the consumer is no longer this listener's to act on, and the relay that takes the session next, at its next registration where its record went, restarts the consumer at the floor;
 
     - its session-consumer link drops and comes back.
       The frame's reply and the consumer's acknowledgement ride that one link, so a frame answered under the drop was recorded nowhere, and the relay restarts at the ack floor as soon as the link is back;

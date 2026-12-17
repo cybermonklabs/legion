@@ -583,29 +583,37 @@ const (
 	// this machine's receive term is relayCancelTermEnded. Its consumer is no longer this
 	// listener's to act on either, so the run gives back nothing it held, and passes on no nak or
 	// progress of the session's from the moment this listener found the session gone elsewhere
-	// (relayRun.disowned): the relay that takes the session next, another machine's or this one's at
-	// the session's next registration on consumer delivery, restarts the consumer at its ack floor
-	// and sends each message once more (sessionRelays.handOver, sessionRelays.onReply).
+	// (disowns, relayRun.disowned): the relay that takes the session next, another machine's or
+	// this one's at the session's next registration on consumer delivery, restarts the consumer at
+	// its ack floor and sends each message once more (sessionRelays.handOver,
+	// sessionRelays.onReply).
 	relayCancelNotOurs
 	// relayCancelSessionGone: the session has no record in the cache, so no listener relays it
-	// (sessionRelays.wanted). A clean stop (sessionDelivery.deleteAfterAnswer,
-	// session_consumer_delete.go) and the session reaper (session.SessionReaper.DeleteConsumer)
-	// each delete the session's consumer with the record they delete, which is where most relays
-	// end, a clean stop being where most sessions end; the messages the run gives back are naked
-	// into a consumer the server no longer holds, which drops them, and nothing reports that, a
-	// nak being a publish the server answers nothing to. A record that lapsed out of the bucket
-	// instead leaves the consumer standing with those messages on it for as long as it stands:
-	// the reaper judges the records the cache holds, and a record whose bucket age is under the
-	// gone horizon leaves that cache before a pass of it judges the session gone. A bucket
-	// `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge), past the
-	// default horizon (session.GoneHorizon), but one an older build created keeps a record five
-	// minutes until ENVOY_SESSION_MAX_AGE raises it.
+	// (sessionRelays.wanted) until the session registers again, through this listener or through
+	// another machine's. Its consumer is no longer this listener's to act on either, as for
+	// relayCancelNotOurs (disowns): the relay that takes the session at that registration may be
+	// another machine's, which no term of this machine's bounds, and its restart at the ack floor
+	// can create the consumer again under the same name before a nak of this run's lands there. So
+	// the run gives back nothing it held and passes on only the session's done.
+	// A clean stop (sessionDelivery.deleteAfterAnswer, session_consumer_delete.go) and the session
+	// reaper (session.SessionReaper.DeleteConsumer) each delete the session's consumer with the
+	// record they delete, which is where most relays end, a clean stop being where most sessions
+	// end, and nobody is delivered the messages the run held. A record that lapsed out of the
+	// bucket instead leaves the consumer standing with those messages awaiting their ack for as
+	// long as it stands: the reaper judges the records the cache holds, and a record whose bucket
+	// age is under the gone horizon leaves that cache before a pass of it judges the session gone.
+	// A bucket `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge),
+	// past the default horizon (session.GoneHorizon), but one an older build created keeps a
+	// record five minutes until ENVOY_SESSION_MAX_AGE raises it.
 	// The sweep is what ends such a consumer, one pass after the record left the bucket
 	// (sessionConsumerSweep), and the stream's inactive threshold
 	// (bus.SessionConsumerInactiveThreshold) is the backstop behind the sweep; until one of them
 	// takes it, the session is delivered those messages when it registers again, which is what a
-	// laptop that slept through its heartbeats does. The cache reports a record deleted and one
-	// lapsed the same way, so the hand-over line names both (relayHandOverLines).
+	// laptop that slept through its heartbeats does: the restart of the relay that takes it then
+	// finds them awaiting their ack and creates the consumer again at its ack floor
+	// (sessionRelays.restart), so none waits out the consumer's ack wait. The cache reports a
+	// record deleted and one lapsed the same way, so the hand-over line names both
+	// (relayHandOverLines).
 	relayCancelSessionGone
 	// relayCancelNewEpoch: the session registered with a new epoch, so a run starting at the ack
 	// floor replaced this one.
@@ -639,6 +647,22 @@ func (r relayCancelReason) String() string {
 // (context.WithCancelCause), which takes an error.
 func (r relayCancelReason) Error() string { return r.String() }
 
+// disowns reports whether a run cancelled for r has lost its session's consumer as well as its
+// session: the session moved to another listener or left consumer delivery (relayCancelNotOurs),
+// or has no record, so the relay that takes it next is that of whichever listener it registers
+// through again (relayCancelSessionGone). Either relay can be another machine's, whose restart
+// at the ack floor creates the consumer again under the same name in the fixed naming mode, where
+// a nak of this run's would name that relay's own delivery of the message (nats-server v2.15.1
+// server/consumer.go:3254-3261, processNak) and send it to the session again behind later ones,
+// and no term of this machine's bounds when that restart comes. So such a run gives back nothing
+// it held (sessionRelays.handOver) and, from the moment this listener found the session gone,
+// passes on only the session's done (relayRun.disowned, sessionRelays.onReply). The other reasons
+// leave the session this machine's, and a run stopped for one of them gives back and passes on
+// inside its term's hand-over bound (sessionRelays.handOverLeft).
+func (r relayCancelReason) disowns() bool {
+	return r == relayCancelNotOurs || r == relayCancelSessionGone
+}
+
 // relayHandOverLines is what the one hand-over line of a run that lost its session says for the
 // reason it lost it (relayCancelReason): whole once it has given the server back every message it
 // held and the server confirmed it, failed when a nak of one of them, the drain of its pull or
@@ -646,22 +670,22 @@ func (r relayCancelReason) Error() string { return r.String() }
 // sessionRelays.confirmGiveBack). A hand-over whose bound ran out first writes
 // relayHandOverPastBoundLine instead, whatever the reason.
 //
-// A session whose record is gone gets lines of its own because no listener relays it
-// (sessionRelays.wanted), so the messages the run gives back wait on its consumer instead of
+// A run whose reason disowns the session's consumer (disowns) is given nothing back, and its lines
+// say so: whole once the server confirmed its pull's end, failed when it did not. A session whose
+// record is gone gets lines of its own because no listener relays it (sessionRelays.wanted), so
+// the messages the run held wait on its consumer for the session's next registration instead of
 // going to a next owner. What becomes of them turns on how the record went: a stop or a reap
-// took the consumer with the record and the server drops the naks, while a record that lapsed
-// leaves the consumer standing and the session is delivered those messages when it registers
-// again (relayCancelSessionGone). The line names both, since the run has nothing to tell the
-// two apart by and a sleeping laptop's line reads as loss otherwise. A session that is no longer
-// this listener's to relay (relayCancelNotOurs) is given nothing back, and its lines say so: whole
-// once the server confirmed its pull's end, failed when it did not. The other reasons leave the
-// session's record and its consumer where they are, so the naks have the server deliver those
-// messages to that consumer's next pull at once.
+// took the consumer with the record, and nobody is delivered them, while a record that lapsed
+// leaves the consumer standing and the session is delivered them when it registers again
+// (relayCancelSessionGone). The line names both, since the run has nothing to tell the two apart
+// by and a sleeping laptop's line reads as loss otherwise. The other reasons leave the session's
+// record and its consumer where they are, so the naks have the server deliver those messages to
+// that consumer's next pull at once.
 func relayHandOverLines(reason relayCancelReason) (whole, failed string) {
 	switch reason {
 	case relayCancelSessionGone:
-		return "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record",
-			"session relay stopped; it could not give the server back every message it held, and the session has no record, so nothing relays it; the messages it held stand on the session's consumer, those it could not give back only once their ack wait passes, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
+		return "session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record",
+			"session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing, and the server did not confirm the end of its pull: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
 	case relayCancelNotOurs:
 		return "session relay stopped; the session is no longer this listener's to relay, so it gave the server back nothing: the relay that takes the session next restarts its consumer at the ack floor and sends each message this run held once more",
 			"session relay stopped; the session is no longer this listener's to relay, so it gave the server back nothing, and the server did not confirm the end of its pull: the relay that takes the session next restarts its consumer at the ack floor and sends each message this run held once more"
@@ -734,10 +758,11 @@ type relayRun struct {
 	listedAt uint64
 	// outstanding holds the run's frames awaiting done or nak, by token; unanswered holds, in the
 	// order they were sent, its frames the session may not have answered yet. disowned is set once
-	// this listener found the run's session no longer its own because it moved to another listener
-	// or left consumer delivery (relayCancelNotOurs), at the loop's stop of the run (stopRun) or at
-	// the run's hand-over for that reason (handOver): from then a reply to one of its frames is
-	// passed on to the consumer only as a done (onReply). All three under sessionRelays.framesMu.
+	// this listener found the run's session no longer its own because it moved to another listener,
+	// left consumer delivery or has no record (relayCancelReason.disowns), at the loop's stop of
+	// the run (stopRun) or at the run's hand-over for that reason (handOver): from then a reply to
+	// one of its frames is passed on to the consumer only as a done (onReply). All three under
+	// sessionRelays.framesMu.
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
 	disowned    bool
@@ -1311,11 +1336,11 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 
 // stopRun cancels sessionID's run for reason and takes it out of relays with no run in its place,
 // keeping its done for the session's next run to wait for (stopped). A run stopped because its
-// session is no longer this listener's (relayCancelNotOurs) is disowned before it is cancelled, so
-// no nak or progress of the session's reaches the consumer from this stop on, though the run's own
-// hand-over comes only once it has seen the cancellation (disown).
+// session is no longer this listener's, or has no record (relayCancelReason.disowns), is disowned
+// before it is cancelled, so no nak or progress of the session's reaches the consumer from this
+// stop on, though the run's own hand-over comes only once it has seen the cancellation (disown).
 func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) {
-	if reason == relayCancelNotOurs {
+	if reason.disowns() {
 		m.disown(run)
 	}
 	run.cancel(reason)
@@ -1573,7 +1598,10 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			// A run that holds a lost pull here has lost its session as surely as a cancelled
 			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
 			// run that returned with no hand-over would leave every message it holds to its ack
-			// wait. So it hands them over now, naming the reason the lookup gave.
+			// wait. So it hands them over now, naming the reason the lookup gave; for a session
+			// that moved away or has no record the hand-over gives nothing back and ends the pull,
+			// and the relay that takes the session next sends them once more at its restart at
+			// the ack floor (relayCancelReason.disowns).
 			if run.lost != nil && ctx.Err() == nil {
 				m.handOver(run, run.lost, why)
 				run.lost = nil
@@ -2544,10 +2572,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // settleStoppedFrames); any other loss returns them at once.
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
 	sessionID := run.sessionID
-	// A run whose own lookup found its session gone to another listener reaches here with no stop
-	// of the loop's before it (relay), so it is disowned here too, before it reads the replies its
-	// connection holds (readReplies): no nak or progress of the session's passes from here.
-	if reason == relayCancelNotOurs {
+	// A run whose own lookup found its session gone to another listener, or its record gone,
+	// reaches here with no stop of the loop's before it (relay), so it is disowned here too, before
+	// it reads the replies its connection holds (readReplies): no nak or progress of the session's
+	// passes from here (disowns).
+	if reason.disowns() {
 		m.disown(run)
 	}
 	if m.handOverBegins != nil {
@@ -2606,17 +2635,18 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// pull holds stays unanswered. A hand-back that sent naks is confirmed by the server inside the
 	// bound (confirmGiveBack).
 	//
-	// A session that is no longer this listener's to relay (relayCancelNotOurs) is given nothing
-	// back at all: its frames are forgotten and what the pull holds stays unanswered, so the relay
-	// that takes the session next sends each once more at its restart at the ack floor. That relay
-	// may be another machine's, whose restart can have created the consumer again under the same
-	// name before a nak of this run's would land, and the nak would then name its own delivery of
-	// the message, as above. The run is disowned (relayRun.disowned), so the replies read above
-	// passed on the session's done alone, not its nak or progress.
+	// A session that is no longer this listener's to relay, or that has no record, is given
+	// nothing back at all (disowns): its frames are forgotten and what the pull holds stays
+	// unanswered, so the relay that takes the session next sends each once more at its restart at
+	// the ack floor. That relay may be another machine's, whose restart can have created the
+	// consumer again under the same name before a nak of this run's would land, and the nak would
+	// then name its own delivery of the message, as above. The run is disowned
+	// (relayRun.disowned), so the replies read above passed on the session's done alone, not its
+	// nak or progress.
 	dropped := m.endFrames(run)
 	var returned int
 	var err error
-	if reason == relayCancelNotOurs {
+	if reason.disowns() {
 		err = detached
 	} else {
 		returned, err = m.release(sessionID, dropped)
@@ -3107,23 +3137,20 @@ func (m *sessionRelays) outstanding(run *relayRun) int {
 // owner is delivered them at once rather than after their ack wait (bus.SessionConsumerAckWait).
 // dropped is what ending the run's frames left (endFrames): everything the run had out, or, on a
 // term's end, what the settle left unanswered (settleStoppedFrames, whose doc has that rule). A
-// session whose record is gone has no owner at all, since no listener relays a session with no
-// record: the naks of such a hand-over reach the consumer a lapsed record leaves standing, which
-// holds those messages for the session's next registration, and are publishes the server drops
-// where a stop or a reap took the consumer with the record; the run's line says both
-// (relayCancelSessionGone, relayHandOverLines). A nak is safe to repeat as far as the server
-// goes, since the session consumer sets MaxDeliver = -1 (internal/bus/session_consumers.go,
-// applySettings): a message returned here spends no server redelivery budget. Each delivery
-// still raises the message's delivery count, which the nak ladder climbs by (relayNakDelayFor),
-// so a message handed over to a next owner whose pull waits on the same consumer is naked a rung
-// higher the next time the session refuses it. A next owner that starts through restart
-// recreates the consumer, so where every hand-over nak reaches the consumer before the restarted
-// next owner's pull request does, the count and the ladder start again at 1; handOver says when a
-// later nak brings the message back as delivery 2. Each nak is sent only while the hand-over bound
-// holds, read just before it (giveBackBound, handOverLeft): past it the frames left are not naked
-// and the error says so (bus.ErrSessionPullBound). It returns how many messages it returned, and
-// the naks that failed or the bound refused as one error, so that the run's one hand-over line can
-// say whether the hand-over was whole rather than claiming it was.
+// run whose session moved away or has no record returns nothing (relayCancelReason.disowns,
+// handOver), so every hand-back here is of a session this machine still relays. A nak is safe to
+// repeat as far as the server goes, since the session consumer sets MaxDeliver = -1
+// (internal/bus/session_consumers.go, applySettings): a message returned here spends no server
+// redelivery budget. Each delivery still raises the message's delivery count, which the nak ladder
+// climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits on the
+// same consumer is naked a rung higher the next time the session refuses it. A next owner that
+// starts through restart recreates the consumer, so where every hand-over nak reaches the consumer
+// before the restarted next owner's pull request does, the count and the ladder start again at 1;
+// handOver says when a later nak brings the message back as delivery 2. Each nak is sent only
+// while the hand-over bound holds, read just before it (giveBackBound, handOverLeft): past it the
+// frames left are not naked and the error says so (bus.ErrSessionPullBound). It returns how many
+// messages it returned, and the naks that failed or the bound refused as one error, so that the
+// run's one hand-over line can say whether the hand-over was whole rather than claiming it was.
 func (m *sessionRelays) release(sessionID string, dropped []*relayFrame) (int, error) {
 	// The frames are naked in the order they were sent, which is stream order except for a
 	// message the session naked and the relay sent again. The sequence breaks ties when the
@@ -3182,18 +3209,19 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 //
 // A progress or a nak is passed on only while no other pod may act on the session's consumer
 // (handOverLeft), and only while the session is still this listener's: a frame of a run whose
-// session moved to another listener (relayRun.disowned) passes on neither, since that listener's
-// relay may already have restarted the consumer. Past either the reply sends the server nothing and
-// the frame stays awaited, so the run's settle leaves it in doubt and its hand-over gives it back no
-// more, and the pod that relays the session next sends it once more. A nak past the bound could
-// reach a consumer that pod created again under the same name and redeliver the message behind
-// later ones (processNak, see handOverLeft), and a progress would hold back that pod's own
-// redelivery of it. A done is acked whatever the bound and whoever holds the session: the session
-// holds that message, and the server acks by stream sequence only and ignores an ack above the
-// consumer's delivery pointer (nats-server v2.15.1 server/consumer.go:3759-3803,
-// processAckMsgLocked), so on a consumer created again the ack can only drop a redelivery of a
-// message the session already took; it cannot lose, repeat or reorder one. A received sends the
-// server nothing, so it too marks the frame answered whatever the bound.
+// session moved to another listener or has no record (relayRun.disowned) passes on neither, since
+// the relay that takes the session next, another machine's among them, may already have restarted
+// the consumer. Past either the reply sends the server nothing and the frame stays awaited, so the
+// run's settle leaves it in doubt and its hand-over gives it back no more, and the pod that relays
+// the session next sends it once more. A nak past the bound could reach a consumer that pod
+// created again under the same name and redeliver the message behind later ones (processNak, see
+// handOverLeft), and a progress would hold back that pod's own redelivery of it. A done is acked
+// whatever the bound and whoever holds the session: the session holds that message, and the
+// server acks by stream sequence only and ignores an ack above the consumer's delivery pointer
+// (nats-server v2.15.1 server/consumer.go:3759-3803, processAckMsgLocked), so on a consumer
+// created again the ack can only drop a redelivery of a message the session already took; it
+// cannot lose, repeat or reorder one. A received sends the server nothing, so it too marks the
+// frame answered whatever the bound.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if m.beforeReply != nil {
 		m.beforeReply()

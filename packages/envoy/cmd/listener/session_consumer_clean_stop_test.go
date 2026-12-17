@@ -312,15 +312,15 @@ func TestACleanStopDeletesTheConsumerOfACallerThatHungUpOnceItsRecordWasGone(t *
 // A relay whose session was deregistered tells an operator that nobody is delivered the
 // messages it held, and never that they are delivered again at the consumer's next pull. The
 // stop deletes the session's record, which cancels the relay (sessionRelays.apply), and that
-// same stop deletes the session's consumer (sessionDelivery.deleteAfterAnswer), so the naks of the
-// hand-over reach a consumer the server no longer holds and it drops them: a nak is a publish
-// the server answers nothing to, so every one of them is reported returned while nothing
-// delivers those messages, at once or after the consumer's ack wait. This is where most relays
-// end, a clean stop being where most sessions end, so the line that promises a further
-// delivery would have an operator wait for one that never comes. That line names the lapse
-// beside this case, the run having nothing to tell the two apart by (relayHandOverLines), and
-// TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands holds the half of it this
-// row does not.
+// same stop deletes the session's consumer (sessionDelivery.deleteAfterAnswer), so nothing
+// delivers those messages, at once or after the consumer's ack wait; the relay gives a session
+// with no record nothing back (relayCancelReason.disowns), and its line names the restart at the
+// next registration only beside the stop that leaves none. This is where most relays end, a clean
+// stop being where most sessions end, so the line that promises a further delivery would have an
+// operator wait for one that never comes. That line names the lapse beside this case, the run
+// having nothing to tell the two apart by (relayHandOverLines), and
+// TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands holds the half of it this row
+// does not.
 //
 // The row reads the line's words, its reason and its count (requireHandOverOfAGoneSession),
 // since those are what a reader and an alert key on. What is its own is the absence of either
@@ -375,11 +375,11 @@ func handOverLineNaming(t *testing.T, logs, sessionID string) map[string]any {
 // (relayHandOverLines, relayCancelSessionGone). The two rows hold this copy of the wording rather
 // than reading relayHandOverLines, so a change to what the listener writes is read against what
 // each of them says the line means.
-const handOverRecordGoneLine = "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
+const handOverRecordGoneLine = "session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
 
 // relayHoldingOneMessage registers a session in consumer mode on a new relay rig and leaves its
 // relay holding one message delivered and unacked, which is where both hand-over rows start: the
-// session's record goes next, and that one message is what the hand-over line counts returned.
+// session's record goes next, and that one message is what the hand-over gives nothing back of.
 // A nil answer leaves the stand-in silent, so the frame stays outstanding and its message stays
 // delivered and unacked. The relay's clock does not move, so its receipt deadline cannot pass
 // before the record goes. It returns the rig, the session, its stand-in and the message held.
@@ -397,9 +397,10 @@ func relayHoldingOneMessage(t *testing.T, prefix string) (*relayRig, string, *se
 
 // requireHandOverOfAGoneSession fails the test unless the one hand-over line sessionID's
 // cancelled relay wrote is the line of a session with no record: its words, the reason
-// session_gone, and the one message the relay held counted returned. went is how that record
-// went, which the failures name. It answers the log it read the line from, taken once the line is
-// in it, so a row reads what else the run wrote from the same log.
+// session_gone, and nothing counted returned, since a relay gives a session with no record back
+// nothing it held (relayCancelReason.disowns). went is how that record went, which the failures
+// name. It answers the log it read the line from, taken once the line is in it, so a row reads
+// what else the run wrote from the same log.
 func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went string) string {
 	t.Helper()
 	awaitLogLine(t, rig, "session relay stopped;")
@@ -412,8 +413,8 @@ func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went 
 		t.Fatalf("the hand-over line of the %s session %s names reason %#v, want session_gone: the cache holds no record of it", went, sessionID, report["reason"])
 	}
 	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
-	if returned, ok := report["returned"].(float64); !ok || returned != 1 {
-		t.Fatalf("the hand-over line of the %s session %s counts returned %#v, want the number 1: the relay held one message:\n%v", went, sessionID, report["returned"], report)
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of the %s session %s counts returned %#v, want the number 0: the relay gives a session with no record back nothing of the message it held:\n%v", went, sessionID, report["returned"], report)
 	}
 	return logs
 }

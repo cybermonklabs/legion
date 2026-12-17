@@ -57,6 +57,12 @@ body: |-
     pod had created again under the same name and have the message delivered again, behind later
     messages. A relay whose session moved to another machine gives nothing back, and from the
     moment its listener finds the session gone elsewhere it passes on the session's `done` alone.
+    So does a relay whose session's record went (a clean stop, a reap or a lapse): the session can
+    register again through another machine, whose relay's restart can create the consumer again
+    under the same name before such a NAK lands. Its line now reads `session relay stopped; the
+    session has no record, so nothing relays it and it gave the server back nothing: ...`, and a
+    lapsed session is delivered the messages it held at its next registration's restart of the
+    consumer at the ack floor, which creates that consumer again since they still await their ack.
     A pod whose receive term ended also no longer forwards a session's messages. Before this
     change, its pull request could still wait at the server after the term ended. The pod then
     forwarded a message the server delivered to it, and the term's end left that message
