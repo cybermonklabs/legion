@@ -11,12 +11,8 @@ import { join } from "node:path";
 
 import type { BrowserContext, CDPSession, Page } from "@playwright/test";
 
-import {
-  FIRST_LOAD_BYTES_BOUND,
-  FIRST_LOAD_CAP_MS,
-  FIRST_LOAD_QUIET_MS,
-  FIRST_SCREEN_BOUND_MS,
-} from "../web/src/lib/first-load";
+import { FIRST_LOAD_CAP_MS, FIRST_LOAD_QUIET_MS } from "../web/src/lib/first-load";
+import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS } from "../web/src/lib/timing-contract";
 
 /** The most one act may take, from its event's `timeStamp` to its result's frame. */
 export const PRESS_BOUND_MS = 200;
