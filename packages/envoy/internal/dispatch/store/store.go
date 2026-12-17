@@ -503,7 +503,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return nil
+	return s.grantVersionTable(ctx, run)
 }
 
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
