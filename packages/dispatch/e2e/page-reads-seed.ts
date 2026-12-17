@@ -70,6 +70,7 @@ export const INFRA_SHAPE = {
  *  percentiles, read at 12:43Z: INFRA's issue titles. */
 const TITLE_LENGTHS = [11, 93, 113, 135, 156, 300, 420] as const;
 const QUANTILES = [0, 0.25, 0.5, 0.75, 0.9, 0.99, 1] as const;
+const RANK_TAIL = 93;
 
 /** The length at `share` of the way through a field's lengths, read between production's
  *  percentiles. */
@@ -198,12 +199,12 @@ function creatorOf(number: number): Actor {
     id: `0000a253-ec00-7000-8000-${String(number).padStart(12, "0")}`,
     kind: "session",
     origin: {
-      cwd: `/work/worktrees/load/${wordsOf(14, number)}`,
-      host: `box-${number % 17}`,
-      machine: `machine-${number % 23}`,
+      cwd: `/work/worktrees/legion/load-${number % 211}/packages/dispatch/${wordsOf(40, number)}`,
+      host: `dev-box-${wordsOf(12, number)}-${number % 17}`,
+      machine: `machine-${wordsOf(16, number + 1)}-${number % 23}`,
       pane: `%${number % 97}`,
-      session_title: wordsOf(40, number + 3),
-      tmux: `load-${number % 31}`,
+      session_title: wordsOf(200, number + 3),
+      tmux: `load-${wordsOf(12, number + 2)}-${number % 31}`,
     },
     proven: true,
   } as Actor;
@@ -247,7 +248,9 @@ function issueRow(project: string, number: number, total: number, status: string
     `${sqlLiteral(JSON.stringify(creatorOf(number)))}::jsonb`,
     sqlLiteral(SEED_READER),
     priority,
-    sqlLiteral(`a${number.toString(36).padStart(6, "0")}`),
+    // INFRA's ranks are fractional ones about 100 characters long, by the bytes its list carries
+    // for them (982,025 for 9,235 issues): a fixed tail keeps the order the head gives.
+    sqlLiteral(`a${number.toString(36).padStart(6, "0")}${"V".repeat(RANK_TAIL)}`),
     status === "done" ? `now() - interval '${number} minutes'` : "null",
   ].join(", ")})`;
 }
