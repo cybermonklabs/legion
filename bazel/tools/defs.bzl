@@ -79,6 +79,12 @@ TOOLS = {
         data = ["//bazel/postgres:postgres"],
     ),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
+    # yaml package, so `import yaml` reads the release its row pins and no host copy.
+    "pyyaml": struct(
+        dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
+        data = ["@pyyaml//:yaml"],
+    ),
     # quint on PATH, and QUINT_HOME, where Quint and modelreplay find its pinned evaluator at
     # rust-evaluator-v<version>/quint_evaluator, so Quint downloads nothing.
     "quint": struct(

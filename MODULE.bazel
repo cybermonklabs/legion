@@ -297,6 +297,17 @@ ci_tools_archive(
     strip_prefix = "lean-{version}-linux_aarch64",
 )
 
+# PyYAML's yaml package, the source distribution's lib/ directory: pure Python, so one repository
+# serves both CPUs. Its root, the directory of ci_tools_row.txt, is what PYTHONPATH names
+# (bazel/tools/defs.bzl's pyyaml tool).
+ci_tools_archive(
+    name = "pyyaml",
+    build_file_content = 'filegroup(name = "yaml", srcs = glob(["yaml/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyyaml",
+    strip_prefix = "pyyaml-{version}/lib",
+)
+
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
 # .github/actions/install-omp holds it. The fork publishes a linux-x64 archive alone.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
