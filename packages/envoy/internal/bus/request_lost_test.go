@@ -195,14 +195,14 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 
 // lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
 // JetStream context a start is given on it, opened with the MaxWait the listener and Dispatch open
-// theirs with (RequestTimeout): the row hands it to EnsureKeyValue, which sends a create or an
-// update the server leaves unanswered again only once nats.go ends that send at that wait
-// (sentAgain, updateStream). A row of this file times a request lost with its connection against
-// the call's own deadline, which BoundedOn ends the call at whatever the context's wait, so neither
-// the client nor the context runs on a test's clock (relayedJetStream's rows do). While the test's
-// give-up is still ahead, the client's request wait (WithRequestWait) and start hang guard are the
-// time left to that give-up (answered), so a loaded runner ends no setup step on the bus's own
-// bounds.
+// theirs with (RequestTimeout): the row hands it to EnsureKeyValue, which, once nats.go ends an
+// unanswered send at that wait, sends a create again (sentAgain) and reads the stream back after an
+// update, sending it again only if the stream does not hold it (updateStream). A row of this file
+// times a request lost with its connection against the call's own deadline, which BoundedOn ends
+// the call at whatever the context's wait, so neither the client nor the context runs on a test's
+// clock (relayedJetStream's rows do). While the test's give-up is still ahead, the client's request
+// wait (WithRequestWait) and start hang guard are the time left to that give-up (answered), so a
+// loaded runner ends no setup step on the bus's own bounds.
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{relay.URL()}, answered(t)...)
@@ -210,8 +210,9 @@ func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
-	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -309,8 +310,9 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
-	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -364,8 +366,9 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		key    = "ses_read_beside"
 	)
 	conn := testnats.Connect(t, testnats.URL(t))
-	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
-	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -1412,7 +1415,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			t.Cleanup(client.Close)
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
-			// watched receives the context of the request's publish as it begins
+			// watched receives the context of the request's publish before the publish is sent
 			// (beforeConfirmedPublish), which the watch of its connection ends at the loss.
 			watched := make(chan context.Context, 1)
 			begins := func(requestCtx context.Context) {

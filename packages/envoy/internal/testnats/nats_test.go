@@ -883,12 +883,12 @@ const (
 // reloadRequestStep bounds how long each request of TestAReloadUnderJetStreamRequestsAnswersEveryOne
 // waits for its answer: a minute. The two waits through which one Reload holds a connection's bytes
 // (relay.hold's wait for every connection to stop at a message boundary, and relay.barrier's wait
-// for the server's answers to the relay's PINGs) end at testDeadline as the Reload begins
-// (relay.await), with no cap of their own, so the step is a hang guard, not a proof that an answer
-// was lost: the hold also lasts while the server reloads, and a request can wait through more than
-// one reload in a row. Requests the holds only delay are answered far sooner: a copy of this row
-// with a 15 s wait per request, run 32,520 times plain, under -race and beside up to 16 busy loops,
-// runs out of that wait only where nats-server drops the answers (below).
+// for the server's answers to the relay's PINGs) end at testDeadline, read once by each Reload
+// (boundOf, relay.await), with no cap of their own, so the step is a hang guard, not a proof that an
+// answer was lost: the hold also lasts while the server reloads, and a request can wait through
+// more than one reload in a row. No verdict reads its length: a request the holds delay waits as
+// long as they and the reloads behind them take, and one whose answer nats-server drops (below)
+// never gets one.
 const reloadRequestStep = time.Minute
 
 // A reload under clients' JetStream requests answers every request and keeps every connection, and
@@ -904,11 +904,11 @@ const reloadRequestStep = time.Minute
 // testDeadline read once before the connects (boundOf, left). A request that draws none in its
 // step fails the test by name at once, and its requester sends another, so the reloads still run
 // under requests; one whose step that end cut fails the test naming the end. No request and no
-// reload starts past it, and each Reload's hold and barrier wait until testDeadline as that Reload
-// begins, which is no earlier. So a lost answer costs this test about one step, where a request
-// with no step of its own waits to that end and holds every later test of the package until then,
-// and one with no end at all waits to the binary's deadline, leaving the package's last tests no
-// time.
+// reload starts past it, and each Reload's hold and barrier wait until testDeadline, read again by
+// that Reload, which is no earlier. So a lost answer costs this test about one step, where a
+// request with no step of its own waits to that end and holds every later test of the package
+// until then, and one with no end at all waits to the binary's deadline, leaving the package's
+// last tests no time.
 //
 // Before the requesters start, one request is sent until it is answered, each send bounded by
 // readWait, cut to what is left of the same end, and sent again until that end (until). That works
@@ -920,11 +920,9 @@ const reloadRequestStep = time.Minute
 // published before the subscription exists, matches nothing and is dropped; nothing sends it again.
 // The global account's $JS.API.INFO requests go through the system account's $JS.API.> export,
 // and the requesters start 32 first requests from four connections at once, so without that one
-// answer, which reaches the client only through the subscription, a run can lose a connection's
-// first answers: at GOMAXPROCS=2 under load, about one run in 3,200 loses all eight of a
-// connection's first requests, sent before the first reload, while the system account still holds
-// their eight response mappings. The awaited request can go once nats-server subscribes to the
-// prefix before it hands the prefix out.
+// answer, which reaches the client only through the subscription, the first requests of a
+// connection can take the prefix before its subscription exists and lose their answers. The
+// awaited request can go once nats-server subscribes to the prefix before it hands the prefix out.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)

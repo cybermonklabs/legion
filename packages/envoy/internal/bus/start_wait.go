@@ -445,21 +445,15 @@ func unansweredUntil(sends int, last, ended error) error {
 // STREAM.INFO) before it takes that read as lost and reads again (readAgain, awaitStream). A read
 // a member answers takes milliseconds, and a read it loses never gets an answer at all, so the
 // caller's own JetStream wait, ten seconds, would hold the start that long after the fact it waits
-// for is already true. It is three times 209 ms, the slowest answer a read draws in this
-// measurement, the sizing docs/testing.md gives a bound of this kind: 448 fresh three-member
-// clusters of nats-server v2.15.1, 64 and then 128 at a time on a machine of 288 CPUs at a
-// one-minute load of 566 to 685, each with another start's three-copy create landing while its
-// first leader election is held 11 s, and a start on another member reading the stream every 25
-// ms until it has had a leader for 2 s. Of the 167,230 reads that makes, 153 draw no answer within
-// ten seconds, in 150 of the 448 rounds. Three times 209 ms is 627 ms.
+// for is already true.
 //
 // The limit decides no result. Each read the server leaves unanswered doubles the next one's
-// limit, up to RequestTimeout (readLimit.lost), so a server that answers slower than the
-// measurement is waited for at the caller's own wait after a few reads, and only the start's hang
-// guard ends the wait. Each read the server answers sets the next one's limit to three times that
-// read's own time, the same sizing, and never under this one (readLimit.answered): lost reads early
-// in a run of reads do not make a lost read later in it cost more, and a server that answers every
-// read late keeps a limit above its delay, so no read of it is cut and read again.
+// limit, up to RequestTimeout (readLimit.lost), so a server that answers slower than this limit is
+// waited for at the caller's own wait after a few reads, and only the start's hang guard ends the
+// wait. Each read the server answers sets the next one's limit to three times that read's own
+// time, and never under this one (readLimit.answered): lost reads early in a run of reads do not
+// make a lost read later in it cost more, and a server that answers every read late keeps a limit
+// above its delay, so no read of it is cut and read again.
 const firstReadLimit = 630 * time.Millisecond
 
 // firstReadLimitKey is the context key a test that counts a start's requests sets its first read

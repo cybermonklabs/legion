@@ -24,17 +24,18 @@ const (
 // kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
 // its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
 // the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. That wait is
-// each send's own and no subject of a row: the bucket's open sends a create or an update the server
-// leaves unanswered again only once nats.go ends that send at it (start_wait.go sentAgain,
-// stream.go updateStream), so it keeps a per-send bound rather than the time left to the test's
-// give-up. Every request of that setup is answered before it returns, so an observer a row
-// subscribes after it (jetStreamPlaceArrivals) sees only the row's own request. config, when not
-// nil, changes the bucket's configuration.
+// each send's own and no subject of a row: once nats.go ends an unanswered send at it, the bucket's
+// open sends a create again (start_wait.go sentAgain) and reads the stream back after an update,
+// sending it again only if the stream does not hold it (stream.go updateStream), so it keeps a
+// per-send bound rather than the time left to the test's give-up. Every request of that setup is
+// answered before it returns, so an observer a row subscribes after it (jetStreamPlaceArrivals)
+// sees only the row's own request. config, when not nil, changes the bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
-	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
-	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)

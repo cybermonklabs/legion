@@ -697,7 +697,8 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // While a bind's request is in flight, an in-place reconnect's restore and its run of the
 // reconnect hooks do not wait for it. A reconnect can lose that request, which JetStream then waits
 // out for 10 s, and a listener's bind attempts run every 2 s through its bind wait; a restore that
-// waited for the bind left the stores /v1 and the role lane read on the old watchers for those 10 s.
+// waited for the bind would leave the stores /v1 and the role lane read on the old watchers for
+// those 10 s.
 // The registration that bind leaves is not lost and not bound twice: the recovery the reconnect
 // starts binds it once the bind in flight has failed, and a message reaches its handler once. A
 // registration left to its bind in flight is the design working, not a failure, so nothing on the
@@ -712,9 +713,10 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // still ahead, the client's request wait, which each JetStream request it runs under a context
 // with no deadline takes, is the time left to that give-up (bus.Answered), read once as the client
 // is made, since the row needs the others answered and answers the lost lookup itself. nats.go
-// waits shortReconnectWait, not the bus's second, before it redials in place (WithReconnectWait):
-// the row waits for the reconnect and reads no duration. The recovery's back-off runs on the
-// client's clock (WithClock), a fake the row moves past it once it is armed.
+// redials in place after about shortReconnectWait, the base interval WithReconnectWait sets in
+// place of the bus's second, with nats.go's default jitter added: the row waits for the reconnect
+// and reads no duration. The recovery's back-off runs on the client's clock (WithClock), a fake the
+// row moves past it once it is armed.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)

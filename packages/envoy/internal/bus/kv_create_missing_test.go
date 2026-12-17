@@ -17,18 +17,18 @@ import (
 
 // serverJetStream is a connection to uri and two JetStream contexts on it. js is opened with the
 // MaxWait the listener and Dispatch open theirs with (RequestTimeout), for the rows to hand to a
-// start (CreateCopiedBucket, CreateMissingCopiedBucket), which sends a create or an update the
-// server leaves unanswered again only once nats.go ends that send at that wait (start_wait.go
-// sentAgain, stream.go updateStream). Each request of setup waits the span testnats.MaxWait reads
-// once, to the end of a wait on the server's own fact: setup is for the rows' own creates and
-// reads, which are sent once and need answers.
+// start (CreateCopiedBucket, CreateMissingCopiedBucket), which, once nats.go ends an unanswered
+// send at that wait, sends a create again (start_wait.go sentAgain) and reads the stream back after
+// an update, sending it again only if the stream does not hold it (stream.go updateStream). Each
+// request of setup waits the span testnats.MaxWait reads once, to the end of a wait on the server's
+// own fact: setup is for the rows' own creates and reads, which are sent once and need answers.
 func serverJetStream(t *testing.T, uri string) (conn *nats.Conn, js, setup nats.JetStreamContext) {
 	t.Helper()
 	conn = testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	// No shared wait: the starts this context is handed to send a create or an update the server
-	// leaves unanswered again only once nats.go ends that send at this wait (sentAgain,
-	// updateStream).
+	// No shared wait: once nats.go ends an unanswered send at this wait, the starts this context is
+	// handed to send a create again (sentAgain) and read the stream back after an update, sending
+	// it again only if the stream does not hold it (updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on %s: %v", uri, err)

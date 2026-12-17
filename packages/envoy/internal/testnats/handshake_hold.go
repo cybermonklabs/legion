@@ -636,10 +636,12 @@ func Answers(t testing.TB, what string, calls ...func() error) []error {
 	return got
 }
 
-// AnswersWithin is Answers with a span of its own. It runs each call at once, each on a goroutine of
-// its own, and returns their answers in order. It fails the test, naming what, when any call has
-// not answered within within of the start: a span on the wall clock, its own timer, where Answers
-// takes no span and waits through testwait.
+// AnswersWithin is Answers with a span of its own. It starts each call on a goroutine of its own,
+// then a timer of within on the wall clock, and takes the answers in order: it fails the test,
+// naming what, at the first call whose answer it has not taken when the timer fires, and returns
+// the answers in order otherwise. A call's span is counted from after every call has started, and
+// an answer ready when the timer fires can still be the one the select takes. Answers takes no
+// span and waits through testwait.
 func AnswersWithin(t testing.TB, within time.Duration, what string, calls ...func() error) []error {
 	t.Helper()
 	answers := make([]chan error, len(calls))

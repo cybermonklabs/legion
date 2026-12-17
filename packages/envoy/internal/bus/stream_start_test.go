@@ -29,8 +29,9 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 	for i := range 2 {
 		member, url := cluster.Name(i), cluster.Servers[i].URL()
 		go func() {
-			// No shared wait: the start sends a create or an update a member leaves unanswered
-			// again only once nats.go ends that send at the request wait (sentAgain, updateStream).
+			// No shared wait: once nats.go ends an unanswered send at the request wait, the start
+			// sends a create again (sentAgain) and reads the stream back after an update, sending
+			// it again only if the stream does not hold it (updateStream).
 			client, err := ConnectOwningStream([]string{url}, answered(t, sendsAgain(WithReplicas(3))...)...)
 			starts <- start{member, client, err}
 		}()

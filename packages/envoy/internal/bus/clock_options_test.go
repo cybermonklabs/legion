@@ -987,14 +987,15 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 
 // sendsAgain is options with the bus's own wait for each JetStream request (WithRequestWait(0))
 // put first, for a client whose request wait answered sets to the time left to the test's give-up
-// and whose start runs on a cluster, or on a server whose meta group may still be young. A start
-// sends a create or an update the server leaves unanswered again only once nats.go ends that send
-// at that wait (start_wait.go's sentAgain, stream.go's updateStream); a read it sends again at the
-// read's own limit (readAgain), whatever that wait. A member of a young meta group, or one that
-// does not lead, leaves some sends unanswered for good (start_wait.go's list of them): with the
-// give-up as each send's wait, one such create or update would take the row's whole budget, where
-// the bus sends it again after RequestTimeout. The start's hang guard stays answered's, and an
-// option the caller names after these still wins. Use it as answered(t, sendsAgain(options...)...).
+// and whose start runs on a cluster, or on a server whose meta group may still be young. Once
+// nats.go ends an unanswered send at that wait, a start sends a create again (start_wait.go's
+// sentAgain) and reads the stream back after an update, sending it again only if the stream does
+// not hold it (stream.go's updateStream); a read it sends again at the read's own limit
+// (readAgain), whatever that wait. A member of a young meta group, or one that does not lead,
+// leaves some sends unanswered for good (start_wait.go's list of them): with the give-up as each
+// send's wait, one such create or update would take the row's whole budget, where the bus goes on
+// past it after RequestTimeout. The start's hang guard stays answered's, and an option the caller
+// names after these still wins. Use it as answered(t, sendsAgain(options...)...).
 func sendsAgain(options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{WithRequestWait(0)}, options...)
 }

@@ -201,8 +201,9 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	// No shared wait: the start sends a create or an update a member leaves unanswered again only
-	// once nats.go ends that send at the request wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
@@ -234,8 +235,9 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
-	// No shared wait: the start sends a create or an update a member leaves unanswered again only
-	// once nats.go ends that send at the request wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)

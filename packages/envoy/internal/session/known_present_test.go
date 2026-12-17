@@ -18,20 +18,49 @@ import (
 // min(2*wait, retryMax)) cannot overflow it.
 const pastAnyRun = time.Duration(math.MaxInt64 / 2)
 
-// retryPastTheRun is a known-session store's retry wait (withKnownSessionRetry) that no run
-// reaches: the time left to the test binary's deadline and an hour more, past the binary's own
-// end, or pastAnyRun under -timeout 0, which names no deadline. A row whose subject is something
-// other than the retry, BucketPresent or the watcher, then passes only on that subject: a retry
-// the run could reach, as a fixed hour is under a deadline more than an hour away and a day is
-// under -timeout 0, would open or follow the bucket on its own while the row's shared wait still
-// waits. With BucketPresent doing nothing, the row's wait for the open gives up and fails under a
-// deadline, and under -timeout 0, whose waits have no end, it never ends.
+// retryPastTheRun is a known-session store's retry wait (withKnownSessionRetry) that no run of t's
+// binary reaches (retryPast). A row whose subject is something other than the retry, BucketPresent
+// or the watcher, then passes only on that subject: a retry the run could reach, as a fixed hour is
+// under a deadline more than an hour away and a day is under -timeout 0, would open or follow the
+// bucket on its own while the row's shared wait still waits. With BucketPresent doing nothing, the
+// row's wait for the open gives up and fails under a deadline the run reaches, and under -timeout
+// 0, whose waits have no end, it never ends.
 func retryPastTheRun(t *testing.T) time.Duration {
 	t.Helper()
-	if deadline, ok := t.Deadline(); ok {
-		return time.Until(deadline) + time.Hour
+	deadline, ok := t.Deadline()
+	return retryPast(time.Until(deadline), ok)
+}
+
+// retryPast is a retry wait past the end of a binary whose deadline is left away, when it has one
+// (hasDeadline): left and an hour more, past the binary's own end, but never more than pastAnyRun.
+// A deadline near the longest -timeout (2562047h) leaves nearly the whole range of time.Duration,
+// and an hour more would overflow it into a wait the store arms at once; pastAnyRun also keeps the
+// store's doubling of the wait from overflowing. Under -timeout 0, which names no deadline, it is
+// pastAnyRun.
+func retryPast(left time.Duration, hasDeadline bool) time.Duration {
+	if !hasDeadline || left > pastAnyRun-time.Hour {
+		return pastAnyRun
 	}
-	return pastAnyRun
+	return left + time.Hour
+}
+
+// A known-session store's retry wait for a row is past the binary's deadline, or past any run, for
+// every deadline a binary can have, and neither it nor the store's doubling of it after a failed
+// attempt (repairUntilStopped) is a wait of zero or less, which the store would arm at once.
+func TestARetryPastTheRunIsPastEveryDeadline(t *testing.T) {
+	t.Parallel()
+	for _, left := range []time.Duration{0, 10 * time.Minute, pastAnyRun - time.Hour, pastAnyRun, 2562047 * time.Hour, math.MaxInt64} {
+		got := retryPast(left, true)
+		if got <= 0 || 2*got <= 0 {
+			t.Errorf("retryPast(%v) = %v, doubled %v: a wait the store arms at once", left, got, 2*got)
+		}
+		if got != pastAnyRun && got-left < time.Hour {
+			t.Errorf("retryPast(%v) = %v: neither an hour past the deadline nor pastAnyRun", left, got)
+		}
+	}
+	if got := retryPast(0, false); got != pastAnyRun {
+		t.Errorf("retryPast under -timeout 0 = %v, want pastAnyRun (%v)", got, pastAnyRun)
+	}
 }
 
 // A store whose open found its bucket missing opens it as soon as the listener says a read found

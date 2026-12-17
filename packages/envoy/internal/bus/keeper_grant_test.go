@@ -41,10 +41,11 @@ type deniedKeeper struct {
 // startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
 // given subject. While the test's give-up is still ahead, its start hang guard is the time left to
 // that give-up (answered), and each of its JetStream requests keeps the bus's own wait
-// (sendsAgain), so a create or an update a member leaves unanswered is sent again. Its keeper's
-// step guard is the time left to the test's give-up when the client is made (heldKeeperStepGuard),
-// read once then and armed as each step begins, so a row may hold its updates (holdKeeperUpdates).
-// The relay counts sends to counted.
+// (sendsAgain), at whose end a create a member leaves unanswered is sent again, and an unanswered
+// update is read back and sent again only if the stream does not hold it. Its keeper's step guard
+// is the time left to the test's give-up when the client is made (heldKeeperStepGuard), read once
+// then and armed by each step, so a row may hold its updates (holdKeeperUpdates). The relay counts
+// sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -64,8 +65,9 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	k.logs = captureLogs()
 	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	// No shared wait: the start sends a create or an update a member leaves unanswered again only
-	// once nats.go ends that send at the request wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, sendsAgain(WithReplicas(3), WithKeptBuckets(buckets...),
 		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger), heldKeeperStepGuard(t))...)...)
 	if err != nil {

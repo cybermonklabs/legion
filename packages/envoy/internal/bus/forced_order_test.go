@@ -124,16 +124,18 @@ func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOp
 
 // startForcedRigOn is startForcedRig on servers a test started itself. While the test's give-up is
 // still ahead, the owner's start hang guard is the time left to that give-up (answered), and each
-// of its JetStream requests keeps the bus's own wait (sendsAgain), so a create or an update a
-// member of the topology leaves unanswered is sent again.
+// of its JetStream requests keeps the bus's own wait (sendsAgain), at whose end a create a member of
+// the topology leaves unanswered is sent again, and an unanswered update is read back and sent
+// again only if the stream does not hold it.
 func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions ...ConnectOption) *forcedRig {
 	t.Helper()
 	r := &forcedRig{Servers: servers}
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	// No shared wait: the start sends a create or an update a member leaves unanswered again only
-	// once nats.go ends that send at the request wait (sentAgain, updateStream).
+	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
+	// create again (sentAgain) and reads the stream back after an update, sending it again only if
+	// the stream does not hold it (updateStream).
 	owner, err := ConnectOwningStream(r.urls, answered(t, sendsAgain(append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)

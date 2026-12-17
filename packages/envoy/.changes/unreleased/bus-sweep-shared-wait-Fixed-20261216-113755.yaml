@@ -7,13 +7,14 @@ body: |-
   `UntilPolling`, `Eventually`), spans written into a context, a `time.After`, a `MaxWait`, a
   `NextMsg` or a request timeout, hand-rolled deadline loops, and the cluster's ten-second
   JetStream handle. A bound stays where it is the row's subject, a fake clock the row moves, an
-  absence window, or the per-send wait at whose end a start, or a poll the row makes, sends a
-  request the server leaves unanswered again: a bus client whose start runs on a cluster keeps the
-  bus's own wait for each request (`sendsAgain`), and only its start hang guard is the time left to
-  the give-up, read once, while that give-up is still ahead. Bucket reads the bus bounds itself keep
-  `RequestTimeout` under `answered`. `heldHandshakeClient`'s request wait and start hang guard are
-  the time left to the test's give-up, read once, while that give-up is still ahead. No product
-  code changes.
+  absence window, or the per-send wait at whose end a start, or a poll the row makes, goes on past
+  a request the server leaves unanswered: a create or a read is sent again, and an update is read
+  back and sent again only if the stream does not yet hold it. A bus client whose start runs on a
+  cluster keeps the bus's own wait for each request (`sendsAgain`), and only its start hang guard
+  is the time left to the give-up, read once, while that give-up is still ahead. Bucket reads the
+  bus bounds itself keep `RequestTimeout` under `answered`. `heldHandshakeClient`'s request wait
+  and start hang guard are the time left to the test's give-up, read once, while that give-up is
+  still ahead. No product code changes.
 time: 2026-12-16T11:37:55Z
 custom:
     Issue: bus-sweep-shared-wait
