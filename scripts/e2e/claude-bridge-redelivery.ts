@@ -72,6 +72,13 @@ type Message = {
   receipts: { ms: number; kind: string; row?: string; drop?: string; count?: number }[];
 };
 
+// The ms of message's first send, which deliver recorded before anything reads it.
+function firstSend(message: Message): number {
+  const [sent] = message.sends;
+  if (sent === undefined) throw new Error(`${message.name} was never sent`);
+  return sent;
+}
+
 // What the bridge says when a step ended without taking a delivery: errNotTaken, in
 // packages/daemon/internal/claudebridge/bridge.go.
 const notTaken = "Claude Code ended the step without taking the delivery";
@@ -407,10 +414,10 @@ class Envoy {
     message.answers.push({
       ms: Date.now(),
       ok: answer.ok === true,
-      error: answer.error,
-      code: answer.code,
-      drop: answer.drop,
-      row: answer.row_uuid,
+      ...(answer.error === undefined ? {} : { error: answer.error }),
+      ...(answer.code === undefined ? {} : { code: answer.code }),
+      ...(answer.drop === undefined ? {} : { drop: answer.drop }),
+      ...(answer.row_uuid === undefined ? {} : { row: answer.row_uuid }),
     });
     if (answer.ok === true || answer.code === "withdrawn") return;
     if (message.marked && answer.code !== undefined && holdCodes.includes(answer.code)) {
@@ -422,7 +429,7 @@ class Envoy {
 
   redeliver(message: Message) {
     const delay = redeliveryDelayMs(message.sends.length);
-    if (Date.now() + delay > message.sends[0] + windowMs) return;
+    if (Date.now() + delay > firstSend(message) + windowMs) return;
     record(
       this.trace,
       "envoy",
@@ -467,9 +474,9 @@ class Envoy {
     message.receipts.push({
       ms: Date.now(),
       kind: receipt.kind,
-      row: receipt.row_uuid,
-      drop: receipt.drop,
-      count: receipt.count,
+      ...(receipt.row_uuid === undefined ? {} : { row: receipt.row_uuid }),
+      ...(receipt.drop === undefined ? {} : { drop: receipt.drop }),
+      ...(receipt.count === undefined ? {} : { count: receipt.count }),
     });
     const ack = JSON.stringify({
       kind: "ack",
@@ -521,7 +528,7 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
   const rows = launch
     .rows()
     .map((row, index) => ({ ...row, index, frame: parse<Frame>(row.line) }));
-  const start = message.sends[0];
+  const start = firstSend(message);
   const end = start + window;
   const inputs = rows.filter(
     (row) =>
@@ -551,9 +558,9 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
           (frame.type === "user" && textOf(frame.message) === message.content))
     )
     .map((frame) => ({
-      uuid: frame.uuid,
-      type: frame.type,
-      role: frame.message?.role,
+      ...(frame.uuid === undefined ? {} : { uuid: frame.uuid }),
+      ...(frame.type === undefined ? {} : { type: frame.type }),
+      ...(frame.message?.role === undefined ? {} : { role: frame.message.role }),
       isMeta: frame.isMeta ?? null,
     }));
   return {
@@ -573,8 +580,8 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
         row.frame.isReplay === true &&
         (row.frame.uuid === message.uuid || textOf(row.frame.message) === message.content)
     ).length,
-    stepEndMs: stepEnd?.ms,
-    firstAnswerMs: message.answers[0]?.ms,
+    ...(stepEnd === undefined ? {} : { stepEndMs: stepEnd.ms }),
+    ...(message.answers[0] === undefined ? {} : { firstAnswerMs: message.answers[0].ms }),
     transcriptRows,
   };
 }
@@ -587,9 +594,12 @@ function reads(launch: Launch): Read[] {
   return launch.rows().flatMap((row): Read[] => {
     if (row.channel !== "stderr") return [];
     const done = /read (\d+) bytes of the native transcript in (\S+)/.exec(row.line);
-    if (done) return [{ ms: row.ms, bytes: Number(done[1]), took: done[2] }];
+    const took = done?.[2];
+    if (done && took !== undefined) return [{ ms: row.ms, bytes: Number(done[1]), took }];
     const failed = /the read of the native transcript failed after (\S+): (.*)/.exec(row.line);
-    return failed ? [{ ms: row.ms, took: failed[1], error: failed[2] }] : [];
+    const after = failed?.[1];
+    const error = failed?.[2];
+    return after !== undefined && error !== undefined ? [{ ms: row.ms, took: after, error }] : [];
   });
 }
 
@@ -615,12 +625,12 @@ function takenOnce(seen: Seen): string[] {
 function heldUndecided(seen: Seen, promptCheckMs: number): string[] {
   const why: string[] = [];
   const before = seen.writes.filter((write) => write.ms < promptCheckMs);
-  if (before.length !== 1 || before[0].uuid !== seen.uuid)
+  if (before.length !== 1 || before[0]?.uuid !== seen.uuid)
     why.push(
       `before the prompt_check result the bridge wrote ${seen.name} under ${JSON.stringify(before.map((write) => write.uuid))}, not once under its uuid`
     );
   const answers = seen.answers.filter((answer) => answer.ms < promptCheckMs);
-  if (seen.marked && (answers.length !== 1 || answers[0].code !== "undecided"))
+  if (seen.marked && (answers.length !== 1 || answers[0]?.code !== "undecided"))
     why.push(
       `before the prompt_check result ${seen.name} was answered ${JSON.stringify(answers)}, not undecided once`
     );
@@ -643,7 +653,8 @@ function notTakenThenOnceUnderARow(seen: Seen, promptCheckMs: number): string[] 
   const why: string[] = [];
   if (seen.marked) {
     const refused = seen.receipts.filter((receipt) => receipt.kind === "refused");
-    if (refused.length !== 1 || refused[0].ms < promptCheckMs || refused[0].drop !== "prompt_check")
+    const refusal = refused.length === 1 ? refused[0] : undefined;
+    if (refusal === undefined || refusal.ms < promptCheckMs || refusal.drop !== "prompt_check")
       why.push(
         `${seen.name}'s refused lines are ${JSON.stringify(refused)}, not one after the prompt_check result naming the prompt_check drop`
       );
@@ -667,9 +678,10 @@ function notTakenThenOnceUnderARow(seen: Seen, promptCheckMs: number): string[] 
       `the bridge wrote ${seen.name} under ${JSON.stringify(seen.writes.map((write) => write.uuid))}, not under its uuid and then once under a row id of its own`
     );
   const rehands = seen.receipts.filter((receipt) => receipt.kind === "rehand");
+  const rehand = rehands.length === 1 ? rehands[0] : undefined;
   if (
     seen.marked &&
-    (rehands.length !== 1 || rehands[0].row !== row || rehands[0].ms > (seen.writes[1]?.ms ?? 0))
+    (rehand === undefined || rehand.row !== row || rehand.ms > (seen.writes[1]?.ms ?? 0))
   )
     why.push(
       `${seen.name}'s rehand lines are ${JSON.stringify(rehands)}, not one naming its row before the bridge wrote it under that row`
@@ -724,7 +736,7 @@ function wentPast(first: Seen, second: Seen): string[] {
     why.push(
       `${first.name} was first answered ${JSON.stringify(undecided ?? "nothing")}, not undecided`
     );
-  if (first.writes.length !== 1 || first.writes[0].uuid !== first.uuid)
+  if (first.writes.length !== 1 || first.writes[0]?.uuid !== first.uuid)
     why.push(
       `the bridge wrote ${first.name} under ${JSON.stringify(first.writes.map((write) => write.uuid))}, not once under its uuid`
     );
@@ -754,7 +766,7 @@ function wentPast(first: Seen, second: Seen): string[] {
     why.push(
       `the bridge wrote ${second.name} to Claude Code ${second.writes.length} times, not once`
     );
-  else if (undecided) {
+  else if (undecided && second.writes[0] !== undefined) {
     const after = second.writes[0].ms - undecided.ms;
     if (after < passEarlyMs || after > passLateMs)
       why.push(
@@ -831,9 +843,11 @@ async function runDropped(
     }
     await Bun.sleep(holdMs);
     promptCheckMs = Date.now();
-    record(launch.trace, "driver", JSON.stringify({ promptCheck: messages[0].uuid }));
-    writeFileSync(join(launch.dir, `prompt-check-${messages[0].uuid}`), "");
-    await Bun.sleep(Math.max(messages[0].sends[0] + windowMs + 1_000 - Date.now(), 0));
+    const [first] = messages;
+    if (first === undefined) throw new Error(`${name} was given no message to drop`);
+    record(launch.trace, "driver", JSON.stringify({ promptCheck: first.uuid }));
+    writeFileSync(join(launch.dir, `prompt-check-${first.uuid}`), "");
+    await Bun.sleep(Math.max(firstSend(first) + windowMs + 1_000 - Date.now(), 0));
     envoy.close();
     if (envoy.failure) throw envoy.failure;
   } finally {
@@ -865,7 +879,8 @@ async function runPassed(
       while (each.answers.length === 0 && performance.now() < deadline) await Bun.sleep(50);
     }
     const [first] = messages;
-    const end = first.sends[0] + passWatchMs;
+    if (first === undefined) throw new Error(`${name} was given no message to pass`);
+    const end = firstSend(first) + passWatchMs;
     while (
       !first.receipts.some((receipt) => receipt.kind === "transcript_unread") &&
       Date.now() < end
@@ -886,6 +901,18 @@ async function runPassed(
 
 async function main() {
   const [work, legion, label, casesArg, pin, bunx, keyFile] = process.argv.slice(2);
+  if (
+    work === undefined ||
+    legion === undefined ||
+    label === undefined ||
+    casesArg === undefined ||
+    pin === undefined ||
+    bunx === undefined ||
+    keyFile === undefined
+  )
+    throw new Error(
+      "usage: claude-bridge-redelivery.ts <work> <legion> <label> <cases> <pin> <bunx> <key file>, as claude-bridge-redelivery.sh runs it"
+    );
   const cases = new Set(casesArg.split(","));
   const tag = randomUUID().slice(0, 8);
   const pasted = () => [
@@ -1090,6 +1117,9 @@ async function main() {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === "fake-claude") fakeClaude(process.argv[3], process.argv.slice(4));
-  else await main();
+  const [, , mode, trace] = process.argv;
+  if (mode === "fake-claude") {
+    if (trace === undefined) throw new Error("fake-claude takes its trace file first");
+    fakeClaude(trace, process.argv.slice(4));
+  } else await main();
 }

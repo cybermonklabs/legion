@@ -40,6 +40,8 @@ printf '%s\n%s\n' "$sources_table" "$sources_control"`,
   expect(run.stderr.toString()).toBe("");
   expect(run.exitCode).toBe(0);
   const [table, control] = run.stdout.toString().trimEnd().split("\n");
+  if (table === undefined || control === undefined)
+    throw new Error(`the sources script printed ${JSON.stringify(run.stdout.toString())}`);
   return { table, control };
 }
 
