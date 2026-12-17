@@ -130,7 +130,7 @@ export function mentionOptions(
  * it (`recordedRoles`), a token every session of which was replaced among them. Each option's
  * detail says, after its role, that nobody running holds it and what the box's write does with
  * it, in the words the picker draws (`RefPickerWords.stoppedRole`): not told, for a message, an
- * ask or an edit; waits for the role's next session, for a comment of the issue (a composer's
+ * ask or an edit; waits for the role's next session, for a comment of the issue (`MentionField`'s
  * `pickerWordsFor`); and the ask card's answer box says its answer and Ask back wait for it
  * (`REF_PICKER_ASK_ANSWER_WORDS`).
  */

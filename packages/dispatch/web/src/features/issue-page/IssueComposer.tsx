@@ -137,7 +137,7 @@ const TARGET_STATE_WORDS: AgentStateWords = {
  *  the words the row draws for it, the page's word for a session nobody titled among them, never
  *  its short form (`sessionNames`, decision 548). A stopped role's row says what the line's write
  *  does with its mention: `stopped_role_kept` for a comment, `stopped_role` for every other write
- *  (`pickerWordsFor`, which the composer applies). */
+ *  (`pickerWordsFor`, which `MentionField` applies to the line's write). */
 const PICKER: RefPickerWords = {
   commentStoppedRole: BOX_PICKER_LINES.stopped_role_kept,
   instruction: BOX_PICKER_LINES.instruction,

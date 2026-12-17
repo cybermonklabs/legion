@@ -1,5 +1,8 @@
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
-import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
+import type {
+  DispatchWriting,
+  DispatchWritingBoxRow,
+} from "@legion/contracts/dispatch-writing-boxes";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
@@ -473,9 +476,10 @@ export const REF_PICKER_INSTRUCTION = "Type to search.";
 const REF_PICKER_STOPPED_ROLE = "not running, not told";
 
 /** What a role's row says of a role no running session holds while the box writes a comment of
- *  the issue the role is of (`pickerWordsFor`): in the conversation's composer of an issue
- *  (`MentionComposer`), and in the issue page's box (`BOX_PICKER_LINES.stopped_role_kept`, the same
- *  words). Every role such a box offers as not running is one of the issue's own
+ *  the issue the role is of (`pickerWordsFor`, which every `MentionField` applies to its write):
+ *  the conversation's composer of an issue, a reply in an ask's thread, a decision's Change, the
+ *  broadcast box in comment mode, and the issue page's box (`BOX_PICKER_LINES.stopped_role_kept`,
+ *  the same words). Every role such a box offers as not running is one of the issue's own
  *  (`stoppedRoleOptions`), and Dispatch keeps a comment's mention of an unheld role of the
  *  comment's own issue for the role's first holder, whom the listener hands it within its one-hour
  *  keep (`keptForIssueRole` in the Go API's comment_delivery.go), as the ask card's answer box says
@@ -518,8 +522,8 @@ export interface RefPickerWords {
 
 /** The picker's own words: the constants above, and the refilling notice every view of the agent
  *  list says (`AGENT_LIST_REFILLING`). Every host draws them but the issue page's box, which has
- *  its own, and the ask card's answer box, which says its own of a stopped role. A composer draws
- *  them as its write chooses (`pickerWordsFor`). */
+ *  its own, and the ask card's answer box, which says its own of a stopped role. A box draws them
+ *  as its write chooses (`pickerWordsFor`, in `MentionField`). */
 export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   commentStoppedRole: REF_PICKER_COMMENT_STOPPED_ROLE,
   instruction: REF_PICKER_INSTRUCTION,
@@ -533,10 +537,10 @@ export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
 
 /** The writes Dispatch keeps a mention of: a comment of the issue, and a suggestion, which it
  *  takes as one. Its mention of a role of its own issue that no session holds is kept for the
- *  role's next session (`keptForIssueRole`). Every other write of a composer tells such a role
- *  nothing. A reply to a message is a message, which reaches its one target alone (`messages.go`
- *  in the Go API). An ask keeps its mentions as references and delivers to nobody (`asks.go`). An
- *  edit of a comment changes its words and delivers nothing (`editCommentAs`). */
+ *  role's next session (`keptForIssueRole`). Every other write tells such a role nothing. A reply
+ *  to a message is a message, which reaches its one target alone (`messages.go` in the Go API). An
+ *  ask keeps its mentions as references and delivers to nobody (`asks.go`). An edit of a comment
+ *  changes its words and delivers nothing (`editCommentAs`). */
 const KEEPS_ROLE_MENTIONS: Partial<Record<DispatchWriting, true>> = {
   comment: true,
   suggestion: true,
@@ -546,11 +550,16 @@ const KEEPS_ROLE_MENTIONS: Partial<Record<DispatchWriting, true>> = {
  *  host's words, so a render hands the picker the same words it handed it before. */
 const COMMENT_WORDS = new WeakMap<RefPickerWords, RefPickerWords>();
 
-/** `words` as a box whose write is `writes` draws them. While it writes a comment of the issue, a
- *  stopped role's row says the host's `commentStoppedRole`; for every other write, its
- *  `stoppedRole`. */
-export function pickerWordsFor(words: RefPickerWords, writes: DispatchWriting): RefPickerWords {
-  if (KEEPS_ROLE_MENTIONS[writes] !== true) return words;
+/** `words` as a box draws them for the write its row of the writing list names (`writing`, the
+ *  row `MentionField` takes): a stopped role's row says the host's `commentStoppedRole` where the
+ *  write is a comment of the issue and the box's parties are told (`delivers`: a suggestion's
+ *  replacement is words for the document, which tell nobody), and its `stoppedRole` for every
+ *  other write. */
+export function pickerWordsFor(
+  words: RefPickerWords,
+  writing: DispatchWritingBoxRow
+): RefPickerWords {
+  if (!writing.delivers || KEEPS_ROLE_MENTIONS[writing.write] !== true) return words;
   let comment = COMMENT_WORDS.get(words);
   if (comment === undefined) {
     comment = { ...words, stoppedRole: words.commentStoppedRole };

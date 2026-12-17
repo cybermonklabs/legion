@@ -78,7 +78,7 @@ import {
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
-import { pickerWordsFor, REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "../refs/ref-picker";
+import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import {
@@ -2152,7 +2152,7 @@ function OutlineControls({
           }
           onPaste={homes.paste}
           onPickerOpenChange={setPickerOpen}
-          pickerWords={pickerWordsFor(outline.picker ?? REF_PICKER_DEFAULT_WORDS, writes)}
+          pickerWords={outline.picker}
           placeholder={outline.placeholder}
           project={pickerProject}
           readOnly={changed !== undefined || offered !== undefined}
@@ -2464,11 +2464,6 @@ function ComposerControls({
         }
         onPaste={homes.paste}
         onPickerOpenChange={setPickerOpen}
-        // A stopped role's row says what this write does with its mention: kept for the role's
-        // next session by a comment of the issue, told nobody by a reply to a message, an ask or an
-        // edit (`pickerWordsFor`). Only a composer of an issue offers such a role
-        // (`stoppedRoleOptions` reads the issue's collaborators).
-        pickerWords={pickerWordsFor(REF_PICKER_DEFAULT_WORDS, writes)}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
         writing={dispatchWritingBox(box, writes)}

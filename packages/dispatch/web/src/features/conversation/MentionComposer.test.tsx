@@ -2320,7 +2320,7 @@ async function stoppedReviewerDetail(options: ComposerOptions, label: string): P
 
 /** A message of CORE-1 the planner wrote, which a reply answers: in a thread aimed at a session
  *  (`thread`), or in one aimed at nobody. */
-function plannersMessage(thread?: ReplyTarget["thread"]): ComposerOptions["replyTo"] {
+function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
   return {
     actor: plannerAuthor,
     excerpt: "Status?",
@@ -2332,11 +2332,13 @@ function plannersMessage(thread?: ReplyTarget["thread"]): ComposerOptions["reply
 
 // Each write of an issue's composer says of a role nobody holds what that write does with its
 // mention. A comment of the issue keeps its mention of the issue's own role for the role's next
-// session within the listener's hour (`keptForIssueRole` in the Go API), and so does a reply to a
-// comment, which is a comment of the issue. A reply to a message is a message, which reaches its
-// one target alone (`messages.go`); an ask keeps its mentions as references and delivers to nobody
-// (`asks.go`); and an edit of a comment changes its words and delivers nothing (`editCommentAs`).
-// So those three say `not told`, the words a message box says (`pickerWordsFor`).
+// session within the listener's hour (`keptForIssueRole` in the Go API), and so do a reply to a
+// comment and a suggestion's reason, which are comments of the issue. A reply to a message is a
+// message, which reaches its one target alone (`messages.go`); an ask keeps its mentions as
+// references and delivers to nobody (`asks.go`); an edit of a comment changes its words and
+// delivers nothing (`editCommentAs`); and a suggestion's replacement is words for the document,
+// whose parties nobody is told (its writing row delivers nothing). So those say `not told`, the
+// words a message box says (`pickerWordsFor`, which the field applies to its writing row).
 for (const [write, options, label, words] of [
   ["a comment of the issue", {}, "Comment", "kept"],
   [
@@ -2364,6 +2366,18 @@ for (const [write, options, label, words] of [
     "an edit of a comment",
     { edit: { body: "Original", id: "comment-1" } },
     "Edit comment",
+    "not told",
+  ],
+  [
+    "a suggestion's Reason",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Reason",
+    "kept",
+  ],
+  [
+    "a suggestion's Replacement",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Replacement",
     "not told",
   ],
 ] as const satisfies readonly (readonly [string, ComposerOptions, string, "kept" | "not told"])[]) {
