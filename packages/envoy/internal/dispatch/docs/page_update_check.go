@@ -59,10 +59,8 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	if len(guarded) == 0 {
 		return
 	}
-	if held, err := heldGuardedRanges(doc, guarded); err != nil {
+	if _, err := heldGuardedRanges(doc, guarded); err != nil {
 		s.log().Warn("dispatch: read the clocks of a document's guarded part", "room", room, "error", err)
-	} else if len(held) > 0 {
-		s.moveHeldGuardsLater(room, held)
 	}
 	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
 		s.failRoom(room, fmt.Errorf("restore the document's guarded part: %w", err))
