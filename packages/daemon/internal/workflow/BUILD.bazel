@@ -480,6 +480,7 @@ go_test(
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",
+        "start_once_tester_test.go",
         "start_one_row_test.go",
         "status_repair_seed_test.go",
         "status_repair_test.go",
