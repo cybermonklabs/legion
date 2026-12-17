@@ -5,11 +5,10 @@
 // architect, the daemon's log shows each notice from the moment it was queued, under the same
 // field names.
 //
-// Both internal/record and internal/store insert outbox rows, and only internal/store can wait for
-// a commit (store.OnCommit). internal/record cannot import internal/store, since internal/store's
-// own tests import internal/record, so the line is a package of its own that imports nothing of
-// the daemon: internal/store installs its wait for a commit here at its init (Install), and both
-// packages call Queued for each row they insert, which skips a row of any other kind.
+// Both internal/record and internal/store insert outbox rows. internal/record cannot import
+// internal/store, since internal/store's tests import internal/record, so the line is a package
+// of its own: internal/store installs the commit callback at init (Install), and both packages
+// call Queued for each row they insert, which skips a row of any other kind.
 package noticelog
 
 import (

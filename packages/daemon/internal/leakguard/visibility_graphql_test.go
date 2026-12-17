@@ -690,7 +690,7 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 }
 
 // An answer read without REST is kept by the rules a gh answer is (Guard.keepVisibility): public
-// for the pod's life in $XDG_STATE_HOME and private or internal for privateVisibilityBound in the
+// for the pod's life in $XDG_STATE_HOME and private or internal for PrivateVisibilityBound in the
 // role's own state volume, so a second call inside the bound reads neither gh nor git. That holds
 // for GraphQL's answers and for ls-remote's public. Each call builds a guard of its own, as every
 // call site does.

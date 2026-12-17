@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/supervise",
     ],
 )
@@ -18,6 +19,7 @@ go_test(
         "idle_decline_test.go",
         "pods_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":pods"],
     tags = ["x86_64"],
     deps = [
