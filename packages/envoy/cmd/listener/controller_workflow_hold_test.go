@@ -74,30 +74,31 @@ func (r *rolesAnswer) RolesHeldBy(string) ([]string, error) {
 	return r.roles, r.err
 }
 
-// A plan with no default-branch run topic reads no role and is left as it is, a workflow's own
-// subject among its topics. One with such a topic whose roles cannot be read is left whole too, and
-// what the hold decided names the read's error and the topic it kept; one of a session that holds
-// no controller role is left as it is; and a controller's plan loses each default-branch run
-// topic, which the plan's Withheld names beside what an earlier hold withheld.
+// A registration that names no role topics (nil): a plan with no default-branch run topic reads no
+// role and is left as it is, a workflow's own subject among its topics. One with such a topic
+// whose roles cannot be read is left whole too, and what the hold decided names the read's error
+// and the topic it kept; one of a session that holds no controller role is left as it is; and a
+// controller's plan loses each default-branch run topic, which the plan's Withheld names beside
+// what an earlier hold withheld.
 func TestWithholdingControllerRunsReadsRolesOnlyForADefaultBranchRun(t *testing.T) {
 	t.Parallel()
 	plain := store.InterestPlan{Topics: []string{controllerCIRun, controllerLockPush}}
 	roles := &rolesAnswer{err: errors.New("the role claim view cannot be served")}
-	if got, held := withholdControllerRuns(roles, "ses_c", plain); held.role != "" || len(held.topics) != 0 || held.unread != nil || !slices.Equal(got.Topics, plain.Topics) || roles.reads != 0 {
+	if got, held := withholdControllerRuns(roles, "ses_c", plain, nil); held.role != "" || len(held.topics) != 0 || held.unread != nil || !slices.Equal(got.Topics, plain.Topics) || roles.reads != 0 {
 		t.Fatalf("a plan with no default-branch run topic: %+v, %+v after %d role reads; want it as it was, with no read", got, held, roles.reads)
 	}
 	runs := store.InterestPlan{Topics: []string{controllerCIRun, controllerLockPush, controllerWatchedRun}, Withheld: []string{"notifications.github.other.repo.pr.1"}}
-	got, held := withholdControllerRuns(roles, "ses_c", runs)
+	got, held := withholdControllerRuns(roles, "ses_c", runs, nil)
 	if !errors.Is(held.unread, roles.err) || !slices.Equal(held.topics, []string{controllerWatchedRun}) || len(held.withheld()) != 0 ||
 		!slices.Equal(got.Topics, runs.Topics) || !slices.Equal(got.Withheld, runs.Withheld) {
 		t.Fatalf("a plan whose roles cannot be read: %+v, %+v; want it whole, with the read's error and %s kept", got, held, controllerWatchedRun)
 	}
 	roles = &rolesAnswer{roles: []string{"legion-acme-acme-7-architect"}}
-	if got, held := withholdControllerRuns(roles, "ses_c", runs); held.role != "" || len(held.topics) != 0 || held.unread != nil || !slices.Equal(got.Topics, runs.Topics) || roles.reads != 1 {
+	if got, held := withholdControllerRuns(roles, "ses_c", runs, nil); held.role != "" || len(held.topics) != 0 || held.unread != nil || !slices.Equal(got.Topics, runs.Topics) || roles.reads != 1 {
 		t.Fatalf("an architect's plan: %+v, %+v after %d role reads; want it as it was, after one read", got, held, roles.reads)
 	}
 	roles = &rolesAnswer{roles: []string{"legion-acme-controller"}}
-	got, held = withholdControllerRuns(roles, "ses_c", runs)
+	got, held = withholdControllerRuns(roles, "ses_c", runs, nil)
 	if held.unread != nil || held.role != "legion-acme-controller" || !slices.Equal(held.withheld(), []string{controllerWatchedRun}) {
 		t.Fatalf("a controller's plan: %+v; want %s withheld for legion-acme-controller", held, controllerWatchedRun)
 	}
@@ -109,13 +110,34 @@ func TestWithholdingControllerRunsReadsRolesOnlyForADefaultBranchRun(t *testing.
 	}
 }
 
+// A registration that names its role topics: a default-branch run topic goes only where they name
+// it, so a controller's own default-branch subject stays, and a plan whose role topics name none of
+// its default-branch run topics, an empty list among them, reads no role and is left as it is.
+func TestWithholdingControllerRunsTakesOnlyTheRunsItsClientNamesAsTheRoles(t *testing.T) {
+	t.Parallel()
+	plan := store.InterestPlan{Topics: []string{controllerWatchedRun, controllerOwnRun, controllerLockPush}}
+	for _, roleTopics := range [][]string{{}, {controllerLockPush}} {
+		roles := &rolesAnswer{roles: []string{"legion-acme-controller"}}
+		if got, held := withholdControllerRuns(roles, "ses_c", plan, roleTopics); len(held.topics) != 0 || !slices.Equal(got.Topics, plan.Topics) || roles.reads != 0 {
+			t.Fatalf("role topics %q: %+v, %+v after %d role reads; want the plan as it was, with no read", roleTopics, got, held, roles.reads)
+		}
+	}
+	roles := &rolesAnswer{roles: []string{"legion-acme-controller"}}
+	got, held := withholdControllerRuns(roles, "ses_c", plan, []string{controllerWatchedRun, controllerLockPush})
+	if !slices.Equal(held.withheld(), []string{controllerWatchedRun}) || !slices.Equal(got.Topics, []string{controllerOwnRun, controllerLockPush}) ||
+		!slices.Equal(got.Withheld, []string{controllerWatchedRun}) {
+		t.Fatalf("a controller's plan whose role topics name %s: %+v, %+v; want it alone withheld and %s kept", controllerWatchedRun, got, held, controllerOwnRun)
+	}
+}
+
 // The GitHub topics the rows below register: a watched workflow's default-branch subject, the one
 // a Legion controller of an earlier release follows for its role when its daemon names watched
-// workflows; a topic over every default-branch workflow of a repository; a workflow's own
-// subject, which carries a default-branch run too; and a push to a branch, which is no workflow
-// run.
+// workflows; another workflow's default-branch subject, which a row has the session subscribe to
+// itself; a topic over every default-branch workflow of a repository; a workflow's own subject,
+// which carries a default-branch run too; and a push to a branch, which is no workflow run.
 var (
 	controllerWatchedRun = contracts.GithubDefaultBranchWorkflowSubject("acme", "widgets", "nightly.yaml", "completed", "schedule")
+	controllerOwnRun     = contracts.GithubDefaultBranchWorkflowSubject("acme", "widgets", "release.yml", "completed", "push")
 	controllerCIRun      = contracts.GithubWorkflowSubject("acme", "widgets", "ci.yaml", "completed")
 	controllerAllRuns    = contracts.GithubRepositoryPrefix("acme", "widgets") + ".default_branch.workflow.>"
 	controllerLockPush   = contracts.GithubRepositoryPrefix("acme", "widgets") + ".push.branch.spec-locks"
@@ -144,15 +166,84 @@ func requireWarnedOf(t *testing.T, warnings []string, withheld []string, kept ..
 	}
 }
 
-// A session that holds a Legion controller role, in either form of its name, follows every topic
-// it registers but a workflow run's default-branch subject. The listener keeps a watched
-// workflow's default-branch subject, which a plugin of an earlier release follows for the
-// controller role while its daemon names watched workflows, and a wildcard over such subjects, out
-// of the session's consumer filter and its stored row, and its answer names each. A workflow's own
-// subject, which the controller subscribed to itself, and a push to a branch are followed, and the
-// answer names neither: a run published on its workflow's own subject reaches the controller, and
-// one published on a default-branch subject does not.
-func TestAControllerFollowsItsOwnWorkflowRunTopicsAndNoDefaultBranchRun(t *testing.T) {
+// markedRegistration is consumerRegistration with role_topics: the topics of topics the session
+// follows only because of a role it holds, as a plugin that names them sends it. An empty
+// roleTopics is sent as an empty list, which says the session follows none of its topics for a
+// role.
+func markedRegistration(sessionID, epoch string, roleTopics []string, topics ...string) string {
+	body, err := json.Marshal(map[string]any{
+		"session_id":      sessionID,
+		"self_subscribed": true,
+		"topics":          append([]string{}, topics...),
+		"role_topics":     append([]string{}, roleTopics...),
+		"delivery":        map[string]any{"consumer": true, "epoch": epoch},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
+// A controller whose plugin names the topics it follows only for its role (role_topics) keeps
+// every default-branch run subject it subscribed to itself, and loses each one its plugin names
+// as the role's: the role's leaves the consumer filter and the stored row and the answer names
+// it, while a run on the session's own subject reaches it. A registration whose list is empty
+// keeps every default-branch subject it names.
+func TestAControllerWhosePluginNamesItsRoleTopicsKeepsItsOwnDefaultBranchRuns(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const marked, unmarked = "ses_controller_marked", "ses_controller_marks_none"
+	claimRoles(t, rig.harness.registry, marked, "legion-acme-controller")
+	claimRoles(t, rig.harness.registry, unmarked, "legion-bet-controller")
+	requireFollows := func(t *testing.T, sessionID string, followed, withheld []string) {
+		t.Helper()
+		filters := rig.filters(t, sessionID)
+		stored, err := rig.harness.registry.Get(context.Background(), sessionID)
+		if err != nil {
+			t.Fatalf("read the stored interest row of %s: %v", sessionID, err)
+		}
+		for _, topic := range followed {
+			if !slices.Contains(filters, topic) || !slices.Contains(stored.Topics, topic) {
+				t.Errorf("%s: consumer filters %v and stored topics %v, want %s in both", sessionID, filters, stored.Topics, topic)
+			}
+		}
+		for _, topic := range withheld {
+			if slices.Contains(filters, topic) || slices.Contains(stored.Topics, topic) {
+				t.Errorf("%s: consumer filters %v and stored topics %v, want %s in neither", sessionID, filters, stored.Topics, topic)
+			}
+		}
+		// A followed topic withheld leaves awaitPending below nothing to find until its give-up.
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+
+	answer := rig.subscribe(t, markedRegistration(marked, "e", []string{controllerWatchedRun}, controllerWatchedRun, controllerOwnRun, controllerLockPush))
+	requireFollows(t, marked, []string{controllerOwnRun, controllerLockPush}, []string{controllerWatchedRun})
+	requireWarnedOf(t, answer.Warnings, []string{controllerWatchedRun}, controllerOwnRun, controllerLockPush)
+
+	answer = rig.subscribe(t, markedRegistration(unmarked, "e", nil, controllerWatchedRun, controllerOwnRun))
+	requireFollows(t, unmarked, []string{controllerWatchedRun, controllerOwnRun}, nil)
+	requireWarnedOf(t, answer.Warnings, nil, controllerWatchedRun, controllerOwnRun)
+
+	rig.store(t, controllerWatchedRun)
+	rig.store(t, controllerOwnRun)
+	rig.store(t, controllerLockPush)
+	rig.awaitPending(t, marked, 2)
+	rig.awaitPending(t, unmarked, 2)
+}
+
+// A registration that names no role topics, as a client that predates the field sends, gives the
+// listener no word on which topics the session subscribed to itself. A session that holds a
+// Legion controller role, in either form of its name, then follows every topic it registers but a
+// workflow run's default-branch subject: the listener keeps a watched workflow's default-branch
+// subject, which a plugin of an earlier release follows for the controller role while its daemon
+// names watched workflows, and a wildcard over such subjects, out of the session's consumer filter
+// and its stored row, and its answer names each. A workflow's own subject, which the controller
+// subscribed to itself, and a push to a branch are followed, and the answer names neither: a run
+// published on its workflow's own subject reaches the controller, and one published on a
+// default-branch subject does not.
+func TestARegistrationNamingNoRoleTopicsKeepsEveryDefaultBranchRunFromAController(t *testing.T) {
 	t.Parallel()
 	for _, role := range []string{"legion-acme-controller", "ACME.legion-acme-controller"} {
 		t.Run(role, func(t *testing.T) {

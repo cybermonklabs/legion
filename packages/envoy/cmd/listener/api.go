@@ -3901,7 +3901,7 @@ func (d *listenerDeps) registerSession(
 			}
 			return registeredSession{}, nil, err
 		}
-		plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan)
+		plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 		// The topics the session's consumer filter leaves out as no topic it can follow are kept
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut

@@ -15,13 +15,9 @@ body: |-
   stored. A resumed controller keeps and follows every topic it subscribed to itself, as any other
   session does: a GitHub issue, workflow or branch push topic, and a Slack topic. It retires only
   the stale topics of its stored row it did not subscribe to: a GitHub topic in a controller of
-  either launch form, and a Slack topic in the daemon-launched controller. The Envoy listener keeps
-  one kind of topic from a session that holds a Legion controller role, whoever subscribed to it: a
-  workflow run's default-branch subject
-  (`notifications.github.<owner>.<repo>.default_branch.workflow.…`), which the registration's
-  answer names; the controller follows the same run on its workflow's own subject. Plugin interface
-  version 11: the role-claim bridge no longer carries `readControllerNotice`, so the daemon's boot
-  gate refuses this pi-envoy beside a pi-legion of an earlier release.
+  either launch form, and a Slack topic in the daemon-launched controller. Plugin interface version
+  11: the role-claim bridge no longer carries `readControllerNotice`, so the daemon's boot gate
+  refuses this pi-envoy beside a pi-legion of an earlier release.
 time: 2026-12-14T17:25:00Z
 custom:
   Issue: VLX-4413
