@@ -12,65 +12,54 @@ import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
 import { type PageWords, usePageWords } from "../tooltips";
 import {
-  eachMark,
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
   type GlyphShape,
-  type StatusGlyphText,
-  statusGlyph,
   statusGlyphClassName,
+  statusShapes,
   statusTone,
 } from "./status-glyph";
 
-/** A shape's attributes by the names React takes them by: `stroke-width` as `strokeWidth`. */
-function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
-  return shapes.map(({ attributes, tag }) => ({
-    attributes: Object.fromEntries(
-      Object.entries(attributes).map(([name, value]) => [
-        name.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-        value,
-      ])
-    ),
-    tag,
-  }));
+/** A shape's attributes by the names React takes them by: `stroke-width` as `strokeWidth`, and
+ *  `class` as `className`. */
+function reactAttributes(shape: GlyphShape): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(shape.attributes).map(([name, value]) => [
+      name === "class"
+        ? "className"
+        : name.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
+      value,
+    ])
+  );
 }
 
-/** Each mark's shapes as React draws them, read once. */
-const REACT_SHAPES = eachMark(reactShapes);
-
-/** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
- *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
- *  the same markup as `statusGlyphElement` builds, apart from its `data-list-form`. Given a `glyph`
- *  alone, the shape it names in its slot's colour, hidden from assistive technology, for a place
- *  whose words beside it say the status already: the issue page's status pill, and the icon of
- *  its Status row. */
-export function StatusGlyph(
-  props: { readonly status: string } | { readonly glyph: StatusGlyphText }
-): ReactNode {
-  const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
-  const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
+/** A status's rings icon (`status-glyph.ts`), one em square: the mark every issue status draws,
+ *  the same markup as `statusGlyphElement` builds, apart from its `data-list-form`. By default an
+ *  image named by the status's words, in the status's colour. `decorative` is for a place whose
+ *  words beside it say the status already - the issue page's status pill, its Details row, the
+ *  icon of its Status row: the icon is hidden from assistive technology and takes its slot's
+ *  colour. */
+export function StatusGlyph({
+  decorative = false,
+  status,
+}: {
+  readonly decorative?: boolean;
+  readonly status: string;
+}): ReactNode {
+  const shapes = statusShapes(status).map((shape, index) => {
+    const Shape = shape.tag;
     // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
-    <Shape key={index} {...attributes} />
-  ));
-  return "glyph" in props ? (
+    return <Shape key={index} {...reactAttributes(shape)} />;
+  });
+  return (
     <svg
-      aria-hidden="true"
-      className={GLYPH_BOX}
-      data-status-glyph={glyph}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : statusText(status)}
+      className={decorative ? GLYPH_BOX : statusGlyphClassName(status)}
+      data-status-glyph={status}
       data-list-part="status"
       data-list-form="glyph"
-      viewBox={GLYPH_VIEW_BOX}
-    >
-      {shapes}
-    </svg>
-  ) : (
-    <svg
-      aria-label={statusText(props.status)}
-      className={statusGlyphClassName(props.status)}
-      data-status-glyph={glyph}
-      data-list-part="status"
-      data-list-form="glyph"
-      role="img"
+      role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >
       {shapes}
@@ -114,7 +103,7 @@ export function StatusOutline({
       data-list-form="outline"
     >
       <span className="self-center">
-        <StatusGlyph glyph={statusGlyph(status)} />
+        <StatusGlyph decorative status={status} />
       </span>
       {children}
     </label>
@@ -163,7 +152,7 @@ export function StatusDetails({
       data-list-form="details"
       {...words.pageChrome}
     >
-      <StatusGlyph glyph={statusGlyph(status)} />
+      <StatusGlyph decorative status={status} />
       {words.issueStatusWord(status)}
     </span>
   );

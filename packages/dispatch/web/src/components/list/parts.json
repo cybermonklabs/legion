@@ -60,10 +60,9 @@
         "StatusRail",
         "StatusBadge",
         "statusGlyphElement",
-        "statusGlyph",
+        "statusShapes",
         "statusTone",
         "statusGlyphClassName",
-        "eachMark",
         "MOVING_STATUSES"
       ],
       "retiredNames": [],
@@ -101,11 +100,12 @@
         "PriorityBadge",
         "PriorityDetails",
         "PriorityWord",
+        "UrgentSquare",
         "PRIORITY_TRIGGER_SELECTOR"
       ],
       "retiredNames": ["RowPriorityTag"],
-      "forms": ["control", "header", "tag", "badge", "details", "word"],
-      "signals": [{ "module": "theme/classes", "names": ["priorityBadge"] }]
+      "forms": ["control", "design", "header", "tag", "badge", "details", "word"],
+      "signals": []
     },
     {
       "part": "urgency",

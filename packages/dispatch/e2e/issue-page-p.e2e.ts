@@ -1,7 +1,6 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
-import { statusGlyph } from "../web/src/components/list/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
@@ -382,7 +381,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await expect(
         header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
         `the status draws another shape, or none, at ${width} px`
-      ).toHaveAttribute("data-status-glyph", statusGlyph("in_progress"));
+      ).toHaveAttribute("data-status-glyph", "in_progress");
       // Approve is filled with the page's ink, its words the paper's (row 17).
       expect(
         await header

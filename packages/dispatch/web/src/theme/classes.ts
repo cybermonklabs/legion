@@ -612,10 +612,6 @@ registerText(
   THEME_COLORS["badge-danger-hover"]
 );
 
-/** Priority is the only badge that uses a geometric tag rather than a pill. P2 and P3 stay
- * neutral so only genuinely urgent work competes with an ask's urgency accent. */
-export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
-
 /** Ask cards use a left border for urgency, keeping the distinction visible without spending
  * space in the card's content flow. */
 export const askUrgencyBlockingBorder = "border-l-dot-danger";
@@ -907,7 +903,7 @@ export const PAGE_COLORS = {
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -975,9 +971,10 @@ export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-cen
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
-/** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
- *  test and in review in the in-progress blue, done in the passed green, and every other status
- *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */
+/** An issue's status as the header's pill and the status icon draw it (the prototype's `.st-*`):
+ *  in progress, under test, in review and in retro in the page's yellow, done in the passed
+ *  green, and every other status in the not-run grey. The icon and its word say the status; the
+ *  colour repeats it. */
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -1000,6 +997,21 @@ export const pageFailedText = "text-page-failed";
 /** The filter row's word for the decisions waiting for the reader's review (the prototype's
  *  `.sig.dec`), in the decisions' violet. */
 export const pageDecisionText = "text-page-decision";
+
+/**
+ * The design language of the issue header and the ask card (the design's Part 3): its colour
+ * tokens are the issue page's own palette, so each composite here names a `page-*` colour by the
+ * job the design gives it. The card is the pane grey inside a hairline rule, its head the mark
+ * grey; a ghost control fills with the hairline grey under the pointer in a head; red is what is
+ * wrong now, orange what waits on the reader, and the question's blue a link.
+ */
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = `${pageMarkBg}`;
+export const dsGhostHoverOnHead = "hover:bg-page-hair";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = `${pageFailedText}`;
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
 
 /** A node's row of the outline (the prototype's `.card`): its words, one step off the ink; the
  *  reader's own words in the ink itself (`.k-his .body`); the grey of what stands beside them
