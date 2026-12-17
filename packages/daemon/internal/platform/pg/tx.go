@@ -192,11 +192,23 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
 
-// typedRows is pgx's rows of a typed statement with no connection: a statement sent on Conn would
-// pass none of the typed transaction's rules, and a commit sent there would end it.
-type typedRows struct{ pgx.Rows }
+// typedRows is pgx's rows of a typed statement, which give no connection: a statement sent on one
+// would pass none of the typed transaction's rules, and a commit sent there ends the transaction.
+// The rows are an unexported field, not an embedded one, so that reflection over the value reaches
+// no connection either; every other method of pgx.Rows is forwarded.
+type typedRows struct{ rows pgx.Rows }
 
 func (typedRows) Conn() *pgx.Conn { return nil }
+
+func (r typedRows) Close()                                { r.rows.Close() }
+func (r typedRows) Err() error                            { return r.rows.Err() }
+func (r typedRows) CommandTag() CommandTag                { return r.rows.CommandTag() }
+func (r typedRows) FieldDescriptions() []FieldDescription { return r.rows.FieldDescriptions() }
+func (r typedRows) Next() bool                            { return r.rows.Next() }
+func (r typedRows) Scan(dest ...any) error                { return r.rows.Scan(dest...) }
+func (r typedRows) Values() ([]any, error)                { return r.rows.Values() }
+func (r typedRows) RawValues() [][]byte                   { return r.rows.RawValues() }
+func (r typedRows) TypeMap() *pgtype.Map                  { return r.rows.TypeMap() }
 
 func connless(rows pgx.Rows) Rows {
 	if rows == nil {
@@ -205,13 +217,19 @@ func connless(rows pgx.Rows) Rows {
 	return typedRows{rows}
 }
 
-// typedResults is pgx's results of a typed batch, whose rows give no connection (typedRows).
-type typedResults struct{ pgx.BatchResults }
+// typedResults is pgx's results of a typed batch, whose rows give no connection (typedRows), in an
+// unexported field for the same reason.
+type typedResults struct{ results pgx.BatchResults }
 
 func (r typedResults) Query() (Rows, error) {
-	rows, err := r.BatchResults.Query()
+	rows, err := r.results.Query()
 	return connless(rows), err
 }
+
+func (r typedResults) Exec() (CommandTag, error) { return r.results.Exec() }
+func (r typedResults) QueryRow() Row             { return r.results.QueryRow() }
+func (r typedResults) Close() error              { return r.results.Close() }
+func (r typedResults) Tx() pgx.Tx                { return r.results.Tx() }
 
 // errBatch carries a batch's refusal to each read of its results, as errRow carries a row's: no
 // statement of the batch was sent.

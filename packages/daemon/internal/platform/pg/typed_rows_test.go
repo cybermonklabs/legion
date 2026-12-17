@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -70,6 +71,102 @@ func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Reflection over the rows of a typed statement reaches no connection either: an exported field
+// of a wrapper can be read and called through reflect, so the driver's rows are an unexported
+// field. A read-only transaction counted in api takes whatever connection reflection finds, on
+// rows from Query and from a batch, and sends a commit, a write and a session lock on it.
+func TestReflectionOverTypedRowsReachesNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"Query", "SendBatch"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			pool, _ := tracedPool(t, "legion_pg_rows_reflect")
+			ctx := Track(context.Background(), ClassAPI)
+			reached := false
+			err := pool.Read(ctx, ReadCommitted, func(ctx context.Context, tx Tx) error {
+				var rows Rows
+				var results BatchResults
+				var err error
+				if how == "Query" {
+					rows, err = tx.Query(ctx, Read("select 1"))
+				} else {
+					var b Batch
+					b.Queue(Read("select 1"))
+					results = tx.SendBatch(ctx, &b)
+					rows, err = results.Query()
+				}
+				if err != nil {
+					return err
+				}
+				exec, ok := reachableExec(rows)
+				reached = ok
+				rows.Close()
+				if results != nil {
+					if err := results.Close(); err != nil {
+						return err
+					}
+				}
+				if !ok {
+					return nil
+				}
+				for _, sql := range []string{
+					"commit",
+					"insert into statement_probe values (1)",
+					"select pg_advisory_lock(424243)",
+				} {
+					out := exec.Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(sql)})
+					if failed, _ := out[len(out)-1].Interface().(error); failed != nil {
+						return fmt.Errorf("%s: %w", sql, failed)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("Pool.Read = %v", err)
+			}
+			if reached {
+				t.Error("reflection over the typed rows reached a connection")
+			}
+			if n := probeRows(t, pool); n != 0 {
+				t.Errorf("a read-only typed transaction committed %d row(s) through a connection reflection reached", n)
+			}
+			var held int
+			if err := pool.QueryRowText(context.Background(), "select count(*) from pg_locks where locktype = 'advisory' and objid = 424243").Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if held != 0 {
+				t.Errorf("a session lock outside the registry, taken through a connection reflection reached, is still held: %d", held)
+			}
+		})
+	}
+}
+
+// reachableExec is the Exec of a connection that reflection reaches through a field of v, and
+// whether it found one: reflect can read and call an exported field, so a driver value embedded
+// by name hands out its connection around the wrapper's own Conn.
+func reachableExec(v any) (reflect.Value, bool) {
+	value := reflect.ValueOf(v)
+	if value.Kind() != reflect.Struct {
+		return reflect.Value{}, false
+	}
+	for i := range value.NumField() {
+		field := value.Field(i)
+		if !field.CanInterface() {
+			continue
+		}
+		conn := field.MethodByName("Conn")
+		if !conn.IsValid() || conn.Type().NumIn() != 0 || conn.Type().NumOut() != 1 {
+			continue
+		}
+		if out := conn.Call(nil); !out[0].IsZero() {
+			if exec := out[0].MethodByName("Exec"); exec.IsValid() {
+				return exec, true
+			}
+		}
+	}
+	return reflect.Value{}, false
 }
 
 // Every statement of the typed transaction passes the argument rule (storableArgs): a string bound

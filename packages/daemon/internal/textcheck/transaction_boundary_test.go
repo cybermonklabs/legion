@@ -559,8 +559,10 @@ func openerRule(info *types.Info, ident *ast.Ident) string {
 // the checked surface on a receiver whose static type implements none of inside, pgx.Tx and pg.Tx
 // (R2, R3), called, taken as a method value, or named in a method expression. A method of the
 // surface is one of the names above whose signature takes a context.Context first, whatever the
-// caller passes there. A method of an interface is checked as one of a pool, since the guard
-// cannot see what the interface holds.
+// caller passes there. A receiver that implements one of inside admits only that interface's own
+// methods: a type that embeds pg.Tx and *pg.Pool implements pg.Tx and still sends the pool's
+// statements outside every transaction. A method of an interface is checked as one of a pool,
+// since the guard cannot see what the interface holds.
 func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.Interface) string {
 	selection := info.Selections[selector]
 	if selection == nil {
@@ -579,6 +581,9 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.
 	}
 	receiver := selection.Recv()
 	for _, tx := range inside {
+		if !ownsMethod(tx, method.Name()) {
+			continue
+		}
 		if types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx) {
 			return ""
 		}
@@ -590,6 +595,16 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.
 		return "R3"
 	}
 	return ""
+}
+
+// ownsMethod reports whether name is one of tx's own methods.
+func ownsMethod(tx *types.Interface, name string) bool {
+	for i := range tx.NumMethods() {
+		if tx.Method(i).Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // directCallNames distinguishes a direct function call, whose arguments are
@@ -692,9 +707,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, typed pg.Tx, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, db *sql.DB) {
+// plantedTypedAndPool implements pg.Tx, since no name clashes, and has the pool's own statements
+// besides; plantedRawAndPool is the same shape over pgx.Tx.
+type plantedTypedAndPool struct {
+	pg.Tx
+	*pg.Pool
+}
+
+type plantedRawAndPool struct {
+	pgx.Tx
+	*pg.Pool
+}
+
+func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, typed pg.Tx,
+	both plantedTypedAndPool, overRaw plantedRawAndPool, holder interface {
+		pg.Tx
+		ExecText(ctx context.Context, sql string, args ...any) (pg.CommandTag, error)
+	}, q interface {
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}, db *sql.DB) {
 	_ = pgx.BeginFunc(ctx, raw, func(pgx.Tx) error { return nil })  // L1 reported: R1
 	_, _ = pool.BeginTx(ctx, pgx.TxOptions{})                       // L2 reported: R2
 	_, _ = raw.Acquire(ctx)                                         // L3 reported: R2
@@ -726,6 +757,10 @@ func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn
 	_, _ = typed.Exec(ctx, pg.Write("update issues set title = 'x'")) // a typed statement
 	_, _ = typed.Query(ctx, pg.Read("select 1"))                       // a typed read
 	_ = conn.PgConn().StartPipeline(ctx)                               // L31 reported: R3, pgconn's pipeline
+	_, _ = both.ExecText(ctx, "update issues set title = 'x'")   // L33 reported: R3, the pool's statement on a receiver that implements pg.Tx
+	_, _ = holder.ExecText(ctx, "update issues set title = 'x'") // L34 reported: R3, through an interface that holds pg.Tx
+	_, _ = both.BeginRaw(ctx, pgx.TxOptions{})                   // L35 reported: R2, the pool's opener on such a receiver
+	_, _ = overRaw.ExecText(ctx, "update issues set title = 'x'") // L36 reported: R3, the same shape over pgx.Tx
 }
 
 func apply(ctx context.Context, raw *pgxpool.Pool) error { // a name the allowlist holds, in another package
@@ -879,10 +914,11 @@ var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
 
 // TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
 // files added. The production code must add no line; the planted files must add exactly their
-// thirty-two marked lines. A real call outside the boundary fails by being listed, a guard blind
+// thirty-six marked lines. A real call outside the boundary fails by being listed, a guard blind
 // to a receiver kind, a method, a method value, a method expression, a context of another type,
-// database/sql, a dot import, pgconn's pipeline, a context from outside a transaction's body, a
-// local that holds one, a body a wrapper runs, a body that returns a value, a typed body, a literal
+// database/sql, a dot import, pgconn's pipeline, a pool statement or opener on a receiver that
+// implements pg.Tx or pgx.Tx, a context from outside a transaction's body, a local that holds one,
+// a body a wrapper runs, a body that returns a value, a typed body, a literal
 // nested in a body, a named function given where a body goes, or a package fails by a missing
 // marked line, and a guard that reaches into the boundary fails by listing the TransactWith body,
 // the savepoint, the statement in a transaction, a typed statement, a context the body derived, a
@@ -905,8 +941,8 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
 		}
 	}
-	if len(want) != 32 {
-		t.Fatalf("the planted files mark %d lines, want 32", len(want))
+	if len(want) != 36 {
+		t.Fatalf("the planted files mark %d lines, want 36", len(want))
 	}
 	slices.Sort(want)
 
