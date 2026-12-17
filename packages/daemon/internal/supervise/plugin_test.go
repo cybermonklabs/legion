@@ -341,7 +341,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 		CapabilityHash: []byte("capability"), PluginContract: 1,
 	})
 
-	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
+	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginRegistration(1, 24)) {
 		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
 	}
 	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
@@ -351,7 +351,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
 		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
 	}
-	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
+	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginRegistration(1, 24)) {
 		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
 	}
 	h.wantState(StateLaunching)

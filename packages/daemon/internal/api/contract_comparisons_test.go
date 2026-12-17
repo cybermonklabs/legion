@@ -204,7 +204,7 @@ var contractComparisonRows = []contractComparisonRow{
 		// those; refreshPlugin, its other reader, re-checks a working claim by it after its own
 		// comparison above.
 		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
-		{"internal/daemon/daemon.go", "supervision.refreshStalePlugins"},
+		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
