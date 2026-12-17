@@ -146,6 +146,8 @@ const CONTROLS: Record<string, string[]> = {
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
   "idless-rejected": ["answer-idless"],
+  "idless-new-identity": ["answer-idless"],
+  "recovery-active-leaf": ["answer-idless"],
   "idle-stop-offered": ["idle-controls"],
   "ended-turn-press-stops": ["idle-controls"],
   "capture-delay": ["clock"],
