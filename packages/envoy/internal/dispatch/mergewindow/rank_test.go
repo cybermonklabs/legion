@@ -39,7 +39,9 @@ var noIssue = mergewindow.DeliveryRank{Known: true}
 
 // Each row compares a pair both ways, so a rule that answered the first order right and the
 // second wrong fails: one board order across projects, board rank as bytes, then creation time,
-// then key; the effective rank before the own rank; an issue above a pull request with no issue.
+// then key; the effective rank before the own rank; an issue above a pull request with no issue;
+// and no priority, so two issues whose priorities stand opposite to their board places compare by
+// their places.
 func TestDeliveryRank(t *testing.T) {
 	t.Parallel()
 	first, later := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 9, 5, 0, 0, time.UTC)
@@ -50,6 +52,11 @@ func TestDeliveryRank(t *testing.T) {
 	own := func(key, board string, made time.Time) mergewindow.DeliveryRank {
 		return rankOf(base(key, board, made), base(key, board, made))
 	}
+	p0, p3 := 0, 3
+	at := func(r mergewindow.DeliveryRank, priority *int) mergewindow.DeliveryRank {
+		r.Priority = priority
+		return r
+	}
 	for _, row := range []struct {
 		name string
 		a, b mergewindow.DeliveryRank
@@ -59,6 +66,8 @@ func TestDeliveryRank(t *testing.T) {
 		{"board rank compares bytes", own("ACME-2", "B", first), own("ACME-3", "a", first), mergewindow.Above},
 		{"at one board rank string, the one made first, across projects", own("OTHER-9", "M", first), own("ACME-1", "M", later), mergewindow.Above},
 		{"at one board rank and time, the key", own("ACME-9", "M", first), own("OTHER-1", "M", first), mergewindow.Above},
+		{"a P3 board place above a P0, across projects", at(own("ACME-1", "B", first), &p3), at(own("OTHER-1", "C", first), &p0), mergewindow.Above},
+		{"a P3 board place above a P0 of one project", at(own("ACME-4", "D", first), &p3), at(own("ACME-5", "E", first), &p0), mergewindow.Above},
 		{"an inherited rank above another's own", rankOf(base("ACME-9", "Z", first), base("ACME-1", "A", first)), own("OTHER-2", "M", first), mergewindow.Above},
 		{"at one effective rank, the own rank", rankOf(base("ACME-9", "Z", first), base("ACME-1", "A", first)), rankOf(base("OTHER-2", "Y", first), base("ACME-1", "A", first)), mergewindow.Below},
 		{"an issue above no issue", own("ACME-1", "Z", later), noIssue, mergewindow.Above},

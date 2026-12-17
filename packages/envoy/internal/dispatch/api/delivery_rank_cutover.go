@@ -87,10 +87,14 @@ const deliveryRankCutoverLockWait = "500ms"
 // none (a project created before the release that stores the setting in a table), and appends one
 // project.updated to every project, whether or not it has a Legion setting, as Dispatch's system
 // actor model.DeliveryRankCutoverActor, with the project as loadProject reads it, which moves the
-// project's last_seq: the cutover's only write of projects. A Legion daemon that reads its rank
-// from Dispatch's decision discards a decision it read before the cutover once it hears its
-// project's event, since the decision's read set holds an earlier sequence of the project, and such
-// a daemon can run for a project with no Legion setting. The hook answers the publish of those
+// project's last_seq: the cutover's only write of projects. The row writes come before the
+// appends: each changes the project's stored setting, so the trigger of 20261212070554 advances
+// the project's rank revision by one, and each event, appended after it, carries that revision.
+// A Legion daemon that reads its rank from Dispatch's decision stops taking a decision it read
+// before the cutover once it hears its project's event: a daemon of this release because the
+// decision holds an earlier rank revision of the project, and a daemon of the reader release,
+// which reads no revision, because the decision's read set holds an earlier sequence of it. Such a
+// daemon can run for a project with no Legion setting. The hook answers the publish of those
 // events, for the announcer to run once the transaction has committed. Before it returns, wherever
 // the transaction continues, it sets lock_timeout back to what the transaction held before the
 // bound, so the announcer's statements after it wait as they did before it.

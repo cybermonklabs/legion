@@ -75,12 +75,13 @@ func (w rankWorld) announcer(commit string) *Announcer {
 
 // rankState is what the cutover changes: the default of project_rank_orders.rank_order as the
 // catalog prints it ("" for none), every project's row of that table (key=value in key order, null
-// for a row that holds none, none for a project with no row), every project's last_seq, and each
-// project.updated event, in id order.
+// for a row that holds none, none for a project with no row), every project's last_seq and rank
+// revision (0 for a project with no revision row), and each project.updated event, in id order.
 type rankState struct {
 	defaultValue string
 	values       string
 	lastSeq      map[string]int64
+	revisions    map[string]int64
 	updates      []rankUpdate
 }
 
@@ -96,7 +97,7 @@ type rankUpdate struct {
 func (w rankWorld) state(t *testing.T) rankState {
 	t.Helper()
 	ctx := context.Background()
-	state := rankState{lastSeq: map[string]int64{}}
+	state := rankState{lastSeq: map[string]int64{}, revisions: map[string]int64{}}
 	if err := w.database.Pool.QueryRow(ctx, `
 		select coalesce(pg_get_expr(d.adbin, d.adrelid), ''),
 		       coalesce((select string_agg(p.key || '=' || case when r.project_key is null then 'none' else coalesce(r.rank_order, 'null') end, ',' order by p.key)
@@ -116,6 +117,21 @@ func (w rankWorld) state(t *testing.T) rankState {
 			t.Fatal(err)
 		}
 		state.lastSeq[key] = seq
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = w.database.Pool.Query(ctx, `select project_key, revision from delivery_rank_project_revisions`)
+	if err != nil {
+		t.Fatalf("read the projects' rank revisions: %v", err)
+	}
+	for rows.Next() {
+		var key string
+		var revision int64
+		if err := rows.Scan(&key, &revision); err != nil {
+			t.Fatal(err)
+		}
+		state.revisions[key] = revision
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -163,7 +179,8 @@ func requireUntouched(t *testing.T, w rankWorld, what string) {
 // project.updated for each of the four projects in key order, ALSO, ELDER, PLAIN and WIRED, those
 // with no Legion setting (ELDER and PLAIN) as those with one, as Dispatch's cutover actor, with
 // the project as a project read gives it, with no rank_order, its sequence the project's next and
-// now its last_seq.
+// now its last_seq, and its rank_revision the project's revision before plus one and now its
+// revision: a daemon of this release takes no decision whose revision of the project is earlier.
 func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	t.Helper()
 	state := w.state(t)
@@ -193,6 +210,10 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 		}
 		if want := before.lastSeq[update.project] + 1; update.seq != want || state.lastSeq[update.project] != want {
 			t.Errorf("%s: %s's project.updated has seq %d and the project's last_seq is %d, want both %d", what, update.project, update.seq, state.lastSeq[update.project], want)
+		}
+		if want := before.revisions[update.project] + 1; string(update.payload["rank_revision"]) != fmt.Sprint(want) || state.revisions[update.project] != want {
+			t.Errorf("%s: %s's project.updated carries rank_revision %s and the project's revision is %d, want both %d",
+				what, update.project, update.payload["rank_revision"], state.revisions[update.project], want)
 		}
 	}
 }
