@@ -86,7 +86,9 @@ func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNu
 // pass, password, pwd, test, token, asterisks or x's) with no anchor after the word, so it allows
 // any password that starts with one. The credential rules refuse such a password in each form the
 // rule reads it in: bare, in double quotes and in single quotes. A placeholder that is the whole
-// password passes.
+// password passes, and so does GitHub's fixed password x-oauth-basic after a variable or a
+// placeholder user (`"<token>:x-oauth-basic"`, as GitHub's documentation writes it); a password
+// that only starts with x-oauth-basic is refused.
 func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *testing.T) {
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, word := range []string{"x", "test", "token", "pass", "pwd", "changeit", "changeme"} {
@@ -113,16 +115,18 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 	}
 	for _, form := range []string{
 		"user:changeme", "deploy:test", "deploy:xxxx", `"deploy:password"`, "'deploy:token'", `"deploy:****"`,
-		"$GITHUB_TOKEN:x-oauth-basic", `"${GITHUB_TOKEN}:x-oauth-basic"`,
+		"$GITHUB_TOKEN:x-oauth-basic", `"${GITHUB_TOKEN}:x-oauth-basic"`, `"<token>:x-oauth-basic"`, "'<token>:x-oauth-basic'",
 		"deploy:$DEPLOY_PASSWORD", `"deploy:${DEPLOY_PASSWORD}"`, "'deploy:$1'",
 	} {
 		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u "+form+" https://api.example/v1\n"); err != nil {
 			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
 		}
 	}
-	oauth := "curl -u $DEPLOY_USER:x-oauth-basic" + hashRun("a password after the OAuth word") + " https://api.example/v1\n"
-	if err := CheckCredentials(bound(t), "the rebuilt case", oauth); err == nil {
-		t.Error("CheckCredentials cleared a curl -u password that only starts with x-oauth-basic, want it refused")
+	oauth := "x-oauth-basic" + hashRun("a password after the OAuth word")
+	for _, form := range []string{"$DEPLOY_USER:" + oauth, `"<token>:` + oauth + `"`} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u "+form+" https://api.example/v1\n"); err == nil {
+			t.Errorf("CheckCredentials cleared curl -u %s…, a password that only starts with x-oauth-basic, want it refused", form[:min(len(form), 16)])
+		}
 	}
 }
 

@@ -328,10 +328,11 @@ const curlUser = `['"]?(?:[^:'"]*[^0-9A-Fa-f:'"-][^:'"]*|[0-9A-Fa-f-]{0,19})['"]
 // quotes round them where the command quotes the pair.
 var wholeCurlPlaceholderPassword = regexp.MustCompile(`^` + curlUser + `:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)['"]?$`)
 
-// curlTokenWithOAuthPassword allows a variable reference as the user and x-oauth-basic as the
-// password: GitHub's documentation gives a token as the user and that fixed password, and the
-// unanchored placeholder regex allowed it for its leading x.
-var curlTokenWithOAuthPassword = regexp.MustCompile(`^['"]?\$\{?\w+\}?:x-oauth-basic['"]?$`)
+// curlTokenWithOAuthPassword allows a variable reference or a placeholder in angle brackets as the
+// user and x-oauth-basic as the password: GitHub's documentation gives a token as the user and that
+// fixed password (`"<token>:x-oauth-basic"`), and the unanchored placeholder regex allowed it for
+// its leading x.
+var curlTokenWithOAuthPassword = regexp.MustCompile(`^['"]?(?:\$\{?\w+\}?|<[^>]+>):x-oauth-basic['"]?$`)
 
 // curlVariablePassword is the regex of the allowlist gitleaks' rule curl-auth-user ships for a
 // password that is a variable reference. It has no anchor after the reference, and its name may
