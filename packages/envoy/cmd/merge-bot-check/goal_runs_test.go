@@ -78,3 +78,52 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 		})
 	}
 }
+
+// The job-minutes reads share the GitHub App installation's hourly budget with every other
+// session, so they stop once a response's X-RateLimit-Remaining falls under goalBudgetFloor: run 1
+// leaves 6000, run 2 leaves 4999, and run 3 is not read but marked UNKNOWN. A refusal is a read
+// error, never an empty job list: run 7's 403 leaves its week's job-minutes UNKNOWN. A job list
+// shorter than its total_count is an error too.
+func TestGoalJobReadsStopAtTheSharedBudget(t *testing.T) {
+	t.Parallel()
+	var read []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read = append(read, r.URL.Path)
+		if r.URL.Query().Get("filter") != "all" {
+			t.Errorf("%s reads one attempt's jobs, not every attempt's", r.URL)
+		}
+		job := `{"id":1,"status":"completed","started_at":"2026-12-09T06:00:00Z","completed_at":"2026-12-09T06:30:00Z"}`
+		switch r.URL.Path {
+		case "/repos/acme/widgets/actions/runs/1/jobs":
+			w.Header().Set("X-RateLimit-Remaining", "6000")
+			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[`+job+`]}`)
+		case "/repos/acme/widgets/actions/runs/2/jobs":
+			w.Header().Set("X-RateLimit-Remaining", "4999")
+			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[`+job+`]}`)
+		case "/repos/acme/widgets/actions/runs/7/jobs":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+		case "/repos/acme/widgets/actions/runs/8/jobs":
+			_, _ = fmt.Fprint(w, `{"total_count":2,"jobs":[`+job+`]}`)
+		default:
+			t.Errorf("read %s after the budget fell under %d", r.URL, goalBudgetFloor)
+		}
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL}
+	got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: 1}, {ID: 2}, {ID: 3}}, &goalBudget{remaining: -1})
+	if len(got) != 3 || len(got[0].Jobs) != 1 || len(got[1].Jobs) != 1 || got[2].Jobs != nil || !strings.Contains(got[2].ReadError, "4999") || len(read) != 2 {
+		t.Fatalf("reads %v gave %+v; want runs 1 and 2 read and run 3 stopped at 4999 left", read, got)
+	}
+	week := goalJobWeek{From: time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC), Runs: got}
+	if minutes := goalJobMinutes([]goalJobWeek{week}, week.From); !strings.HasPrefix(minutes, "UNKNOWN") {
+		t.Errorf("a week with a run not read reads %s job-minutes", minutes)
+	}
+	for _, run := range []int64{7, 8} {
+		got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: run}}, &goalBudget{remaining: -1})
+		week := goalJobWeek{From: week.From, Runs: got}
+		if len(got) != 1 || got[0].ReadError == "" || got[0].Jobs != nil || !strings.HasPrefix(goalJobMinutes([]goalJobWeek{week}, week.From), "UNKNOWN") {
+			t.Errorf("run %d read %+v; want a read error and UNKNOWN job-minutes", run, got)
+		}
+	}
+}

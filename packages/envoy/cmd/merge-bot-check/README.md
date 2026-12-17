@@ -73,6 +73,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   than a partial verdict. Failed targets must occur at the same input key in the complete main
   record selected at the landed commit's merge time. Evidence comes from the exact tree's bound
   staging run or its own CI run, never a later descendant.
+  The pull-request reads and the job-minutes reads stop once a GitHub response's
+  `X-RateLimit-Remaining` falls under 5,000, the part of the shared App budget kept for other
+  sessions: an unread pull request makes the check UNKNOWN, and an unread run's jobs make that
+  week's job-minutes UNKNOWN.
 
 ## In ci.yaml: a failure the group did not cause
 

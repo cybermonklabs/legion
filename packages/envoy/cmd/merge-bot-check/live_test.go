@@ -235,7 +235,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
 	}
 	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
-	var saturated atomic.Bool
+	var saturated, lowBudget atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -262,6 +262,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
 		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+			if lowBudget.Load() {
+				w.Header().Set("X-RateLimit-Remaining", "4999")
+			}
 			for _, pr := range fixture.PullRequests {
 				if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pr.Number) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "created_at": pr.CreatedAt, "merged_at": pr.MergedAt, "merge_commit_sha": pr.MergeCommitSHA})
@@ -362,6 +365,15 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	// A pull-request read that leaves under goalBudgetFloor of the shared budget stops the next one:
+	// the collection is UNKNOWN, never a verdict on part of the population.
+	saturated.Store(false)
+	lowBudget.Store(true)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "#2 not read: stopped: GitHub's rate budget has 4999 calls left") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("low budget exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
 

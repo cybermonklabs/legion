@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -257,15 +258,20 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	r.MergedBefore = append([]int{}, before...)
 	facts := map[int]bool{}
+	budget := &goalBudget{remaining: -1}
 	fetch := func(numbers []int) error {
 		for _, number := range numbers {
 			if facts[number] {
 				continue
 			}
-			pr, err := c.pullRequest(ctx, o.repo, number)
+			if err := budget.spent(); err != nil {
+				return fmt.Errorf("#%d not read: %w", number, err)
+			}
+			pr, headers, err := c.pullRequestRead(ctx, o.repo, number)
 			if err != nil {
 				return err
 			}
+			budget.note(headers)
 			facts[number] = true
 			r.PullRequests = append(r.PullRequests, pr)
 		}
@@ -341,9 +347,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if runs, err := c.goalRuns(ctx, o.repo, weekBefore.From, r.From); err != nil {
 		weekBefore.ReadError = err.Error()
 	} else {
-		weekBefore.Runs = c.goalRunJobs(ctx, o.repo, runs)
+		weekBefore.Runs = c.goalRunJobs(ctx, o.repo, runs, budget)
 	}
-	r.JobWeeks = []goalJobWeek{weekBefore, {From: r.From, Runs: c.goalRunJobs(ctx, o.repo, r.Runs)}}
+	r.JobWeeks = []goalJobWeek{weekBefore, {From: r.From, Runs: c.goalRunJobs(ctx, o.repo, r.Runs, budget)}}
 	publications, err := c.recordPublications(ctx, o.repo)
 	if err != nil {
 		return err
@@ -430,6 +436,13 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 }
 
 func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (pullRequest, error) {
+	pr, _, err := c.pullRequestRead(ctx, repo, number)
+	return pr, err
+}
+
+// pullRequestRead reads one pull request's facts and the response's headers, which name the
+// remaining GitHub budget.
+func (c *apiClient) pullRequestRead(ctx context.Context, repo string, number int) (pullRequest, http.Header, error) {
 	var raw struct {
 		Number         int        `json:"number"`
 		NodeID         string     `json:"node_id"`
@@ -440,8 +453,15 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 			SHA string `json:"sha"`
 		} `json:"head"`
 	}
-	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+	path := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
+	b, headers, err := c.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return pullRequest{}, nil, err
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return pullRequest{}, nil, fmt.Errorf("GitHub %s: invalid JSON", path)
+	}
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, headers, nil
 }
 
 func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]recordPublication, error) {
