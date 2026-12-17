@@ -25,7 +25,6 @@ import { stubbed } from "./stub/stub-test";
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** A section held to a maximum width. */
 const cappedSection = `<section data-testid="capped" style="max-width: 200px">${LONG}</section>`;
 
 /** Each way a column stops short of the room it is laid out in - its page, the test id of the
@@ -95,6 +94,13 @@ const cappedCases: readonly (readonly [body: string, testId: string, name: strin
     "a capped column and the capped block it holds",
   ],
   [
+    '<div style="display: flex; flex-direction: column">' +
+      '<section data-testid="auto-capped" style="margin: 0 auto; max-width: 200px; width: 100%">' +
+      "words</section></div>",
+    "auto-capped",
+    "a block centred by auto margins at a maximum width in a column flexbox",
+  ],
+  [
     '<div style="display: contents">' +
       '<section data-testid="capped-in-contents" style="max-width: 200px">words</section></div>',
     "capped-in-contents",
@@ -116,6 +122,12 @@ const fullColumns = [
   '<div style="display: flex; gap: 8px"><div style="width: 100px">a</div><div style="max-width: 120px">b</div></div>',
   '<div style="display: flex; flex-direction: column; align-items: flex-start"><div>short</div></div>',
   '<div style="display: grid; justify-items: start"><div>short in a grid</div></div>',
+  // A block a column flexbox centres by its auto margins, at its own width and under no cap.
+  '<div style="display: flex; flex-direction: column"><div style="margin: 0 auto">centred</div></div>',
+  // An indent a column gives a block below the region's own columns.
+  '<section><p style="margin-left: 24px">an indented line under a checkbox</p></section>',
+  // A fieldset's legend keeps its own width.
+  '<fieldset style="border: 0; display: grid; margin: 0; min-width: 0; padding: 0"><legend>Fields</legend><div>a field</div></fieldset>',
   '<div style="display: grid; grid-template-columns: 1fr 1fr"><div>a</div><div>b</div></div>',
   '<span style="display: inline-block; width: 100px">a chip</span>',
   "<table><tr><td>a table as wide as what it holds</td></tr></table>",
@@ -168,10 +180,19 @@ test("the layout measure holds each column to the room it is laid out in, the pa
   expect(unasked.columns).toBeUndefined();
 
   // The page's own region is held to the room its parent leaves beside navigation.
-  const capped = await measure(page, "<section>words</section>", true, "max-width: 200px");
+  const capped = await measure(
+    page,
+    `<section>words</section>${entries(120)}`,
+    true,
+    "max-width: 200px"
+  );
   expect(capped.breaches.map((breach) => `${breach.kind} ${breach.locator}`)).toEqual([
     'capped-column [data-testid="main-content"]',
   ]);
+  // A capped region leaves the walk below it unread, and is still no reading that compared none.
+  expect(
+    judgeReading({ route: "settings", width: 360 }, capped).map((failure) => failure.type)
+  ).toEqual(["breach"]);
 
   // Navigation beside the region takes its room; navigation above it takes none.
   const beside = await measureBody(

@@ -63,11 +63,15 @@
  *    it is a block a column lays out across its whole content box - a block container does, and
  *    so do a column flexbox and a grid of one track for an item they stretch - and its room is
  *    that content box, so a cap inside a card or a form is read as one at the page's top. An item
- *    such a flexbox or grid does not stretch is read only where its own maximum width in pixels
- *    holds it short of the room. Only the outermost column that stops short is reported: what it
- *    holds is narrow because it is. An inline-level box, a table, a float, a positioned layer,
- *    the items of a row or of a grid of several tracks, and a picture, an icon or a form control
- *    drawn as a block keep their own widths.
+ *    such a flexbox or grid does not stretch - by its alignment, or by a margin on both sides,
+ *    as auto margins centre it - is read only where its own maximum width in pixels holds it
+ *    short of the room. Below the region's own columns, a block's left margin is an indent, not
+ *    a cap. Only the outermost column that stops short is reported: what it holds is narrow
+ *    because it is. An inline-level box, a table, a float, a positioned layer, the items of a
+ *    row or of a grid of several tracks - Delivery's chart column from 1280 px is one, so only
+ *    the blocks inside it are compared - and a picture, an icon, a media or embedded object, a
+ *    form control or a legend drawn as a block keep their own widths. A column that runs past
+ *    the region's content box is listed in the reading's `pastRoom`, and not walked into.
  *
  *  An element is read only where it draws (`checkVisibility`): the content of a closed
  *  `<details>` keeps a box in Chromium, and is no breach.
@@ -609,9 +613,9 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const BLOCK_LEVEL = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
     const BLOCK_CONTAINER = ["block", "flow-root", "list-item"];
     const STRETCH = ["normal", "stretch", "legacy"];
-    /** A picture, an icon, a media or embedded object, or a form control keeps its own width even
-     *  drawn as a block: it is the page's content, never its column. */
-    const OWN_WIDTH = `${PICTURE_OR_ICON}, audio, embed, object, iframe, input, select, textarea, button`;
+    /** A picture, an icon, a media or embedded object, a form control or a fieldset's legend keeps
+     *  its own width even drawn as a block: it is the page's content, never its column. */
+    const OWN_WIDTH = `${PICTURE_OR_ICON}, audio, embed, object, iframe, input, select, textarea, button, legend`;
     const inFlow = (style: CSSStyleDeclaration): boolean =>
       style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
     /** The boxes `box` lays out: its children, each wrapper that draws no box
@@ -623,14 +627,18 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     /** How `box` places its in-flow block-level `child`: across its whole content box (a block
      *  container does; so do a column flexbox and a grid of one track for an item they stretch),
      *  as an item that flexbox or grid does not stretch, or by the child's own width (the items
-     *  of a row, or of a grid of several tracks). */
+     *  of a row, or of a grid of several tracks). An item with a margin on both sides in such a
+     *  flexbox or grid is one it does not stretch: stretching leaves no margin an item did not
+     *  set, and an item whose side margins are `auto` is centred at its own width. */
     const placing = (box: Element, child: Element): "across" | "unstretched" | "own" => {
       const outer = styleOf(box);
       if (BLOCK_CONTAINER.includes(outer.display)) return "across";
       const self = styleOf(child);
+      const centred =
+        Number.parseFloat(self.marginLeft) > 0 && Number.parseFloat(self.marginRight) > 0;
       if (outer.display === "flex" && outer.flexDirection.startsWith("column")) {
         const align = self.alignSelf === "auto" ? outer.alignItems : self.alignSelf;
-        return STRETCH.includes(align) ? "across" : "unstretched";
+        return STRETCH.includes(align) && !centred ? "across" : "unstretched";
       }
       const tracks = outer.gridTemplateColumns
         .replace(/\[[^\]]*\]/g, " ")
@@ -638,12 +646,14 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         .split(/\s+/);
       if (outer.display === "grid" && tracks.length === 1 && outer.gridAutoFlow.startsWith("row")) {
         const justify = self.justifySelf === "auto" ? outer.justifyItems : self.justifySelf;
-        return STRETCH.includes(justify) ? "across" : "unstretched";
+        return STRETCH.includes(justify) && !centred ? "across" : "unstretched";
       }
       return "own";
     };
     /** Compares each column `box` lays out with `box`'s content box, and walks on into every
-     *  block that is not itself a column that stops short. */
+     *  block that is not itself a column that stops short. Below the region's own columns, a
+     *  block's left margin is an indent its column gives it, not a cap: such a block that reaches
+     *  the room's right edge fills it. */
     const readColumns = (box: Element): void => {
       const room = box.clientWidth - paddingX(styleOf(box));
       for (const child of laidOut(box)) {
@@ -660,18 +670,18 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
           );
           continue;
         }
-        const width = edges.width;
+        const indent = box === content ? 0 : Math.max(0, Number.parseFloat(style.marginLeft) || 0);
         const place = placing(box, child);
         const cap = style.maxWidth.endsWith("px")
           ? Number.parseFloat(style.maxWidth)
           : Number.POSITIVE_INFINITY;
-        if (place === "across" || (place === "unstretched" && width >= cap - SLACK)) {
+        if (place === "across" || (place === "unstretched" && edges.width >= cap - SLACK)) {
           compared += 1;
-          if (width < room - SLACK) {
+          if (edges.width + indent < room - SLACK) {
             report(
               "capped-column",
               child,
-              `${Math.round(width)}px wide in ${Math.round(room)}px of room in ${label(box)}`
+              `${Math.round(edges.width)}px wide in ${Math.round(room)}px of room in ${label(box)}`
             );
             continue;
           }

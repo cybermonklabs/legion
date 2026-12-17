@@ -13,6 +13,7 @@ import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
+  WIDE_LAYOUT_MIN_PX,
   waitForRouteSettled,
 } from "./review-routes";
 
@@ -437,6 +438,15 @@ export interface ReadingNeeds {
   readonly minElements?: number;
 }
 
+/** Whether a reading held to the column rule compared no column at all: it compared none of the
+ *  page's columns with its room and reported none stopping short, so a capped region, which
+ *  leaves the walk below it unread, is no such reading. */
+export function comparedNoColumn(reading: LayoutReading): boolean {
+  return (
+    reading.columns === 0 && !reading.breaches.some((breach) => breach.kind === "capped-column")
+  );
+}
+
 /** Judges one reading of `place`. Failures, in this order: a viewport of another width, a page
  *  whose own region drew too little, a reading held to the column rule that compared no column,
  *  and each breach and each missing required group, those of one kind on one element counted as
@@ -464,7 +474,7 @@ export function judgeReading(
       type: "too-few-elements",
     });
   }
-  if (reading.columns === 0) {
+  if (comparedNoColumn(reading)) {
     failures.push({
       message:
         `${where}: the column rule compared no column of the page's own region, so it read ` +
@@ -670,13 +680,16 @@ export async function expectColumnFills(page: Page): Promise<void> {
   const before = page.viewportSize();
   const found: string[] = [];
   try {
-    for (const width of [...LAYOUT_WIDTHS.filter((layout) => layout >= 1280), ...WIDE_WIDTHS]) {
+    for (const width of [
+      ...LAYOUT_WIDTHS.filter((layout) => layout >= WIDE_LAYOUT_MIN_PX),
+      ...WIDE_WIDTHS,
+    ]) {
       await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
       await resizeDrawn(page, width);
       // One reading after `resizeDrawn` is what this check reads: the page has drawn this width,
       // and the state it reads was settled by the row before it called the check.
       const reading = await page.evaluate(measureLayout, { column: true });
-      if (reading.columns === 0) found.push(`at ${width}: the column rule compared no column`);
+      if (comparedNoColumn(reading)) found.push(`at ${width}: the column rule compared no column`);
       found.push(
         ...reading.breaches
           .filter((breach) => breach.kind === "capped-column")
