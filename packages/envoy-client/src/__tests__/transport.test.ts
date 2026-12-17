@@ -10,7 +10,7 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
@@ -1497,6 +1497,9 @@ describe("EnvoyClient", () => {
   });
 
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
+    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
+    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    jest.useFakeTimers();
     const paths: string[] = [];
     const started = Date.now();
     const client = createEnvoyClient({
@@ -1515,16 +1518,29 @@ describe("EnvoyClient", () => {
         });
       },
     });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      retryUnansweredConditionally: true,
+    let outcome: unknown;
+    void client
+      .setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      })
+      .then(
+        (result) => {
+          outcome = result;
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    await turnsUntil("the claim to settle", () => outcome !== undefined, {
+      each: () => jest.advanceTimersByTime(1),
     });
-    expect(result.claimed).toBe(true);
+    expect(outcome).toMatchObject({ claimed: true });
     expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
-  }, 10_000);
+  });
 
   test("an unrecorded takeover retries the original soft claim of a predecessor", async () => {
     const paths: string[] = [];
