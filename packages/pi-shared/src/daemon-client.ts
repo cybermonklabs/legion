@@ -1029,8 +1029,7 @@ export function createLegionDaemonClient(
     signal?: AbortSignal,
     reader?: StateReader,
     query = ""
-  ): Promise<T> =>
-    (await readWithHeaders(method, path, schema, body, signal, reader, query)).value;
+  ): Promise<T> => (await readWithHeaders(method, path, schema, body, signal, reader, query)).value;
 
   /** Parses the request before it leaves the pane, then reads the route's success body. `signal`
    * aborts the request, its answer's body included. */
