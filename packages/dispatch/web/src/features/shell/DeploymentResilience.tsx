@@ -19,7 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
-import { reloadAfterSave } from "./save-before-reload";
+import { reloadAfterSave, reloadUnlessUnsaved } from "./save-before-reload";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -333,6 +333,9 @@ function holdsUnkeptInput(): boolean {
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  // A Reload press whose save reported input the store refused: the page stays, showing that input
+  // with Copy text (`UnsavedInput`), and the next press reloads.
+  const [unsavedHeld, setUnsavedHeld] = useState(false);
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   // The banner is the one float of the foot's banner layer (`hooks/useFootInset.ts` lists the
@@ -400,12 +403,22 @@ export function DeploymentResilience(): ReactNode {
       role="status"
     >
       <p className={`text-sm ${textSecondaryOnSurface}`}>
-        A new version is available - Reload to receive all updates
+        {unsavedHeld
+          ? "Some edits are not saved in this browser - copy them, then Reload"
+          : "A new version is available - Reload to receive all updates"}
       </p>
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={() => void reloadAfterSave()}
+          onClick={() => {
+            if (unsavedHeld) {
+              void reloadAfterSave();
+              return;
+            }
+            void reloadUnlessUnsaved().then((reloaded) => {
+              if (!reloaded) setUnsavedHeld(true);
+            });
+          }}
           type="button"
         >
           Reload

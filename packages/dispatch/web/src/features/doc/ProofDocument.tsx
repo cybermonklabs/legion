@@ -5,7 +5,7 @@ import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
-import { installPagehideSave, moveUnloadFallback } from "@legion/proof-editor/unload-fallback";
+import { installPagehideSave } from "@legion/proof-editor/unload-fallback";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -62,7 +62,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
-import { recordShownDocument } from "../kept-edits/kept-rows";
+import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -217,22 +217,6 @@ const NEWER_CONTENT_RELOAD_MS = 60_000;
  * document that has synced by then holds them until its first wave mounts, however long its editor
  * takes to build. */
 const FIRST_SYNC_WAIT_MS = 2_500;
-
-/** The moves of the input a page kept in `localStorage` as it went into the store of saved rows
- * (`moveUnloadFallback`), one after another: each admission waits for a move it starts before its
- * connection opens, so the connection's first restore takes what a tab that went left, and two
- * documents opening at once never record one kept edit twice. */
-let keptInputMoves: Promise<unknown> = Promise.resolve();
-
-function moveKeptInput(): Promise<unknown> {
-  keptInputMoves = keptInputMoves
-    .then(() => moveUnloadFallback())
-    .catch((error: unknown) => {
-      console.error("Could not move the input a page kept as it went into the store", error);
-    });
-  return keptInputMoves;
-}
-
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
  * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
  * issue read-only, so its admission cannot say whether this editor's schema is outdated too. On an
@@ -1166,7 +1150,7 @@ export function ProofDocument({
     // timer instead. The read's answer carries the document's count of deletes, which the
     // connection it opens sends with every socket, so the server closes a socket whose page read
     // the document before a delete (`DOCUMENT_DELETED_CLOSE_CODE`). The connection opens only once
-    // the input a page kept as it went is in the store (`moveKeptInput`).
+    // the input a page kept as it went is in the store (`keptInputSettled`).
     const admit = () => {
       let deleteCount: number | undefined;
       const textRead = queryClient
@@ -1181,7 +1165,7 @@ export function ProofDocument({
           // failure, and deletes no saved row: the block shows the rows the browser kept of it.
           (error: unknown) => admissionBlock(error)
         );
-      void Promise.all([textRead, loadTransport(), moveKeptInput()])
+      void Promise.all([textRead, loadTransport(), keptInputSettled()])
         .then(([block, connect]) => {
           if (!mounted) {
             return;

@@ -1,4 +1,5 @@
 import { saveEverySessionBeforeUnload } from "@legion/proof-editor/editing-session";
+import type { SaveOutcome } from "@legion/proof-editor/transport";
 
 /** How long a reload the page starts waits for the stores of its open documents. A store that has
  *  not answered by then holds nothing the page loses: the reload fires the page's `pagehide`,
@@ -6,12 +7,18 @@ import { saveEverySessionBeforeUnload } from "@legion/proof-editor/editing-sessi
  *  (`@legion/proof-editor/unload-fallback`). */
 const SAVE_BOUND_MS = 5_000;
 
+/** What `saving` answered, or `undefined` where `SAVE_BOUND_MS` passed first. */
+function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcome[] | undefined> {
+  const bound = Promise.withResolvers<undefined>();
+  const timer = window.setTimeout(() => bound.resolve(undefined), SAVE_BOUND_MS);
+  return Promise.race([saving, bound.promise]).finally(() => window.clearTimeout(timer));
+}
+
 /**
  * Reloads the page once the input of every open document is a saved row, or the store refused it,
- * which the page then shows as not saved, with its text to copy, or once `SAVE_BOUND_MS` has
- * passed: what a reload the page starts does, in place of `window.location.reload()`. With no
- * document open it reloads in the caller's task, as that call did. A reload the browser starts
- * cannot wait, and the page's `pagehide` keeps that input.
+ * or once `SAVE_BOUND_MS` has passed: a reload the page cannot hold back (a chunk that failed to
+ * download, a retired build's own reload), in place of `window.location.reload()`. With no
+ * document open it reloads in the caller's task, as that call did.
  */
 export function reloadAfterSave(): Promise<void> {
   const saving = saveEverySessionBeforeUnload();
@@ -19,10 +26,23 @@ export function reloadAfterSave(): Promise<void> {
     window.location.reload();
     return Promise.resolve();
   }
-  const bound = Promise.withResolvers<void>();
-  const timer = window.setTimeout(bound.resolve, SAVE_BOUND_MS);
-  return Promise.race([saving, bound.promise]).then(() => {
-    window.clearTimeout(timer);
+  return answeredWithinBound(saving).then(() => window.location.reload());
+}
+
+/**
+ * The reload a person asks for: as `reloadAfterSave`, except that where a store refused some of
+ * the input it does not reload, since the reload would end the page and the only place that input
+ * shows (`UnsavedInput`); it answers whether it reloaded.
+ */
+export function reloadUnlessUnsaved(): Promise<boolean> {
+  const saving = saveEverySessionBeforeUnload();
+  if (saving === undefined) {
     window.location.reload();
+    return Promise.resolve(true);
+  }
+  return answeredWithinBound(saving).then((outcomes) => {
+    if (outcomes?.some((outcome) => outcome.unsaved.length > 0)) return false;
+    window.location.reload();
+    return true;
   });
 }

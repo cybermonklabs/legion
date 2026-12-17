@@ -85,6 +85,12 @@ export function unsavedInputOf(artifactId: string): readonly UnsavedEntry[] {
   return shown.get(artifactId) ?? NONE;
 }
 
+/** Shows `entries` as unsaved input of document `artifactId`: the input a page kept as it went that
+ *  the store would not take at this load, ahead of every connection's own. */
+export function showUnsavedInput(artifactId: string, entries: readonly UnsavedEntry[]): void {
+  answered(artifactId, 0, entries);
+}
+
 /** Calls `listener` whenever any document's unsaved input changes; answers the call that stops it. */
 export function onUnsavedInput(listener: () => void): () => void {
   listeners.add(listener);

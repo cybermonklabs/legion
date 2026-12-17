@@ -62,10 +62,31 @@ export function keptEditsPath(artifactId: string, { readOnly = false } = {}): st
   return addressPath(`${KEPT_EDITS_PATH}/${encodeURIComponent(artifactId)}`, query);
 }
 
+/** The page's move of the input a page kept as it went into the store (`keptInputMoved`, once per
+ *  load), with each edit the store would not take shown as not saved on its document's page
+ *  (`UnsavedInput`). Every reader of saved rows and every document's admission waits for it. It
+ *  never rejects. */
+export async function keptInputSettled(): Promise<void> {
+  try {
+    const { keptInputMoved } = await importWhenOnline(
+      () => import("@legion/proof-editor/unload-fallback")
+    );
+    const unrecorded = await keptInputMoved();
+    if (unrecorded.length > 0) (await loadKeptTransport()).showKeptInputNotSaved(unrecorded);
+  } catch (error) {
+    console.error("Could not move the input a page kept as it went into the store", error);
+  }
+}
+
 /** The store of saved edits alone (`@legion/proof-editor/pending-store`), which reads and discards
- *  rows with no Yjs: the Inbox's line reads it on every load. */
-export function loadKeptStore() {
-  return importWhenOnline(() => import("@legion/proof-editor/pending-store"));
+ *  rows with no Yjs: the Inbox's line reads it on every load. It waits for the page's move of the
+ *  input a page kept as it went (`keptInputSettled`). */
+export async function loadKeptStore() {
+  const [store] = await Promise.all([
+    importWhenOnline(() => import("@legion/proof-editor/pending-store")),
+    keptInputSettled(),
+  ]);
+  return store;
 }
 
 /** The editor's transport, which reads the text of a row (`keptEntries`): it loads behind the same

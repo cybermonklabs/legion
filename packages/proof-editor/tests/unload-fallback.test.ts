@@ -115,7 +115,7 @@ test("moveUnloadFallback records each kept edit as a saved row, in order, and re
   storage.setItem("dispatch.chunk-reloads", "[]");
   writeUnloadFallback(rows, storage, "tab-a");
 
-  expect(await moveUnloadFallback(storage)).toBe(2);
+  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 2, unrecorded: [] });
 
   const kept = await readKeptRows(artifact, "alice");
   expect(
@@ -141,7 +141,8 @@ test("moveUnloadFallback records each kept edit as a saved row, in order, and re
 });
 
 // A kept edit whose record the store refuses - the browser's quota, say - stays in
-// `localStorage` for the next load; the one beside it the store took goes.
+// `localStorage` for the next load, and the move answers it as unrecorded, for the page to show as
+// not saved; the one beside it the store took goes.
 test("a kept edit whose record the store refuses keeps its key for the next load", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -160,19 +161,21 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   await held.running;
   held.refuse();
 
-  expect(await moving).toBe(1);
+  const { recorded: moved, unrecorded } = await moving;
+  expect(moved).toBe(1);
+  expect(unrecorded.map((row) => [...row.update])).toEqual([[...refused.update]]);
   expect(await recorded(taken)).toBe(true);
   expect(await recorded(refused)).toBe(false);
   expect(takenKeys.map((key) => storage.getItem(key))).toEqual([null]);
   expect(refusedKeys.every((key) => storage.getItem(key) !== null)).toBe(true);
 
   held.restore();
-  expect(await moveUnloadFallback(storage)).toBe(1);
+  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 1, unrecorded: [] });
   expect(await recorded(refused)).toBe(true);
   expect(refusedKeys.map((key) => storage.getItem(key))).toEqual([null]);
 });
 
-// A browser with no IndexedDB records nothing, and every kept edit stays.
+// A browser with no IndexedDB records nothing, and every kept edit stays, answered as unrecorded.
 test("with no IndexedDB every kept edit stays", async () => {
   const storage = profileStorage();
   const [row] = rowsTyped(artifactId(), 17, " kept");
@@ -184,7 +187,9 @@ test("with no IndexedDB every kept edit stays", async () => {
     if (real !== undefined) Object.defineProperty(globalThis, "indexedDB", real);
   });
 
-  expect(await moveUnloadFallback(storage)).toBe(0);
+  const { recorded: moved, unrecorded } = await moveUnloadFallback(storage);
+  expect(moved).toBe(0);
+  expect(unrecorded.map((kept) => [...kept.update])).toEqual([[...row.update]]);
   expect(keys.every((key) => storage.getItem(key) !== null)).toBe(true);
 });
 
@@ -210,11 +215,11 @@ test("two tabs going while a third moves the kept edits lose none of them", asyn
     { first: await kept(first, firstKeys), second: await kept(second, secondKeys) },
     "every entry is recorded or still in localStorage"
   ).toEqual({ first: true, second: true });
-  expect(moved).toBe(1);
+  expect(moved).toEqual({ recorded: 1, unrecorded: [] });
   expect(await recorded(first)).toBe(true);
   expect(await recorded(second)).toBe(false);
 
-  expect(await moveUnloadFallback(storage)).toBe(1);
+  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 1, unrecorded: [] });
   expect(await recorded(second)).toBe(true);
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });

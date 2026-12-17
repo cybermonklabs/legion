@@ -5,7 +5,12 @@ import {
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { serverWith, typeInto, Y } from "@legion/proof-editor/testing";
-import { UNLOAD_FALLBACK_PREFIX, writeUnloadFallback } from "@legion/proof-editor/unload-fallback";
+import {
+  forgetKeptInputMove,
+  UNLOAD_FALLBACK_PREFIX,
+  type UnloadRow,
+  writeUnloadFallback,
+} from "@legion/proof-editor/unload-fallback";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -108,31 +113,57 @@ function keptUnloadKeys(): string[] {
   return keys;
 }
 
-// A page that went kept its unsaved input in `localStorage`, where its own IndexedDB write may
-// never have committed (`@legion/proof-editor/unload-fallback`). The next page moves that input
-// into the store as saved rows before the document's connection opens, so the connection's first
-// restore takes it.
-test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
-  const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
+/** The rows a page of Yjs client 41 kept of `artifactId` as it went: the edit that typed `text`
+ *  at the end of the live document's paragraph. Written to the page's `localStorage` as that page
+ *  wrote them, and a fresh move of them is due, as at the next load. */
+function keptAsThePageWent(artifactId: string, text: string): UnloadRow[] {
   const browser = new Y.Doc();
   browser.clientID = 41;
   Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
-  const updates: Uint8Array[] = [];
-  browser.on("update", (update: Uint8Array) => updates.push(update));
-  typeInto(browser, " typed as the page went");
-  writeUnloadFallback(
-    updates.map((update) => ({
-      artifactId: document.id,
+  const rows: UnloadRow[] = [];
+  browser.on("update", (update: Uint8Array) =>
+    rows.push({
+      artifactId,
       at: 1_800_000_000_000,
       clientId: 41,
       deletes: 0,
       document: undefined,
       login: "alice",
       update,
-    })),
-    window.localStorage,
-    "a-tab-that-went"
+    })
   );
+  typeInto(browser, text);
+  writeUnloadFallback(rows, window.localStorage, "a-tab-that-went");
+  forgetKeptInputMove();
+  return rows;
+}
+
+/** `document`'s deleted page, as a reload of its address draws it, signed in as alice. */
+function renderDeletedPage(document: typeof artifact) {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DeletedDocument
+          artifact={{
+            ...document,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "bob", kind: "user" },
+          }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// A page that went kept its unsaved input in `localStorage`, where its own IndexedDB write may
+// never have committed (`@legion/proof-editor/unload-fallback`). The next page moves that input
+// into the store as saved rows before the document's connection opens, so the connection's first
+// restore takes it.
+test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
+  const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
+  const kept = keptAsThePageWent(document.id, " typed as the page went");
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const connect = await fake.runtime.loadTransport();
   const keptAtOpen: string[][] = [];
@@ -146,12 +177,100 @@ test("ProofDocument moves the input a going page kept into the store before the 
 
     expect(keptAtOpen).toEqual([[]]);
     expect((await readKeptRows(document.id, "alice")).map((row) => [...row.update])).toEqual(
-      updates.map((update) => [...update])
+      kept.map((row) => [...row.update])
     );
     view.unmount();
   } finally {
     for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
     await discardAll(document.id);
+  }
+});
+
+// The document was deleted while its page went. The reload draws the deleted page, which opens
+// no live document; the input the page kept is moved into the store all the same, and the page
+// shows it as a kept edit.
+test("a reload onto a deleted document's page shows the input the page kept as it went", async () => {
+  const document = { ...artifact, id: "artifact-kept-then-deleted" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    await waitFor(
+      () => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(1),
+      "the reloaded deleted page shows the input kept as the page went"
+    );
+    expect(keptUnloadKeys()).toEqual([]);
+    view.unmount();
+  } finally {
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+// The store refuses the kept input at the next load too - the browser's quota, say. The input
+// stays in `localStorage` for a later load, and the page shows it as not saved, with its text to
+// copy, rather than nowhere.
+test("input a going page kept that the store refuses at the next load shows as not saved, and stays kept", async () => {
+  const document = { ...artifact, id: "artifact-kept-and-refused" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as the page went")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(keptUnloadKeys(), "the input stays kept for a later load").toHaveLength(1);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+// The page's `pagehide` is all that keeps, for a browser reload, a navigation or a tab close, the
+// input no store has confirmed: a document's page installs it.
+test("a document's page keeps the input no store holds in localStorage as it goes", async () => {
+  const document = { ...artifact, id: "artifact-kept-on-pagehide" };
+  const { connections, editors, sync, view } = renderProofDocument({ document });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.unsavedRows = () => [
+      {
+        artifactId: document.id,
+        at: 1_800_000_000_000,
+        clientId: 61,
+        deletes: 0,
+        document: undefined,
+        login: "alice",
+        update: Uint8Array.of(1, 2, 3),
+      },
+    ];
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(
+      keptUnloadKeys().filter((key) => key.includes(`:${document.id}:`)),
+      "the page kept the input as it went"
+    ).toHaveLength(1);
+    view.unmount();
+  } finally {
+    window.dispatchEvent(new Event("pageshow"));
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
   }
 });
 

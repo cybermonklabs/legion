@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -15,6 +15,7 @@ import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { setReplyDraft } from "../inbox/reply-drafts";
@@ -608,6 +609,55 @@ test("the notice's Reload reloads only once the open document's save has settled
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   } finally {
     view.unmount();
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+// A press whose save reports input the store refused does not reload: a reload ends the page, and
+// with it the only place that input shows. The input stays shown with Copy text, the notice says it
+// is not saved, and a second press reloads. The reload here ends the page as a browser's does: what
+// the page drew goes, and its `pagehide` runs.
+test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-notice-refused";
+  const save = heldSession(artifactId);
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+
+    const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused by the store")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+      "not saved"
+    );
+    expect(reload).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
     save.close();
     reload.mockRestore();
   }

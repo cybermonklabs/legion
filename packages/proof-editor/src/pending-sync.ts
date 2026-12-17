@@ -198,7 +198,10 @@ function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
 
 /** `edits`, recorded by Yjs client `clientId` and held by no store, joined as the view of kept rows
  *  joins rows (`keptEntries`): the edits of consecutive ordinals are one entry. */
-function unsavedEntries(clientId: number, edits: readonly RecordedUpdate[]): UnsavedEntry[] {
+function unsavedEntries(
+  clientId: number,
+  edits: readonly { at: number; ordinal: number; update: Uint8Array }[]
+): UnsavedEntry[] {
   const rows = edits.map(
     (edit): KeptRow => ({
       at: edit.at,
@@ -217,6 +220,20 @@ function unsavedEntries(clientId: number, edits: readonly RecordedUpdate[]): Uns
     text: entry.runs.length === 0 ? undefined : entry.runs.join("\n"),
     to: entry.to,
   }));
+}
+
+/** Edits a page kept and no store holds, of any clients, each client's in the order it made them,
+ *  as the entries a page shows of its unsaved input. */
+export function unsavedEntriesOfRows(
+  rows: readonly { at: number; clientId: number; update: Uint8Array }[]
+): UnsavedEntry[] {
+  const byClient = Map.groupBy(rows, (row) => row.clientId);
+  return [...byClient].flatMap(([clientId, edits]) =>
+    unsavedEntries(
+      clientId,
+      edits.map((edit, index) => ({ at: edit.at, ordinal: index + 1, update: edit.update }))
+    )
+  );
 }
 
 export function startPendingSync({

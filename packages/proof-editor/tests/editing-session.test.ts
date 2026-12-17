@@ -368,7 +368,7 @@ test("on pagehide the view's unread input is kept in localStorage at once, and t
 
     // The next load of the page.
     setPageHiding(false);
-    expect(await moveUnloadFallback(window.localStorage as unknown as Storage)).toBe(1);
+    expect((await moveUnloadFallback(window.localStorage as unknown as Storage)).recorded).toBe(1);
     const rows = await readKeptRows(artifact, undefined);
     expect(
       textWith(

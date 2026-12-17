@@ -14,14 +14,24 @@ import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limi
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
+import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   type PendingState,
   type PendingSync,
   type SaveOutcome,
   startPendingSync,
+  unsavedEntriesOfRows,
 } from "./pending-sync";
 import type { UnloadRow } from "./unload-fallback";
+
+/** Shows each of `rows`, input a page kept as it went that the store would not take, as unsaved
+ *  input of its document, with its text (`showUnsavedInput`). */
+export function showKeptInputNotSaved(rows: readonly UnloadRow[]): void {
+  for (const [artifactId, kept] of Map.groupBy(rows, (row) => row.artifactId)) {
+    showUnsavedInput(artifactId, unsavedEntriesOfRows(kept));
+  }
+}
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {

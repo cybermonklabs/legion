@@ -113,16 +113,25 @@ function rowOf(value: string | null): UnloadRow | undefined {
   }
 }
 
+/** What a move did: how many kept edits it recorded, and the kept edits it could not record,
+ *  whose keys stay for a later move. */
+export interface MoveOutcome {
+  recorded: number;
+  unrecorded: UnloadRow[];
+}
+
 /**
  * Moves every edit a page kept in `storage` as it went into the store, each as a saved row of its
  * document with what the going page's store would have held, and removes the key of each it
- * recorded; answers how many. It lists the keys in this task, before it waits for anything, and
- * removes no key it did not list: a key a tab writes after that stays. One tab's edits of a
- * document are recorded in the order it made them, after the rows its store already holds; a
- * refused record keeps its key and every later key of that run, each of which builds on it, for
- * the next move. A key whose value it cannot read stays as it is.
+ * recorded. It lists the keys in this task, before it waits for anything, and removes no key it
+ * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
+ * the order it made them, after the rows its store already holds; a refused record keeps its key
+ * and every later key of that run, each of which builds on it, for the next move, and answers them
+ * as unrecorded. A key whose value it cannot read stays as it is.
  */
-export async function moveUnloadFallback(storage: Storage = window.localStorage): Promise<number> {
+export async function moveUnloadFallback(
+  storage: Storage = window.localStorage
+): Promise<MoveOutcome> {
   const runs = new Map<string, { key: string; row: UnloadRow; time: number }[]>();
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
@@ -145,6 +154,7 @@ export async function moveUnloadFallback(storage: Storage = window.localStorage)
     else listed.push(kept);
   }
   const recorded: string[] = [];
+  const unrecorded: UnloadRow[] = [];
   for (const run of runs.values()) {
     run.sort((left, right) => left.time - right.time);
     const first = run[0]?.row;
@@ -153,20 +163,48 @@ export async function moveUnloadFallback(storage: Storage = window.localStorage)
       document: first.document,
       login: first.login,
     });
-    if (store === undefined) continue;
-    try {
-      for (const { key, row } of run) {
-        await store.record(row.update, row.at).written;
-        recorded.push(key);
+    let taken = 0;
+    if (store !== undefined) {
+      try {
+        for (const { key, row } of run) {
+          await store.record(row.update, row.at).written;
+          recorded.push(key);
+          taken += 1;
+        }
+      } catch (error) {
+        console.error("Could not record a kept document edit; it stays for the next load", error);
+      } finally {
+        store.close();
       }
-    } catch (error) {
-      console.error("Could not record a kept document edit; it stays for the next load", error);
-    } finally {
-      store.close();
     }
+    unrecorded.push(...run.slice(taken).map(({ row }) => row));
   }
   for (const key of recorded) storage.removeItem(key);
-  return recorded.length;
+  return { recorded: recorded.length, unrecorded };
+}
+
+/** The page's one move of the input a page kept as it went (`moveUnloadFallback`), made at its
+ *  first reader's ask. Every reader of saved rows, and every document's admission, waits for it,
+ *  so what a page that went left is a saved row, or shown as not saved, before any of them reads. */
+let pageMove: Promise<readonly UnloadRow[]> | undefined;
+
+/** Settles once the page's move of the kept input has run, with the kept edits it could not
+ *  record. It moves once per page load and never rejects. */
+export function keptInputMoved(): Promise<readonly UnloadRow[]> {
+  pageMove ??= moveUnloadFallback().then(
+    (outcome) => outcome.unrecorded,
+    (error: unknown) => {
+      console.error("Could not move the input a page kept as it went into the store", error);
+      return [];
+    }
+  );
+  return pageMove;
+}
+
+/** Has the next `keptInputMoved` move again, as a new page load would: for a test that writes
+ *  kept input after an earlier row's move. */
+export function forgetKeptInputMove(): void {
+  pageMove = undefined;
 }
 
 /**
