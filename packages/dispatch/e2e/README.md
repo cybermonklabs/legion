@@ -1014,7 +1014,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-markdown-replace-delete-item`, `K-markdown-replace-rewrite` | A corpus fixture replaces the list with one missing item 2 or rewriting it as KREWRITTEN; the item's KEPT stays deleted in both orders |
 | `T-two-header-deletes-api` | The API deletes row 0 beside the page's header-row delete; one A1 and one A2 in the header, A1 strong |
 | `K-tab-delete-word`, `K-tab-delete-item`, `K-tab-toggle`, `K-api-move-delete-word`, `K-api-move-delete-item`, `K-api-move-toggle`, `K-markdown-markers-delete-word`, `K-markdown-markers-delete-item`, `K-markdown-markers-toggle`, `K-list-order-delete-word`, `K-list-order-delete-item`, `K-list-order-toggle` | A Tab, the API's move after KLAST, the marker-only producer's retype to ordered and back, or page A's list-order plugin retyping the list to ordered, replaces item 2 while the other page cuts KDROP, deletes the item or checks its box; the delete or toggle holds in the replacement, and after the retype back in the replacement of that replacement |
-| `T-menu-delete-cut`, `T-api-delete-cut` | Page B cuts A1 from the first body cell while the table menu or the API deletes the header row, which promotes that row; the cut holds, and the header's own `1`, which the promotion's text diff keeps and marks strong, stays, as at `main`: the header reads `**1**` and A2 |
+| `T-menu-delete-cut`, `T-api-delete-cut` | Page B cuts A1 from the first body cell while the table menu or the API deletes the header row, which promotes that row; the cut holds, and the header's own `1`, which the promotion's text diff keeps and marks strong, stays, as at `main`: the header reads `**1**` and A2, which the judge reads as a fragment of H1, A1 and B1, so each row and its rollback require exactly that fragment (`keptFragments` in `witness/cases.ts`) |
 | `K-tab-undo`, `K-tab-redo` | One Undo after the carry removes KEPT without undoing the Tab; Redo puts KEPT back once |
 | `K-undo-delete-tab`, `K-undo-delete-drag`, `K-undo-delete-retype` | A page deliberately deletes item 2 and undoes it before a peer moves or retypes it; the item stays once |
 | `K-redo-delete-tab`, `K-redo-delete-drag`, `K-redo-delete-retype` | The same delete and Undo before the hold, then the page's Redo beside the peer's move; the peer's copy is deleted |
@@ -1165,8 +1165,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 392 across builds: 154 rows of `@typist-on-b`, 104 of `@replacer-on-b`, 12 of `@api-b` and 122 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
-Two-process variants add 262 rows to the 643 defaults.
+The preservation witness inventory is 590 rows on one process, 975 on two of one build, and 442 across builds: 174 rows of `@typist-on-b`, 116 of `@replacer-on-b`, 14 of `@api-b` and 138 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
+Two-process variants add 294 rows to the 679 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines fourteen reporter rows in witness mode, described below.
 A cross-build collection registers none of them, and they skip with an explicit restriction in a merge-base collection; they do not change the preservation inventory's orders or topologies.

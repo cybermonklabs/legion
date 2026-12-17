@@ -9,7 +9,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
 import { carriedIdFailures, keptRetypeIdFailures } from "./control-ids";
-import { mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
+import { duplicatesOf, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
 import { type PlacementExpectation, placementOf } from "./placement";
@@ -135,7 +135,8 @@ export async function witnessRow(
     expect(rollback?.findings).toEqual([]);
     expect(rollback?.judgement.verdict, JSON.stringify(rollback?.judgement)).toBe("no loss");
     if (rollback !== undefined && rollback.judgement.verdict !== "not producible") {
-      expect(rollback.judgement.duplicated).toEqual([]);
+      const duplicates = duplicatesOf(rollback.judgement, expectation.duplicated ?? []);
+      expect(duplicates.named).toEqual(duplicates.wanted);
     }
   }
   if (!mergeBaseMode) expect(keptRetypeIdFailures(record)).toEqual([]);

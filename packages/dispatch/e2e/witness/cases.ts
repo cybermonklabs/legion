@@ -337,6 +337,11 @@ export interface WitnessCase {
    *  `main` does with them in each order, as measured at the merge base; a row of this release
    *  asserts the same beside its placement (`rowExpectation`, `run.ts`). */
   readonly asAtMain?: Readonly<Partial<Record<OrderId, ResultAtMain>>>;
+  /** Each fragment of a fixture word a decision of the spec leaves in a row of this release, in
+   *  each order, `<kind> <text> within <text>` as the judge names it: d-boundary's seventh case
+   *  keeps the header's own `1` beside a deleted `A1`. A row of this release requires exactly
+   *  those duplicates (`rowExpectation`). */
+  readonly keptFragments?: Readonly<Partial<Record<OrderId, readonly string[]>>>;
   /** For a case the witness child recorded no result of, or whose result names more than
    *  `measure-merge-base.ts` reads (such as another item's marks): what `main` gives in each
    *  order, the same in every topology, as measured at the merge base. A merge-base run asserts
@@ -619,6 +624,8 @@ const keptA1: readonly PlacedWord[] = [placed(KEPT, "strong"), ...strongA1];
  *  `A1` is, and writes the `A` new, which the carry deletes (the spec's `d-boundary`, its seventh
  *  case). */
 const keptHeaderOne: readonly PlacedWord[] = [placed("1", "strong")];
+/** The judge reads that `1` as a piece of the fixture words H1, A1 and B1. */
+const keptHeaderOneFragment: readonly string[] = ["fragment 1 within 1"];
 
 /** The table once its header row is deleted, which promotes the first body row into the header:
  *  its first header cell, the one the placement names, holds `first`'s words, which read `text`,
@@ -849,13 +856,14 @@ const apiDeleteLastRow: WitnessStep = {
 };
 
 /** One table variant, held in every order it runs in, the API's where it writes and the pages'
- *  otherwise, to `placement`. */
+ *  otherwise, to `placement`, with the fragments `kept` names in every order. */
 function tableScenario(
   id: string,
   seed: Seed,
   steps: readonly WitnessStep[],
   placement: PlacementExpectation,
-  alone: WriterPlacements
+  alone: WriterPlacements,
+  kept?: readonly string[]
 ): Scenario {
   const orders = steps.some((step) => step.writer === "api") ? apiOrders : pageOrders;
   return {
@@ -868,6 +876,7 @@ function tableScenario(
       line: 3,
       orders,
       placement: inEveryOrder(orders, placement),
+      ...(kept === undefined ? {} : { keptFragments: inEveryOrder(orders, kept) }),
       seed: seed.name,
       steps,
       uses: [],
@@ -927,14 +936,16 @@ const tableScenarios: readonly Scenario[] = [
     tableSeed,
     [headerMenuDelete("A"), cutA1InFirstBodyCell],
     promotedHeader(keptHeaderOne),
-    { A: promotedHeader(strongA1), B: belowHeader([], "") }
+    { A: promotedHeader(strongA1), B: belowHeader([], "") },
+    keptHeaderOneFragment
   ),
   tableScenario(
     "T-api-delete-cut",
     tableSeed,
     [apiDeleteHeaderRow, cutA1InFirstBodyCell],
     promotedHeader(keptHeaderOne),
-    { api: promotedHeader(strongA1), B: belowHeader([], "") }
+    { api: promotedHeader(strongA1), B: belowHeader([], "") },
+    keptHeaderOneFragment
   ),
 ];
 

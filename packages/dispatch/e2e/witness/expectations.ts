@@ -18,7 +18,7 @@
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
 import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCase } from "./cases";
-import { type Judgement, netChange } from "./judge";
+import { type ContentJudgement, type Judgement, netChange } from "./judge";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
 import { type Topology, type TopologyName, topologyOf, typistOf } from "./run-plan";
@@ -216,8 +216,9 @@ export interface RowExpectation {
    *  names it: for `preserved`, those the spec leaves as `main` gives them
    *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`). */
   readonly namedLosses?: readonly string[];
-  /** For a measured result: each duplicate the judge reads on every surface, as
-   *  `MeasuredResult.duplicated` names it; no other duplicate stands. */
+  /** Each duplicate the judge reads on every surface: for a measured result, as
+   *  `MeasuredResult.duplicated` names it; for `preserved`, the fragments a decision of the spec
+   *  leaves (`WitnessCase.keptFragments`). No other duplicate stands. */
   readonly duplicated?: readonly string[];
   /** Whether the row requires the server to refuse its API write with
    *  `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as `main`'s does. */
@@ -401,11 +402,13 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     return { class: "deletion control", why, ...placed(placement) };
   }
   const atMain = witnessCase.asAtMain?.[order];
+  const kept = witnessCase.keptFragments?.[order];
   return {
     class: "preserved",
     why: preservedWhy(witnessCase),
     ...placed(placement),
     ...(atMain === undefined ? {} : { namedLosses: atMain.lost }),
+    ...(kept === undefined ? {} : { duplicated: kept }),
   };
 }
 
@@ -415,6 +418,20 @@ function preservedWhy(witnessCase: WitnessCase): string {
     return "no loss, less what the steps delete on purpose";
   }
   return "carried: every writer runs this release";
+}
+
+/** `read`'s duplicates, each `<surface>: <kind> <text> within <text>`, and the ones `wanted`
+ *  names on every surface `read` judged, both sorted. */
+export function duplicatesOf(
+  read: ContentJudgement,
+  wanted: readonly string[]
+): { readonly named: string[]; readonly wanted: string[] } {
+  return {
+    named: read.duplicated
+      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
+      .sort(),
+    wanted: read.surfaces.flatMap((surface) => wanted.map((each) => `${surface}: ${each}`)).sort(),
+  };
 }
 
 /** Why a judgement does not meet its row's class. Placement is read separately on each recorded
@@ -448,14 +465,10 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
     failures.push(`lost ${JSON.stringify(lost)}, wanted ${JSON.stringify(wanted)}`);
   }
   // The doubled-header limit deliberately duplicates A; its exact placement is checked next. A
-  // measured result names main's own duplicates, and every surface must show exactly those.
+  // measured result names main's own duplicates, a kept fragment this release's, and every
+  // surface must show exactly those.
   if (want.duplicated !== undefined) {
-    const named = read.duplicated
-      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
-      .sort();
-    const wantedDuplicates = read.surfaces
-      .flatMap((surface) => want.duplicated?.map((each) => `${surface}: ${each}`) ?? [])
-      .sort();
+    const { named, wanted: wantedDuplicates } = duplicatesOf(read, want.duplicated);
     if (JSON.stringify(named) !== JSON.stringify(wantedDuplicates)) {
       failures.push(
         `duplicated ${JSON.stringify(named)}, wanted ${JSON.stringify(wantedDuplicates)}`

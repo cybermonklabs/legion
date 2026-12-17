@@ -607,12 +607,12 @@ test("the witness inventory runs every structural order in its applicable topolo
     0
   );
   expect({ controls: witnessControls.length, crossBuild, one, rollback, two, variants }).toEqual({
-    controls: 299,
-    crossBuild: { "api-b": 12, "replacer-on-b": 104, "typist-on-b": 154 },
-    one: 257,
-    rollback: 122,
-    two: 344,
-    variants: 262,
+    controls: 315,
+    crossBuild: { "api-b": 14, "replacer-on-b": 116, "typist-on-b": 174 },
+    one: 273,
+    rollback: 138,
+    two: 364,
+    variants: 294,
   });
 });
 
@@ -653,4 +653,17 @@ test("a measured result with duplicates holds every surface to exactly those dup
     )
   ) as DocumentJSON;
   expect(misplaced(strongKept, wanted).map(({ kind }) => kind)).toContain("mark");
+});
+
+test("a row of a case that keeps a fragment holds every surface to exactly that fragment", () => {
+  // d-boundary's seventh case: the promotion keeps the header's own 1 beside the cut A1.
+  const cut = named("T-menu-delete-cut");
+  const wanted = rowExpectation(plan(cut.id, "a-first", "default"));
+  expect(wanted.duplicated).toEqual(["fragment 1 within 1"]);
+  const header = (text: string): DocumentJSON =>
+    JSON.parse(JSON.stringify(promoted()).replace('"text":"A1"', `"text":"${text}"`));
+  expect(resultFailures(wanted, judged(cut, header("1")))).toEqual([]);
+  expect(misplaced(header("1"), wanted)).toEqual([]);
+  expect(resultFailures(wanted, judged(cut, header("A1")))).not.toEqual([]);
+  expect(resultFailures(wanted, judged(cut, header("")))).not.toEqual([]);
 });
