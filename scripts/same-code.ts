@@ -200,7 +200,11 @@ function scriptTokens(path: string, text: string, kind: ts.ScriptKind): Token[] 
   const visit = (node: ts.Node) => {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)
       return;
-    if (ts.isJsxExpression(node) && node.expression === undefined) return;
+    if (ts.isJsxExpression(node) && node.expression === undefined) {
+      const comment = node.getText(file).slice(1, -1).trim();
+      if (scriptDirective.test(comment)) push(node.getStart(file), comment);
+      return;
+    }
     if (ts.isJsxText(node)) {
       const words = node.text.replace(/\s+/g, " ").trim();
       if (words !== "") push(node.getStart(file), words);
@@ -270,11 +274,12 @@ function withoutHashComment(line: string, state: LineState, triple: boolean): st
   return line;
 }
 
-// The file's lines as tokens, each with a # comment taken off for the languages that write
-// one, trailing blanks cut, and blank lines left out. What only looks like a comment stays: a
+// The file's lines as tokens. A file of a language that writes # comments has each comment taken
+// off, trailing blanks cut, and blank lines left out; what only looks like a comment stays: a
 // shebang, a directive a tool reads (hashDirective), Python's coding declaration on a file's first
 // two lines, and every line of a heredoc, of a """ or ''' string and of a YAML block scalar, which
-// are kept whole, blank ones included.
+// are kept whole, blank ones included. A file of a language this script reads no comments of
+// keeps every line whole, so a trailing space a Markdown hard break holds is code too.
 function lineTokens(path: string, text: string): Token[] {
   const strip = hashCommented.test(path);
   const triple = tripleQuoted.test(path);
@@ -285,6 +290,10 @@ function lineTokens(path: string, text: string): Token[] {
   const tokens: Token[] = [];
   text.split("\n").forEach((raw, index) => {
     const line = index + 1;
+    if (!strip) {
+      tokens.push({ text: raw, line });
+      return;
+    }
     if (state.heredoc !== undefined) {
       tokens.push({ text: raw, line });
       const closing = state.heredoc.tabs ? raw.replace(/^\t+/, "") : raw;
@@ -351,9 +360,20 @@ export function firstDifference(path: string, from: string, to: string): Differe
   return null;
 }
 
-function git(...args: string[]): { ok: boolean; out: string } {
+function git(...args: string[]): { ok: boolean; out: string; bytes: Uint8Array } {
   const result = Bun.spawnSync(["git", ...args]);
-  return { ok: result.exitCode === 0, out: result.stdout.toString() };
+  return { ok: result.exitCode === 0, out: result.stdout.toString(), bytes: result.stdout };
+}
+
+const strictUTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function isUTF8(bytes: Uint8Array): boolean {
+  try {
+    strictUTF8.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function main(argv: string[]): number {
@@ -381,6 +401,15 @@ function main(argv: string[]): number {
     }
     if (fromMode !== toMode) {
       console.log(`${path} changes mode from ${fromMode} to ${toMode} between ${from} and ${to}`);
+      return 1;
+    }
+    // A file that is not UTF-8 text is compared byte for byte: decoding it would turn each
+    // invalid byte into the same replacement character.
+    if (
+      (!isUTF8(before.bytes) || !isUTF8(after.bytes)) &&
+      !Buffer.from(before.bytes).equals(after.bytes)
+    ) {
+      console.log(`${path} is not UTF-8 text, and its bytes differ between ${from} and ${to}`);
       return 1;
     }
     const difference = firstDifference(path, before.out, after.out);

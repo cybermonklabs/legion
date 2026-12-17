@@ -199,6 +199,13 @@ const readByTheToolchain: [string, string, string, string][] = [
     "echo $x\n",
   ],
   ["a Python coding declaration removed", "p.py", "# -*- coding: latin-1 -*-\nx = 1\n", "x = 1\n"],
+  [
+    "a TSX {/* @ts-expect-error */} removed",
+    "x.tsx",
+    "export const a = (\n  <div>\n    {/* @ts-expect-error a wrong prop */}\n    <span wrong />\n  </div>\n);\n",
+    "export const a = (\n  <div>\n    <span wrong />\n  </div>\n);\n",
+  ],
+  ["a Markdown hard break's trailing spaces removed", "README.md", "one  \ntwo\n", "one\ntwo\n"],
 ];
 
 for (const [name, path, before, after] of readByTheToolchain) {
@@ -329,5 +336,25 @@ test("the command names a change of a file's mode alone as a difference", async 
   expect([differs.exitCode, differs.stdout.toString()]).toEqual([
     1,
     `sum.go changes mode from 100644 to 100755 between ${runnable} and ${changed}\n`,
+  ]);
+}, 60_000);
+
+test("the command compares a file that is not UTF-8 text byte for byte", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "same-code-"));
+  scratchDirectories.push(directory);
+  git(directory, "init", "-q");
+  const write = async (bytes: number[]) => {
+    await writeFile(join(directory, "blob.bin"), new Uint8Array(bytes));
+    git(directory, "add", "blob.bin");
+    git(directory, "commit", "-q", "-m", "x");
+    return git(directory, "rev-parse", "HEAD");
+  };
+  const first = await write([0x61, 0xff, 0x62]);
+  const second = await write([0x61, 0xfe, 0x62]);
+
+  const differs = Bun.spawnSync(["bun", SCRIPT, first, second], { cwd: directory });
+  expect([differs.exitCode, differs.stdout.toString()]).toEqual([
+    1,
+    `blob.bin is not UTF-8 text, and its bytes differ between ${first} and ${second}\n`,
   ]);
 }, 60_000);
