@@ -449,9 +449,9 @@ func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
 
 // PersonAccess asks the broker's person-access route for the person Dispatch names and answers the
 // four counts the broker writes, so Any reads each of them; a person asked in another spelling is
-// answered for the login the broker reads it as. Any status but 200, a 404 among them, and a 200
-// for another person are an error and no counts: a caller that cannot tell what the person has
-// keeps their token.
+// answered for the login the broker reads it as. Any status but 200, a 404 and another 2xx among
+// them, a 200 for another person and a 200 that leaves a count out are an error and no counts: a
+// caller that cannot tell what the person has keeps their token.
 func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 	answerOf := func(answer wire.PersonAccessResponse) string {
 		t.Helper()
@@ -500,7 +500,9 @@ func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 		brokerStatus int
 	}{
 		{"a broker answering 404", http.StatusNotFound, "404 page not found", http.StatusNotFound},
+		{"a broker answering 203 for the person", http.StatusNonAuthoritativeInfo, answerOf(wire.PersonAccessResponse{Person: "ada@example.com"}), http.StatusNonAuthoritativeInfo},
 		{"a broker answering for another person", http.StatusOK, answerOf(wire.PersonAccessResponse{Person: "grace@example.com", MachineLogins: 1}), 0},
+		{"a broker answering 200 naming the person and no count", http.StatusOK, `{"person":"ada@example.com"}`, 0},
 	} {
 		server, _ := serveCapturing(t, c.status, c.body)
 		got, err := New(server.URL, tokenFile(t, "account-token")).PersonAccess(context.Background(), "ada@example.com")
