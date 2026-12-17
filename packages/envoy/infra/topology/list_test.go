@@ -58,7 +58,6 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Contains(t, lines(stdout.String()), "stream ENVOY_CI_EVENTS owner "+ci.Owner)
 }
 
-// brokenWriter refuses every write, as a full disk or a closed pipe does.
 type brokenWriter struct{}
 
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
