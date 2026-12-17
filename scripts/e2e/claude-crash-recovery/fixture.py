@@ -3432,10 +3432,11 @@ def undecided_pass(c):
 
 
 def running_turn(c):
-    """running-turn: the earlier Send's turn runs a 100 s tool, a running turn, which has no bound: a
-    later Send 3 s after waits, unrefused and unwritten, for 70 s, past the 30 s bound and its pass;
-    a Stop then stops the turn, the earlier Send is taken, and the later one goes after the turn's
-    end, its request holding the earlier one once. Then the same under started-bounded."""
+    """running-turn: the earlier Send's turn runs a 100 s tool, a running turn: a later Send 3 s after
+    waits, unrefused and unwritten, for 70 s, past the 30 s bound and its pass; a Stop then stops the
+    turn, the earlier Send is taken, and the later one, unless the Stop withdrew it, goes after the
+    turn's end, the next request holding the earlier one once. Then the same under
+    release-during-turn, which hands queued frames over while a turn runs."""
     c.prepare()
     receipts = Receipts(c, 'fixture-running-turn')
     turns = Turns(c)
@@ -3495,11 +3496,11 @@ def running_turn(c):
                     later_withdrawn=withdrawn, later_gap_s=gap, request=request['number'])
     c.fact(waited=claim())
     c.crash()
-    c.start(control='started-bounded')
+    c.start(control='release-during-turn')
     receipts = Receipts(c, 'fixture-running-turn-control')
     turns = Turns(c)
     probe(c, 'the restart')
-    refuted(c, 'started-bounded', 'a started frame is undecided at its 30 s bound, so later frames go past its running turn',
+    refuted(c, 'release-during-turn', 'the bridge hands a queued frame over while a turn runs',
             'the later Send waits for the running turn', claim, lambda: dict(handovers=len(c.appended_handovers())))
 
 
@@ -3662,7 +3663,7 @@ CONTROLS = {
     'reoffer-stop-prompt-check': ('rehand-same-uuid',),
     'stop-window': ('result-never-takes',),
     'undecided-pass': ('frame-bounds-one-second',),
-    'running-turn': ('started-bounded',),
+    'running-turn': ('release-during-turn',),
     'steady-traffic': ('foreign-result-ends-step',),
 }
 
