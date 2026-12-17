@@ -49,6 +49,8 @@ function defaultPlan(issue: string, id: string): PlanRecord {
       {
         id: "default",
         needs: null,
+        merges: null,
+        branch: null,
         steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
       },
     ],
@@ -91,9 +93,9 @@ const ownerPlan: PlanRecord = {
   artifact_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
   version: 3,
   tasks: [
-    { id: "server", steps: ["implementer", "reviewer"], needs: [] },
-    { id: "api", steps: ["implementer:api"], needs: ["server"] },
-    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"] },
+    { id: "server", steps: ["implementer", "reviewer"], needs: [], merges: null, branch: null },
+    { id: "api", steps: ["implementer:api"], needs: ["server"], merges: null, branch: null },
+    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], merges: null, branch: null },
   ],
 };
 
@@ -204,7 +206,9 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ id: "keys", needs: [], steps: ["implementer", "tester"] }],
+    tasks: [
+      { id: "keys", needs: [], merges: null, branch: null, steps: ["implementer", "tester"] },
+    ],
   },
   ratings: [
     {

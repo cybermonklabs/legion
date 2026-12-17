@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -60,8 +61,9 @@ const liveRepo = "acme/widgets"
 // the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
 // can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
 // holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
-// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
-// is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
+// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused).
+// Anything else is a call a live proof does not expect, and fails the test as workflowConfig's
+// stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -162,6 +164,10 @@ type liveDispatch struct {
 	results map[string]dispatch.IssueResults
 	// replyHolds pauses one actual status response after the board has retained its write.
 	replyHolds map[string]*liveStatusReplyHold
+	// pullRequests is the pull requests Dispatch attributes to an issue (attributePullRequest), by
+	// its key, in the order a test attributed them: every row read of the issue carries them, and
+	// [] for an issue a test attributed none to, as Dispatch answers for an issue with none.
+	pullRequests map[string][]map[string]any
 }
 
 // refuseNextStatusWrite arms the board to refuse the next status write of key (PATCH
@@ -393,14 +399,23 @@ func (b *liveDispatch) listing() {
 // daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
 // before it. Every read then reports key's log run to seq, as Dispatch reports an issue at its
 // newest event, whether or not the stream still carries that event.
-func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
-	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
+func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) liveDispatchEvent {
+	return b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
 
 // retainIssueUpdate retains an issue.updated as retainStatusChange does, with the fields changed
 // by the update in its payload. No fields means a same-status write; "title" is an ordinary edit.
 // Neither grants the status-change authority a real move's "status" proves.
-func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) {
+func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) liveDispatchEvent {
+	return b.retainIssueEvent(key, "issue.updated", seq, status, parent, daemon, changed...)
+}
+
+// retainIssueCreated retains key's issue.created, sequence 1 of its log, at status, as a person makes it.
+func (b *liveDispatch) retainIssueCreated(key, status string) liveDispatchEvent {
+	return b.retainIssueEvent(key, "issue.created", 1, status, "", false)
+}
+
+func (b *liveDispatch) retainIssueEvent(key, kind string, seq int64, status, parent string, daemon bool, changed ...string) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	issue, held := b.issues[key]
@@ -413,14 +428,12 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
-	payload := map[string]any{
-		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
-		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
-	}
+	payload := b.issueFields(key)
+	payload["last_seq"], payload["external_links"] = seq, []any{}
 	if len(changed) > 0 {
 		payload["changed"] = changed
 	}
-	b.keepEvent(key, seq, "issue.updated", actor, payload)
+	return b.keepEvent(key, seq, kind, actor, payload)
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
@@ -765,7 +778,9 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 }
 
 // showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
-// the code the read's route answers with, for an issue it does not hold.
+// the code the read's route answers with, for an issue it does not hold. The read carries the pull
+// requests Dispatch attributes to the issue (attributePullRequest), [] for an issue a test
+// attributed none to, as Dispatch's row read carries them and a listing does not.
 func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -775,6 +790,7 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		return
 	}
 	body := b.issueBody(key)
+	body["pull_requests"] = append([]map[string]any{}, b.pullRequests[key]...)
 	// The issue's detail lists the issue's direct children, as its read of the children does
 	// (include=children), which a listing does not carry. This board places no child under an
 	// issue for the close's read.
@@ -782,6 +798,20 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
 	}
+}
+
+// attributePullRequest has the board name repo's pull request number, in state, among the pull
+// requests Dispatch attributes to key, after those attributed before it, which its row reads then
+// carry (dispatch.Issue.PullRequests). It is what the turn's read of a blocker's track takes the
+// pull requests Dispatch attributes to the issue from (readTrack).
+func (b *liveDispatch) attributePullRequest(key, repo string, number int, state string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pullRequests == nil {
+		b.pullRequests = map[string][]map[string]any{}
+	}
+	b.pullRequests[key] = append(b.pullRequests[key], map[string]any{"repo": repo, "number": number, "state": state,
+		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)})
 }
 
 // takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's
@@ -916,15 +946,8 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 // The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
-	var parent any
-	if issue.parent != "" {
-		parent = issue.parent
-	}
-	rank, _ := issue.boardRank()
-	body := map[string]any{
-		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
-		"labels": liveDispatchLabels(issue.handed), "last_seq": b.lastSeq(key), "resolved_repo": liveRepo,
-	}
+	body := b.issueFields(key)
+	body["last_seq"] = b.lastSeq(key)
 	if b.retainedWrites[key] {
 		body["external_links"] = []any{}
 	}
@@ -1008,6 +1031,20 @@ func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, jso
 	b.putEvent(key, id, raw)
 	b.fed[key] = seq
 	return seq
+}
+
+// issueFields is what a read of key and an event of it both carry of the issue; the caller holds the lock.
+func (b *liveDispatch) issueFields(key string) map[string]any {
+	issue := b.issues[key]
+	var parent any
+	if issue.parent != "" {
+		parent = issue.parent
+	}
+	rank, _ := issue.boardRank()
+	return map[string]any{
+		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
+		"labels": liveDispatchLabels(issue.handed), "resolved_repo": liveRepo,
+	}
 }
 
 // boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
@@ -1871,5 +1908,27 @@ func TestTheBoardRefusesAnIDOfAnotherIssue(t *testing.T) {
 	}
 	if after := held(); after != before {
 		t.Errorf("the refused writes changed what the board holds from\n%s\nto\n%s", before, after)
+	}
+}
+
+// Each issue event the board retains decodes as Dispatch's own, a root's and a child's alike.
+func TestEachIssueEventTheBoardRetainsDecodesAsDispatchsOwn(t *testing.T) {
+	t.Parallel()
+	b := newLiveDispatch(t, "SR1")
+	root, child := "SR1-1", "SR1-2"
+	b.place(root, "todo", "", true)
+	b.place(child, "todo", root, false)
+	for _, tc := range []struct {
+		key, parent string
+		event       liveDispatchEvent
+	}{
+		{root, "", b.retainIssueCreated(root, "todo")},
+		{root, "", b.retainStatusChange(root, 2, "in_progress", "", false)},
+		{child, root, b.retainIssueUpdate(child, 1, "testing", root, true, "title")},
+	} {
+		fact, _, err := intake.DecodeDispatchEvent("SR1", tc.key, tc.event.raw)
+		if issue, ok := fact.(intake.DispatchIssue); err != nil || !ok || issue.Parent != tc.parent {
+			t.Errorf("the retained event %d of %s decodes to %#v (%v), want an issue under parent %q", tc.event.seq, tc.key, fact, err, tc.parent)
+		}
 	}
 }

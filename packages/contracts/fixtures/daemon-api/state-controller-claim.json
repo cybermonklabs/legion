@@ -220,7 +220,7 @@
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank. It waits on LEGION-301, which is not done."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank. It waits on LEGION-301, which has not finished."
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T17:22:11Z",

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a plan with task attestations, a forward merge of main after a task's last pass no longer leaves the task unfinished. This covers a passed task and a merging task that waits for its attestations.
+  Each move to a new head is owed its judgement, and the pass stands at the new head where every move since the head it recorded is judged a forward merge of main, so a chain of forward merges of main carries once each move is judged. A merge of a base whose head is not on main, such as another task's branch, makes the pass stale. The task then finishes at the new head once its attestations and its ancestry read there are in.
+  The pass is not run again, and the heads its dependents joined do not change.
+time: 2026-12-14T09:32:11Z
+custom:
+    Issue: INFRA-3570

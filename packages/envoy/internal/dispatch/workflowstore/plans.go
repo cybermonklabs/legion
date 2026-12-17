@@ -53,13 +53,17 @@ const PlansChannel = "dispatch_workflow_plans"
 
 // PutPlan writes the plan of one run of an issue inside the caller's transaction and answers its
 // node as it stands after the write. The Legion daemon writes it under one id for the run, when
-// the run's work starts and again at each later version of the owner's plan that Legion takes.
-// The plan's source, its document, its version and its tasks are one fact (planFact): a write of
-// a version above the one the node holds replaces all four in one write, and a write at or below
-// it leaves all four, so a write that arrives late, twice or out of order changes nothing. A plan
-// of the source default has no version and counts as version 0, so an owner's version 1 replaces
-// it and it replaces nothing. The issue, the project and the generation are each set once, by the
-// first write that states them, and the node's first writer stays its maker.
+// the run's work starts, again at each later version of the owner's plan that Legion takes, and
+// again as each task takes its branch. The plan's source, its document, its version and its tasks
+// are one fact (planFact): a write of a version above the one the node holds replaces all four in
+// one write, and a write below it leaves all four, so a write that arrives late, twice or out of
+// order changes nothing. A write at the version the node holds changes no source, document, step
+// or need either: it fills only the merge and the branch of each task it names, where it carries
+// them (filledTasks), and appends the tasks it filled and the version beside them, so the read of
+// each version pairs the two (IssuesPlans). A plan of the source default has no version and counts
+// as version 0, so an owner's version 1 replaces it and it replaces nothing. The issue, the project
+// and the generation are each set once, by the first write that states them, and the node's first
+// writer stays its maker.
 //
 // Every write names the plan's generation, its source and its tasks, and an owner's plan its
 // document and version, or it is refused ErrPlanInput and writes nothing; so a write that replaces
@@ -79,17 +83,38 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	version := write.Document.Version
 	written, appended, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
-		replaces: func(held map[string]json.RawMessage) ([]string, error) {
+		replaces: func(held map[string]json.RawMessage) ([]attribute, error) {
 			heldVersion := 0
 			if raw, holds := held[AttributeVersion]; holds {
 				if err := json.Unmarshal(raw, &heldVersion); err != nil {
 					return nil, fmt.Errorf("decode the version of plan %s: %w", id, err)
 				}
 			}
-			if version > heldVersion {
-				return planFact, nil
+			heldTasks, holdsTasks := held[AttributeTasks]
+			switch {
+			case version > heldVersion:
+				var fact []attribute
+				for _, attribute := range stated {
+					if slices.Contains(planFact, attribute.name) {
+						fact = append(fact, attribute)
+					}
+				}
+				return fact, nil
+			case version < heldVersion || !holdsTasks:
+				return nil, nil
 			}
-			return nil, nil
+			tasks, filled, err := filledTasks(heldTasks, write.Tasks)
+			if err != nil || !filled {
+				return nil, err
+			}
+			text, err := json.Marshal(tasks)
+			if err != nil {
+				return nil, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
+			}
+			return []attribute{
+				statedAttribute(stated, AttributeVersion),
+				{AttributeTasks, json.RawMessage(text), string(text)},
+			}, nil
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -105,6 +130,50 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 		}
 	}
 	return planFrom(id, written)
+}
+
+// filledTasks is the tasks a plan's node holds (held, their JSON) with the merge and the branch of
+// each filled from the task of the same id among written, a write's at the version the node holds,
+// where that task carries them, and whether that changed any. A branch "" fills only a task that
+// holds no branch: a task's branch is "" until the task takes it, and the daemon gives it once, so
+// a write that names "" where the node holds a branch was made before the write that gave it and
+// arrived after it, and the branch stays. Nothing else of a held task changes, and a written task
+// the node does not hold adds none.
+func filledTasks(held json.RawMessage, written []PlanTask) ([]PlanTask, bool, error) {
+	var tasks []PlanTask
+	if err := json.Unmarshal(held, &tasks); err != nil {
+		return nil, false, fmt.Errorf("decode the tasks a plan holds: %w", err)
+	}
+	carried := make(map[string]PlanTask, len(written))
+	for _, task := range written {
+		carried[task.ID] = task
+	}
+	filled := false
+	for index := range tasks {
+		task := &tasks[index]
+		from, named := carried[task.ID]
+		if !named {
+			continue
+		}
+		if from.Merges != nil && (task.Merges == nil || *task.Merges != *from.Merges) {
+			task.Merges, filled = from.Merges, true
+		}
+		if from.Branch != nil && (task.Branch == nil || (*from.Branch != "" && *task.Branch != *from.Branch)) {
+			task.Branch, filled = from.Branch, true
+		}
+	}
+	return tasks, filled, nil
+}
+
+// statedAttribute is the attribute called name among stated, which holds one of each a write
+// states, and the zero attribute where it holds none.
+func statedAttribute(stated []attribute, name string) attribute {
+	for _, attribute := range stated {
+		if attribute.name == name {
+			return attribute
+		}
+	}
+	return attribute{}
 }
 
 // attributes checks every field the plan write states against its form and answers the write's

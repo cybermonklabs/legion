@@ -268,6 +268,13 @@ type Move struct {
 	SHA     string           `json:"sha"`
 	Pushed  bool             `json:"pushed,omitempty"`
 	Repeats []ClassifiedPush `json:"repeats,omitempty"`
+	// ByReviewApp is whether a push of this move, or the synchronize of the head it arrived by, was
+	// the review App's (ClassifiedPush.ByReviewApp, RunStep.ByReviewApp).
+	ByReviewApp bool `json:"byReviewApp,omitempty"`
+	// Sender is the login of the account that pushed this move: its push's sender, or the sender of
+	// the synchronize the head arrived by where no push named one. A person's approval ends when that
+	// person moved the branch past it (classify.ApproverPushed).
+	Sender string `json:"sender,omitempty"`
 }
 
 // RunStep is one fact a head run replays: exactly one of a head's arrival (Head, with Before the
@@ -280,12 +287,15 @@ type Move struct {
 // reads as a step that replays as nothing: no required set and no held red is left to replay
 // (classify.applyStep).
 type RunStep struct {
-	Head       string      `json:"head,omitempty"`
-	Before     string      `json:"before,omitempty"`
-	Sender     string      `json:"sender,omitempty"`
-	SyncedAt   time.Time   `json:"syncedAt,omitzero"`
-	Settlement *Settlement `json:"settlement,omitempty"`
-	Reopened   bool        `json:"reopened,omitempty"`
+	Head     string    `json:"head,omitempty"`
+	Before   string    `json:"before,omitempty"`
+	Sender   string    `json:"sender,omitempty"`
+	SyncedAt time.Time `json:"syncedAt,omitzero"`
+	// ByReviewApp is whether Sender is the review App (classify.Arrival.ByReviewApp), kept so a
+	// replay of the run marks the move as the arrival first marked it.
+	ByReviewApp bool        `json:"byReviewApp,omitempty"`
+	Settlement  *Settlement `json:"settlement,omitempty"`
+	Reopened    bool        `json:"reopened,omitempty"`
 }
 
 // Settlement is a CI settlement of Head, in one of two uses. As a step of a head run (RunStep) it

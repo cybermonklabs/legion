@@ -520,7 +520,9 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 	return decoded, nil
 }
 
-type dispatchEvent struct {
+// EventLogEntry is one entry of a Dispatch issue's event log, of any type, as the event stream and
+// a read of the log carry it.
+type EventLogEntry struct {
 	ID       int64  `json:"id"`
 	IssueKey string `json:"issue_key"`
 	Seq      int64  `json:"seq"`
@@ -537,7 +539,7 @@ type dispatchEvent struct {
 }
 
 // mark is the event's place in its issue's event log.
-func (e dispatchEvent) mark() record.EventMark {
+func (e EventLogEntry) mark() record.EventMark {
 	return record.EventMark{Seq: e.Seq, At: e.CreatedAt.UTC()}
 }
 
@@ -549,7 +551,7 @@ func (e dispatchEvent) mark() record.EventMark {
 // only its own project's issues. So the session of the event's issue is the session of the
 // daemon's own project, the one its writes name with dispatch_token_broker off and the one its
 // broker token proves with it on (dispatch.WritesAs).
-func (e dispatchEvent) daemonActor() bool {
+func (e EventLogEntry) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
@@ -572,7 +574,7 @@ func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDeco
 	if !projectIssueKey(key, project) {
 		return dispatchDecoded{}, nil
 	}
-	var event dispatchEvent
+	var event EventLogEntry
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
@@ -632,13 +634,35 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", AttributionChangedType, "deploy.recorded",
 })
+
+// AttributionChangedType is the type of the Dispatch event that moves a pull request onto an issue
+// or off it.
+const AttributionChangedType = "issue.pull_request_attribution_changed"
+
+// AttributionMove is the payload of an AttributionChangedType event: the pull request, and the keys
+// of the issues it moved from and to, nil for none.
+type AttributionMove struct {
+	Repo   string  `json:"repo"`
+	Number int     `json:"number"`
+	From   *string `json:"from"`
+	To     *string `json:"to"`
+}
+
+// DecodeAttributionMove decodes payload, false where it names no pull request.
+func DecodeAttributionMove(payload json.RawMessage) (AttributionMove, bool) {
+	var move AttributionMove
+	if json.Unmarshal(payload, &move) != nil || move.Repo == "" || move.Number <= 0 {
+		return AttributionMove{}, false
+	}
+	return move, true
+}
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
 // to unread each field it took as unknown. It reads dispatchFactTypes as IsIssueEvent reads
 // issueEventTypes: an event of a type outside the list decodes to no fact.
-func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
+func decodeDispatchEvent(event EventLogEntry, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
 	}
@@ -711,7 +735,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, At: event.CreatedAt, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -987,11 +1011,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			changed.Verdict = result.Verdict
 		}
 		return changed, nil
-	case "issue.pull_request_attribution_changed":
+	case AttributionChangedType:
 		// A pull request reached the issue or left it, which can change the commits Dispatch
 		// compares each check's results with. Dispatch appends the event on each issue the move
 		// concerns, so this one is the event's issue.
-		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
+		move, named := DecodeAttributionMove(event.Payload)
+		if !named {
+			*unread = append(*unread, event.Type+" names no pull request")
+		}
+		reached := move.To != nil && *move.To == event.IssueKey
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq,
+			Attribution: &PullRequestAttribution{Repo: move.Repo, Number: move.Number, Reached: reached}}, nil
 	case "deploy.recorded":
 		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,
 		// not retracted, of a live check that reads that program or names none, so this one is the
@@ -1021,7 +1051,7 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
 // a fact the workflow cannot read must not pass in silence, as a nil fact would.
-func decodeCheckState(event dispatchEvent) (Fact, error) {
+func decodeCheckState(event EventLogEntry) (Fact, error) {
 	var payload struct {
 		Issue           string   `json:"issue"`
 		CheckArtifactID *string  `json:"check_artifact_id"`
@@ -1265,7 +1295,7 @@ type askPayload struct {
 }
 
 // decodeAskPayload reads event's ask, refusing one with no id, with its kind as askKind keeps it.
-func decodeAskPayload(event dispatchEvent, unread *[]string) (askPayload, error) {
+func decodeAskPayload(event EventLogEntry, unread *[]string) (askPayload, error) {
 	var ask askPayload
 	if err := json.Unmarshal(event.Payload, &ask); err != nil {
 		return askPayload{}, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -1451,14 +1481,14 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
 			Reopened: action == "reopened", Draft: draft}, nil
-	case "synchronize":
+	case "synchronize", "edited":
 		if sha == "" {
 			return nil, nil
 		}
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
-			UpdatedAt: updatedAt, Draft: draft}, nil
+			UpdatedAt: updatedAt, Draft: draft, Edited: action == "edited"}, nil
 	case "closed":
 		if merged, _ := rawString(raw, "merged"); merged == "true" {
 			return mergedFact(repo, number, sha, base, raw), nil
@@ -1513,10 +1543,13 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
+	if action == "dismissed" {
+		state = "dismissed"
+	}
 	commitID, _ := rawString(raw, "commit_id")
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")

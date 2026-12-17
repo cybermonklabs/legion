@@ -134,3 +134,23 @@ func TestALinkReadBeforeAnotherIssuesOpenLeavesItsPullRequestToThatIssue(t *test
 		t.Errorf("the links of %s are %+v, want #50 refused as another issue's", root.Key, links)
 	}
 }
+
+func TestLinkedReadKeepsDefaultBranchUnderTheLinkRepository(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
+	apply := applyFacts(t, pool, noCheckEngine())
+	link := intake.PullRequestLink{Repo: "old/repo", Number: 90}
+	mustSpend(t, "link", apply("link-old", linkEvent(t, pool, root.Key, "", 2, link)))
+	read := linkRead(root.Key, link.Repo, link.Number, record.PullRequestOpen, "work")
+	read.BaseRepo, read.HeadRepo, read.DefaultBranch = "new/repo", "new/repo", "trunk"
+	mustSpend(t, "link read", apply("read-old", read))
+	var branch string
+	if err := pool.QueryRow(t.Context(), `select default_branch from repository_default_branches where repo = 'old/repo'`).Scan(&branch); err != nil {
+		t.Fatal(err)
+	}
+	if branch != "trunk" {
+		t.Fatalf("default branch = %q, want trunk", branch)
+	}
+}

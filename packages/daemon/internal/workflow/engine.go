@@ -101,6 +101,9 @@ type Config struct {
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// OneAppForBothRoles is github_apps.one_app_for_both_roles: every role pushes as one App, so no
+	// push is recorded as the review App's (record.ClassifiedPush.ByReviewApp).
+	OneAppForBothRoles bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories
@@ -455,8 +458,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
-	case intake.ForwardMergeComputed:
-		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:
 		return e.pullRequestMissing(ctx, tx, fact)
 	case intake.ClaimLaunched:

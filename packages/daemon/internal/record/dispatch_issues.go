@@ -2,8 +2,10 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -31,6 +33,14 @@ type DispatchIssueRow struct {
 	Parent    string
 	Labels    []string
 	Rank      string
+	// Merge is the issue's merge read as a blocker (Store.PutBlockerMerge), nil where none is
+	// stored; Accepted is the generation of the issue at which it accepted each blocker's merge
+	// (Store.AcceptBlockers). Only DispatchIssuesOf reads them.
+	Merge    *BlockerMerge
+	Accepted map[string]uint64
+	// MergeRuleOff says no merge ends a wait for this row's reader (blockers.WithMergeRule): Merge
+	// and Accepted then read empty, and the reader plans no merge read and writes no cut.
+	MergeRuleOff bool
 }
 
 // Carried is one value a reading of Dispatch carries; its zero value is a value the reading does
@@ -229,6 +239,98 @@ func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string
 // row's own. DispatchIssues keeps its project term, since it is the daemon's listing of its own
 // project; DispatchChildren names no project either, since a parent's children may be of any.
 func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank,
+			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at, m.seq, m.status, m.planned,
+			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
+			(select coalesce(jsonb_agg(jsonb_build_object('repo', coalesce(p.repo, named.repo), 'number', named.number, 'state', p.state, 'branch', p.branch, 'base', p.base,
+					'defaultBranch', case when lower(coalesce(p.repo, named.repo)) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
+						else coalesce((select d.default_branch from repository_default_branches d where d.repo = lower(coalesce(p.repo, named.repo))), '') end,
+					'mergedAt', p.merged_at)) filter (where named.number is not null), '[]'::jsonb)
+				from issues r left join lateral (
+					select distinct on (lower(source.repo), source.number) source.repo, source.number from (
+						select own.repo, own.number from pull_requests own where own.issue = r.key
+						union all select link.repo, link.number from pull_request_links link where link.issue = r.key
+						union all select element->>'repo', (element->>'number')::int
+							from blocker_tracks held, jsonb_array_elements(coalesce(held.attributed, '[]'::jsonb)) element where held.issue = r.key
+					) source) named on true
+				left join pull_requests p on lower(p.repo) = lower(named.repo) and p.number = named.number
+				where r.key = i.key group by r.key),
+			(select jsonb_agg(jsonb_build_object('task', pt.task, 'needs', pt.needs, 'merges', pt.merges, 'branch', pt.branch,
+					'unstarted', pt.state = 'waiting' or pt.state = 'stopped' and pt.running_kind = '') order by pt.task)
+				from issues r join plan_tasks pt on pt.issue = r.key and pt.generation = r.generation
+				where r.key = i.key and pt.state <> 'left'),
+			coalesce((select coalesce(nullif(r.github_repo, ''), r.repo) from issues r where r.key = i.key), ''),
+			t.history_known, t.reopened_at, t.attributed, t.status_seq, t.status
+		from dispatch_issues i left join dispatch_claims c on c.key = i.key left join blocker_merges m on m.issue = i.key
+			left join blocker_tracks t on t.issue = i.key
+		where i.key = any(array(
+			select unnest($1::text[])
+			union select unnest(judged.blockers) from dispatch_issues judged where judged.key = any($1)))
+		order by i.key`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
+	}
+	defer rows.Close()
+	var mirrored []DispatchIssueRow
+	for rows.Next() {
+		var row DispatchIssueRow
+		var readAt, reopened, trackReopened *time.Time
+		var known, historyKnown, trackHistory *bool
+		var seq, trackSeq *int64
+		var mergeStatus, trackStatus *string
+		var repo string
+		var pulls, planned, accepted, recorded, tasks, attributed []byte
+		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
+			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &mergeStatus, &planned, &accepted, &recorded, &tasks, &repo, &trackHistory, &trackReopened, &attributed,
+			&trackSeq, &trackStatus); err != nil {
+			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
+		}
+		stored, err := scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq, mergeStatus, planned, trackReopened)
+		if err != nil {
+			return nil, err
+		}
+		if stored != nil && (trackHistory == nil || !*trackHistory) &&
+			(row.Seq > stored.Seq || trackSeq != nil && *trackSeq > stored.Seq) {
+			stored.HistoryKnown = false
+		}
+		row.Merge = stored
+		if recorded != nil {
+			// The track's history runs to its own sequence. A row past it — a boot listing, or a
+			// turn's re-read — shows a move the track has not timed, so the history is unknown, which
+			// holds the wait until a read of the event log times it, as for the stored read above.
+			// The issue's planned merges are in its GitHub repository, which every task of its plan
+			// works in.
+			tracked := trackHistory != nil && *trackHistory && trackSeq != nil && row.Seq <= *trackSeq
+			if row.Merge, err = recordedMerge(row.Key, repo, recorded, tasks, attributed, tracked, trackReopened, stored); err != nil {
+				return nil, err
+			}
+			if trackSeq != nil {
+				row.Merge.Seq = *trackSeq
+			}
+			if trackStatus != nil {
+				row.Merge.Status = *trackStatus
+			}
+		}
+		if accepted != nil {
+			if err := json.Unmarshal(accepted, &row.Accepted); err != nil {
+				return nil, fmt.Errorf("decode the blockers %s accepted: %w", row.Key, err)
+			}
+		}
+		mirrored = append(mirrored, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
+	}
+	return mirrored, nil
+}
+
+// DispatchIssueRowsOf reads the rows DispatchIssuesOf reads, by the same key set, with no merge
+// read, no acceptance and none of the subqueries that build them: with blocker_merge_ends_wait off
+// nothing reads those facts (blockers.WithMergeRule), so the off path costs only the mirror read.
+func (s *Postgres) DispatchIssueRowsOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}

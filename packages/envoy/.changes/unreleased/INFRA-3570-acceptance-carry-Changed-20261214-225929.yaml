@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge bot's acceptance read carries an owner acceptance across a forward merge of the base
+  that resolved a conflict, as it carries across a clean merge. A change of the task's work still
+  does not carry it.
+time: 2026-12-14T22:59:29Z
+custom:
+  Issue: INFRA-3570

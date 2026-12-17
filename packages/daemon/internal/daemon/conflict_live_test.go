@@ -87,6 +87,7 @@ func (r *conflictLive) bootLogged() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.mergeStateRetry = readRigWait
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }

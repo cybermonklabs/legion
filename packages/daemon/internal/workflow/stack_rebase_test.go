@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -13,17 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// GitHub's server-side "Rebase stack", which it also runs by itself when the pull request below
-// in a stack merges, replaces the head of each pull request above with new commits and, where
-// the bottom one merged, retargets its base; it keeps the approvals when the diff does not change
-// (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Rebasing a stack"). Once
-// the issue is past its review, that move sends nothing back: the head is recorded, the phase
-// stays, no review round or pass is counted, no role is started or told and the architect is
-// told nothing. The move reaches the daemon as a synchronize whose push may arrive before it,
-// after it, or never. The daemon then reads GitHub's merge state of the new head, as it does
-// for any moved head, and a clean answer moves nothing either; in merging, the merge GitHub then
-// reports at the rebased head closes the issue.
-func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
+// GitHub's server-side "Rebase stack", which it also runs by itself when the pull request below in
+// a stack merges, replaces the head of each pull request above with new commits and, where the
+// bottom one merged, retargets its base. The rebase is judged as a move while the approval is yes,
+// whether the synchronize comes alone, after its push or before it; the base change it brings
+// resets nothing. Until the merge-state read judges the move, the task holds where it stands. On
+// the judgement that it is no forward merge of main, the work changed, so the task returns to
+// the step that tests it, from its merge too, and the tester and the reviewer run again at the new
+// head. No round is counted, and the daemon reads GitHub's merge state of the new head, as for any
+// moved head.
+func TestAStackRebasePastTheReviewNeedsANewApproval(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		Before: "head", Sender: "web-flow", HeadSHA: "rebased", Base: "main"}
@@ -58,6 +58,14 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if !slices.Contains(reads, PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
 					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want sjawhar/legion#42", reads)
 				}
+				// Until the move is judged, the task holds where it stands.
+				if got, want := recordedPR(t, pool, "LEGION-208").MoveReads, []record.MoveRead{{Before: "head", SHA: "rebased"}}; !reflect.DeepEqual(got, want) {
+					t.Fatalf("after the rebase the move reads are %+v, want %+v owed", got, want)
+				}
+				if got := issuePhase(t, pool); got != at.phase {
+					t.Fatalf("with the move's judgement owed the issue is in %s, want %s", got, at.phase)
+				}
+				applyRefusingNothing(t, pool, engine, moveJudged(false, [2]string{"head", "rebased"}))
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
@@ -65,35 +73,16 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
 					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
 				}
-				if read := pr.ForwardRead; at.phase == phase.Merging {
-					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {
-						t.Fatalf("after the rebase in merging the forward read is %+v, want a pending read of rebased", read)
-					}
-				} else if read != nil {
-					t.Fatalf("after the rebase in %s the forward read is %+v, want none", at.phase, read)
+				// A rebase changes the task's work (R13): the task returns to the step that tests it
+				// (approvalReturn).
+				if got := issuePhase(t, pool); got != phase.Testing {
+					t.Fatalf("after the judgement the issue is in %s, want testing: a rebase changes the work", got)
 				}
-				if got := issuePhase(t, pool); got != at.phase {
-					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
+				if got := returnCountsOf(t, pool, "LEGION-208"); got.Rounds != 0 || got.ConflictRounds != 0 {
+					t.Fatalf("after the rebase the task counts %d rounds and %d conflict rounds, want none", got.Rounds, got.ConflictRounds)
 				}
-				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
-					t.Fatalf("after the rebase the task counts %d passes, %d rounds, %d conflict rounds and moves %v, want none",
-						got.Pass, got.Rounds, got.ConflictRounds, got.BackwardMoves)
-				}
-				// In merging, the rebase queues its read-only observation, never a message,
-				// worker start or write to Dispatch. The other phases queue nothing.
-				var wantKinds []string
-				if at.phase == phase.Merging {
-					wantKinds = []string{"forward_merge_read"}
-				}
-				if got := outboxKinds(t, pool); !slices.Equal(got, wantKinds) {
-					t.Fatalf("after the rebase the outbox holds %v, want only %v", got, wantKinds)
-				}
-				if at.phase != phase.Merging {
-					return
-				}
-				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
-				if got := issuePhase(t, pool); got != phase.Verifying {
-					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
+				if got := outboxKinds(t, pool); !slices.Contains(got, "supervise") {
+					t.Fatalf("after the rebase the outbox holds %v, want the tester's new assignment", got)
 				}
 			})
 		}

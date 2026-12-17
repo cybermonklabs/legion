@@ -1595,7 +1595,7 @@ The project's controller reads the same issue in the `silent` list of its period
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 16 minutes when it loads.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
+An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
@@ -2371,13 +2371,12 @@ These arrive as messages on the Dispatch issue:
   repository permission`, naming the installation's owner: the review App's installation cannot
   read the repository's collaborators, so until it can, no review but the review App's decides a
   round.
-- **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
+- **A review round stuck on an approval that is no.**
+  The architect is told `the reviewer's approval on pull request #<n> is no: <reason>, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`.
+  The reason is the reset that set the approval to no: a move of the head that is not a forward merge of main (`the move to <sha> is not a forward merge of main`: a rebase, a plain commit, a merge of another task's branch, a force-push with new commits, or a move to a head that is itself on main, such as the move of a linked pull request from main when a feature merges into main), the approver's own commit, a dismissal, or a review of a head the pull request has left (`it approves <sha>, not the head <sha>`).
+  A forward merge of main and a change of the base branch reset nothing.
+  Legion reads no earlier approval, so nothing brings it back.
+  The remedy is the reviewer's approval of the head itself, which ends the round once the record reaches that head and GitHub reports that head one the issue may advance on.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (its Legion
@@ -2397,8 +2396,10 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  while the issue stays in `merging`, and it merges the new head once the daemon says the approval
+  stands there and the checks the repository requires pass, with no new review where the daemon
+  judges its merge of the base a forward merge of main.
+  On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
@@ -2531,10 +2532,11 @@ only on a run from before the retro moved beside the merge), that names a head a
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
-completion is made again at the new head. A completion of a phase the issue has already left is
-recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+completion is made again at the new head.
+The one exception is a completion at the replaced head whose move the daemon has judged a forward merge of main: the merge-state read of the new head walks the move's commits, and where each merges the head before it with a commit of main, the repository's default branch, the completion is taken and its pass counts at the new head.
+A completion of a phase the issue has already left is recorded or refused as a completion behind its phase entry is ([Concepts](/legion/legion/concepts/#review-signalling)).
+A merge forward after the reviewer's approval asks no new review, since a forward merge of main never resets an approval; a move that is no forward merge of main sets the approval to no, and the tester and the reviewer run again at the new head.
+A red check sends nothing back from anywhere.
 
 That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment
 defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on

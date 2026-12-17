@@ -63,7 +63,7 @@ func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 	prepare := func() {
 		ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 		defer stop()
-		if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, "/usr/bin/git", base, head); err != nil {
+		if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, acmeWidgets, "/usr/bin/git", base, head); err != nil {
 			failed = append(failed, err)
 		}
 	}

@@ -1,18 +1,23 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // rigGitHubCore holds the App and commit graph shared by the GitHub stand-ins. Each stand-in
@@ -147,9 +152,16 @@ func (g *rigGitHubCore) holds(commit, ancestor string) bool {
 	return false
 }
 
+// commit answers GET /commits/{ref}: the SHA alone where the caller asks for it (Accept
+// application/vnd.github.sha), as Dispatch's Ref and HasCommit read it; else the commit with its
+// parents as the graph holds them, which the daemon's move read judges a move by (readMoves). A
+// commit the graph holds no parents of (the base it starts from) is answered 404 rather than with
+// no parents, which would read as a plain commit: the move read then stays owed. A ref the graph
+// does not hold is answered 422, as GitHub answers a commit it lacks.
 func (g *rigGitHubCore) commit(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	sha, held := g.resolve(r.PathValue("ref"))
+	parents := append([]string(nil), g.parents[sha]...)
 	g.mu.Unlock()
 	if !held {
 		g.write(w, http.StatusUnprocessableEntity, map[string]string{"message": "No commit found for SHA: " + r.PathValue("ref")})
@@ -160,7 +172,15 @@ func (g *rigGitHubCore) commit(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, sha)
 		return
 	}
-	g.write(w, http.StatusOK, map[string]string{"sha": sha})
+	if len(parents) == 0 {
+		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	listed := make([]map[string]string, 0, len(parents))
+	for _, parent := range parents {
+		listed = append(listed, map[string]string{"sha": parent})
+	}
+	g.write(w, http.StatusOK, map[string]any{"sha": sha, "parents": listed})
 }
 
 func (g *rigGitHubCore) compare(w http.ResponseWriter, r *http.Request) {
@@ -360,4 +380,63 @@ func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) 
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number), string(payload)
+}
+
+// The rig's GitHub stand-in answers the daemon's move read (moveJudgement: GET /commits/{sha}, then
+// for a merge GET /compare/{main}...{parent} and GET /compare/{other}...{parent}) from its commit
+// graph: a merge of main's head into a pull request's head is read with both its parents, main's
+// head the one of main that brings something in, and judged a forward merge; a plain commit is read
+// with its one parent and judged none. A commit GitHub holds no record of (422, "No commit found for
+// SHA") is no merge of main: a branch whose history was rewritten. The base the graph starts from,
+// whose parents it does not hold, is answered 404, which says nothing of the commit, so it is not
+// read and the move stays owed.
+func TestTheRigsGitHubAnswersAMoveReadFromItsCommitGraph(t *testing.T) {
+	t.Parallel()
+	const (
+		branch = "legion/ACME-7"
+		head   = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+		main   = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		merged = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+		plain  = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+		absent = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	)
+	g := newDoneByChecksGitHub(t)
+	g.open(7, branch, head)
+	g.commitOnMain(main)
+	g.synchronizeRigPull(7, rigDaemonPush{Head: merged, Parents: []string{head, main}, Main: main}, true, "", 0)
+	g.commitOnBranch(branch, plain)
+	github := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(g.url, ghrepo.MustParse(liveRepo))}
+	step := func(sha, main string, parents ...string) []record.MergeStep {
+		return []record.MergeStep{{SHA: sha, Parents: append([]string{}, parents...), Main: main}}
+	}
+	for _, tc := range []struct {
+		name            string
+		move            record.MoveRead
+		steps           []record.MergeStep
+		forward, unread bool
+	}{
+		{name: "a merge of main's head", move: record.MoveRead{Before: head, SHA: merged}, steps: step(merged, main, head, main), forward: true},
+		{name: "a plain commit", move: record.MoveRead{Before: merged, SHA: plain}, steps: step(plain, "", merged)},
+		{name: "the base the graph starts from", move: record.MoveRead{Before: head, SHA: doneByChecksBaseCommit}, unread: true},
+		{name: "a commit GitHub holds no record of", move: record.MoveRead{Before: head, SHA: absent}, steps: step(absent, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			judgement, err := moveJudgement(context.Background(), github, tc.move, "main")
+			if tc.unread {
+				if err == nil {
+					t.Fatalf("the move to %s was read as %+v, want no read: the stand-in holds no parents of it", tc.move.SHA, judgement)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read the move to %s: %v", tc.move.SHA, err)
+			}
+			if !reflect.DeepEqual(judgement.Steps, tc.steps) {
+				t.Fatalf("the move to %s was walked as %+v, want %+v", tc.move.SHA, judgement.Steps, tc.steps)
+			}
+			if got := classify.ForwardMerge(judgement); got != tc.forward {
+				t.Fatalf("the move to %s is judged a forward merge: %t, want %t", tc.move.SHA, got, tc.forward)
+			}
+		})
+	}
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -223,25 +224,42 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		stillOpen(t, pool, root.Key, phase.Implementing, "changes requested on "+linkedPR)
 	})
 
-	for _, moved := range []struct {
-		name string
-		fact intake.Fact
-	}{
-		{"its head's synchronize", intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
-			Before: reviewLinkedHead, HeadSHA: reviewLinkedHeadNext, Sender: "a-writer", UpdatedAt: linkedAt.Add(time.Hour)}},
-		{"a push to its branch", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
-			Pusher: "a-writer", Sender: "a-writer"}},
-	} {
-		t.Run("a push to the linked head takes back its decision, by "+moved.name, func(t *testing.T) {
-			t.Parallel()
-			pool, _, apply, root := reviewingWithLink(t)
-			mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
-			mustSpend(t, moved.name, apply("moved", moved.fact))
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", moved.name+" of "+linkedPR)
-			mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own after push to linked")
-		})
-	}
+	// A linked pull request's decision is judged at its head as the task's own is
+	// (classify.ApprovalStands): a forward merge of main keeps it yes, and the round waits on the
+	// judgement of the move, which lets it stand at the new head; a push whose head has not arrived
+	// keeps it waiting.
+	t.Run("a merge of the base into the linked head keeps its decision once the move is judged", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply, root := reviewingWithLink(t)
+		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		mustSpend(t, "the merge of main into "+linkedPR, apply("merged-main", intake.PullRequestSynchronized{Repo: deployLink.Repo,
+			Number: deployLink.Number, Branch: "fix/deploy", Base: "main", Before: reviewLinkedHead, HeadSHA: reviewLinkedHeadNext,
+			Sender: "a-writer", UpdatedAt: linkedAt.Add(time.Hour)}))
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the merge of main into "+linkedPR)
+		if got, want := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number).MoveReads,
+			[]record.MoveRead{{Before: reviewLinkedHead, SHA: reviewLinkedHeadNext}}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("after the merge of main into %s its move reads are %+v, want %+v owed", linkedPR, got, want)
+		}
+		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "the approval of "+ownPR+" while the move of "+linkedPR+" is owed its judgement")
+		mustSpend(t, "the judgement", apply("judged", movesJudgedOn(deployLink.Repo, deployLink.Number, true,
+			[2]string{reviewLinkedHead, reviewLinkedHeadNext})))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "the judgement, before GitHub answered for the new head of "+linkedPR)
+		mustSpend(t, "GitHub's answer for the new head", apply("clean", intake.PullRequestMergeability{Repo: deployLink.Repo, Number: deployLink.Number,
+			Base: "main", HeadSHA: reviewLinkedHeadNext, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
+		stillOpen(t, pool, root.Key, phase.Accepting, "GitHub's clean answer for the head the decision of "+linkedPR+" carries to")
+	})
+
+	t.Run("a push to the linked head keeps its decision while the new head is on its way", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply, root := reviewingWithLink(t)
+		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		mustSpend(t, "a push to "+linkedPR, apply("push", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy", Before: reviewLinkedHead,
+			After: reviewLinkedHeadNext, Pusher: "a-writer", Sender: "a-writer"}))
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "a push to "+linkedPR)
+		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "the approval of "+ownPR+" while the pushed head of "+linkedPR+" is on its way")
+	})
 
 	t.Run("a head two pull requests share is one review of each", func(t *testing.T) {
 		t.Parallel()

@@ -56,7 +56,7 @@ func personOf(actor dispatch.Actor) string {
 // that does not decode as a Dispatch event, or an issue.updated or issue.closed whose payload does
 // not decode, is an error, because a log the daemon cannot read tells it nothing it can act on.
 func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
-	var event dispatchEvent
+	var event EventLogEntry
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}

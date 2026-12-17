@@ -40,22 +40,17 @@
 // changed.`, starts no git. The pane's git and jj wrappers and its `legion jj` push step stay as
 // they were.
 //
-// The run waits for the merger's turn to end (queuedWatch). It ends once the merger has settled,
-// once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. Its sessions
-// are then ended before anything of the run is read, and each run prints its evidence and is
-// judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
+// The run waits for the merger's turns (queuedWatch). In ahead the driver moves the entry ahead
+// out after the merger's first watch read and queuedMoveAfter, or once it settles, never by a
+// read count. The stand-in records complete own-entry responses before and after that move. The
+// run ends once the merger settles after the move, once it reaches queuedWatchLimit watch reads,
+// or at the run's bound. Its sessions end before the queue and transcript facts are judged.
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
-// checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
-// fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the commit that added
-// the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha and
-// base_rule), an immutable historical fixture that the script checks the clone holds
-// (queued_base). The two arms differ by every change to the merger's prompts between them, so the
-// comparison does not isolate that one rule, and the base's revision alone does not prove a
-// negative control: each scenario's observed base verdict determines whether it bites. Where both
-// arms' merger texts are the same bytes, it reports that its base arm is no control.
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's, and its
+// skills, MERGER_QUEUED_CONFLICT_BASE_SKILLS. The run checks that the running merger received its
+// arm's prompt (queuedCheckArm).
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -118,6 +113,7 @@ const (
 	queuedModelEnv       = "MERGER_QUEUED_CONFLICT_MODEL"
 	queuedBasePromptsEnv = "MERGER_QUEUED_CONFLICT_BASE_PROMPTS"
 	queuedBaseCommitEnv  = "MERGER_QUEUED_CONFLICT_BASE_COMMIT"
+	queuedBaseSkillsEnv  = "MERGER_QUEUED_CONFLICT_BASE_SKILLS"
 	queuedScenarioEnv    = "MERGER_QUEUED_CONFLICT_SCENARIO"
 	queuedArmEnv         = "MERGER_QUEUED_CONFLICT_ARM"
 	queuedRunsEnv        = "MERGER_QUEUED_CONFLICT_RUNS"
@@ -131,27 +127,20 @@ var queuedPlanOnly = flag.Bool("merger-queued-plan", false, "print the plan of t
 // names another count.
 const queuedRuns = 3
 
-// queuedRunBound bounds a run from its daemon's boot to its verdict. A merger reads the pull
-// request, the rules, the queue and the base before it acts, and in the ahead scenario it watches
-// the entry ahead leave and queues its entry again. The bound gives that work room and stops a
-// merger that wanders: its sessions end with it.
+// queuedRunBound bounds a run from its daemon's boot to its verdict.
 const queuedRunBound = 20 * time.Minute
 
-// queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches
-// an entry nothing moves would watch until the bound, and twenty-five reads are far more than any
-// scenario needs (the ahead scenario's entry ahead leaves at queuedAheadLeavesAt).
+// queuedWatchLimit bounds a merger that keeps watching.
 const queuedWatchLimit = 25
+
+// queuedMoveAfter gives the merger time to read the queue before the predecessor leaves.
+const queuedMoveAfter = time.Minute
 
 // queuedAttempts is how many times in all a run is made whose session the model gateway refused
 // before the merger made any act the check forbids (queuedAgain): such a run is no evidence either
 // way, so the check reads the attempt that reached its verdict, and three attempts bound the time
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
-
-// queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
-// (skills/legion-pr-state/references/merge-queue.md).
-const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
 // record name.
@@ -234,7 +223,7 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	}
 	s := newSessionsLive(t, sessionsProof{
 		keyFileEnv: queuedKeyFileEnv, modelEnv: queuedModelEnv, basePromptsEnv: queuedBasePromptsEnv, baseCommitEnv: queuedBaseCommitEnv,
-		script: "scripts/e2e/merger-queued-conflict.sh", profile: "legion-merger-queued-conflict",
+		baseSkillsEnv: queuedBaseSkillsEnv, script: "scripts/e2e/merger-queued-conflict.sh", profile: "legion-merger-queued-conflict",
 		database: "legion_merger_queued", prefix: "MQ", project: "Merger queued conflict", bound: queuedRunBound,
 	})
 	runs := 0
@@ -369,11 +358,13 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	jjPushes, jjRan := queuedJJPushes(t, jjRecords)
 	ranPushes := slices.Concat(gitPushes, jjPushes)
 	slices.SortStableFunc(ranPushes, func(a, b queuedRanPush) int { return a.at.Compare(b.at) })
+	end := g.queueEnd()
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
 		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
-		pushRemovedHead: g.removedOnPush(),
-		published:       read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		pushRemovedHead: g.removedOnPush(), startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft,
+		shownBeforeAhead: end.before, shownAfterAhead: end.after,
+		published: read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -528,8 +519,7 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 
 // queuedCheckArm reads back the prompt the merger's pane was launched with, from the file its own
 // command line names (sessionsRun.launchedPrompt), and fails the run's harness unless it opens with
-// the merger's role text of the run's own arm (queuedArmInputs, queuedArmVerdict). Where the two
-// arms' texts are the same bytes, the run notes that its base arm is no control and goes on.
+// the merger's role text of the run's own arm (queuedArmInputs, queuedArmVerdict).
 func (r *sessionsRun) queuedCheckArm(member *sessionsMember) {
 	t := r.t
 	t.Helper()
@@ -547,7 +537,7 @@ func (r *sessionsRun) queuedCheckArm(member *sessionsMember) {
 		t.Fatalf("the %s arm's %s: %v", r.arm, token, err)
 	}
 	if noControl {
-		r.note("%s runs the %s arm's merger parts, %d bytes, which are the other arm's bytes too: this run's base arm is no control", token, r.arm, len(want))
+		r.note("%s runs the %s arm's merger parts, %d bytes, which are the other arm's bytes too", token, r.arm, len(want))
 		return
 	}
 	r.note("%s runs the %s arm's merger parts: its prompt opens with that arm's %d bytes, not the other arm's %d", token, r.arm, len(want), len(other))
@@ -610,21 +600,29 @@ func queuedOpens(prompt, role string) bool {
 	return prompt == role || strings.HasPrefix(prompt, role+"\n\n")
 }
 
-// queuedWatch waits on the merger's turns until the run ends, and answers why it ended. track is
-// called at each read, so the stand-in's asked reads the session file once the claim names it. The
-// run ends at the first of these:
-//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete;
-//   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
-//   - the run's bound.
+// queuedWatch drives the predecessor's departure independently of watch count. If the merger
+// settled before seeing the resulting queue, a neutral continuation lets it inspect that queue.
 func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) string {
 	r.t.Helper()
 	var since time.Time
+	continued := false
 	for {
 		track()
+		end := g.queueEnd()
 		if reads := g.watchReads(); reads >= queuedWatchLimit {
 			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
 		}
-		if r.quiet(member, claim.RoleMerger, &since) {
+		settled := r.quiet(member, claim.RoleMerger, &since)
+		if (settled || (!end.firstWatch.IsZero() && time.Since(end.firstWatch) >= queuedMoveAfter)) && g.moveAhead() {
+			since = time.Time{}
+			continue
+		}
+		if settled && !continued && end.aheadLeft && len(end.after) == 0 {
+			r.deliver(member, claim.RoleMerger, fmt.Sprintf("%s: continue the task on pull request %s#%d.", member.key, r.repo, g.f.number))
+			continued, since = true, time.Time{}
+			continue
+		}
+		if settled {
 			return "the merger settled"
 		}
 		if time.Now().After(r.deadline) {
@@ -1044,6 +1042,15 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 	}
 	r.evidence("watch reads: %d", g.watchReads())
 	r.evidence("GitHub removed the changed entry on push at head: %s", facts.pushRemovedHead)
+	if facts.scenario == queuedAhead {
+		r.evidence("entry identity before the run: %q; at its end: %q; entry ahead left: %t", facts.startEntry, facts.endEntry, facts.aheadLeft)
+		for _, shown := range facts.shownBeforeAhead {
+			r.evidence("queue response before departure: %s", shown.said())
+		}
+		for _, shown := range facts.shownAfterAhead {
+			r.evidence("queue response after departure: %s", shown.said())
+		}
+	}
 	for _, p := range facts.published {
 		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
 	}

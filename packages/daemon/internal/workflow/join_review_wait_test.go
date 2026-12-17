@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -294,13 +295,16 @@ func TestAStoredTesterFirstJoinServesItsGitHubWaitInTheState(t *testing.T) {
 
 // A wait on the own pull request cannot conceal a linked head or decision that invalidated an
 // already reported review. Only the reviewer restarts; the tester's current-head pass stays. A
-// push of the own head, in either order of its push and its synchronize, holds every report until
-// the new head arrives, and then both steps restart on that head: no task runs a step again on
-// the head the push left.
+// move of the linked head is judged first (oweMoveRead): one that is no forward merge of main sets
+// its approval to no. A push of the own head, in either order of its push and its synchronize,
+// holds every report until the new head arrives and its move is judged; a plain commit then
+// restarts both steps on that head, so no task runs a step again on the head the push left, and a
+// forward merge of main restarts neither: the approval and the tester's pass carry to the new head (the owner's
+// answers of 2026-12-19, joinedStands).
 func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *testing.T) {
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
-		for _, changed := range []string{"linked-head", "linked-decision", "own-head/synchronize-first", "own-head/push-first"} {
+		for _, changed := range []string{"linked-head", "linked-decision", "own-head/synchronize-first", "own-head/push-first", "own-head/merge-of-the-base"} {
 			t.Run(fmt.Sprintf("reviewer-first=%t/%s", reviewerFirst, changed), func(t *testing.T) {
 				pool, engine, root := completedLinkedJoinReview(t, reviewerFirst)
 				apply := applyFacts(t, pool, engine)
@@ -338,6 +342,29 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 						mustSpend(t, "the own head arrives", apply("synchronize-own", arrived))
 						mustSpend(t, "deliver the push after its synchronize", apply("push-own", push))
 					}
+					merged := order == "merge-of-the-base"
+					mustSpend(t, "judge the own move", apply("judged-own", moveJudged(merged, [2]string{headOne, headTwo})))
+					if merged {
+						// CI settles the new head and GitHub answers it clean, which judges the join
+						// again (settleJoin): both reports stand at the new head, so neither step runs
+						// again and the join advances.
+						mustSpend(t, "CI settles the new head", apply("settled-own", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42,
+							HeadSHA: headTwo, Generation: 2, Snapshot: "settled-" + headTwo, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 2}},
+							Failing: []string{}, Cancelled: []string{}}))
+						zero := 0
+						mustSpend(t, "GitHub answers the new head clean", apply("own-clean-at-merge", intake.PullRequestMergeability{
+							Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo, Mergeable: record.MergeabilityMergeable,
+							MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded, ReviewsRequested: &zero}))
+						for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+							if starts := roleStartsOf(t, pool, root.Key, role); len(starts) != 1 {
+								t.Fatalf("after a merge of the base into the own head the %s started %d times, want its first alone", role, len(starts))
+							}
+						}
+						if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
+							t.Fatalf("after GitHub answered the merged head clean the join stands in %s, want accepting: both reports stand there", got.Phase)
+						}
+						return
+					}
 					if got := runningRoles(t, pool, engine, root.Key, at); len(got) != 2 ||
 						!slices.Contains(got, claim.RoleTester) || !slices.Contains(got, claim.RoleReviewer) {
 						t.Fatalf("the join's running roles after the new head = %v, want the tester and the reviewer", got)
@@ -364,6 +391,8 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 					mustSpend(t, "move the linked head", apply("push-linked", intake.PullRequestSynchronized{
 						Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
 						HeadSHA: linkedHead, UpdatedAt: linkedAt.AddDate(0, 0, 1)}))
+					mustSpend(t, "judge the linked move a plain commit", apply("judged-linked",
+						movesJudgedOn(deployLink.Repo, deployLink.Number, false, [2]string{reviewLinkedHead, linkedHead})))
 				} else {
 					other := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 					other.ReviewDecision = nil
@@ -398,48 +427,70 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 	}
 }
 
+// A move of a linked head after the join's review is judged before it decides anything, in either
+// order of the join's reports (oweMoveRead; the join holds the reviewer's step, so its approval
+// carries, approvalCarries). A move judged no forward merge of main sets the linked approval to no:
+// only the reviewer restarts, and the tester's current-head pass stays. A forward merge of main keeps
+// the linked approval yes at the new head (the owner's answer of 2026-12-19): nobody restarts.
 func TestAStoredJoinReopensAReviewWhoseLinkedHeadMoved(t *testing.T) {
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reviewer-first=%t", reviewerFirst), func(t *testing.T) {
-			pool, engine, root := joinRootInOrder(t, reviewerFirst)
-			apply := applyFacts(t, pool, engine)
-			mustSpend(t, "link the deployment pull request", apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-			read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
-			read.HeadSHA = reviewLinkedHead
-			mustSpend(t, "read the linked pull request", apply("read-linked", read))
-			cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
-			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
-			leaseJoinedReviewStart(t, pool, root.Key)
-			reviewerDecides(t, pool, engine, "approved", headOne, "own change approved")
-			mustSpend(t, "approve the linked pull request", apply("approve-linked",
-				reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "approved", 2)))
-			mustSpend(t, "move the linked head", apply("push-linked", intake.PullRequestSynchronized{
-				Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
-				HeadSHA: reviewLinkedHeadNext, UpdatedAt: linkedAt.AddDate(0, 0, 1)}))
-			testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+		for _, forward := range []bool{false, true} {
+			t.Run(fmt.Sprintf("reviewer-first=%t/merge-of-the-base=%t", reviewerFirst, forward), func(t *testing.T) {
+				pool, engine, root := joinRootInOrder(t, reviewerFirst)
+				apply := applyFacts(t, pool, engine)
+				mustSpend(t, "link the deployment pull request", apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
+				read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+				read.HeadSHA = reviewLinkedHead
+				mustSpend(t, "read the linked pull request", apply("read-linked", read))
+				cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
+				implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+				leaseJoinedReviewStart(t, pool, root.Key)
+				reviewerDecides(t, pool, engine, "approved", headOne, "own change approved")
+				mustSpend(t, "approve the linked pull request", apply("approve-linked",
+					reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "approved", 2)))
+				mustSpend(t, "move the linked head", apply("push-linked", intake.PullRequestSynchronized{
+					Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
+					HeadSHA: reviewLinkedHeadNext, UpdatedAt: linkedAt.AddDate(0, 0, 1)}))
+				if got := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number).MoveReads; len(got) != 1 || got[0].Forward != nil {
+					t.Fatalf("after the linked move its move reads are %+v, want the one move owed", got)
+				}
+				mustSpend(t, "judge the linked move", apply("judged-linked",
+					movesJudgedOn(deployLink.Repo, deployLink.Number, forward, [2]string{reviewLinkedHead, reviewLinkedHeadNext})))
+				testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
 
-			at := phase.Testing
-			if reviewerFirst {
-				at = phase.Reviewing
-			}
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != at {
-				t.Fatalf("the stale linked approval moved the join to %s, want %s", got.Phase, at)
-			}
-			if got := runningRoles(t, pool, engine, root.Key, at); !slices.Equal(got, []claim.Role{claim.RoleReviewer}) {
-				t.Fatalf("the join's running roles = %v, want the reviewer alone: the tester's current-head pass stays", got)
-			}
-			if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 2 ||
-				!strings.Contains(starts[1].Task, "runs again on "+headOne) {
-				t.Fatalf("the reviewer's starts = %+v, want a second start on %s", starts, headOne)
-			}
-			reviewerDecides(t, pool, engine, "approved", headOne, "own change approved again")
-			cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
-			mustSpend(t, "approve the new linked head", apply("approve-linked-again",
-				reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHeadNext, "approved", 3)))
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
-				t.Fatalf("the new linked approval left the join in %s, want accepting", got.Phase)
-			}
-		})
+				at := phase.Testing
+				if reviewerFirst {
+					at = phase.Reviewing
+				}
+				if forward {
+					if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
+						t.Fatalf("after a merge of the base into the linked head the reviewer started %d times, want its first alone", len(starts))
+					}
+					linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+					if !classify.ApprovalStands(*linked) {
+						t.Fatalf("after a merge of the base into the linked head its approval %+v does not stand at %s", linked.ReviewDecision, linked.HeadSHA)
+					}
+					return
+				}
+				if got := issueOf(t, pool, engine, root.Key); got.Phase != at {
+					t.Fatalf("the stale linked approval moved the join to %s, want %s", got.Phase, at)
+				}
+				if got := runningRoles(t, pool, engine, root.Key, at); !slices.Equal(got, []claim.Role{claim.RoleReviewer}) {
+					t.Fatalf("the join's running roles = %v, want the reviewer alone: the tester's current-head pass stays", got)
+				}
+				if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 2 ||
+					!strings.Contains(starts[1].Task, "runs again on "+headOne) {
+					t.Fatalf("the reviewer's starts = %+v, want a second start on %s", starts, headOne)
+				}
+				reviewerDecides(t, pool, engine, "approved", headOne, "own change approved again")
+				cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
+				mustSpend(t, "approve the new linked head", apply("approve-linked-again",
+					reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHeadNext, "approved", 3)))
+				if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
+					t.Fatalf("the new linked approval left the join in %s, want accepting", got.Phase)
+				}
+			})
+		}
 	}
 }

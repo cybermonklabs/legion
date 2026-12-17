@@ -79,6 +79,8 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
           tasks: tasks.map((steps, place) => ({
             id: source === "default" ? "default" : `task-${place + 1}`,
             needs: [],
+            merges: null,
+            branch: null,
             steps,
           })),
         };

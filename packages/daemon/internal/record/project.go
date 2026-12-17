@@ -25,10 +25,8 @@ func RankLess(a, b Issue) bool {
 	return a.Rank < b.Rank
 }
 
-// DoneStatus is the one Dispatch status that finishes an issue. Nothing else does: an issue
-// moved to backlog or icebox has stopped, not finished, and an issue waiting on it still waits
-// (blockers.Unfinished). It lives here because the rules that read a record's own status for
-// the same question are here too (cycleAncestor).
+// DoneStatus is the Dispatch status that finishes an issue. A blocker can also end a wait when
+// its work has merged (blockers.Unfinished).
 const DoneStatus = "done"
 
 // AcceptedStatus says whether Dispatch shows an issue accepted: retro, the head the step before its
@@ -96,7 +94,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
 	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
+	"Done starts those issues (so does a merge of the child's work, in a project with blocker_merge_ends_wait on), and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done stops workers the close does not keep. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
@@ -748,8 +746,8 @@ const (
 	// to (workflow's gateOpened), and starts a child's own architect with it
 	// (workflow's StartFirstPhase).
 	LineFirstPhase
-	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue: a
-	// Dispatch blocker of it that is not done, or an open child its own first phase waits for.
+	// LineWaitingOnIssue is an issue the daemon has started that waits on an unfinished Dispatch
+	// blocker or on an open child its own first phase waits for.
 	// It holds no row — a pass took it away for the wait (Issue.ReleasedForWaitAt), or its last
 	// transition left it owing a start with none — and the entry stands at the moment that mark
 	// records, or at the owed row's own creation time where no mark stands (LineFacts.Owed).
@@ -1739,9 +1737,9 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // root waits as its own again. A root that ran, an answered one among them, records no chain
 // (workflow's Ancestry), so the hold never takes an answered root out of the line. The other
 // hold, on Dispatch blocked-by links, takes an issue out of here only where it holds it where it
-// stands: an issue whose first phase would start waits at admitted until the last issue it names
-// is done (LineFacts.Held, blockers.Holds), so the line never offers it a slot. A root's links
-// are read at its promotion instead, which passes it over and keeps its place
+// stands: an issue whose first phase would start waits at admitted until every blocker is finished
+// under the merge and read rules (LineFacts.Held, blockers.Holds), so the line never offers it a
+// slot. A root's links are read at its promotion instead, which passes it over and keeps its place
 // (blockers.WaitsOn); either way the state names it under admission.blocked.
 //
 // A root is in the line as a root that never ran (LineQueuedRoot) only while its own record says

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's plan write (`PUT /api/v1/issues/{key}/plans/{id}` and its `/api/v2` route) takes `merges` and `branch` on each task: whether the task's work merges by itself, and the branch it works on, `""` before the task takes one. A task written without them reads `null` for each. A write at the version the plan already holds now fills each named task's `merges` and `branch` where it carries them, and changes nothing else; a `branch` of `""` fills only a task that holds no branch. A write of a lower version still changes nothing. The plan write's answer and the plans read of a project carry both members.
+  `GET /api/v2/issues/{key}` now returns `plan`, the plan of the issue's newest run: `{generation, tasks: [{id, needs, merges, branch}]}`, or `null` for an issue with no plan. The read with `exclude=artifacts` now runs four statements in one round trip. An answer without the member comes from a server that predates it.
+  Deploy Dispatch before the Legion daemon that writes the members ("Rolling back the release that records each task's merge and branch" in docs/kubernetes.md).
+time: 2026-12-19T04:01:23Z
+custom:
+    Issue: INFRA-3570

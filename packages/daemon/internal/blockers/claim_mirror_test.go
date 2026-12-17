@@ -101,7 +101,7 @@ func TestTheBootListingAndTheTickReReadWriteTheClaim(t *testing.T) {
 		if err := Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{
 			{Key: "LEGION-900", Status: "todo", LastSeq: 4, ClaimedBy: "user:alice"},
 			{Key: "LEGION-901", Status: "todo", LastSeq: 5},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
 	})
@@ -157,7 +157,7 @@ func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 			ClaimedBy: "session:other", ClaimSeq: 9}); err != nil {
 			t.Fatal(err)
 		}
-		if err := Reconcile(context.Background(), tx, records, testProject, listed); err != nil {
+		if err := Reconcile(context.Background(), tx, records, testProject, listed, nil); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
 	})

@@ -117,7 +117,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -528,7 +528,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -945,7 +945,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1363,7 +1363,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1782,7 +1782,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2205,7 +2205,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2644,7 +2644,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3083,7 +3083,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3522,7 +3522,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3951,7 +3951,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which has not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4394,7 +4394,7 @@
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which have not finished."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",

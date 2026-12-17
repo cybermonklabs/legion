@@ -26,9 +26,8 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // This test reads which issues one pass releases, which keep their slots and which lose them
 // under the ordinary slot rule rather than because of the wait.
 //
-// Two waits count. A Dispatch blocker of the issue that is not done — in_progress, parked, or an
-// issue the daemon holds no mirror row of at all, which is the safe reading
-// (blockers.Unfinished) — and an open Dispatch child the issue's own first phase waits for
+// Two waits count. A Dispatch blocker of the issue that is unfinished (blockers.finished), and an
+// open Dispatch child the issue's own first phase waits for
 // (record.LineFacts.ChildWaits). An issue in testing or held from implementing gives its row
 // back, as one in implementing does.
 //

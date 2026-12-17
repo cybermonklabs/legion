@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// headRepositoryActions are the pull-request actions on an issue's branch the decoder reads, and
-// edited, which it makes no fact of.
 var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
 // headRepositoryPayload is a pull-request event of repo on LEGION-208's branch for action, whose
@@ -66,14 +64,13 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			})
 		}
 	}
-	// The control: the same events with the event's own repository as head_repo, in other
-	// capitals, are facts, each but edited.
+	// The control uses the event's own repository in other capitals.
 	for _, action := range headRepositoryActions {
 		t.Run("own repository/"+action, func(t *testing.T) {
 			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
 				envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, "sjawhar/legion", action, "SJAWHAR/Legion"))), nil)
-			if err != nil || (decoded.Fact == nil) != (action == "edited") {
-				t.Fatalf("%s with the event's own repository as head decoded to %T, %v; want a fact for every action but edited", action, decoded.Fact, err)
+			if err != nil || decoded.Fact == nil {
+				t.Fatalf("%s with the event's own repository as head decoded to %T, %v; want a fact", action, decoded.Fact, err)
 			}
 		})
 	}

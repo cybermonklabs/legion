@@ -170,16 +170,17 @@ type Issue struct {
 	DeclaredSeq int64
 	DeclaredAt  time.Time
 	// ReleasedForWaitAt is when the daemon took the issue's admission slot away because the issue
-	// waits on another issue — a Dispatch blocker of it that is not done, or an open child its own
-	// first phase waits for — and nil for every other record. It is the mark that stands an issue
-	// whose row was taken away for a wait in the waiting line at the moment it lost that row
-	// (Waiting). The row and the mark are written together, so no pass reads a mark beside a row:
-	// only Store.ReleaseSlotForWait writes it, with the delete of the row in one statement. These
-	// writes clear it (Store.ClearReleasedForWait, Store.ReleaseTreeSlots), and this is the one
-	// list of them: the grant of a slot, the ordinary release of a row for good, the issue's
-	// departure from the workflow, which the release's own read of the live issues no longer
-	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
-	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
+	// waits on another issue — a Dispatch blocker of it that is unfinished, neither done nor
+	// merged, or an open child its own first phase waits for — and nil for every other record. It
+	// is the mark that stands an issue whose row was taken away for a wait in the waiting line at
+	// the moment it lost that row (Waiting). The row and the mark are written together, so no pass
+	// reads a mark beside a row: only Store.ReleaseSlotForWait writes it, with the delete of the
+	// row in one statement. These writes clear it (Store.ClearReleasedForWait,
+	// Store.ReleaseTreeSlots), and this is the one list of them: the grant of a slot, the ordinary
+	// release of a row for good, the issue's departure from the workflow, which the release's own
+	// read of the live issues no longer reaches (workflow's leave), and the re-admission of its
+	// tree's root, for every issue of the tree (admit's releaseTreeSlots). PutStanding keeps the
+	// stored value.
 	ReleasedForWaitAt *time.Time
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.

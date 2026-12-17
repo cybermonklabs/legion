@@ -191,17 +191,6 @@ func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
 	return state, rounds
 }
 
-// A review whose pull_request_review webhook never reached the daemon still decides its round: the
-// per-issue read reads the pull request's reviews and applies the newest the workflow would let
-// decide, as the webhook would have, ordered by when it was submitted rather than where GitHub
-// lists it. The reviewer completed its round first, as when a delivery is lost: before the
-// pass, the round sits in reviewing with its decision unread on GitHub. The review App's own
-// review decides the head its Legion footer names; a person's listed review decides nothing,
-// whatever permission GitHub gives the account, since the commit_id the list answers with is
-// GitHub's own and moves with the pull request (workflow's refusesRound,
-// dispatch://INFRA-1557). A comment, a dismissed review and a pending draft decide nothing, as
-// they decide nothing by webhook. A round held from reviewing records the decision for the retry
-// to end it on.
 func TestAReviewWhoseWebhookNeverArrivedDecidesItsRoundOnTheRead(t *testing.T) {
 	t.Parallel()
 	const (

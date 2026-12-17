@@ -415,16 +415,17 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // handoff and no completion for the merge. Where the record holds that ask as made at the asked
 // agent's own step, in the phase the row names (implementing on today's steps), it also says that
 // the agent's own assignment there and its completion stand: the act starts no phase entry there.
-// To the merger it also says that the merge is its own to resolve, that it restarts no phase, how
-// it merges the new head (MergedHeadApproval), and that the repository's own required checks and
-// reviews still apply.
+// To the merger it also says that the merge is its own to resolve, that its merge of the base
+// restarts no phase where the daemon judges it a forward merge of main, how it merges the new head
+// (MergedHeadApproval), and that the repository's own required checks and reviews still apply.
 //
 // The hold gives why the daemon acted, and tells the worker that the agent of the task's
 // implementation step is asked to merge the head forward in the workspace they share and that the
 // issue stays in its phase, to stop writing the workspace now (the merger also: not to merge the
 // pull request or put it in the merge queue), not to complete its phase at the old head but at the
 // new head the daemon names, to keep its session and its turn's jobs, that it is told the new head
-// when it lands, and that a result it recorded at the old head stays a result of the old head. The
+// when it lands, and that a result it recorded at the old head counts at the new head only where
+// the daemon judges the move a forward merge of main (classify.ForwardMerge). The
 // reviewer also stops its review and preserves local edits before a relaunch. The daemon starts
 // that process again at the record's head, on its session, before it tells the reviewer that head
 // (supervise's ReviewHeadHolds). The relaunch keeps the session but ends the process and its jobs.
@@ -437,7 +438,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // a reviewer's landed only to a process launched at the record's head
 // (internal/daemon's deliverHeld). Then the worker goes on at the new head. To the merger in
 // merging it also says how to merge the new head (MergedHeadApproval), as the merger's task does
-// (workflow's startReport), and that the repository's own required checks and reviews still
+// (workflow's pullRequestNotes), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
 // The stored review row (MergeForwardReview) names both heads and
@@ -468,7 +469,7 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			own = fmt.Sprintf(" Your own assignment in %s stands, and so does its completion.", p.Phase)
 		case p.Role == claim.RoleMerger:
 			own = " The merge and its conflict are yours to resolve, as your role says." +
-				" Your merge restarts no phase." + MergedHeadApproval("the new head your merge leaves") +
+				" Your merge of the base restarts no phase where the daemon judges it a forward merge of main." + MergedHeadApproval("the new head your merge leaves") +
 				" The repository's required checks and reviews still apply."
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
@@ -499,8 +500,8 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			" The issue stays in %s.%s%s"+
 			" Do not complete your phase at head %s. Complete it at the new head that the daemon names.%s"+
 			" The daemon tells you the new head when it lands."+
-			" A result you recorded at head %s stays a result of head %s.",
-			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base, p.Checks), where, p.Phase, stop, merger, p.Head, keep, p.Head, p.Head)
+			" A result you recorded at head %s counts at the new head only where the daemon judges the move a forward merge of main: each new commit merges the head before it with a commit of main that brings in what that head lacked.",
+			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base, p.Checks), where, p.Phase, stop, merger, p.Head, keep, p.Head)
 	case MergeForwardLanded:
 		merge := ""
 		if p.Role == claim.RoleMerger && p.Phase == phase.Merging {
@@ -577,14 +578,18 @@ func (p MergeForwardMessage) readMerge(reviews bool) string {
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
 }
 
-// MergedHeadApproval tells the merger to merge the pull request at head once the repository's
-// required checks pass, with no new review. The head is the one a merge of the base forward left,
-// named as its message names it ("head <sha>", or "the new head your merge leaves" in the ask).
-// The merger's merge-forward ask and landed message (MergeForwardMessage.MessageOf) and its task at
-// a head a merge forward left (workflow's startReport) state that rule with it and nowhere else.
+// MergedHeadApproval tells the merger how the pull request merges at head, the one a merge of the
+// base forward left: only once the daemon says the approval stands at that head, which it does
+// where it judged each move since the approved head a forward merge of main from the commits'
+// parents (classify.ForwardMerge), and the repository's required checks pass there. Any other move
+// sets the approval to no, and the steps that judge the work run again before the merge. The head
+// is named as its message names it
+// ("head <sha>", or "the new head your merge leaves" in the ask). The merger's merge-forward ask and
+// landed message (MergeForwardMessage.MessageOf) and its task at a head a merge forward left
+// (workflow's pullRequestNotes) state that rule with it and nowhere else.
 func MergedHeadApproval(head string) string {
-	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the checks that the repository requires pass." +
-		" Ask no new review."
+	return " Merge the pull request at " + head + ", or put it in the merge queue there, only after the daemon says the approval stands at that head and the checks that the repository requires pass." +
+		" The daemon judges each move from its commits: a forward merge of main, extra edits in it included, keeps the approval, so ask no new review; any other move sets it to no, and the task's steps run again before the merge."
 }
 
 // PullRequestLinkRead is the daemon's read of a pull request that the row's issue links in Dispatch

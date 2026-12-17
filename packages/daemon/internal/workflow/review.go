@@ -268,6 +268,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || pr == nil {
 		return intake.Result{}, err
 	}
+	// The read's judgement of each owed move is a fact of its two commits, so it is recorded
+	// whatever head the read answered for, before the read itself is weighed.
+	if err := e.judgeMovesOf(ctx, tx, pr, fact); err != nil {
+		return intake.Result{}, err
+	}
 	base := pr.Base
 	if fact.Base != "" {
 		base = fact.Base
@@ -1047,12 +1052,13 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     carried.
 //   - A review the review App submitted, listed or by webhook, decides only when the head its
 //     Legion footer names (intake.PullRequestReview.LegionHead) is pr's current head, compared
-//     exactly, so its refusal stands at the head the record holds now and no further. The footer
-//     is the review's own word for the code it read, written in the body it was submitted with; no
-//     clock answers for a force push that puts an earlier head back, and GitHub's commit_id for
-//     the review moves with the pull request.
+//     exactly, so its refusal stands at the head the record holds now and no further: Legion reads
+//     no earlier approval (spec v129 R13). The footer is the review's own word for the code it
+//     read, written in the body it was submitted with; no clock answers for a force push that puts
+//     an earlier head back, and GitHub's commit_id for the review moves with the pull request.
 //   - Every other review - a person's, delivered by its webhook - decides as it did before, save
-//     that its approval ends the round only once the reviewer has completed it (reviewRound).
+//     that its approval ends the round only once the reviewer has completed it (reviewRound), and an
+//     approval of a head other than the current one is no (resetEarlier).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
 		if review.ReadFromList {
@@ -1119,6 +1125,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
+	}
+	if strings.EqualFold(fact.State, "dismissed") {
+		return intake.Result{}, e.dismissApproval(ctx, tx, s, pr, fact)
 	}
 	issue := &s.issue
 	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -1227,20 +1236,13 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err := e.seeReview(ctx, tx, pr, fact); err != nil {
 		return intake.Result{}, err
 	}
-	// The decision belongs to the review round, not to the pull request's head: the round must
-	// still know, when the reviewer completes, what the review decided, on which head, and what
-	// it said for the next round's implementer. The round is open while the task stands in
-	// reviewing, or at a join that holds the reviewer's step, a hold from either counted as
-	// standing there (TaskScope.reviewRoundStands), since the retry puts it back there with the
-	// reviewer's work kept. A review outside the round decides nothing and counts no round. An
-	// approval is judged against the head it names when the review ends (classify.ApprovalStands).
-	// Every review that gets here decides the round, and the only review-App review that does is
-	// the reviewer's own (RefusesRound), so a review the review App did not submit is a person's,
-	// whose approval waits for the reviewer's completion (reviewRound).
 	if !s.reviewRoundStands() {
+		if approvalCarries(s) {
+			return intake.Result{}, e.decidePastReview(ctx, tx, s, pr, record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), ReviewID: fact.ID, Person: !byApp, Login: personLogin(byApp, fact.Author)})
+		}
 		return intake.Result{}, nil
 	}
-	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
+	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), ReviewID: fact.ID, Person: !byApp, Login: personLogin(byApp, fact.Author)}
 	ownDecided, err := e.decideEach(ctx, tx, &pulls, *pr, decision)
 	if err != nil {
 		return intake.Result{}, err
@@ -1254,13 +1256,24 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				return intake.Result{}, err
 			}
 		}
-		reviewer.Decision = &decision
+		ownDecision := decidedAt(decision, pulls.own.HeadSHA)
+		reviewer.Decision = &ownDecision
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
 	return intake.Result{}, err
+}
+
+// decidedAt is decision, a deciding review, as the record keeps it for a pull request at head: an
+// approval of another head is no (resetEarlier), since the review read code the branch does not
+// hold now and Legion reads no earlier approval (spec v129 R13).
+func decidedAt(decision record.ReviewDecision, head string) record.ReviewDecision {
+	if decision.State == "approved" && decision.Head != head {
+		decision.EndedReason = resetEarlier(decision.Head, head)
+	}
+	return decision
 }
 
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of
@@ -1286,7 +1299,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		if whole == nil {
 			continue
 		}
-		of := decision
+		of := decidedAt(decision, whole.HeadSHA)
 		whole.ReviewDecision = &of
 		if err := e.putPullRequest(ctx, tx, *whole); err != nil {
 			return false, err
@@ -1294,15 +1307,6 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		pulls.others[at] = *whole
 	}
 	return ownDecided, nil
-}
-
-// takeBackPushedDecision clears the decision of a review round pr holds of its own
-// (record.PullRequest.ReviewDecision: the decision of a linked pull request, dispatch://INFRA-5910
-// decision 7) once a push leaves it a decision of other code than the head.
-func takeBackPushedDecision(pr *record.PullRequest) {
-	if d := pr.ReviewDecision; d != nil && !classify.ApprovalStands(*pr, d.Head) {
-		pr.ReviewDecision = nil
-	}
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
@@ -1406,6 +1410,7 @@ const (
 	byMergeState       = "GitHub's merge state for the head"
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byForwardMerge     = "the judgement of a move since the approved head"
 )
 
 // mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub
@@ -1630,13 +1635,18 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	if pr == nil {
 		return round{}
 	}
+	if row.Decision != nil {
+		copy := *pr
+		copy.ReviewDecision = row.Decision
+		pr = &copy
+	}
 	switch {
-	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
+	case classify.ApprovalStands(*pr):
 		if row.Decision.Person {
 			if !completed {
 				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
 			}
-			if own && row.HandoffCommit != row.Decision.Head {
+			if own && row.HandoffCommit != row.Decision.Head && row.HandoffCommit != pr.HeadSHA {
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr)}
 			}
 		}
@@ -1660,21 +1670,42 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		}
 		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.HeadSHA, state: pr.MergeState, hold: outcome.Hold(),
 			waitsOnMergeState: true, reason: stuckMergeStateReason(*pr, outcome)}
-	case decided == "approved" && classify.CodeOnItsWay(*pr):
-		// A push is on its way from the head: the head it brings, not this one, decides whether
-		// the approval stands (classify.ApprovalStands, ApprovalSetAside), so the round holds as it
-		// is until that head arrives.
+	case approving(row.Decision) && classify.ApprovalWaits(*pr):
+		// A push is on its way from the head, or the move to the head is not judged yet
+		// (classify.ApprovalWaits): the approval stays yes, and the round holds as it is until
+		// that head arrives or the merge-state read judges the move from the head commit's parents.
 		return round{codeOnItsWay: true}
 	case !completed:
 		return round{}
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: undecidedReason(row, *pr)}
-	case classify.ApprovalSetAside(*pr, row.Decision.Head):
-		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
-			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so only an APPROVE of %s or a REQUEST_CHANGES ends the round",
-				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)}
+	case decided == "approved":
+		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: setAsideReason(*pr)}
 	}
 	return round{}
+}
+
+// personLogin is the login a review's decision records as its approver's (record.ReviewDecision.
+// Login): the author's where a person gave it, none where the review App did, whose own pushes
+// its moves' mark tells (classify.ApproverPushed).
+func personLogin(byApp bool, author string) string {
+	if byApp {
+		return ""
+	}
+	return author
+}
+
+// setAsideReason is what the architect is told of a reviewer's approval of pr that is no at pr's
+// head (stuckApprovedOtherCode): the reset that set it to no, or the move to the head that is not a
+// forward merge of main, whose reset is stored when its judgement arrives - and what ends the
+// round.
+func setAsideReason(pr record.PullRequest) string {
+	why := resetNotForward(pr.HeadSHA)
+	if decision := pr.ReviewDecision; decision != nil && decision.EndedReason != "" {
+		why = decision.EndedReason
+	}
+	return fmt.Sprintf("the reviewer's approval on pull request %s is no: %s, so only an APPROVE of %s or a REQUEST_CHANGES ends the round",
+		prName(pr.Repo, pr.Number), why, pr.HeadSHA)
 }
 
 // roundPulls keeps the task's own pull request (scopePullRequestRow), nil for none, and each open
@@ -1711,6 +1742,37 @@ func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *
 	}
 	pulls.others = scoped.scoped
 	return pulls, nil
+}
+
+// ReviewedPullRequest is the pull request a reviewer's launch reads its head and base from, and
+// whose head a send to that reviewer is fenced to (internal/daemon's reviewCommits and reviewHead),
+// for a claim whose run, or whose issue where the claim ran no run (ran), records no pull request
+// of its own: held is the issue and run the claim's run as the caller read them in tx, so neither
+// is read again. It is the one the review round of the claim's task judges (roundPulls), so the
+// reviewer of one task never reads a sibling's, and a task that works the issue's links is
+// reviewed on its first linked one that is not a draft, on whatever branch it stands.
+func (e *Engine) ReviewedPullRequest(ctx context.Context, tx pgx.Tx, held record.Issue, run record.Run, ran bool) (*record.PullRequest, error) {
+	stored, err := e.store.Plan(ctx, tx, held.Key, held.Generation)
+	if err != nil {
+		return nil, err
+	}
+	task := run.Ref.Task().String()
+	if !ran && stored != nil {
+		task, _ = stored.MergingTask()
+	}
+	if s, ok := scopeOrNoPlan(held, stored, task); !ok || !worksLinks(s) {
+		return nil, nil
+	}
+	linked, err := e.issuePullRequests(ctx, tx, held, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range linked.scoped {
+		if !linked.scoped[i].Draft {
+			return &linked.scoped[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // roundPullsAt is roundPullsOn for a fact of pr, a pull request of s's issue as the fact's handler
@@ -1765,8 +1827,9 @@ func (e *Engine) withPull(pulls roundPulls, pr record.PullRequest) roundPulls {
 
 // personApprovalUnreadReason is what the architect is told of a round a person's approval of the
 // head decides (record.ReviewDecision.Person) once the reviewer has completed at another head, or
-// at none: the reviewer has not read the code the person approved, so the completion does not end
-// the round on that approval (reviewRound).
+// at none: neither the approved head nor the head the approval stands at now, carried by a merge
+// of the base. The reviewer has not read the code the person approved, so the completion does not
+// end the round on that approval (reviewRound).
 func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
@@ -2029,7 +2092,9 @@ func toldFinding(r round) record.StuckTold {
 //
 // Every fact that can change GitHub's answer asks, and the list is this function's switch rather
 // than calls spread through the handlers: pull request events, a push, a review, a CI settlement,
-// a reviewer's completion, and a push to the base.
+// a reviewer's completion, and a push to the base. The read of a move also judges each move the
+// record owes a judgement (record.MoveRead), which decides whether the round waits on GitHub's
+// answer for the head at all.
 // It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
 // of a head the record does not hold. A push to the branch leaves its head move to its synchronize
 // (its case says why the push is not one). Apply calls it once, after the handler,
@@ -2070,7 +2135,11 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		cause = causeMove
 	case intake.PullRequestSynchronized:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		cause = causeMove
+		// An edit of the title, the body or the base moves no head (pullRequestSynchronized), so it
+		// asks a read only where one is owed anyway.
+		if !fact.Edited {
+			cause = causeMove
+		}
 	case intake.Push:
 		prs, err = e.pullRequestRowsOnBranch(ctx, tx, fact.Repo, fact.Branch)
 	case intake.PullRequestChecks:

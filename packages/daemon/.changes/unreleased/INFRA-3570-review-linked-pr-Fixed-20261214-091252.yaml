@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A reviewer whose task has no pull request of its own on its branch now launches at the first open pull request that is not a draft its issue links, on any branch, where its task is the one that works the issue's links; before, every such launch was refused as having no pull request.
+  The review launch and the head a send to the reviewer waits for read the same pull request.
+  The commits a reviewer reads are fetched from that pull request's own repository, which can be another than the issue's: a tmux daemon fetches them with the implement App's read token for that repository's owner, and a pod's reviewer is told the repository as `LEGION_REVIEW_REPOSITORY`. A pod told a head without the repository, as an earlier daemon tells it after a rollback, fetches from its shared clone's repository.
+time: 2026-12-14T09:12:52Z
+custom:
+    Issue: INFRA-3570

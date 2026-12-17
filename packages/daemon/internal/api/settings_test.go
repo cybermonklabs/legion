@@ -275,6 +275,7 @@ var settingsExcluded = map[string]string{
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a project's switch to one App, which the daemon's boot reads and names in its `legion daemon: github apps` log line and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Config.BlockerMergeEndsWait":        "not shown: blocker_merge_ends_wait is read only by the daemon at boot to choose whether a blocker's merge ends a wait; no pod or plugin reads it from the state route",
 	"Config.ControllerOnlyExchange":      "not shown: controller_only_exchange is read by the daemon's runtime configuration and its supervisor's pod-session registration (supervise.Deps.ControllerOnlyExchange); the controller reads its launch environment, not this API setting",
 	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route every registered session reads (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
@@ -348,6 +349,20 @@ func TestSettingsOfClassifiesEveryConfigField(t *testing.T) {
 				t.Errorf("%s names %s, which is no exported field of a struct reachable from config.Config", name, path)
 			}
 		}
+	}
+}
+
+func TestSettingsOfLeavesOutTheBlockerMergeCutover(t *testing.T) {
+	cfg := apifixture.LoadSettings(t, "blocker_merge_ends_wait: true\n"+settingsFixtureFile)
+	if !cfg.BlockerMergeEndsWait {
+		t.Fatal("the fixture did not enable blocker_merge_ends_wait")
+	}
+	encoded, err := json.Marshal(SettingsOf(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, shown := keysOf(t, encoded)["blocker_merge_ends_wait"]; shown {
+		t.Fatalf("settings expose the daemon's boot-only blocker merge switch: %s", encoded)
 	}
 }
 

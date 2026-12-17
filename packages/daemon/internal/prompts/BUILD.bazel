@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "prompts",
     srcs = [
+        "from_roles_e2e.go",
         "prompts.go",
         "repository_role.go",
         "sections.go",
@@ -40,6 +41,7 @@ go_test(
     name = "prompts_test",
     srcs = [
         "composition_test.go",
+        "from_roles_e2e_test.go",
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",

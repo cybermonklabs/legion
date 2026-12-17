@@ -54,33 +54,42 @@ type planRecordInput struct {
 }
 
 // planTaskInput is one task of a written plan: its id, its steps in order, each a role or
-// `role:key` or such steps joined by `+` (`tester+reviewer`, workflowstore.JoinedSteps), and the
-// tasks of the plan it needs, each by its id, [] for a task that needs none. A
-// write with no needs, a daemon's of the release before, records the task's needs as not recorded,
-// as does a write a Dispatch of the release before took, since it ignores the member.
+// `role:key` or such steps joined by `+` (`tester+reviewer`, workflowstore.JoinedSteps), the tasks
+// of the plan it needs, each by its id, [] for a task that needs none, whether its work merges by
+// itself, and the branch it works on, "" for a task with no branch yet. A write with none of the
+// last three, a daemon's of the release before, records each as not recorded, as does a write a
+// Dispatch of the release before took, since it ignores them.
 //
-// So needs is an exception to the rule that a member whose loss changes what a request does ships
-// as a new route (cmd/dispatch/README.md, "Two builds at once", "Request bodies", names it): a
-// Dispatch of the release before drops it, and a later write at the same version cannot put it
-// back (workflowstore.PutPlan). It ships as a member because the loss changes only what the steps
-// read shows, never what Legion runs: the daemon, the one writer of this route, reads no need back
-// from Dispatch. And the release that adds it deploys Dispatch before the daemon
-// (docs/kubernetes.md, "Rolling back the release that records each task's needs"), so a daemon
-// that writes needs reaches a Dispatch that drops them only when that order is not kept, and then
-// each such plan reads its needs as not recorded.
+// So the three are an exception to the rule that a member whose loss changes what a request does
+// ships as a new route (cmd/dispatch/README.md, "Two builds at once", "Request bodies", names it):
+// a Dispatch of the release before drops them. Needs ships as a member because its loss changes
+// only what the steps read shows, never what Legion runs: the daemon, the one writer of this
+// route, reads no need back from Dispatch, and a later write at the same version cannot put a
+// dropped need back (workflowstore.PutPlan). Merges and branch the daemon reads back, from the
+// issue read's plan, to end a wait on a blocker once all of its planned merges are on its default
+// branch; a task whose merge or branch is not recorded makes a plan that cannot say, for which the
+// daemon counts the blocker as one planned merge, from any branch, and the daemon writes the plan
+// again as each task takes its branch, which a write at the plan's version fills, so the next such
+// write puts back what was dropped. The release that adds each deploys Dispatch before the daemon
+// (docs/kubernetes.md, "Rolling back the release that records each task's needs" and "Rolling back
+// the release that records each task's merge and branch"), so a daemon that writes them reaches a
+// Dispatch that drops them only when that order is not kept.
 //
 // It has the fields of workflowstore.PlanTask and model.PlanTask, so a task converts between the
 // three, and a field added to one of them alone fails the build rather than being dropped on the
 // way.
 type planTaskInput struct {
-	ID    string    `json:"id" required:"true"`
-	Steps []string  `json:"steps" required:"true"`
-	Needs *[]string `json:"needs"`
+	ID     string    `json:"id" required:"true"`
+	Steps  []string  `json:"steps" required:"true"`
+	Needs  *[]string `json:"needs"`
+	Merges *bool     `json:"merges"`
+	Branch *string   `json:"branch"`
 }
 
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
 // write. A write of a version above the one the plan holds replaces its source, document, version
-// and tasks, and every other write changes nothing (workflowstore.PutPlan).
+// and tasks, a write at that version fills only each task's merge and branch, and a write below it
+// changes nothing (workflowstore.PutPlan).
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput
 	if err := decodeJSON(r, &input); err != nil {

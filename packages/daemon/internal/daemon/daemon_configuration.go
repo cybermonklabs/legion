@@ -58,6 +58,8 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// outboxOnClock makes the outbox read the daemon's clock (clock) in place of the wall clock.
+	outboxOnClock bool
 	// podLoadSettle is how long after its agent's registration a role's session load holds the
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
@@ -368,16 +370,17 @@ type plan struct {
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills an issue workspace's shared object store with a tmux review role's
-	// launch's two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
-	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	// launch's two commits, fetched from the reviewed pull request's repository
+	// (workflowRuntime.ensureReviewObjects); nil without a workflow.
+	prepareReview func(ctx context.Context, issue string, repo, reviewed ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head selected for the claim's run,
 	// including the preliminary-review and no-run cases (workflowRuntime.recordedReviewPR);
 	// nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
-	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
-	// workflow.
-	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	// reviewCommits binds that same pull request's recorded head, the forge's base tip and the
+	// pull request's repository to one launch of a review claim raised at raised
+	// (workflowRuntime.reviewCommits); nil without a workflow.
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (reviewed ghrepo.Repository, head, base string, err error)
 	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
 	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch
 	// with no recorded pull request that waits for one; nil without a workflow, which waits for none.

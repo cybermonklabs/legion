@@ -2772,8 +2772,12 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 }
 
 // prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
-func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
-	var err error
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (prepared intake.DispatchIssue, err error) {
+	defer func() {
+		if err == nil {
+			prepared.WindowReads = w.windowReadLeavingDone(ctx, prepared.Key, prepared.Status)
+		}
+	}()
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -2813,7 +2817,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 			}
 		}
 	}
-	prepared, err := w.prepareUnrecorded(ctx, issue, false)
+	prepared, err = w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {
 		return prepared, err
 	}

@@ -388,13 +388,18 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{Refusal: refusal}, nil
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
-	// reports code the pull request no longer stands on, and one that names no head once such a
-	// merge landed says nothing about which head it judged: each is refused and moves nothing
-	// (mergedForwardRefusalOf, which tells an agent the merge is its own to make where it works the
-	// asked role's step too). A completion of a phase the issue has left is not
-	// fenced: it moves nothing, and its handoff is the report of the work the role did before the
-	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
-	// since a landed merge forward asks the reviewer for no new review.
+	// reports code the pull request no longer stands on, unless each move from that head to the one
+	// the pull request stands at is judged a forward merge of main, which the daemon judges from
+	// the parents of the head's commits in its merge-state read (replacedCarries), and one that names
+	// no head once such a merge landed says nothing about which head it judged: each is refused and
+	// moves nothing (mergedForwardRefusalOf, which tells an agent the merge is its own to make where
+	// it works the asked role's step too). A completion at the replaced head whose moves are so
+	// judged is taken (R27: a pass that counts before a forward merge counts after it). A completion
+	// of a phase the issue has left is not fenced: it moves
+	// nothing, and its handoff is the report of the work the role did before the move, which the next
+	// phase reads (leftItsPhase): a landed merge forward judged a forward merge of main asks the
+	// reviewer for no new review, and any other move returns the task to its steps, whose new run
+	// reports anew.
 	if current {
 		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, s, fact.Role, reported, fact.Commit, pr)
 		if err != nil {

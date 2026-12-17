@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,6 +253,8 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// outboxOnClock makes the outbox read now (overrides.outboxOnClock).
+	outboxOnClock bool
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -389,6 +393,10 @@ type workflowRuntime struct {
 	reviewAppLogin string
 	// oneApp is github_apps.one_app_for_both_roles.
 	oneApp bool
+	// blockerMerge is blocker_merge_ends_wait: off, the runtime reads nothing from GitHub or
+	// Dispatch for a blocker's merge (the window reads of a blocker leaving done, a linked pull
+	// request's default branch), since no merge ends a wait.
+	blockerMerge bool
 	// permissions holds, by repository and login, until when reviewerCanWrite's read of GitHub
 	// stands as no write access; permissionTTL is how long one stands, zero, in production, being
 	// reviewPermissionTTL, and a test shortens it. limitedUntil is when GitHub's last rate limit
@@ -639,7 +647,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
+	w.blockerMerge = cfg.BlockerMergeEndsWait
+	w.records = projectRecords{Store: blockers.WithMergeRule(w.recordStore, cfg.BlockerMergeEndsWait, cfg.RepositoryRenames), project: cfg.Project,
+		wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
@@ -986,6 +996,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	if err != nil {
 		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
+	reads, err := w.windowReadsOfListing(ctx, scope)
+	if err != nil {
+		return nil, nil, err
+	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
 	// takes the lock every fact applies under: a read of the live records for the repository
@@ -1045,7 +1059,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// reached the copy before this listing: the durable consumers start only in serve, after
 		// the catch-up that follows this listing, and the API serves only from serve too (run), so
 		// the rows the refill emptied are filled from this listing alone.
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope, reads); err != nil {
 			return err
 		}
 		// Every root the boot's catch-up will read is held out of the decision whether it waits on
@@ -1101,6 +1115,34 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // takes the lock the transaction holds. Both stand only once reconcileListing returns no error.
 type listingWatch struct {
 	before, after map[string]*record.Issue
+}
+
+// windowReadsOfListing is the read of each blocker listed out of done that has cuts (windowReadLeavingDone).
+func (w *workflowRuntime) windowReadsOfListing(ctx context.Context, listed []dispatch.IssueSummary) ([]record.BlockerWindowRead, error) {
+	status := make(map[string]string, len(listed))
+	for _, summary := range listed {
+		if summary.Status != "done" {
+			status[summary.Key] = summary.Status
+		}
+	}
+	if len(status) == 0 {
+		return nil, nil
+	}
+	var cuts []record.BlockerCut
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		cuts, err = w.records.BlockerCutsOn(ctx, tx, slices.Sorted(maps.Keys(status)))
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read the cuts on the listed issues out of done: %w", err)
+	}
+	var reads []record.BlockerWindowRead
+	for i, cut := range cuts {
+		if i == 0 || cuts[i-1].Blocker != cut.Blocker {
+			reads = append(reads, w.windowReadLeavingDone(ctx, cut.Blocker, status[cut.Blocker])...)
+		}
+	}
+	return reads, nil
 }
 
 // leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log

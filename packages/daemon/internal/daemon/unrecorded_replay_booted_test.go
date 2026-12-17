@@ -306,6 +306,8 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 		head: replaySHA(key, "head"), moved: replaySHA(key, "moved"), live: replaySHA(key, "live"), mergeSHA: replaySHA(key, "merge"),
 		keptRead: map[string]bool{}}
 	r.pull = b.gh.add(repo, spelled, number, branch, r.head)
+	b.gh.commit(r.moved, r.head)
+	b.gh.commit(r.live, r.moved)
 	ctx := context.Background()
 	records := record.NewStore()
 	status := map[phase.Phase]string{phase.Implementing: "in_progress", phase.Reviewing: "needs_review", phase.Merging: "merging"}[spec.at]
@@ -951,6 +953,31 @@ func (r *replayRow) record() replayRecord {
 	return rec
 }
 
+// approval is the row's pull request as the engine holds it whole (record.Store.PullRequestByNumber),
+// the head its reviewer's approval names, "" for none, and whether that approval is yes: no reset
+// has set it to no (record.ReviewDecision.EndedReason).
+func (r *replayRow) approval() (record.PullRequest, string, bool) {
+	t := r.t()
+	t.Helper()
+	var pr *record.PullRequest
+	var approved, reset string
+	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if pr, err = record.NewStore().PullRequestByNumber(ctx, tx, r.repo, r.number); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce((select decision->>'head' from phases where issue = $1 and role = 'reviewer' and decision->>'state' = 'approved'), ''),
+			coalesce((select decision->>'endedReason' from phases where issue = $1 and role = 'reviewer' and decision->>'state' = 'approved'), '')`,
+			r.key).Scan(&approved, &reset)
+	}); err != nil {
+		t.Fatalf("read #%d of %s and %s's approval: %v", r.number, r.repo, r.key, err)
+	}
+	if pr == nil {
+		t.Fatalf("#%d of %s is not recorded", r.number, r.repo)
+	}
+	return *pr, approved, approved != "" && reset == ""
+}
+
 // kept is the kind of each fact kept for the row's pull request, in stream order.
 func (r *replayRow) kept() []string {
 	t := r.t()
@@ -989,7 +1016,7 @@ func (r *replayRow) awaitRecorded(what string) {
 // merge-queue read and the reads of a merge), which a row's record is read after.
 var replayReadKinds = []string{string(record.OutboxKindPullRequestLinkRead), string(record.OutboxKindPullRequestBranchRead),
 	string(record.OutboxKindMergeQueueRead), string(record.OutboxKindConflictConfirm), string(record.OutboxKindMergeRead),
-	string(record.OutboxKindCloseRead), string(record.OutboxKindForwardMergeRead)}
+	string(record.OutboxKindCloseRead)}
 
 // settle waits until the daemon has applied every read the row's facts asked for: each envelope
 // it published is marked, no read of GitHub is queued for its issue, and GitHub's stand-in has been
@@ -1017,14 +1044,16 @@ const replayQuiet = 400 * time.Millisecond
 // replayGitHub is GitHub's REST API for every row's repository: each pull request as the messages
 // published before a recorder's read describe it when that read asks (published), and as the
 // facts the daemon applied describe it for every later read (told), so no read restores a fact
-// the daemon dropped; a review's body and its author's permission as the review says.
+// the daemon dropped; a review's body and its author's permission as the review says; and the
+// parents of each commit a row's synchronize names (commit), which a move read asks for.
 type replayGitHub struct {
-	t      *testing.T
-	url    string
-	mu     sync.Mutex
-	pulls  map[int]*replayPull
-	byRepo map[string]map[int]*replayPull
-	missed []string
+	t       *testing.T
+	url     string
+	mu      sync.Mutex
+	pulls   map[int]*replayPull
+	byRepo  map[string]map[int]*replayPull
+	parents map[string][]string
+	missed  []string
 }
 
 // replayPull is one pull request of the stand-in.
@@ -1065,7 +1094,7 @@ type replayPullState struct {
 }
 
 func newReplayGitHub(t *testing.T) *replayGitHub {
-	g := &replayGitHub{t: t, pulls: map[int]*replayPull{}, byRepo: map[string]map[int]*replayPull{}}
+	g := &replayGitHub{t: t, pulls: map[int]*replayPull{}, byRepo: map[string]map[int]*replayPull{}, parents: map[string][]string{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
@@ -1086,6 +1115,14 @@ func (g *replayGitHub) add(repo, spelled string, number int, branch, head string
 		g.byRepo[lower][number] = p
 	}
 	return p
+}
+
+// commit makes GitHub hold sha as a commit whose parents are parents: a row's synchronize commits
+// each go onto the head before it, and merge no other commit.
+func (g *replayGitHub) commit(sha string, parents ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parents[sha] = parents
 }
 
 // open shows the pull request on GitHub, open as published describes it.
@@ -1302,6 +1339,20 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		write(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha}})
+	case len(tail) == 2 && tail[0] == "commits":
+		parents, held := g.parents[tail[1]]
+		if !held {
+			g.miss(w, req)
+			return
+		}
+		for _, p := range pulls {
+			p.asked = time.Now()
+		}
+		listed := []map[string]string{}
+		for _, parent := range parents {
+			listed = append(listed, map[string]string{"sha": parent})
+		}
+		write(map[string]any{"sha": tail[1], "parents": listed})
 	case len(tail) == 3 && tail[0] == "collaborators" && tail[2] == "permission":
 		for _, p := range pulls {
 			p.permissionReads++

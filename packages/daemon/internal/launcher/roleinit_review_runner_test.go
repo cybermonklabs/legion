@@ -145,7 +145,8 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 // role's shim does: the image's unprivileged user, mapped to role-init's own uid, with no
 // capability, so a git that the shared object store's content could exploit cannot unmount or
 // remount a cover role-init made. The row runs roleWorkspace itself for a reviewer told a recorded
-// head, in user and mount namespaces of its own where it is uid 0 as role-init is, with a copy of
+// head and its repository (workspace.ReviewRepositoryEnv), in user and mount namespaces of its own
+// where it is uid 0 as role-init is, with a copy of
 // this test binary first on PATH as the compiled git, which records how it runs and fails, so the
 // preparation stops at its first git. The control is the same probe under a runner with no
 // namespace, which runs in the helper's own user namespace: it reads a map of its parent's, not the
@@ -223,7 +224,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
-		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40),
+		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40), workspace.ReviewRepositoryEnv: "acme/widgets",
 	}
 	if plan.TempDir != "" {
 		// The helper is told the plan's scratch and none of this process's own, which are the

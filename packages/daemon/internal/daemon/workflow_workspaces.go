@@ -177,11 +177,11 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 // ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
 // launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
 // other provision of the shared clone, as ensureWorkspace does.
-func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo, reviewed ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, reviewed, git, base, head)
 }
 
 // workspaceHeldBy is whether an issue holds its workspace under rt: its Sandbox, where rt keeps

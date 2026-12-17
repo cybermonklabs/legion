@@ -234,7 +234,7 @@ const (
 )
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
-// `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
+// `legion`, the model's way in, and the base prompts.
 // Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
 // one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
@@ -257,6 +257,8 @@ type sessionsLive struct {
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
 	// the commit, as a note names it.
 	base, baseCommit string
+	// baseProfile is the base arm's Oh My Pi profile where baseSkillsEnv is set, and "" otherwise.
+	baseProfile string
 	// checkout labels the head arm's source. Its actual text comes from this driver's embedded
 	// prompts, which checkArm compares with the real Oh My Pi process's prompt.
 	checkout    string
@@ -268,11 +270,13 @@ type sessionsLive struct {
 // sessionsProof is what names one proof's runs, which its test gives newSessionsLive. keyFileEnv,
 // modelEnv, basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file,
 // the model, the base commit's prompt files and that commit. script is that script, which the
-// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
+// test's skip and refusals name.
 type sessionsProof struct {
 	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
-	script                                              string
-	profile                                             string
+	// baseSkillsEnv, where set, names the base commit's skills, which the base arm's pi-legion loads.
+	baseSkillsEnv string
+	script        string
+	profile       string
 	// database is the name testdb gives each run's daemon database, prefix the start of each
 	// run's Dispatch project key, and project that project's name, which is also the title of an
 	// issue a run makes (sessionsMember.title names another).
@@ -341,9 +345,12 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 		t.Skipf("%s is unset, so there is no model key for a session; %s names it", proof.keyFileEnv, proof.script)
 	}
 	s := &sessionsLive{sessionsProof: proof, t: t, client: &http.Client{Timeout: 30 * time.Second}}
-	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
-	} {
+	var baseSkills string
+	required := map[string]*string{liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit}
+	if s.baseSkillsEnv != "" {
+		required[s.baseSkillsEnv] = &baseSkills
+	}
+	for name, into := range required {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset; %s sets it beside %s", name, s.script, s.keyFileEnv)
 		}
@@ -388,6 +395,9 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	s.legion = buildProofLegion(t, root, work)
 	s.home = filepath.Join(work, "omp-home")
 	installProofPlugins(t, root, work, s.home, s.profile, s.omp)
+	if baseSkills != "" {
+		s.installBaseProfile(work, baseSkills)
+	}
 	// The checkout's own `dispatch`, from the pi-envoy package just packed, ahead of the pod's: a
 	// pane's PATH is this process's behind the daemon's launcher directory (workerbin.Path).
 	bin := filepath.Join(work, "pi-envoy", "bin")
@@ -421,28 +431,18 @@ func modelKey(keyFile string) (string, error) {
 	return trimmed, nil
 }
 
-// writeProfile writes the profile every pane shares, and the overlays each is told: the one
-// provider, the gateway's anthropic-messages API behind the counting proxy, whose key a pane reads
-// from its own ANTHROPIC_API_KEY, which holds only the placeholder the proxy puts the model key in
-// place of (sessionsProxyKey), so the key is written to no file and held by no pane; the one model
-// for every model role, so no role reaches another; and the setup wizard off, which a pane would
-// otherwise wait on.
+// writeProfile writes each arm's model route and settings, and the overlays every pane is told.
 func (s *sessionsLive) writeProfile(work string) {
 	t := s.t
 	t.Helper()
-	agent := filepath.Join(s.home, ".omp", "profiles", s.profile, "agent")
-	if err := os.MkdirAll(agent, 0o700); err != nil {
-		t.Fatalf("make the profile's agent directory %s: %v", agent, err)
+	profiles := []string{s.profile}
+	if s.baseProfile != "" {
+		profiles = append(profiles, s.baseProfile)
 	}
 	selector := "anthropic/" + s.model
-	writeProofFile(t, filepath.Join(agent, "models.yml"), fmt.Sprintf(
-		"# Written by packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go.\n"+
-			"providers:\n  anthropic:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: ANTHROPIC_API_KEY\n"+
-			"    models:\n      - {id: %s, name: %s, reasoning: true, input: [text], contextWindow: 1000000, maxTokens: 128000}\n",
-		s.calls.url, s.model, s.model))
-	writeProofFile(t, filepath.Join(agent, "config.yml"),
-		"# Written by packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go.\n"+
-			"enabledModels:\n  - "+selector+"\ndefaultThinkingLevel: "+sessionsThinking+"\nstartup:\n  setupWizard: false\n")
+	for _, profile := range profiles {
+		s.writeProfileSettings(profile, selector)
+	}
 	dir := filepath.Join(work, "overlays")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -452,6 +452,51 @@ func (s *sessionsLive) writeProfile(work string) {
 	role := filepath.Join(dir, "role.yml")
 	writeRoleOverlay(t, role, selector)
 	s.overlays = []string{operator, role}
+}
+
+// writeProfileSettings writes profile's one provider, behind the counting proxy, and its one model.
+func (s *sessionsLive) writeProfileSettings(profile, selector string) {
+	t := s.t
+	t.Helper()
+	agent := filepath.Join(s.home, ".omp", "profiles", profile, "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatalf("make the profile's agent directory %s: %v", agent, err)
+	}
+	writeProofFile(t, filepath.Join(agent, "models.yml"), fmt.Sprintf(
+		"# Written by packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go.\n"+
+			"providers:\n  anthropic:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: ANTHROPIC_API_KEY\n"+
+			"    models:\n      - {id: %s, name: %s, reasoning: true, input: [text], contextWindow: 1000000, maxTokens: 128000}\n",
+		s.calls.url, s.model, s.model))
+	writeProofFile(t, filepath.Join(agent, "config.yml"),
+		"# Written by packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go.\n"+
+			"enabledModels:\n  - "+selector+"\ndefaultThinkingLevel: "+sessionsThinking+"\nstartup:\n  setupWizard: false\n")
+}
+
+// installBaseProfile installs the base arm's profile, with a pi-legion whose dist/skills is skills.
+func (s *sessionsLive) installBaseProfile(work, skills string) {
+	t := s.t
+	t.Helper()
+	s.baseProfile = s.profile + "-base"
+	legion := filepath.Join(work, "pi-legion-base")
+	staged := filepath.Join(legion, "dist", "skills")
+	if out, err := exec.Command("cp", "-a", filepath.Join(work, "pi-legion"), legion).CombinedOutput(); err != nil {
+		t.Fatalf("copy pi-legion for the base arm: %v\n%s", err, out)
+	}
+	if err := os.RemoveAll(staged); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cp", "-a", skills, staged).CombinedOutput(); err != nil {
+		t.Fatalf("copy the base commit's skills %s into %s: %v\n%s", skills, staged, err, out)
+	}
+	for _, dest := range []string{filepath.Join(work, "pi-envoy"), legion} {
+		install := exec.Command(s.omp, "plugin", "install", dest)
+		install.Dir = dest
+		install.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + s.home, "OMP_PROFILE=" + s.baseProfile}
+		if out, err := install.CombinedOutput(); err != nil {
+			t.Fatalf("install %s into the profile %s: %v\n%s", dest, s.baseProfile, err, out)
+		}
+	}
+	fmt.Printf("   the base arm's Oh My Pi profile %s: this checkout's pi-envoy, and its pi-legion with the skills of %s\n", s.baseProfile, skills)
 }
 
 // sessionsRun is one run of one step in one arm: its booted daemon, the trees it seeded, and the
@@ -595,7 +640,11 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	}
 	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
-	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
+	profile := s.profile
+	if arm == sessionsBase && s.baseProfile != "" {
+		profile = s.baseProfile
+	}
+	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
 	r.rt.overlays = func(claim.Token) []string { return s.overlays }
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = s.dispatch.base, cfg.DispatchTokenFile
@@ -719,8 +768,7 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 		token, r.arm, len(want), role, from)
 }
 
-// sessionsPromptPaths reads the base arm's default legacy catalog in its historical order,
-// before or after it moved under legacy/. The head arm uses the current daemon's composer.
+// sessionsPromptPaths composes the base's roles/ as this daemon does, or reads its legacy catalog.
 func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
 	if _, err := os.Stat(filepath.Join(dir, "legacy", "go")); err == nil {
@@ -728,7 +776,18 @@ func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "go")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "go")); os.IsNotExist(err) {
+		scratch, err := os.MkdirTemp(checkout, "composed-")
+		if err != nil {
+			return nil, err
+		}
+		composer, err := prompts.NewFromRoles(scratch, filepath.Join(dir, "roles"))
+		if err != nil {
+			return nil, fmt.Errorf("compose the role parts of %s: %w", checkout, err)
+		}
+		parts, err := composer.Compose(key.role, key.root)
+		return parts.RolePromptPaths, err
+	} else if err != nil {
 		return nil, fmt.Errorf("read the default legacy prompt layout in %s: %w", checkout, err)
 	}
 	var parts []string
@@ -753,6 +812,27 @@ func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 		paths[i] = filepath.Join(dir, filepath.FromSlash(part))
 	}
 	return paths, nil
+}
+
+// Over a copy of this checkout's roles/ alone, the base arm's merger text is the daemon's own.
+func TestTheBaseArmComposesARolesOnlyBaseAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	roles := filepath.Join("packages", "daemon", "internal", "prompts", "roles")
+	base := t.TempDir()
+	if err := os.CopyFS(filepath.Join(base, roles), os.DirFS(filepath.Join(proofCheckoutRoot(t), roles))); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := sessionsPromptPaths(base, composedRole{role: claim.RoleMerger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := roleProofText(t, roleProofComposer(t), claim.RoleMerger, false); got != want {
+		t.Fatalf("the base arm's merger text over this checkout's roles/ is %d bytes, want the daemon's %d bytes", len(got), len(want))
+	}
 }
 
 // roleText identifies the artifact that should reach this arm's real Oh My Pi process.

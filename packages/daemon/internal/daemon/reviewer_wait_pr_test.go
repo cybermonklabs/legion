@@ -411,50 +411,6 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	failsAsOnMain(t, sup, machine, launched)
 }
 
-// TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain is the issue with only linked pull
-// requests. The fixture issue links acme/gadgets#7, a pull request on a branch of its own, and records none
-// on its own issue branch, the one branch the launch reads (record.Postgres.MergePullRequestRow). Its
-// reviewer's step starts the reviewer, so its launch is refused and charged, and the claim fails
-// once its launch budget runs out, as on main.
-func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, sup, pool := runnerIn(t, phase.Reviewing, "in_progress", &holderPublisher{}, quietLogger())
-	reviewerWaitRig(t, sup, pool)
-	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Issue: "LEGION-208", Repo: "acme/gadgets", Number: 7}}); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/gadgets", Number: 7,
-			Branch: "gadgets/split-reader", HeadSHA: "4444444444444444444444444444444444444444", State: record.PullRequestOpen, Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("link acme/gadgets#7 to LEGION-208: %v", err)
-	}
-	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		links, err := records.PullRequestLinksOf(ctx, tx, "LEGION-208")
-		if err == nil && len(links) != 1 {
-			err = fmt.Errorf("the issue holds %d links, want acme/gadgets#7 alone", len(links))
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read LEGION-208's links: %v", err)
-	}
-	noReviewPullRequest(t, pool)
-	step := queueReviewerStart(t, pool, reviewerStep(1))
-	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
-		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
-	}
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
-	failsAsOnMain(t, sup, machine, launched)
-}
-
 // TestARetriedReviewerOfANextChangeFailsAsOnMain is the case of a next change whose pull
 // request rows ClearChangeGeneration deleted. A reason found after the fixture issue's merge started its
 // next change, which works at generation 2 with no pull request recorded on its branch

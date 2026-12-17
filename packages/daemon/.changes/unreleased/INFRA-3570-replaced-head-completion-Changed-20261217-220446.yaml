@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  When a merge forward lands before the review, the move from the head it replaced is owed its judgement. A completion of testing, reviewing, a step or the retro at that replaced head is now taken where the move is judged a forward merge of main, and moves the issue as it would have: a pass at the head before such a merge counts at the head after it. Where the move is judged no forward merge of main, or not yet judged, the completion is refused with `HANDOFF_HEAD_MERGED_FORWARD` as before, and is made again at the new head.
+  A completion that names no head once a merge forward landed is still refused with `HANDOFF_HEAD_MERGED_FORWARD`.
+  A person's approval kept across a forward merge of main decides the round on the reviewer's completion at the head the approval stands at.
+  With `blocker_merge_ends_wait` off, the daemon makes no read for a blocker's merge, and its read of the mirror builds no merge facts. A read of a blocker's history stops at 20 pages, and a window read decodes the blocker's event log once.
+time: 2026-12-17T22:04:46Z
+custom:
+    Issue: INFRA-3570

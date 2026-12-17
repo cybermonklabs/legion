@@ -12,19 +12,21 @@
 // with the check a fix run fixes, are one more, in any order with the others. For an issue a draw
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
-// under one id too, when the work starts and again at each later version of the owner's plan that
-// Legion takes. So a write never refuses for its order, and makes the node when none exists. A
-// run's write sets each field the node does not hold yet, but returned_to, which only the write
-// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact,
-// which a write of a higher version replaces whole and any other write leaves (PutPlan). The reads
-// of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
-// its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
-// issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
-// the experiment and the variant the step records of its newest run name, nil where they name
-// none. That read also counts each issue's runs against their set model. A run's write that
-// appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
-// tuples of an issue's runs, which each such commit raises.
+// under one id too, when the work starts, again at each later version of the owner's plan that
+// Legion takes, and again as each task takes its branch. So a write never refuses for its order,
+// and makes the node when none exists. A run's write sets each field the node does not hold yet,
+// but returned_to, which only the write that sets the result sets, and leaves each field it holds
+// (PutStep); it sets the experiment and the variant together or neither. A plan's source,
+// document, version and tasks are one fact, which a write of a higher version replaces whole, a
+// write at its version changes only by filling each task's merge and branch, and a write of a
+// lower version leaves (PutPlan). The reads of an issue answer each run with its attempt, which no
+// write stores (IssueSteps), and the plan of its newest run (NewestPlan); the read of a project
+// (ProjectPlans) answers each of its finished issues with its plan, its ratings, its time, its
+// count of failed steps, its count of fixes, and the experiment and the variant the step records
+// of its newest run name, nil where they name none. That read also counts each issue's runs
+// against their set model. A run's write that appends a tuple signals its issue on RunsChannel at
+// its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each such commit
+// raises.
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -253,6 +255,13 @@ type PlanTask struct {
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
 	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
 	Needs *[]string `json:"needs,omitempty"`
+	// Merges is whether the task's work merges by itself, and Branch the branch it works on, ""
+	// for a task with no branch yet, as the daemon recorded them; each is nil where the write
+	// carried none (a daemon or a Dispatch of the release before), which stores no member and
+	// reads as not recorded. The daemon writes the plan again as each task takes its branch, and a
+	// write at the version the plan holds fills both (PutPlan).
+	Merges *bool   `json:"merges,omitempty"`
+	Branch *string `json:"branch,omitempty"`
 }
 
 // Plan is the plan one run of an issue ran from, as its node holds it: its source, the owner's

@@ -79,13 +79,15 @@ func mergeStateStandIn(t *testing.T, state string) *httptest.Server {
 // engine stands in for the whole workflow and is given the runtime's own merge-state queues, of
 // one pull request and of a base's batch, so a fact a test applies asks for the read it asks for
 // in production; the queues are empty and nothing reads them until a test starts readMergeStates.
-// Its reads of a pull request and of a base's rules are conditional, as the daemon's are.
+// Its reads of a pull request and of a base's rules are conditional, as the daemon's are, and it
+// reads a repository's default branch at api, as a move's judgement reads it (readMoves).
 func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: api,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
-		etags: githubrest.NewETags(etagBytes),
+		etags:           githubrest.NewETags(etagBytes),
+		defaultBranches: newDefaultBranches(outboxTokens{}, nil, api, defaultBranchTTL, time.Now),
 	}
 	w.engineOver(record.NewStore())
 	return w

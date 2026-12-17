@@ -58,14 +58,25 @@ func tryPutPlan(pool *store.Pool, write PlanWrite, at time.Time) (Plan, error) {
 }
 
 // planText is a plan as one line, every field of it, so two plans compare whole and a difference
-// prints whole.
+// prints whole. Its tasks are written as their JSON (tasksText), so a task's needs, merge and
+// branch compare by what they hold rather than where they point.
 func planText(plan Plan) string {
 	document := "none"
 	if plan.Document != nil {
 		document = fmt.Sprintf("%q version %d", plan.Document.ArtifactID, plan.Document.Version)
 	}
-	return fmt.Sprintf("%s %s project %q gen %d %s document %s tasks %v", plan.ID, plan.Issue, plan.Project,
-		plan.Generation, plan.Source, document, plan.Tasks)
+	return fmt.Sprintf("%s %s project %q gen %d %s document %s tasks %s", plan.ID, plan.Issue, plan.Project,
+		plan.Generation, plan.Source, document, tasksText(plan.Tasks))
+}
+
+// tasksText is tasks as the JSON text a plan's `tasks` value tuple holds them in, in which a member
+// not recorded (nil) is absent, apart from false, "" and [].
+func tasksText(tasks []PlanTask) string {
+	text, err := json.Marshal(tasks)
+	if err != nil {
+		panic(fmt.Sprintf("encode the tasks %#v: %v", tasks, err))
+	}
+	return string(text)
 }
 
 // heldPlan reads plan id back from its node row, the row the read of a project takes it from.
@@ -270,6 +281,128 @@ func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each task of a plan holds whether its work merges by itself and the branch it works on, "" for a
+// task with no branch yet, as the daemon recorded them, and a write that carries neither stores
+// neither: the task reads them back as not recorded (nil), apart from false and "", and its tasks'
+// tuple holds no such member. A write at the version the plan holds fills the merge and the branch
+// of each task it names where it carries them, a branch "" filling only a task that holds no
+// branch, and changes no source, document, step or need: it appends the tasks it filled and the
+// version beside them at its moment, so the read of each version pairs the two. A write that fills
+// nothing appends nothing: the same write again, one that carries neither member, one whose only
+// branch is "" over a branch given, and a write of a lower version, whatever it carries. A plan
+// stored with neither member, by a daemon of the release before, is filled by a later write at its
+// version, and a write of a higher version replaces the tasks whole, the members with them.
+func TestAPlanWriteAtItsVersionFillsEachTasksMergeAndBranch(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	document := uuid.NewString()
+	id := uuid.NewString()
+	owner := func(version int, tasks ...PlanTask) PlanWrite {
+		return PlanWrite{
+			ID: id, Issue: "LEG-1", Project: new("LEG"), Generation: new(int64(1)), Source: new(PlanSourceOwner),
+			Document: PlanDocument{ArtifactID: document, Version: version}, Tasks: tasks,
+		}
+	}
+	held := func(version int, tasks ...PlanTask) Plan {
+		return Plan{ID: id, Issue: "LEG-1", Project: "LEG", Generation: 1, Source: PlanSourceOwner,
+			Document: &PlanDocument{ArtifactID: document, Version: version}, Tasks: tasks}
+	}
+	task := func(id string, steps, needs []string, merges *bool, branch *string) PlanTask {
+		return PlanTask{ID: id, Steps: steps, Needs: &needs, Merges: merges, Branch: branch}
+	}
+	reviewed, single := []string{"implementer", "reviewer"}, []string{"implementer"}
+	unstarted, aBranch, bBranch := "", "legion/LEG-1-a", "legion/LEG-1-b"
+
+	type planStep struct {
+		name  string
+		write PlanWrite
+		want  Plan
+		// appended is the attributes whose value tuples the write appends, in order; none for a
+		// write that changes nothing.
+		appended []string
+	}
+	given := held(2, task("a", reviewed, []string{}, new(false), &unstarted), task("b", single, []string{"a"}, new(true), &unstarted))
+	aStarted := held(2, task("a", reviewed, []string{}, new(false), &aBranch), task("b", single, []string{"a"}, new(true), &unstarted))
+	bStarted := held(2, task("a", reviewed, []string{}, new(false), &aBranch), task("b", single, []string{"a"}, new(true), &bBranch))
+	replacedWhole := held(3, PlanTask{ID: "a", Steps: single})
+	for index, step := range []planStep{
+		{name: "the first write, carrying each task's merge and branch", write: owner(2, given.Tasks...), want: given,
+			appended: []string{AttributeIssue, AttributeProject, AttributeGeneration, AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}},
+		{name: "the same write again", write: owner(2, given.Tasks...), want: given},
+		{name: "a's branch at the same version, beside other steps and needs",
+			write:    owner(2, task("a", []string{"tester"}, []string{"b"}, new(false), &aBranch), task("b", reviewed, []string{}, new(true), &unstarted)),
+			want:     aStarted,
+			appended: []string{AttributeVersion, AttributeTasks}},
+		{name: "a branch \"\" over a's branch given", write: owner(2, given.Tasks...), want: aStarted},
+		{name: "a write at the same version carrying neither member",
+			write: owner(2, PlanTask{ID: "a", Steps: single}, PlanTask{ID: "b", Steps: single}), want: aStarted},
+		{name: "a lower version carrying b's branch",
+			write: owner(1, task("a", reviewed, []string{}, new(true), &aBranch), task("b", single, []string{"a"}, new(false), &bBranch)), want: aStarted},
+		{name: "b's branch at the same version, from a write that leaves a out and names a task the plan does not hold",
+			write:    owner(2, task("b", single, nil, new(true), &bBranch), task("c", single, nil, new(true), &unstarted)),
+			want:     bStarted,
+			appended: []string{AttributeVersion, AttributeTasks}},
+		{name: "a higher version carrying neither member", write: owner(3, PlanTask{ID: "a", Steps: single}), want: replacedWhole,
+			appended: []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}},
+	} {
+		before := len(planLog(t, pool, id))
+		at := minute(index)
+		if answer := putPlan(t, pool, step.write, at); planText(answer) != planText(step.want) {
+			t.Fatalf("write %d (%s) answers\n%s\nwant\n%s", index+1, step.name, planText(answer), planText(step.want))
+		}
+		if node := heldPlan(t, pool, id); planText(node) != planText(step.want) {
+			t.Fatalf("after write %d (%s) the node holds\n%s\nwant\n%s", index+1, step.name, planText(node), planText(step.want))
+		}
+		var appended, want []string
+		for _, tuple := range planLog(t, pool, id)[before:] {
+			if tuple.toKind == KindValue {
+				appended = append(appended, fmt.Sprintf("%s %s at %s", tuple.kind, tuple.toID, tuple.at.UTC().Format(time.RFC3339)))
+			}
+		}
+		for _, attribute := range step.appended {
+			text := map[string]string{
+				AttributeIssue: "LEG-1", AttributeProject: "LEG", AttributeGeneration: "1", AttributeSource: PlanSourceOwner,
+				AttributeArtifactID: document, AttributeVersion: strconv.Itoa(step.want.Document.Version), AttributeTasks: tasksText(step.want.Tasks),
+			}[attribute]
+			want = append(want, fmt.Sprintf("%s %s at %s", attribute, text, at.Format(time.RFC3339)))
+		}
+		if !slices.Equal(appended, want) {
+			t.Fatalf("write %d (%s) appended the value tuples\n%q\nwant\n%q", index+1, step.name, appended, want)
+		}
+	}
+
+	// The read of each version pairs each tasks tuple with the version its write appended beside
+	// it, so the fills read as version 2, never as a version of no document version.
+	versions, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
+	if err != nil {
+		t.Fatalf("read the versions of LEG-1's plan: %v", err)
+	}
+	var read []string
+	for _, version := range versions["LEG-1"].Versions {
+		read = append(read, fmt.Sprintf("version %d %s", version.Plan.Document.Version, tasksText(version.Plan.Tasks)))
+	}
+	if want := []string{
+		"version 2 " + tasksText(given.Tasks), "version 2 " + tasksText(aStarted.Tasks),
+		"version 2 " + tasksText(bStarted.Tasks), "version 3 " + tasksText(replacedWhole.Tasks),
+	}; !slices.Equal(read, want) {
+		t.Fatalf("the versions of LEG-1's plan read\n%q\nwant\n%q", read, want)
+	}
+
+	// A plan stored with neither member, as a daemon of the release before writes it, reads both
+	// as not recorded and its tasks' tuple holds neither; a later write at its version fills them.
+	legacy := uuid.NewString()
+	if written := putPlan(t, pool, defaultPlan(legacy, "LEG-2", 1), minute(20)); tasksText(written.Tasks) != `[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}]` {
+		t.Fatalf("a default plan written with neither member answers the tasks %s, want each member not recorded", tasksText(written.Tasks))
+	}
+	filling := defaultPlan(legacy, "LEG-2", 1)
+	filling.Tasks[0].Merges, filling.Tasks[0].Branch = new(true), &unstarted
+	want := defaultPlanRead(legacy, "LEG-2", 1)
+	want.Tasks = []PlanTask{{ID: "default", Steps: defaultSteps, Merges: new(true), Branch: &unstarted}}
+	if filled := putPlan(t, pool, filling, minute(21)); planText(filled) != planText(want) {
+		t.Fatalf("the write that carries the default task's merge and branch answers\n%s\nwant\n%s", planText(filled), planText(want))
 	}
 }
 

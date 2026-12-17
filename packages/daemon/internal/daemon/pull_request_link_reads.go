@@ -110,6 +110,20 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
 	fact.StreamAt = at
+	// Only the blocker merge rule reads the default branch of the repository a linked pull request
+	// merges into (blockers' workMerged). With the rule off the link read neither makes that read nor
+	// fails on it; with it on, a failed read is made again with the link's.
+	if w.defaultBranches != nil && w.blockerMerge {
+		base, err := ghrepo.Parse("the repository a linked pull request merges into", pull.BaseRepository())
+		if err != nil {
+			return linkRead{}, err
+		}
+		named, err := w.defaultBranches.Named(bounded, base)
+		if err != nil {
+			return linkRead{}, fmt.Errorf("read the default branch of %s for linked pull request %s#%d: %w", base.String(), repo, number, err)
+		}
+		fact.DefaultBranch = named.DefaultBranch
+	}
 	return linkRead{fact: fact, eventID: eventID}, nil
 }
 

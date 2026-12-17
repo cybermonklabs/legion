@@ -1,14 +1,15 @@
 # lib/controller-rig.sh
 
 What the scripts on the rig and the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
-[`lib/architect-checks.sh`](../../lib/architect-checks.sh) around [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) and [`stalled-work.sh`](../stalled-work.md#stalled-worksh) for a control's scratch copy.
-Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
+[`lib/architect-checks.sh`](../../lib/architect-checks.sh) around [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) and [`stalled-work.sh`](../stalled-work.md#stalled-worksh) for a control's scratch copy, and [`conflict-accepting.sh`](../conflict-accepting.md) and [`blocker-merge.sh`](../blocker-merge.md#blocker-mergesh) for a control's driver.
+Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary` or `controller_rig_control_driver`.
 
 ```sh
 . "$root/scripts/e2e/lib/controller-rig.sh"     # sourced, never run
 controller_rig_omp_binary          # before the rig's run
 ( controller_rig_unset_session; controller_rig_prebuilt "$prebuilt" "$checkout"; …; live_rig_proof … )
 controller_rig_scratch_copy DIR [PATH…]     # a control's scratch copy
+controller_rig_control_driver CONTROL COPY DRIVER EVIDENCE LOG     # a control's driver
 ```
 
 `controller_rig_omp_binary`: an issue pod's `/opt/omp/bin/omp` is the agent-session wrapper script, with Oh My Pi's binary beside it as `omp.real`.
@@ -22,3 +23,7 @@ an empty `PREBUILT` changes nothing.
 
 `controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, with no `.git`, no `.jj` (a second working copy of a jj workspace) and no `node_modules`;
 the caller installs the copy's packages where it needs them and lays its mutation over the copy.
+
+`controller_rig_control_driver CONTROL COPY DRIVER EVIDENCE LOG` builds `DRIVER`, the daemon package's `-tags e2e` test binary, from `COPY`, a scratch copy (`controller_rig_scratch_copy`) of `go.work`, `go.work.sum` and every module `go.work` uses, at the paths they have in the checkout, so the build takes the checkout's dependency versions, with `CONTROL`'s mutation laid over it by `scripts/e2e/scratch-world/mutate.mjs`.
+It writes the mutation's diff of `packages/daemon/internal` to `EVIDENCE/mutation.diff` and appends the mutation's and the build's output to `LOG`.
+A step that fails returns 1 once `say` has said which, and so does a mutation that changed no line, since a control's driver built without its change would run the proof unmutated.

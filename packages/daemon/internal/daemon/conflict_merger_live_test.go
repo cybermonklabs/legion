@@ -125,6 +125,9 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
 		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
 	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
+	// The merger's merge of the base (mergerMergeLands) merges main's head into the accepted head,
+	// which the base has moved past, and GitHub answers the daemon's read of that move from that graph.
+	r.github.mergeOfBase(mergerMergeHead, mergerAcceptedHead)
 	r.seed()
 	r.bootLogged()
 	r.watch = watchPhase(t, r.d, r.key)

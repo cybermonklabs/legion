@@ -538,11 +538,8 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 }
 
 // A child still waiting on blockers when its tree finishes is handed to Legion as a root of its
-// own, carrying no run, and starting no phase, where the blocked-root rule admits it once its
-// blockers are done. It is no tree taken back: it never stood in a phase of its own, so it carries
-// no mark (record.Issue.TakenBack) and the re-admission that gives it a tree of its own invents
-// none (readmit). Nothing exempts it, and the unfinished blocker Dispatch names holds it in the
-// waiting line. The blocker's close is what admits it, exactly as for a root that never ran.
+// own, carrying no run, and starting no phase. The blocked-root rule admits it once its blocker is
+// done. A child that never started carries no taken-back mark from the finished tree.
 func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.T) {
 	t.Parallel()
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
@@ -883,4 +880,45 @@ func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T
 		t.Fatalf("the mirror was read %d times for three blocked candidates, want %d: once for the one judgement the tick makes", store.mirrorReads, judgements)
 	}
 	assertSlots(t, pool, nil)
+}
+
+// A boot listing that shows a blocker the daemon runs reopened while the daemon was down holds the
+// root that waits on it, though the blocker's track timed no reopen after its merge: that history
+// was read up to the track's own sequence, and the listing's newer sequence says the blocker moved
+// since, so its merge ends no wait until a read of its event log times the reopen.
+func TestABootListingOfARecordedBlockerReopenedWhileTheDaemonWasDownHoldsItsRoot(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	const root, blocker = "LEGION-ROOT", "LEGION-BLOCKER"
+	seedWaiting(t, pool, root, "A")
+	seedMirror(t, pool, root, "todo", blocker)
+	seedMirror(t, pool, blocker, "done")
+	putIssue(t, pool, record.Issue{Key: blocker, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: blocker, Tree: blocker, Phase: phase.Done, Generation: 1, Status: "done", Rank: "Z", HandedOver: true})
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		records := record.NewStore()
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 7, Branch: "legion/" + blocker,
+			Base: "main", HeadSHA: "head", State: record.PullRequestMerged, MergedAt: fixedNow.Add(-time.Hour)}); err != nil {
+			t.Fatalf("record the merged pull request of %s: %v", blocker, err)
+		}
+		if err := records.PutBlockerTrack(ctx, tx, record.BlockerTrack{Issue: blocker, Seq: 1, Status: "done", HistoryKnown: true,
+			AttributionKnown: true}); err != nil {
+			t.Fatalf("record the track of %s: %v", blocker, err)
+		}
+	})
+	listing := []dispatch.IssueSummary{
+		{Key: root, ResolvedRepo: "acme/widgets", Title: root, Status: "todo", Rank: "A", BlockedBy: []string{blocker}, LastSeq: 1, HandedOver: true},
+		{Key: blocker, ResolvedRepo: "acme/widgets", Title: blocker, Status: "in_progress", Rank: "Z", LastSeq: 3},
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, listing, nil); err != nil {
+			t.Fatalf("mirror the boot listing: %v", err)
+		}
+	})
+	reconcileWithPosition(t, pool, admission, listing[:1], 10, 10, true)
+
+	assertSlots(t, pool, nil)
+	assertWaiting(t, pool, []string{root})
 }

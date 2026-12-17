@@ -128,7 +128,8 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
+// proof that the commits since it add only merges of that base, clean or resolving a conflict.
+// A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes           Modes
 	CIMode          string

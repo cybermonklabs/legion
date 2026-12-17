@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -62,13 +63,15 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 }
 
 // defaultPlanNamed is the default plan the test expects for the run named name ("<key>/<generation>")
-// at generation, whose one task needs none: the oracle of a plan record's id and body, computed
-// apart from PlanID, defaultRows and planNode, which write the plan node of a run whose owner gave
-// no plan.
+// at generation, whose one task needs none, merges, and works on the issue's own branch,
+// legion/<key>, which the first task to start in a generation takes: the oracle of a plan record's
+// id and body, computed apart from PlanID, defaultRows and planNode, which write the plan node of a
+// run whose owner gave no plan.
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
+	key, _, _ := strings.Cut(name, "/")
 	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
+		Tasks: []record.PlanRecordTask{nodeTask("default", slices.Clone(todaysDefaultSteps), true, "legion/"+key)}}
 }
 
 // retroPlace is the place of an issue's retro, which no list of steps holds.
@@ -91,9 +94,10 @@ func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, 
 
 // The work of an issue starts at its move out of admitted, and that move writes the plan the run
 // carries out: one plan record of the issue, with the source default and one task, default, whose
-// steps are DefaultSteps. Its id is a version 5 uuid of the issue and its run, in the plan records'
-// own namespace, so a write sent again lands on the same plan and the next run gets a plan of its
-// own. No later move of the run writes another.
+// steps are DefaultSteps, which merges and works on the issue's own branch, taken at that move. Its
+// id is a version 5 uuid of the issue and its run, in the plan records' own namespace, so a write
+// sent again lands on the same plan and the next run gets a plan of its own. No later move of the
+// run writes another.
 //
 // The next run is the issue re-admitted, which stands it at admitted at the next generation
 // (admit's readmit), and its gate opened by a new engine over the same store, as after a restart,

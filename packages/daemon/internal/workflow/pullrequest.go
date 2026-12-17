@@ -27,8 +27,8 @@ import (
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
-// (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
-// readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
+// (clearMergeForward), and the move reads, each owed (oweMoveRead) and judged (judgeMoveReads,
+// PullRequest.MoveReads) - and a write site added later would otherwise have to
 // remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
@@ -295,15 +295,15 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // Three fields are left out because they are the daemon's bookkeeping of its own reads and asks,
 // not news of the pull request: the first conflicting read still waiting for its second
 // (record.PullRequest.ConflictRead), the merge forward the daemon asked for (MergeForward), and
-// its newest forward-merge observation and answer (ForwardRead). A read that writes or releases
+// the moves it owes or has judged (MoveReads). A read that writes or releases
 // the first read writes GitHub's verdict with it, which is named above whenever it changed, and
 // the confirmation writes the head the daemon holds conflicting, which is named too; the ask is
-// the daemon's own act on a conflict it already recorded, its landing and a pending forward-merge
-// read (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named
-// above, its clearing rides on a move of the issue or its leave, each a movement of its own, and a
-// recorded forward-merge answer (forwardMergeComputed) and the end of a second read that decided
-// nothing (workflow's conflictConfirmDone) are notes the daemon leaves itself, as clearing
-// BaseMoved is.
+// the daemon's own act on a conflict it already recorded, its landing rides on the synchronize or
+// reopen that moved the head, which is named above, and its clearing rides on a move of the issue
+// or its leave, each a movement of its own. An owed move (oweMoveRead) rides on the synchronize or
+// reopen that moved the head, which is named above, and its judgement on the merge-state read that
+// judged it (judgeMoveReads). The end of a second read that decided nothing (workflow's
+// conflictConfirmDone) is a note the daemon leaves itself, as clearing BaseMoved is.
 //
 // A field added to record.PullRequest later is not news to this test until it is named here. The
 // direction that costs something is this one — an unnamed field that is news leaves a tree
@@ -419,9 +419,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
-		// A close does not end the forward-read observation. A same-head reopen keeps it;
-		// readForwardMerge replaces it if the reopen observes a changed head in merging.
-		pr.ForwardRead = recorded.ForwardRead
+		pr.ReviewDecision = recorded.ReviewDecision
+		// The moves owed or judged stay: a judgement is a fact of its two commits.
+		pr.MoveReads = recorded.MoveReads
 		reopened = true
 	}
 	if s.plan != nil {
@@ -461,12 +461,16 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
-		if recorded.HeadSHA != pr.HeadSHA {
-			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
-				return intake.Result{}, err
-			}
+		if err := e.judgeMove(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.oweMoveRead(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+			return intake.Result{}, err
 		}
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.revalidateApproval(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -530,8 +534,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // (classify.AdvancePullRequestHead). It reads no CI result: a settlement moves nothing, in any
 // phase, and the roles that work the issue were told what it said when it arrived (checks,
 // dispatch://INFRA-714/spec R1). In reviewing the head's arrival re-asks the round (settleRound):
-// any push may change code, so an approval of the previous head does not approve the new one
-// (classify.ApprovalStands), whether the push that left it is known yet or not. The push's own
+// a push may change code, so an approval of the previous head stays yes and the round waits on
+// the judgement of the move the arrival owes (oweMoveRead) until the merge-state read judges it a
+// forward merge of main (classify.ApprovalStands) or a reset. The push's own
 // handler re-asks it again when it arrives, and a round stuck the same way at the same head is
 // told once (stuckAs). A synchronize that moves nothing - a redelivery, or one carrying no head -
 // changes nothing the round reads, and applies and re-asks nothing. A synchronize of a pull
@@ -562,6 +567,15 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
 	}
+	if fact.Edited {
+		// An edit of the title, the body or the base names the head GitHub held at the edit: it
+		// moves no head, so an edit delivered after a push of the same second cannot take the head
+		// back, and an edit that leaves the base as recorded changes nothing and asks no read.
+		if fact.Base == "" || fact.Base == pr.Base {
+			return intake.Result{}, nil
+		}
+		fact.HeadSHA, fact.Before, fact.Draft = pr.HeadSHA, "", nil
+	}
 	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
 		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
@@ -579,11 +593,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
-	arrival := classify.Arrival{Before: fact.Before, Sender: fact.Sender, At: fact.UpdatedAt}
+	arrival := classify.Arrival{Before: fact.Before, Sender: fact.Sender, At: fact.UpdatedAt,
+		ByReviewApp: !e.cfg.OneAppForBothRoles && e.byReviewApp(fact.Sender)}
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
-		takeBackPushedDecision(pr)
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -605,11 +619,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// A move is owed its judgement (oweMoveRead), which the merge-state read the move asks for
+	// brings. A change of the base branch resets nothing (spec v129 R13, the owner's answer of
+	// 2026-12-19).
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
+		if err := e.judgeMove(ctx, tx, s, pr, prior.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.oweMoveRead(ctx, tx, s, pr, prior.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -621,12 +641,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 		case draftMoves:
 			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byDraft)
+		case prior.Base != pr.Base:
+			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 		}
 		return intake.Result{}, nil
 	case s.at() == phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}
-	return intake.Result{}, nil
+	return intake.Result{}, e.revalidateApproval(ctx, tx, s, pr)
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
@@ -675,8 +697,7 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	prior := *pr
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
-		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
-	takeBackPushedDecision(pr)
+		ByReviewApp: !e.cfg.OneAppForBothRoles && e.byReviewApp(fact.Pusher), Sender: fact.Sender})
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
@@ -723,6 +744,11 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time, member *record.PullRequest) (*record.PullRequest, error) {
 	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
 	if err != nil || !moves {
+		return pr, err
+	}
+	// Revalidating an approval can write the pull request, so it needs the settled-head memory.
+	pr, err = e.pullRequest(ctx, tx, pr.Repo, pr.Number)
+	if err != nil || pr == nil {
 		return pr, err
 	}
 	before := *pr
@@ -784,15 +810,21 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
-// reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
-// its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
-// the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. A task whose review round is not open has no round to re-ask.
-// Inside settleRoundsAfter, the baseline is the round as the whole batch found it
-// (heldBatch.priors), so deduplication does not depend on observation order.
+// reaskRound settles an open round or revalidates its approval after the task left reviewing.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
+	return e.reaskRoundSince(ctx, tx, s, pr, prior, nil, by)
+}
+
+// reaskRoundSince is reaskRound whose baseline round is judged with priorReviewer, the reviewer row
+// as it stood before the fact that re-asks it, where that fact wrote the row itself (a reset of its
+// approval): with the row as written, the baseline would already be the round the reset left, and
+// the stuck round it leaves would read as told (round.stuckAs). Nil judges the baseline with the
+// row as it stands.
+func (e *Engine) reaskRoundSince(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest,
+	priorReviewer *record.PhaseRow, by string,
+) error {
 	if !s.reviewRoundOpen() {
-		return nil
+		return e.revalidateApproval(ctx, tx, s, pr)
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
 	if batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
@@ -814,7 +846,11 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			found = e.withPull(found, held)
 		}
 	}
-	before := e.reviewRound(s.roundAt(), reviewer, found)
+	baseline := reviewer
+	if priorReviewer != nil {
+		baseline = *priorReviewer
+	}
+	before := e.reviewRound(s.roundAt(), baseline, found)
 	if batch != nil {
 		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil

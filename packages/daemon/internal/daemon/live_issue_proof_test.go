@@ -20,10 +20,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +37,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -490,9 +494,9 @@ func (c *liveClaimant) endTurn() {
 }
 
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
-// pull request at the head the driver last pushed, with its base and the `mergeable` the driver
-// last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
+// pull request at the head the driver last pushed, with its base, the `mergeable_state` a proof
+// sets (mergeState, answers) with the head's check run beside it (answers), and its reviews as
+// none (readReviews). Its GraphQL endpoint answers a batch's
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with the proof's
@@ -501,7 +505,11 @@ func (c *liveClaimant) endTurn() {
 // no role file stands (404), which a launch reads before it composes the role
 // (repositoryRoles.fetch); and the create of a branch (POST /git/refs) with 201, as GitHub answers
 // a new ref (ghbranch.Create): the create of a child's issue branch, or of the branch of an issue
-// that runs again. Anything else is answered 404 unless the proof's also answers it, so a read the
+// that runs again. It answers a move read's reads (the daemon's readMoves) as GitHub does: a commit
+// (GET /commits/{sha}) with its parents, and a compare (GET /compare/{base}...{head}) with how head
+// stands to base, from the proof's repository (history, else origin) where it has one, else from
+// the commits the proof made (commit); a proof can hold every read of a commit (holdCommits).
+// Anything else is answered 404 unless the proof's also answers it, so a read the
 // proof did not foresee fails the step that waited on it rather than reaching github.com. A
 // liveIssueProof starts it with serveGitHub; late_completion_live_test.go, whose panes are real,
 // starts one of its own.
@@ -526,6 +534,22 @@ type liveGitHub struct {
 	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
 	// the issue stands in (workflow's mergeability).
 	conflicting bool
+	// rollup, once a proof sets it (answers), is the state of the head's one check run as the
+	// batch counts it in the head commit's statusCheckRollup, IN_PROGRESS or SUCCESS; "" leaves the
+	// rollup to reportEmptyChecks.
+	rollup string
+	// origin, when set, is the bare repository whose Git merge of the base answers `mergeable`.
+	origin string
+	git    fixturegit.Runner
+	// history, when set, is the bare repository whose commits answer a move read where origin,
+	// whose merge answers `mergeable` too, is unset; commits is each commit a proof with neither
+	// made, by sha, with its parents (commit).
+	history string
+	commits map[string][]string
+	// heldCommits, while set, holds every read of a commit (holdCommits); moveReads is each read of
+	// a commit or a compare the stand-in answered, oldest first, by its path under the repository.
+	heldCommits chan struct{}
+	moveReads   []string
 }
 
 // serveGitHub starts g as GitHub for this proof's pull request, at the head g's sha names and with
@@ -552,7 +576,38 @@ func (g *liveGitHub) conflicts(yes bool) {
 	g.conflicting = yes
 }
 
+// answers makes GitHub answer the head's `mergeable_state` as state, and its one check run as
+// still running or concluded a success in the rollup the batch carries beside it: GitHub's answer
+// for a head whose required check runs (`blocked`, running) and once it passed (`clean`).
+func (g *liveGitHub) answers(state string, running bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mergeState, g.rollup = state, "SUCCESS"
+	if running {
+		g.rollup = "IN_PROGRESS"
+	}
+}
+
+// mergeable is the head's `mergeable`: origin's merge-tree with the base, else !conflicting.
+func (g *liveGitHub) mergeable() bool {
+	if g.origin == "" {
+		return !g.conflicting
+	}
+	out, err := g.git.Try(g.origin, "git", "--git-dir", g.origin, "merge-tree", "--write-tree", "refs/heads/"+g.base, g.sha)
+	// Exit 1 is a conflict only beside its CONFLICT line: Git exits 1 for a name it cannot merge too.
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(out, "CONFLICT (") {
+		return false
+	}
+	if err != nil {
+		g.t.Errorf("merge %s into %s in %s: %v\n%s", g.sha, g.base, g.origin, err, out)
+	}
+	return err == nil
+}
+
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !g.waitCommitHold(w, req) {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
@@ -579,8 +634,16 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // each (liveBatchNode): its own pull request, on its base, and each one a proof's also answers at
 // /pulls/<number> in GET /pulls/{number}'s shape.
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
-	if g.reportEmptyChecks {
+	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, g.mergeable(), g.mergeState)}
+	switch {
+	case g.rollup != "":
+		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
+			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": map[string]any{"contexts": map[string]any{
+				"checkRunCountsByState":      []map[string]any{{"state": g.rollup, "count": 1}},
+				"statusContextCountsByState": []map[string]any{},
+			}}}},
+		}}
+	case g.reportEmptyChecks:
 		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
 			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
 		}}
@@ -620,7 +683,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
-			"number": g.number, "state": "open", "mergeable": !g.conflicting,
+			"number": g.number, "state": "open", "mergeable": g.mergeable(),
 			"base": map[string]string{"ref": g.base, "sha": liveBaseSHA},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
@@ -632,6 +695,12 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		if answer, answered := g.also[rest]; answered {
 			g.write(w, answer)
 			return true
+		}
+		if sha, isCommit := strings.CutPrefix(rest, "/commits/"); isCommit && !strings.Contains(sha, "/") {
+			return g.answerCommit(w, rest, sha)
+		}
+		if basehead, isCompare := strings.CutPrefix(rest, "/compare/"); isCompare {
+			return g.answerCompare(w, rest, basehead)
 		}
 		branch, isBranch := strings.CutPrefix(rest, "/git/ref/heads/")
 		if !isBranch {
@@ -650,12 +719,204 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 // branch of its repository but the issue's.
 const liveBaseSHA = "123456789abcdef0123456789abcdef012345678"
 
+// liveForkSHA is the commit of the base an issue branch of the stand-in's was cut from, before the
+// base moved on to liveBaseSHA (mergeOfBase). The stand-in gives liveBaseSHA no parents, so it does
+// not reach liveForkSHA, and a compare of a head on liveForkSHA with liveBaseSHA answers diverged,
+// as GitHub's does once the base has moved past the branch.
+const liveForkSHA = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+
 // write encodes value as the answer.
 func (g *liveGitHub) write(w http.ResponseWriter, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		g.t.Errorf("write the GitHub stand-in's answer: %v", err)
 	}
 }
+
+// commit makes sha a commit of GitHub whose parents are parents, for a proof with no repository:
+// a move read reads them (answerCommit), and a compare walks them (answerCompare).
+func (g *liveGitHub) commit(sha string, parents ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.commits == nil {
+		g.commits = map[string][]string{}
+	}
+	g.commits[sha] = parents
+}
+
+// mergeOfBase makes merge a commit that merges the base's head, liveBaseSHA, into head, a head of an
+// issue branch cut from the base at liveForkSHA (commit): the merge brings commits of the base that
+// head does not hold, so a move read finds liveBaseSHA the merge's parent of the base
+// (GET /compare/{main}...liveBaseSHA identical) that brings something head lacks
+// (GET /compare/{head}...liveBaseSHA diverged), as it does for a real merge of the base.
+func (g *liveGitHub) mergeOfBase(merge, head string) {
+	g.commit(head, liveForkSHA)
+	g.commit(merge, head, liveBaseSHA)
+}
+
+// holdCommits holds every read of a commit, a move read's first read, from now until the returned
+// release runs, which the test's end runs too, so a proof can read what the daemon does while the
+// judgement of a move is on its way.
+func (g *liveGitHub) holdCommits() (release func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	hold := make(chan struct{})
+	g.heldCommits = hold
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			g.mu.Lock()
+			g.heldCommits = nil
+			g.mu.Unlock()
+			close(hold)
+		})
+	}
+	g.t.Cleanup(release)
+	return release
+}
+
+// waitCommitHold waits, where req reads a commit, while a proof holds those reads (holdCommits). It
+// returns false if the daemon hangs up first, answering that request 503.
+func (g *liveGitHub) waitCommitHold(w http.ResponseWriter, req *http.Request) bool {
+	sha, isCommit := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo+"/commits/")
+	if req.Method != http.MethodGet || !isCommit || strings.Contains(sha, "/") {
+		return true
+	}
+	g.mu.Lock()
+	hold := g.heldCommits
+	g.mu.Unlock()
+	if hold == nil {
+		return true
+	}
+	select {
+	case <-hold:
+		return true
+	case <-req.Context().Done():
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+}
+
+// movesRead is each read of a commit or a compare the stand-in answered, oldest first, by its path
+// under the repository (/commits/{sha}, /compare/{base}...{head}).
+func (g *liveGitHub) movesRead() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.moveReads)
+}
+
+// repository is the bare repository whose commits answer a move read: history, else origin, ""
+// for a proof with neither, whose commits are those it made (commit).
+func (g *liveGitHub) repository() string {
+	if g.history != "" {
+		return g.history
+	}
+	return g.origin
+}
+
+// answerCommit answers GET /commits/{sha} (rest, under the repository) with the commit's parents,
+// and says whether it knows the commit: a commit it does not know is answered 404.
+func (g *liveGitHub) answerCommit(w http.ResponseWriter, rest, sha string) bool {
+	var parents []string
+	if repo := g.repository(); repo != "" {
+		out, err := g.git.Try(repo, "git", "--git-dir", repo, "rev-list", "--parents", "-n", "1", sha)
+		fields := strings.Fields(out)
+		if err != nil || len(fields) == 0 || fields[0] != sha {
+			return false
+		}
+		parents = fields[1:]
+	} else {
+		known := false
+		if parents, known = g.commits[sha]; !known {
+			return false
+		}
+	}
+	g.moveReads = append(g.moveReads, rest)
+	listed := []map[string]string{}
+	for _, parent := range parents {
+		listed = append(listed, map[string]string{"sha": parent})
+	}
+	g.write(w, map[string]any{"sha": sha, "parents": listed})
+	return true
+}
+
+// answerCompare answers GET /compare/{base}...{head} (rest, under the repository) with the status
+// GitHub gives: identical, behind where head is an ancestor of base, ahead where base is one of
+// head, else diverged. In the proof's repository each name is resolved as Git resolves it, a branch
+// by its ref; with none, a branch stands where GET /git/ref/heads/{branch} says (the issue's at the
+// head, every other at liveBaseSHA), a commit name is one the proof made (commit) or liveBaseSHA,
+// and ancestry walks the commits the proof made. It says whether it could resolve both: a name it
+// cannot is answered 404, as GitHub answers a commit it does not hold.
+func (g *liveGitHub) answerCompare(w http.ResponseWriter, rest, basehead string) bool {
+	baseRef, headRef, cut := strings.Cut(basehead, "...")
+	if !cut {
+		return false
+	}
+	var base, head string
+	var behind, ahead bool
+	if repo := g.repository(); repo != "" {
+		resolve := func(ref string) string {
+			out, err := g.git.Try(repo, "git", "--git-dir", repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(out)
+		}
+		if base, head = resolve(baseRef), resolve(headRef); base == "" || head == "" {
+			return false
+		}
+		ancestor := func(a, b string) bool {
+			_, err := g.git.Try(repo, "git", "--git-dir", repo, "merge-base", "--is-ancestor", a, b)
+			return err == nil
+		}
+		behind, ahead = ancestor(head, base), ancestor(base, head)
+	} else {
+		resolve := func(ref string) string {
+			_, made := g.commits[ref]
+			switch {
+			case made || ref == liveBaseSHA:
+				return ref
+			case ref == "legion/"+g.key:
+				return g.sha
+			case liveSHA.MatchString(ref):
+				return ""
+			}
+			return liveBaseSHA
+		}
+		if base, head = resolve(baseRef), resolve(headRef); base == "" || head == "" {
+			return false
+		}
+		behind, ahead = g.madeAncestor(head, base), g.madeAncestor(base, head)
+	}
+	status := "diverged"
+	switch {
+	case base == head:
+		status = "identical"
+	case behind:
+		status = "behind"
+	case ahead:
+		status = "ahead"
+	}
+	g.moveReads = append(g.moveReads, rest)
+	g.write(w, map[string]any{"status": status, "base_commit": map[string]string{"sha": base}})
+	return true
+}
+
+// madeAncestor says whether ancestor is commit or reachable from it over the parents of the commits
+// the proof made (commit).
+func (g *liveGitHub) madeAncestor(ancestor, commit string) bool {
+	if commit == ancestor {
+		return true
+	}
+	for _, parent := range g.commits[commit] {
+		if g.madeAncestor(ancestor, parent) {
+			return true
+		}
+	}
+	return false
+}
+
+// liveSHA is a full commit name.
+var liveSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // firstLine is the first line of a task, for a note that should not carry a whole prompt.
 func firstLine(task string) string {

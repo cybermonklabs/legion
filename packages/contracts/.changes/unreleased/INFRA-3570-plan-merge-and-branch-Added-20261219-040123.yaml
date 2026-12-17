@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch API documents and their generated types carry `merges` and `branch` on each task of a plan (`PlanTaskInput` and `PlanTask`), each `null` where the plan's writes did not record it. The `/api/v2` contract's `IssueReadV2` has an optional `plan` (`IssuePlanV2`, `{generation, tasks: [{id, needs, merges, branch}]}`), `null` for an issue with no plan. The member is optional because a server that predates it leaves it out.
+time: 2026-12-19T04:01:23Z
+custom:
+    Issue: INFRA-3570

@@ -166,7 +166,8 @@ func architectOf(t *testing.T) claim.Token {
 // engine's clock, and each task waits at no act with the steps its block names, each with the type
 // of its role. A block that names no steps runs the default steps, and given again it changes no
 // task, also while the task runs: the held plan is read as its block was given, not from its steps.
-// The version taken while the task runs queues one row, the run's plan node at that version.
+// The version taken while the task runs queues one row, the run's plan node at that version, in
+// which a, its plan's one task, merges and works on the issue's own branch, taken at its start.
 // An issue that started its work before Legion took plans is refused and walks today's line, and
 // so is a plan given at a generation the issue has left, and one given to a member of a lingering
 // tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
@@ -297,7 +298,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		}
 		node := record.PlanRecord{ID: PlanID(root.Key, root.Generation), Generation: root.Generation, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
+			Tasks:        []record.PlanRecordTask{nodeTask("a", []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, true, "legion/LEGION-208")}}
 		if nodes := planWrites(t, pool, root.Key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
 			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the newest %+v", root.Key, nodes, node)
 		}
@@ -348,10 +349,12 @@ func runningRefusal() *intake.Refusal {
 // (TestALaterVersionChangesTheTextOfARunningTaskAlone). While task a runs, a version that changes
 // its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
 // changes only the prose outside the task and role blocks, is taken, a goes on at its step, and
-// the run's plan node is written again at that version. A version at or below the one in force,
+// the run's plan node is written again at that version, a merging as its plan's one task and on
+// the issue's own branch, which it took at its start. A version at or below the one in force,
 // and a version of another document, are refused. A version given while a is stopped that leaves
 // its block as it is
-// is taken and a stays stopped; one with other steps is taken, and starts a again at its first
+// is taken and a stays stopped, and the node written again still names a's branch: a stop after
+// the first step keeps it; one with other steps is taken, and starts a again at its first
 // step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
 // started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
 // A version that changes a task that is done, or one whose issue left the workflow, is refused.
@@ -388,7 +391,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		}
 		node := record.PlanRecord{ID: PlanID(key, gen), Generation: gen, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 4},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}}
+			Tasks:        []record.PlanRecordTask{nodeTask("a", []string{"implementer", "tester", "reviewer"}, true, "legion/LEGION-208")}}
 		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
 			t.Fatalf("the plan nodes of %s after version 4 = %+v, want the newest %+v", key, nodes, node)
 		}
@@ -412,7 +415,8 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		prompts := len(hookPrompts(t, pool))
 
 		// A version that leaves the stopped task's block as it is changes no task: a stays stopped,
-		// and the one row queued is the run's plan node at version 5.
+		// and the one row queued is the run's plan node at version 5, which still names a's branch,
+		// since the stop took a after its first step (taskBranch).
 		mustTake(t, "version 5 with a's block as it is", apply(planID(key, gen, 5), ownersPlan(t, key, gen, 5, built)))
 		still := planStandingOf(t, pool, engine, key, gen)
 		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Held ||
@@ -653,9 +657,13 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			startsOfA[0].Type != "implementation" || startsOfA[0].ID != StepID(key, gen, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 1) {
 			t.Fatalf("the start records of task a = %+v, want one, of step 1 (implementer, implementation) at attempt 1", startsOfA)
 		}
-		// The version taken writes the run's plan node again, as the plan of task a.
-		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], ownersNode(1)) {
-			t.Fatalf("the plan nodes of %s after version 1 = %+v, want the newest %+v", key, nodes, ownersNode(1))
+		// The version taken writes the run's plan node again, as the plan of task a, which waits
+		// with no branch, and a's start at its first step writes it once more (startAtFirstStep):
+		// the newest names the branch that start gave a, the issue's own, which the task default
+		// held alone in a plan of one task, so a, alone in its plan too, takes it again
+		// (record.Store.AssignTaskBranch).
+		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], ownersNode(1, "legion/LEGION-208")) {
+			t.Fatalf("the plan nodes of %s after version 1 = %+v, want the newest %+v", key, nodes, ownersNode(1, "legion/LEGION-208"))
 		}
 	})
 
@@ -729,8 +737,9 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 				engine = returnEngine()
 			}
 		}
-		// The run's plan node is version 1's, written once at the start.
-		assertPlanNodes(t, pool, key, "after the walk", ownersNode(1))
+		// The run's plan node is version 1's, written once at the start, naming the branch a took
+		// there, the issue's own.
+		assertPlanNodes(t, pool, key, "after the walk", ownersNode(1, "legion/LEGION-208"))
 		return walked
 	}
 

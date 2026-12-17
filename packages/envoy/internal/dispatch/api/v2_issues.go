@@ -244,20 +244,26 @@ type projectIssuesV2Query struct {
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
-	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
-	// the one read every query of this route makes: a request that asks for display trees
-	// (Dispatch-Trees: 1), of an issue whose components attachment gives a reason for touching
-	// none, also reads that reason's stored display tree (getIssueV2).
+	// then does not run, so exclude=artifacts with no include reads the issue's row and its pull
+	// requests alone, but for the one read every query of this route makes: a request that asks
+	// for display trees (Dispatch-Trees: 1), of an issue whose components attachment gives a
+	// reason for touching none, also reads that reason's stored display tree (getIssueV2).
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
-// its artifacts as a /api/v2 read of artifacts answers them unless exclude= names them,
-// and each member include= names.
+// its pull requests, the plan of its newest run, its artifacts as a /api/v2 read of artifacts
+// answers them unless exclude= names them, and each member include= names.
 // It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
+	// The embedded pointer keeps the contract optional for older servers (openAPIThroughPointer):
+	// an absent member gives no pull request information, while [] means the issue has none.
+	*issuePullRequestsV2
+	// The embedded pointer keeps the contract optional for older servers, as pull_requests' does:
+	// an absent member gives no plan information, while null means the issue has no plan.
+	*issuePlanMemberV2
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
 	// include=blocks: the issue_links rows blocked_by reads, read by their target
 	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
@@ -291,6 +297,50 @@ type issueReadV2 struct {
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
+}
+
+// issuePullRequestsV2 is every pull request Dispatch attributes to an issue, in
+// issuePullRequestsStatement's order. A reader that must know whether any of them is still open
+// reads them all: the /api/v1 read names the first alone.
+type issuePullRequestsV2 struct {
+	PullRequests []issuePullRequest `json:"pull_requests" nullable:"false"`
+}
+
+// issuePlanMemberV2 is the plan of an issue's newest run as the read of the issue answers it, nil
+// for an issue with no plan.
+type issuePlanMemberV2 struct {
+	Plan *issuePlanV2 `json:"plan"`
+}
+
+// issuePlanV2 is the plan of an issue's newest run, the highest generation, as its node holds it
+// (workflowstore.NewestPlan): its run and, in the plan's order, what each task says of the issue's
+// planned merges, which the Legion daemon reads to end a wait on the issue as a blocker.
+type issuePlanV2 struct {
+	Generation int64             `json:"generation"`
+	Tasks      []issuePlanTaskV2 `json:"tasks" nullable:"false"`
+}
+
+// issuePlanTaskV2 is one task of an issuePlanV2: its id, the tasks of the plan it needs, [] for
+// none, whether its work merges by itself, and the branch it works on, "" for a task with no
+// branch yet, each of the last three null where the writes of the plan did not record it
+// (model.PlanTask).
+type issuePlanTaskV2 struct {
+	ID     string    `json:"id"`
+	Needs  *[]string `json:"needs"`
+	Merges *bool     `json:"merges"`
+	Branch *string   `json:"branch"`
+}
+
+// issuePlanOf is plan as the read of its issue answers it, nil for none.
+func issuePlanOf(plan *workflowstore.Plan) *issuePlanV2 {
+	if plan == nil {
+		return nil
+	}
+	answer := &issuePlanV2{Generation: plan.Generation, Tasks: make([]issuePlanTaskV2, len(plan.Tasks))}
+	for index, task := range plan.Tasks {
+		answer.Tasks[index] = issuePlanTaskV2{ID: task.ID, Needs: task.Needs, Merges: task.Merges, Branch: task.Branch}
+	}
+	return answer
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -722,12 +772,13 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
-// names, each read only where it is answered. exclude=artifacts with no include reads the row
-// alone, in one round trip of the row's statement and its external links', but for the one read
-// every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
-// an issue whose components attachment gives a reason for touching none
-// (Components.Mode == "none"), also reads that reason's stored display tree
+// reads it (readIssueParts), its pull requests, the plan of its newest run, its artifacts unless
+// exclude= names them, and each member include= names, each read only where it is answered.
+// exclude=artifacts with no include reads the row, its pull requests and its plan alone, in one
+// round trip of the row's statement, its external links', its pull requests' and its newest
+// plan's, but for the one read every query of this route makes: a request that asks for display
+// trees (Dispatch-Trees: 1), of an issue whose components attachment gives a reason for touching
+// none (Components.Mode == "none"), also reads that reason's stored display tree
 // (components_reason_tree, readDisplayTrees).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -740,7 +791,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), pullRequests: true, plan: true,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -750,7 +801,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue}
+	answer := issueReadV2{Issue: parts.issue, issuePlanMemberV2: &issuePlanMemberV2{Plan: issuePlanOf(parts.plan)}}
+	if parts.pullRequests != nil {
+		answer.issuePullRequestsV2 = &issuePullRequestsV2{PullRequests: parts.pullRequests}
+	}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)

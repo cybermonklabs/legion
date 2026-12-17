@@ -18,9 +18,12 @@ import (
 )
 
 // mergeForward asks for a confirmed conflict on s's task without changing its phase or starting
-// another run. Before merging it asks the agent of the task's implementation step
-// (implementationAgent), whether Legion, the deployment or the plan defines that role. In merging
-// it asks the merger. Each recipient is selected from this task's stored runs.
+// another run. Before and at the task's review it asks the agent of the task's implementation
+// step (implementationAgent), whether Legion, the deployment or the plan defines that role. After
+// the review approved the task's work (Walk.pastReview) the merge of the base is the merger's: in
+// merging it asks the merger, and anywhere else it asks nobody and holds nobody, since the merger
+// does not run there yet. The conflict stays recorded, and the move into merging asks the merger
+// (mergeForwardOnEntry). Each recipient is selected from this task's stored runs.
 //
 // Away from the implementation step, another worker of this task is told to stop writing the
 // shared working copy while the merge runs, and its owning architect gets a checks-red notice.
@@ -47,9 +50,11 @@ import (
 // The ask replaces the one the record holds, and keeps what that one kept of the merge forwards
 // that landed before it in the same stretch of work (record.MergeForward.Earlier), with that ask
 // itself added once it landed: when the head a merge left conflicts in its turn and is merged
-// forward again, a completion at the head the first merge replaced is still refused
-// (mergedForwardRefusal). That holds for an ask of a new head and for the same head asked again
-// on a phase entry alike.
+// forward again, a completion at the head the first merge replaced is still refused. Only the head
+// the latest landed merge replaced (record.MergeForward.Head) is compared with the current one, and
+// a completion there is taken where that comparison carries (mergedForwardRefusal,
+// replacedCarries); a completion at a head an earlier merge replaced is always refused. That holds
+// for an ask of a new head and for the same head asked again on a phase entry alike.
 //
 // A pull request that is not open, a task before its first implementation step
 // (mergeForwardStands), and a tree that lingers are asked nothing. The task's place matters
@@ -63,6 +68,11 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	at := record.StandsAtOf(current, hold)
 	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
+		return nil
+	}
+	if at != phase.Merging && w.pastReview(place) {
+		e.logOnCommit(ctx, "workflow: a confirmed conflict after the review waits for the merger",
+			"issue", issue.Key, "phase", at, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 		return nil
 	}
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
@@ -153,10 +163,12 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // (Walk.atImplementation: implementing on today's steps, or a step of the type implementation
 // under another role's name) owns changes to the branch and clears the old ask. Testing and
 // reviewing withdraw an earlier ask of the implementation step's agent before it can hold the new
-// round. Other phases keep an ask their role still owes. Without an owed ask, a move into merging
-// (record.StandsIn) asks the merger about a recorded conflict, and an ask made at the
-// implementation step, which covers that step alone, is asked again where the task now stands. An
-// outstanding ask carried to another phase is reconsidered with no fresh rules.
+// round. A move past the task's review withdraws an ask of that agent too (withdrawPastReview):
+// from there the merge of the base is the merger's. Other phases keep an ask their role still
+// owes. Without an owed ask, a move into merging (record.StandsIn) asks the merger about a
+// recorded conflict, and an ask made at the implementation step, which covers that step alone, is
+// asked again where the task now stands. An outstanding ask carried to another phase is
+// reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
@@ -172,6 +184,9 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 			return err
 		}
 		return e.tellConfirmedConflict(ctx, tx, s, pr)
+	}
+	if err := e.withdrawPastReview(ctx, tx, s, pr); err != nil {
+		return err
 	}
 	if classify.ConflictDefersForRound(current, hold) {
 		if err := e.withdrawUnowed(ctx, tx, s, pr); err != nil {
@@ -213,6 +228,31 @@ func (e *Engine) withdrawStaleAsk(ctx context.Context, tx pgx.Tx, s TaskScope, p
 		return nil
 	}
 	return e.withdraw(ctx, tx, s, pr, asked)
+}
+
+// withdrawPastReview ends an ask of the implementation step's agent once s's task stands after its
+// review (Walk.pastReview): the merge of the base is the merger's from there, and an ask made
+// before the review would otherwise stay owed into merging and hold the merger there.
+func (e *Engine) withdrawPastReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	asked, open := agentsOpenAsk(*pr)
+	place, _ := s.walk.placeIn(s.placedAt())
+	if !open || !s.walk.pastReview(place) {
+		return nil
+	}
+	return e.withdraw(ctx, tx, s, pr, asked)
+}
+
+// pastReview says whether w's task, standing at place, stands after its review: after its last step
+// of the type review that the owner does not do, the owner's acceptance being its own decision on
+// work the review already approved. So on the default steps accepting, the retro and merging stand
+// past it. A task with no such step is past none.
+func (w Walk) pastReview(place record.TaskPlace) bool {
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		if step := w.Steps[i]; step.Type == plan.TypeReview && !step.PlanAgent().Owner() {
+			return place.Started() && place.Rank() > record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}.Rank()
+		}
+	}
+	return false
 }
 
 // agentsOpenAsk excludes the merger, whose assignment does not depend on plan steps.
@@ -904,8 +944,8 @@ func latestRunsOrRead(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 	return store.Runs(ctx, tx, []string{issue})
 }
 
-// clearMergeForward drops the merge forward and forward read the record holds for the pull
-// request of each task of issue (record.PullRequest.MergeForward and ForwardRead,
+// clearMergeForward drops the merge forward and the move reads the record holds for the pull
+// request of each task of issue (record.PullRequest.MergeForward and MoveReads,
 // record.Store.TaskPullRequests), on a move into awaiting_children (awaitChildren), where the
 // issue waits on its open children, and when the issue leaves the workflow (leave), which ends
 // the work of every task. A record that holds neither is not written. It answers only the pull
@@ -926,7 +966,7 @@ func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue st
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if (pr.MergeForward == nil && pr.ForwardRead == nil) || !clears(pr) {
+		if (pr.MergeForward == nil && len(pr.MoveReads) == 0) || !clears(pr) {
 			continue
 		}
 		before := pr
@@ -941,10 +981,10 @@ func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue st
 }
 
 func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
-	if pr.MergeForward == nil && pr.ForwardRead == nil {
+	if pr.MergeForward == nil && len(pr.MoveReads) == 0 {
 		return nil
 	}
-	pr.MergeForward, pr.ForwardRead = nil, nil
+	pr.MergeForward, pr.MoveReads = nil, nil
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -1369,8 +1409,9 @@ func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.Pull
 
 // mergedForwardHead says whether pr stands at the head a landed merge forward left
 // (mergeForwardLanded): the record's ask landed, and the head is still the one the merge left. The
-// merger's task reads it (task), so a merger started at that head is told to merge it once the
-// checks the repository requires pass, with no new review.
+// merger's task reads it (pullRequestNotes), so a merger started at that head is told to merge it
+// only once the daemon says the approval stands there and the checks the repository requires pass
+// (record.MergedHeadApproval).
 func mergedForwardHead(pr record.PullRequest) bool {
 	asked := pr.MergeForward
 	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
@@ -1380,15 +1421,18 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion of planning, testing, reviewing, step or retro whose commit is the head a merge
 // forward was asked of, once that merge landed and the pull request stands at another head,
 // reports work on code the issue no longer stands on, and is refused with
-// HANDOFF_HEAD_MERGED_FORWARD (handoff), which moves nothing. The workflow keeps that refusal
-// under the completion's key (intake.ApplyFact), so a completion at the new head, its handoff
-// record naming that head where its phase writes one, is a new key and is applied. The merge
-// forward is the record's landed ask (record.MergeForward.Landed) or any that landed before it in
-// the same stretch of work (record.MergeForward.Earlier, mergedForwardOf), so a head the first
-// merge replaced stays fenced after the head that merge left conflicts in its turn and is merged
-// forward again. The refusal names the head that merge replaced, the head it left and the head the
-// pull request stands at now, and tells the role to read what the merge changed and complete again
-// at that head.
+// HANDOFF_HEAD_MERGED_FORWARD (handoff), which moves nothing, unless each move from that head to the
+// one the pull request stands at is judged a forward merge of main, which the daemon judges from
+// the parents of the head's commits in its merge-state read (replacedCarries): a pass
+// that counts before a forward merge counts after it (R27), so that completion is taken. The
+// workflow keeps a refusal under the completion's key (intake.ApplyFact), so a completion at the
+// new head, its handoff record naming that head where its phase writes one, is a new key and is
+// applied. The merge forward is the record's landed ask (record.MergeForward.Landed) or any that
+// landed before it in the same stretch of work (record.MergeForward.Earlier, mergedForwardOf), so
+// a head the first merge replaced stays fenced after the head that merge left conflicts in its
+// turn and is merged forward again. The refusal names the head that merge replaced, the head it
+// left and the head the pull request stands at now, and tells the role to read what the merge
+// changed and complete again at that head.
 //
 // A completion that names no commit is refused the same way once a merge forward of the record's
 // stretch of work landed: the tester and the reviewer take their commit from the head their
@@ -1431,8 +1475,8 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // so a completion of a phase the issue has left passes it too: that completion moves nothing, and
 // its handoff is the report of the work the role did before the move, which the next phase reads
 // (leftItsPhase). The reviewer whose approval moved the issue on completes reviewing after the
-// move, at the head it reviewed, and a landed merge forward asks it for no new review, so a
-// refusal would lose the report of that review for good.
+// move, at the head it reviewed, and a landed merge forward judged a forward merge of main asks it
+// for no new review, so a refusal would lose the report of that review.
 //
 // The fence knows a head by its name alone, which leaves one completion it cannot judge. A role of
 // the deployment reports the commit its workspace stands on (`@-`, pi-shared's handoff-record.ts),
@@ -1467,7 +1511,7 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 		}
 	} else {
 		replaced, ok := mergedForwardOf(asked, commit)
-		if !ok {
+		if !ok || replacedCarries(*pr, commit) {
 			return mergedForwardFence{}, false
 		}
 		fence.Replaced, fence.Landed = replaced.Head, replaced.Landed
@@ -1475,6 +1519,16 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 	held, holds := heldWorker(issue, runs, *pr, reported)
 	fence.Wait = holds && held == role
 	return fence, true
+}
+
+// replacedCarries says whether every move from replaced, the head the latest landed merge forward
+// replaced, to the head pr stands at is judged a forward merge of main
+// (classify.ForwardMergesFrom): a pass at replaced then counts at the head the merge left (R27), so
+// a completion at replaced is taken. The move is owed its judgement when the merge lands
+// (oweMoveRead); one still owed, or one that is not a forward merge, leaves the completion refused.
+func replacedCarries(pr record.PullRequest, replaced string) bool {
+	decided, forward := classify.ForwardMergesFrom(pr, replaced)
+	return decided && forward
 }
 
 // mergedForwardRefusalOf weighs the completion on its canonical task and stored workers. Where

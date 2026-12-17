@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "branch": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "merges": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "needs",
+    "merges",
+    "branch"
+  ],
+  "type": "object"
+}

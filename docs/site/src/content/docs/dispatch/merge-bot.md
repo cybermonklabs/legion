@@ -64,21 +64,22 @@ Slice 3's queue writer will require that check at every exact head before queue 
 enforces no queue-entry gate. Neutral and skipped runs do not count.
 Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
 
-Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
-plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
-each such step's newest matching run in that plan's generation must have passed and recorded
-its full accepted commit. That commit must be the current head or satisfy the Git proof below.
+Issue acceptance is a separate fact from the `before_merge` checks.
+The bot reads the newest plan and the step records that `dispatch steps` prints.
+If the plan contains `acceptance:owner`, each such step's newest matching run in that plan's generation must have passed and recorded its full accepted commit.
+That commit must be the current head or satisfy the Git proof below.
 
-For an earlier accepted commit, the conflict worker's `ForwardMergeOnly` answer must prove that
-it is an ancestor of the current head. Every added commit not contained in the judged base
-history must be a two-parent merge with a parent in that history; re-merging those parents must
-be conflict-free and reproduce the recorded tree. The proof uses the pull request's own base
-branch, including a lower layer's branch in a stack. An own change does not inherit acceptance.
-This is a clean-base-merge Git proof, not the window's approval-check-mode or independent-review
-coverage decision. The window's approval rule remains a separate readiness condition.
+For an earlier accepted commit, the conflict worker's answer must prove that it is an ancestor of the current head.
+Every added commit not contained in the judged base history must be a two-parent merge with a parent in that history that brings in history the other parent lacks.
+Its parents must either re-merge cleanly to the recorded tree, or conflict when re-merged with every file outside the conflicted ones as git's own merge of the parents writes it, so the merge resolved that conflict and changed nothing else (`base_merges_only`); the bot does not read the conflicted files' resolution.
+A clean re-merge that writes another tree, a conflict merge that also changes another file or drops a change of the base to one, a merge of three or more parents and an ordinary commit of the pull request's own carry no acceptance.
+A worker built before `base_merges_only` was added still proves the clean case (`forward_merge_only`).
+The proof uses the pull request's own base branch, including a lower layer's branch in a stack.
+This is a base-merge Git proof, not the window's approval-check-mode or independent-review coverage decision.
+The window's approval rule remains a separate readiness condition.
 
-A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
-request with no Dispatch issue, has no acceptance requirement.
+A default plan is a plan too.
+An issue with no plan or no `acceptance:owner` step, or a pull request with no Dispatch issue, has no acceptance requirement.
 
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the

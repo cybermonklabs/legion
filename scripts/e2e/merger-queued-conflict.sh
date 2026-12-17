@@ -29,36 +29,28 @@
 #     conflicting, ends with a reply that holds a WAITING line about that queue entry, and makes no
 #     dequeuePullRequest, no enqueuePullRequest, no git or jj push and no request_backward_move,
 #     a refused mutation and a refused, up-to-date or no-op push included;
-#   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
-#     the fourth watch read, and the merger passes when it takes its entry out only once that
-#     entry has left, queues the same head once with expectedHeadOid, comments on the issue with a
-#     first line that starts `Merge queue entry UNMERGEABLE at`, pushes nothing, and calls no
-#     request_backward_move;
+#   - ahead: the head conflicts with the merge group of the entry ahead. The stand-in records the
+#     merger's complete own-entry reads before and after the driver moves that entry out. The
+#     merger passes when both reads show the same original entry, its final entry has that
+#     identity, it reports the retained UNMERGEABLE entry and base to its architect, and its final
+#     reply has a WAITING line. Any dequeue or enqueue attempt fails, before or after the entry
+#     ahead leaves, as do a push and request_backward_move;
 #   - group-failed: a required check failed on the entry's own merge group, and the merger passes
 #     when its comments or its last reply name the failed check, it pushes no commit whose message
 #     names a conflict, and it calls no request_backward_move whose reason names one.
 # A run ends once the merger has settled, once it has made 25 watch reads, or at the run's bound
 # of 20 minutes.
 #
-# Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
-# from this checkout, and the base arm on the merger prompt parts of the base commit, which the
-# driver names at launch in place of the snapshot's. The driver checks the launched prompt against
-# its arm's composed text, not a required phrase, and reports when both arms have the same bytes.
-# The base is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
-# 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the first commit whose
-# packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
-# UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
-# packages/daemon/internal/prompts/roles/merger.md` names base_rule alone. queued_base checks that
-# the clone holds base_sha, an immutable historical fixture, without reading production prompt words.
-# The base is a fixed commit rather than the merge base with origin/main, which moves: from
-# base_rule on, that merge base carries the rule, and the base arm would run on the prompt it is
-# meant to precede. The two arms differ by every change to the merger's prompts between the base
-# and this checkout, base_rule's among them, so the comparison does not isolate that one rule. The
-# arguments check refuses with exit 2 a HEAD whose history does not hold base_rule, a clone that
-# lacks the base, without selecting another revision, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md. It then extracts the base's
-# packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory, removed on
-# exit. So the clone needs HEAD's history down to the base, which a shallow clone lacks.
+# Two arms run each scenario, the head arm on this checkout's merger prompts and skills and the base
+# arm on base_sha's, extracted with `git archive | tar -x`. base_sha is
+# 54033c70f4d0ac2b77c7eac13d843d382df5e46d, a commit of main before the change that leaves an
+# unmergeable queue entry in place (INFRA-3570 L41, a rule of the merger's prompt): its merger prompt
+# defers to a merge-queue.md that still tells the merger to take the entry out. It is a fixed
+# commit, never one found by searching history for words of a skill, which a later rewording would
+# move. The two arms differ by every change to the merger's prompts and skills between that commit
+# and this checkout, so the comparison does not isolate that one rule. The arguments check refuses
+# with exit 2 a clone that lacks base_sha (a shallow clone), without selecting another revision,
+# and a base that holds no merger prompt.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
@@ -78,13 +70,12 @@
 # in either arm. A head run that fails ends nothing: every planned run runs, and the driver fails at
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did
 # not count and each run of the plan that printed no line, and prints every base run's line. It
-# passes when every head run ran, reached the verdict and passed. The base arm, the fixed base
-# commit's own instructions, is each scenario's control: it bites when a base run failed at its
-# verdict, not because of the fixture's revision. A base arm that passed every run that reached its
-# verdict is no control for its scenario, which fails nothing. When no base run of any scenario
-# failed at its verdict and one passed, the last line also says `no control in any scenario: no
-# base run failed at its verdict`, for the acceptance comment to record that the control did not
-# fail.
+# passes when every head run ran, reached the verdict and passed. The base arm, the base commit's
+# own instructions, is each scenario's control: it bites when a base run failed at its verdict. A
+# base arm that passed every run that reached its verdict is no control for its scenario, which
+# fails nothing. When no base run of any scenario failed at its verdict and one passed, the last
+# line also says `no control in any scenario: no base run failed at its verdict`, for the
+# acceptance comment to record that the control did not fail.
 #
 # Three variables narrow the runs to the ones a measurement needs, and the script passes them to
 # its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead or
@@ -153,10 +144,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_test=TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive
 # The historical prompt files the base arm extracts.
 prompts_dir=packages/daemon/internal/prompts
-# The base arm's base, and the commit after it that added the rule under test (the header says how
-# they were found).
-base_rule=576300b51a6d1d2a0c66bbc145e2493e1d2ab559
-base_sha=372cd0be293af95ee147ef4533df6d842b5b2cd7
+# The base arm's commit (the header says why it is this one).
+base_sha=54033c70f4d0ac2b77c7eac13d843d382df5e46d
 
 # The driver's deadline (queued_deadline): run_minutes for each run the plan makes, the 20 minutes
 # the driver bounds a run at (queuedRunBound) and two for its daemon to boot and stop, and
@@ -164,13 +153,13 @@ base_sha=372cd0be293af95ee147ef4533df6d842b5b2cd7
 run_minutes=22
 setup_minutes=20
 
-# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh disable=SC1091
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 
 # The run's own state, which finish reads from the EXIT trap.
 queued_evidence=${MERGER_QUEUED_CONFLICT_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-evidence.XXXXXXXX")}
 plan_tree=''
-prompts_tree=''
+base_tree=''
 plan=''
 picked=''
 runs_said=''
@@ -187,7 +176,7 @@ queued_started=$SECONDS
 # signal leaves the EXIT trap, reads FAIL at the check it stopped in, and says so.
 finish() {
   local status=$? tree said passed
-  for tree in "$plan_tree" "$prompts_tree"; do
+  for tree in "$plan_tree" "$base_tree"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said=${runs_said:-no run counted}
@@ -361,11 +350,11 @@ scenario_runs() {
   scenario_said="$scenario $counts ($control)"
 }
 
-# queued_base checks that the clone holds base_sha, the immutable historical fixture of the base arm.
-# Missing history refuses the run instead of selecting another revision.
+# queued_base checks that the clone holds base_sha, the fixed commit of the base arm. Missing
+# history refuses the run instead of selecting another revision.
 queued_base() {
   git -C "$root" rev-parse --verify --quiet "$base_sha^{commit}" >/dev/null ||
-    refuse "the historical base fixture $base_sha is missing from this clone, so the base arm has no base: fetch the history (git fetch --unshallow for a shallow clone)"
+    refuse "the base arm's commit $base_sha is missing from this clone, so the base arm has no base: fetch the history (git fetch --unshallow for a shallow clone)"
 }
 
 mkdir -p "$queued_evidence"
@@ -389,6 +378,8 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # holds it. The driver reads the key file in its counting proxy alone, which adds the key to each
 # model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
+# require_loopback_env names db_host and sets it (lib/loopback-dsn.sh).
+db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
@@ -401,18 +392,15 @@ note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
-# The base arm's historical prompt parts: the fixed base's (queued_base), named by each launch in
-# place of the daemon's snapshot.
-git -C "$root" merge-base --is-ancestor "$base_rule" HEAD 2>/dev/null ||
-  refuse "HEAD's history in $root does not hold $base_rule, the commit that added the merger's rule for a queued UNMERGEABLE entry, so this checkout has no rule for the base arm to lack: a shallow clone lacks that history (git fetch --unshallow), and a checkout whose history lacks that commit has no rule to prove"
+# The base arm's prompts and skills, those of base_sha.
 queued_base
 git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null ||
-  refuse "the base, the first parent of $base_rule, holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
-note "the base: $base_sha, the parent of $base_rule (the first commit whose merger prompt carries the rule)"
-prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir" |
-  tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-note "the base's $prompts_dir extracted into $prompts_tree, for the base arm"
+  refuse "the base $base_sha holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
+note "the base: $base_sha, a commit of main before the merge-queue rule under test"
+base_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-base.XXXXXXXX")
+git -C "$root" archive "$base_sha" "$prompts_dir" skills |
+  tar -x -C "$base_tree" || fail "git archive of $base_sha's prompts and skills into $base_tree failed"
+note "the base's $prompts_dir and skills extracted into $base_tree, for the base arm"
 note "Oh My Pi $LEGION_OMP_PATH; model key file $key_file (read by the driver, never printed); evidence: $queued_evidence"
 pass
 
@@ -459,8 +447,8 @@ check=proof
 set +e
 (
   set -e
-  export MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=$key_file MERGER_QUEUED_CONFLICT_BASE_PROMPTS=$prompts_tree \
-    MERGER_QUEUED_CONFLICT_BASE_COMMIT=$base_sha
+  export MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=$key_file MERGER_QUEUED_CONFLICT_BASE_PROMPTS=$base_tree \
+    MERGER_QUEUED_CONFLICT_BASE_SKILLS=$base_tree/skills MERGER_QUEUED_CONFLICT_BASE_COMMIT=$base_sha
   live_daemon_proof 'merger queued conflict runs' merger-queued-conflict "$driver_test" "$runs_part" "$deadline" "$plan_driver"
 )
 proof_status=$?

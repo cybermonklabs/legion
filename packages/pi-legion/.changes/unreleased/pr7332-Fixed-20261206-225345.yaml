@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The role prompts and the `legion-pr-state` skill state one rule for a merge of the base:
   its triggers, the comment before the push, a scratch merge for a check that needs
-  newer base code, and an approval that carries by itself only where the remerge diff is empty.
+  newer base code, and an approval that carries where the daemon judges the move a forward merge of main.
   The role that makes the merge records the results, and a queued entry stays in the queue. The
   `sign_off` description sends a parent back only when its passes name a base commit without a
   needed child's merge.

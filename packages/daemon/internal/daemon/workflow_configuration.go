@@ -42,6 +42,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
+		OneAppForBothRoles:  cfg.GitHubApps.OneAppForBothRoles,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),

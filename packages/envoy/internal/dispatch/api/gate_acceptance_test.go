@@ -117,6 +117,33 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
+func TestTheMergeBotCarriesAcceptanceAcrossAResolvedBaseConflict(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	accepted, head := h.Origin.SHA("p11"), h.Origin.SHA("p14")
+	passOwnerAcceptance(t, r, accepted)
+	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var input conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid worker request", http.StatusBadRequest)
+			return
+		}
+		if len(input.Pairs) != 1 || input.Pairs[0].From != accepted || input.Pairs[0].To != head {
+			t.Errorf("worker pairs = %+v, want %s..%s", input.Pairs, accepted, head)
+			http.Error(w, "wrong pair", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+			Pair: input.Pairs[0], BaseMergesOnly: true, ConflictMerges: []string{head},
+		}}})
+	}))
+	testcleanup.Add(t, worker.Close)
+	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
+	requireAcceptanceReadiness(t, r, head, true)
+}
+
 func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
@@ -246,7 +273,10 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
-	head := h.Origin.SHA("m_apart")
+	// m_dep merges main into x_one, which forked before main's edits: a real merge of the base, which
+	// carries the acceptance of x_one. A merge whose base parent the accepted head already holds
+	// merges nothing and carries nothing (conflicts.ForwardMergeAnswer).
+	head := h.Origin.SHA("m_dep")
 	accepted := h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
 	passOwnerAcceptance(t, r, accepted)
 	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)

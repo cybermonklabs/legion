@@ -154,7 +154,8 @@ func TestPutStepExperimentWritesTheVariantOnItsOwnRoute(t *testing.T) {
 // that needs none; a plan of the source default names no document and no version, which Dispatch
 // refuses on such a plan, so the body leaves both out, and a plan of the source owner names both,
 // under the names Dispatch's route reads. A task whose needs are nil, a row the release before
-// wrote, writes no needs member, which Dispatch reads as needs not recorded.
+// wrote, writes no needs member, which Dispatch reads as needs not recorded; so does a task whose
+// merge and branch are nil, and one that names them writes both, "" for a branch not given yet.
 func TestPutPlanWritesThePlanUnderTheDaemonSession(t *testing.T) {
 	const id = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 	for _, tc := range []struct {
@@ -185,6 +186,18 @@ func TestPutPlanWritesThePlanUnderTheDaemonSession(t *testing.T) {
 				Tasks: []PlanTask{{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{}}}},
 			present: map[string]string{"generation": "3", "source": `"owner"`, "artifact_id": `"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"`,
 				"version": "4", "tasks": `[{"id":"ui","steps":["tester","implementer:ui"],"needs":[]}]`},
+			absent: []string{"id"},
+		},
+		{
+			name: "a plan of two tasks, each with its merge and branch",
+			plan: PlanWrite{Generation: 3, Source: "owner", PlanDocument: &PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
+				Tasks: []PlanTask{
+					{ID: "api", Steps: []string{"implementer"}, Needs: &[]string{}, Merges: new(false), Branch: new("legion/LEG-1")},
+					{ID: "ui", Steps: []string{"implementer"}, Needs: &[]string{"api"}, Merges: new(true), Branch: new("")},
+				}},
+			present: map[string]string{"generation": "3", "source": `"owner"`, "artifact_id": `"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"`, "version": "4",
+				"tasks": `[{"id":"api","steps":["implementer"],"needs":[],"merges":false,"branch":"legion/LEG-1"},` +
+					`{"id":"ui","steps":["implementer"],"needs":["api"],"merges":true,"branch":""}]`},
 			absent: []string{"id"},
 		},
 	} {

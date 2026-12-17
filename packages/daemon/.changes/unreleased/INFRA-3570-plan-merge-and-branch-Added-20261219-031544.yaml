@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The plan each run writes onto Dispatch now names, for every task, whether its work merges by itself (`merges`) and the branch it works on (`branch`, `""` before the task starts). The daemon writes the plan again each time a task starts, so Dispatch holds each branch once it is given. A waiting issue of another project reads them back from Dispatch's issue read to know when all of its blocker's planned merges are on the default branch.
+  Deploy Dispatch first. A rollback below this release runs `store/plan_merges_way_back.sql` for the project ("Rolling back the release that records each task's merge and branch" in docs/kubernetes.md), since the release before refuses a queued plan row that names either member.
+time: 2026-12-19T03:15:44Z
+custom:
+    Issue: INFRA-3570

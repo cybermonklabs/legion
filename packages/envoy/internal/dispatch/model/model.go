@@ -4690,13 +4690,16 @@ type IssueSteps struct {
 // PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
 // steps in order, each a role or `role:key` or such steps joined by `+`, which run together
-// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs. It
-// has the fields of workflowstore.PlanTask, which the route converts it from.
+// (`tester+reviewer`), the tasks of the plan it needs, each by its id, [] for a task that needs
+// none, whether its work merges by itself, and the branch it works on, "" for a task with no branch
+// yet. Each of the last three is null where the writes that recorded the plan carried none. It has
+// the fields of workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs"`
+	ID     string    `json:"id"`
+	Steps  []string  `json:"steps"`
+	Needs  *[]string `json:"needs"`
+	Merges *bool     `json:"merges"`
+	Branch *string   `json:"branch"`
 }
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that

@@ -47,7 +47,7 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
         source: "default",
         artifact_id: null,
         version: null,
-        tasks: [{ id: "default", needs: [], steps: defaultSteps }],
+        tasks: [{ id: "default", needs: [], merges: null, branch: null, steps: defaultSteps }],
       }
     : {
         id,
@@ -56,7 +56,13 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
         source: "owner",
         artifact_id: uuidOf(issue, 2),
         version: 2,
-        tasks: tasks.map((steps, place) => ({ id: `task-${place + 1}`, needs: [], steps })),
+        tasks: tasks.map((steps, place) => ({
+          id: `task-${place + 1}`,
+          needs: [],
+          merges: null,
+          branch: null,
+          steps,
+        })),
       };
 }
 

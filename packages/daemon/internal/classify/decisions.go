@@ -11,12 +11,14 @@ import (
 // Arrival is what a synchronize says of the move a head arrives by: Before, the head GitHub says
 // the branch moved from, and Sender, the account whose push moved it (the webhook's sender), each
 // empty when the fact names none - a reopen, a close at another head, the daemon's own read
-// of the head, a listener that predates the field; and At, GitHub's clock of the synchronize (the
-// pull request's updated_at), zero when unknown. Since is GitHub's clock of the head the record
-// held, zero when unknown: the moves a skipped synchronize named between the two are this
-// arrival's (arrivalPushes).
+// of the head, a listener that predates the field; ByReviewApp, whether that sender is the review
+// App, which marks the move as a push of the App's would (record.Move.ByReviewApp); and At,
+// GitHub's clock of the synchronize (the pull request's updated_at), zero when unknown. Since is
+// GitHub's clock of the head the record held, zero when unknown: the moves a skipped synchronize
+// named between the two are this arrival's (arrivalPushes).
 type Arrival struct {
 	Before, Sender string
+	ByReviewApp    bool
 	At, Since      time.Time
 }
 
@@ -35,7 +37,7 @@ func AdvancePullRequestHead(pr record.PullRequest, arrival Arrival, headSHA stri
 		}
 		pr.Run = &record.HeadRun{Anchor: judgementOf(pr), Pushes: clone(pr.Pushes), Since: pr.HeadUpdatedAt, Settled: clone(pr.SettledHeads)}
 	}
-	pr = runStep(pr, record.RunStep{Head: headSHA, Before: arrival.Before, Sender: arrival.Sender, SyncedAt: arrival.At})
+	pr = runStep(pr, record.RunStep{Head: headSHA, Before: arrival.Before, Sender: arrival.Sender, ByReviewApp: arrival.ByReviewApp, SyncedAt: arrival.At})
 	pr.Pushes = unspentPushes(pr.Pushes, pr.Moves, true)
 	return pr
 }
@@ -152,7 +154,7 @@ func advance(pr record.PullRequest, arrival Arrival, headSHA string, names []rec
 	if !read.waits {
 		// An arrival that waits is judged for now by pushes that may not be its own (provisional),
 		// so it makes no move and spends no push: each stays for the arrival whose own it is.
-		pr.Moves = madeMoves(pr.Moves, pr.HeadSHA, headSHA, chain, pr.Pushes)
+		pr.Moves = madeMoves(pr.Moves, pr.HeadSHA, headSHA, arrival, chain, pr.Pushes)
 	}
 	pr.Pushes = unspentPushes(pr.Pushes, pr.Moves, true)
 	pr.HeadSHA = headSHA
@@ -169,25 +171,40 @@ const maxMoves = 32
 // has the move from previous to head as its last push's, and that move is made once. A move of the
 // chain is pushed (record.Move.Pushed); the move from previous to head, when no push of its own
 // made it, is pushed when a chain of recorded pushes made it, since GitHub sends no push of those
-// two heads for it, and otherwise waits for its push.
+// two heads for it, and otherwise waits for its push. The move the head arrived by takes arrival's
+// review-App mark and, where no push named one, its sender: a synchronize names who moved the
+// branch even where the push event was lost.
 //
 // A move made again keeps the repeats its earlier record queued, less those the chain took
 // (arrivalPushes); and every other push of recorded, the record's pushes, whose two heads a move
 // now has - a later push of the same two heads than the one the chain took - is queued on that
 // move (pushedMoves), in the order it was delivered.
-func madeMoves(moves []record.Move, previous, head string, chain, recorded []record.ClassifiedPush) []record.Move {
+func madeMoves(moves []record.Move, previous, head string, arrival Arrival, chain, recorded []record.ClassifiedPush) []record.Move {
 	made := make([]record.Move, 0, len(chain)+1)
 	for _, p := range chain {
 		if moveIndex(made, p.Before, p.SHA) < 0 {
-			made = append(made, record.Move{Before: p.Before, SHA: p.SHA, Pushed: true})
+			made = append(made, record.Move{Before: p.Before, SHA: p.SHA, Pushed: true, ByReviewApp: p.ByReviewApp, Sender: p.Sender})
 		}
 	}
 	if previous != "" && previous != head && moveIndex(made, previous, head) < 0 {
 		made = append(made, record.Move{Before: previous, SHA: head, Pushed: chain != nil})
 	}
 	for i := range made {
+		if made[i].SHA == head && (arrival.Before == "" || made[i].Before == arrival.Before) {
+			made[i].ByReviewApp = made[i].ByReviewApp || arrival.ByReviewApp
+			if made[i].Sender == "" {
+				made[i].Sender = arrival.Sender
+			}
+		}
 		earlier := moveIndex(moves, made[i].Before, made[i].SHA)
-		if earlier < 0 || len(moves[earlier].Repeats) == 0 {
+		if earlier < 0 {
+			continue
+		}
+		made[i].ByReviewApp = made[i].ByReviewApp || moves[earlier].ByReviewApp
+		if made[i].Sender == "" {
+			made[i].Sender = moves[earlier].Sender
+		}
+		if len(moves[earlier].Repeats) == 0 {
 			continue
 		}
 		if repeats := withoutCopies(moves[earlier].Repeats, chain); len(repeats) > 0 {
@@ -252,6 +269,10 @@ func pushedMoves(moves []record.Move, push record.ClassifiedPush) ([]record.Move
 		return moves, nil
 	}
 	moves = clone(moves)
+	moves[i].ByReviewApp = moves[i].ByReviewApp || push.ByReviewApp
+	if moves[i].Sender == "" {
+		moves[i].Sender = push.Sender
+	}
 	if !moves[i].Pushed {
 		moves[i].Pushed = true
 		return moves, nil
@@ -1184,22 +1205,231 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 	return onPath
 }
 
-// ApprovalStands says whether an approval of reviewed approves the pull request's current head: it
-// is an approval of the head itself, since any push may change code. Nothing stands while a push is
-// on its way from the head (CodeOnItsWay): the push event can come first, and the approval is then
-// of a head already on its way out.
-func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+// Approved says whether decision is an approval that is yes (spec v129 R13): an approving review
+// that no reset has set to no since (record.ReviewDecision.EndedReason). A reset sets it to no when
+// its event happens (workflow's resetApproval), and nothing reads an earlier approval back.
+func Approved(decision *record.ReviewDecision) bool {
+	return decision != nil && decision.State == "approved" && decision.EndedReason == ""
 }
 
-// ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
-// stands at the pull request's head nor waits on anything the record already holds: it is no
-// approval of the head itself (ApprovalStands), and no push is on its way to replace that head
-// (CodeOnItsWay), whose arrival would decide it. The branch has moved past the code the reviewer
-// read and nothing more is coming, so only a review of the head itself ends the round (workflow's
-// stuckApprovedOtherCode).
-func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
+// ForwardMerge is the one rule of which head moves are a forward merge of main, which resets no
+// approval and keeps each pass (spec v129 R13; Design, "A forward merge"; the owner's answer of
+// 2026-12-19: a merge of main never resets, extra edits in it included). The move judged, from
+// judgement.Before to judgement.SHA, is one where every commit of its walk (record.MoveJudgement,
+// newest first) is a merge commit of exactly two parents, in either order, of the task's head
+// before it and a commit of main that brings in a commit the task's head lacked
+// (record.MergeStep.Main), and the walk ends at the head before the move. So two merges of main in
+// one push are one forward merge. A merge of more than two parents, a merge that merges nothing, a
+// merge of another task's head, a rebase, a force-push with new commits, a plain commit, a plain
+// commit on top of a merge of main, and a move whose new head is itself on main
+// (record.MoveJudgement.HeadOnMain: main moved on, which merges no main into a task's head) are none.
+func ForwardMerge(judgement record.MoveJudgement) bool {
+	if judgement.HeadOnMain {
+		return false
+	}
+	at := judgement.SHA
+	for i, step := range judgement.Steps {
+		if step.SHA != at || len(step.Parents) != 2 || step.Main == "" || !holds(step.Parents, step.Main) {
+			return false
+		}
+		task := step.Parents[0]
+		if task == step.Main {
+			task = step.Parents[1]
+		}
+		if task == step.Main {
+			return false
+		}
+		if task == judgement.Before {
+			return i == len(judgement.Steps)-1
+		}
+		at = task
+	}
+	return false
+}
+
+// holds says whether heads names head.
+func holds(heads []string, head string) bool {
+	for _, h := range heads {
+		if h == head {
+			return true
+		}
+	}
+	return false
+}
+
+// newestReadOf is the index of the newest of reads whose head is sha, -1 for none.
+func newestReadOf(reads []record.MoveRead, sha string) int {
+	for i := len(reads) - 1; i >= 0; i-- {
+		if reads[i].SHA == sha {
+			return i
+		}
+	}
+	return -1
+}
+
+// ForwardMergesFrom walks pr's moves back from the head it stands at to from, the head an
+// approval was given at, a pass recorded, or a landed merge forward replaced, over its move reads
+// (record.PullRequest.MoveReads, the newest read of each head), and says whether every move of that
+// walk is judged (decided) and each a forward merge (ForwardMerge). A move judged no decides at
+// once, whatever is still owed. A walk that reaches a head no move read names, or that goes round
+// more often than the reads it holds, decides no: the record cannot show that the code since from
+// is from forward merges of main. From at the head is no move at all.
+func ForwardMergesFrom(pr record.PullRequest, from string) (decided, forward bool) {
+	owed := false
+	for at, steps := pr.HeadSHA, 0; at != from; steps++ {
+		i := newestReadOf(pr.MoveReads, at)
+		if from == "" || i < 0 || steps > len(pr.MoveReads) {
+			return true, false
+		}
+		read := pr.MoveReads[i]
+		switch {
+		case read.Forward == nil:
+			owed = true
+		case !*read.Forward:
+			return true, false
+		}
+		at = read.Before
+	}
+	if owed {
+		return false, false
+	}
+	return true, true
+}
+
+// ApprovalWaits says whether the merge of pr's head, and the round that ends on its approval, wait
+// on something the record has not yet heard: a push on its way from the head (CodeOnItsWay), whose
+// arrival is the next move, or, for an approval that is yes, the judgement of a move since the head
+// it was given at (ForwardMergesFrom), which the merge-state read of the head brings. It is a
+// condition of the merge, as a required check is, never a state of the approval, which stays yes or
+// no throughout.
+func ApprovalWaits(pr record.PullRequest) bool {
+	if CodeOnItsWay(pr) {
+		return true
+	}
+	if !Approved(pr.ReviewDecision) {
+		return false
+	}
+	decided, _ := ForwardMergesFrom(pr, pr.ReviewDecision.Head)
+	return !decided
+}
+
+// ApprovalStands says whether pr's approval (record.PullRequest.ReviewDecision) lets its head merge:
+// it is yes (Approved), the merge waits on nothing (ApprovalWaits), and every move since the head it
+// was given at is a forward merge of main (ForwardMergesFrom). A move judged no is a reset the
+// daemon stores when the judgement arrives (workflow's mergeability); until then this rule says the
+// same.
+func ApprovalStands(pr record.PullRequest) bool {
+	if !Approved(pr.ReviewDecision) || ApprovalWaits(pr) {
+		return false
+	}
+	_, forward := ForwardMergesFrom(pr, pr.ReviewDecision.Head)
+	return forward
+}
+
+// ApproverPushed says whether the approver whose approval the record holds moved the branch from
+// before, the head before the move being judged, toward pr's head: its own commit, a reset of that
+// approval even where the commits only merge the base (R13). The approver of a person's approval is
+// that person's login (record.ReviewDecision.Login), matched against the sender of each move's push
+// or synchronize; the approver of an agent's approval is the review App, whose pushes and
+// synchronizes mark their moves (record.Move.ByReviewApp). The moves read are those the record
+// made, those an open head run's arrivals name, which make no move until their pushes arrive
+// (record.HeadRun.Steps), and the pushes still waiting for an arrival. Where one App pushes for
+// every role (github_apps.one_app_for_both_roles), no mark is set and an agent's own commit is not
+// told apart.
+func ApproverPushed(pr record.PullRequest, before string) bool {
+	decision := pr.ReviewDecision
+	approver := func(byReviewApp bool, sender string) bool {
+		if decision != nil && decision.Person {
+			return decision.Login != "" && SameLogin(sender, decision.Login)
+		}
+		return byReviewApp
+	}
+	moves := clone(pr.Moves)
+	if pr.Run != nil {
+		for _, step := range pr.Run.Steps {
+			if step.Head != "" && step.Before != "" {
+				moves = append(moves, record.Move{Before: step.Before, SHA: step.Head, ByReviewApp: step.ByReviewApp, Sender: step.Sender})
+			}
+		}
+	}
+	reached := map[string]bool{before: true}
+	for grew := true; grew; {
+		grew = false
+		for _, m := range moves {
+			if !reached[m.Before] {
+				continue
+			}
+			if approver(m.ByReviewApp, m.Sender) {
+				return true
+			}
+			if !reached[m.SHA] {
+				reached[m.SHA], grew = true, true
+			}
+		}
+	}
+	for _, p := range pathFrom(pr.Pushes, before, false) {
+		if approver(p.ByReviewApp, p.Sender) {
+			return true
+		}
+	}
+	return false
+}
+
+// SameLogin says whether a and b name one GitHub account: logins compare without regard to case.
+func SameLogin(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// MoveReadsWith is reads with the move from before to sha owed (record.MoveRead), the newest last,
+// and at most record.MaxMoveReads of them: a move read already, owed or judged, stays as it is, since
+// its judgement is a fact of its two commits.
+func MoveReadsWith(reads []record.MoveRead, before, sha string) []record.MoveRead {
+	for _, read := range reads {
+		if read.Before == before && read.SHA == sha {
+			return reads
+		}
+	}
+	if before == "" || sha == "" || before == sha {
+		return reads
+	}
+	reads = append(append([]record.MoveRead(nil), reads...), record.MoveRead{Before: before, SHA: sha})
+	if len(reads) > record.MaxMoveReads {
+		reads = reads[len(reads)-record.MaxMoveReads:]
+	}
+	return reads
+}
+
+// MoveReadsJudged is reads with each move judgements answer judged by ForwardMerge, and whether any
+// was: a judgement of a move reads does not owe, or one already judged, changes nothing.
+func MoveReadsJudged(reads []record.MoveRead, judgements []record.MoveJudgement) ([]record.MoveRead, bool) {
+	changed := false
+	out := append([]record.MoveRead(nil), reads...)
+	for _, judgement := range judgements {
+		for i, read := range out {
+			if read.Before != judgement.Before || read.SHA != judgement.SHA || read.Forward != nil {
+				continue
+			}
+			forward := ForwardMerge(judgement)
+			out[i].Forward = &forward
+			changed = true
+		}
+	}
+	return out, changed
 }
 
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
@@ -1244,11 +1474,12 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 
 // RoundWaitsOnMergeState says whether a review round waits on GitHub's answer about merging the
 // pull request's head: the issue is in reviewing, its pull request is open, its reviewer's review
-// approved the head the pull request now stands at (ApprovalStands, which is the whole of that
-// test: a review of another head approves nothing, and a push on its way takes an approval of this
-// head back), the merge state the record holds for that head does not end the round
-// (MergeOutcomeOf), the unread state among them, and the record does not hold that head in a
-// confirmed conflict with its base (ConflictRound).
+// approval is yes and stands at the head the pull request now stands at (ApprovalStands: no push
+// on its way, and the move to that head, if any, judged a forward merge of main), the merge
+// state the record holds for that head does not end the round (MergeOutcomeOf), the unread state
+// among them, and the record does not hold that head in a confirmed conflict with its base
+// (ConflictRound). After a forward merge of main the round so waits for that head's own checks
+// to conclude (ChecksConcludedOnHead): the checks run again at the head the merge left.
 //
 // Two readers ask it, and they must answer alike, which is the whole reason the rule is here
 // rather than in either of them: the engine asks it to decide whether this round is one the
@@ -1286,15 +1517,20 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // as tester+reviewer runs at testing, for a task that is not held and stands at a step, whether
 // that step runs, waits for its agent or has reported, where the approval waits on GitHub's answer
 // for the head as it waits in reviewing.
+//
+// The approval it judges is reviewer's decision, the round's one record of it, never a decision pr
+// holds of its own: both callers pass the reviewer row, so both judge the same approval.
 func RoundWaitsOnMergeState(at phase.Phase, joinedReview bool, reviewer record.PhaseRow, pr *record.PullRequest) bool {
 	if (at != phase.Reviewing && !joinedReview) || pr == nil || reviewer.Decision == nil {
 		return false
 	}
+	judged := *pr
+	judged.ReviewDecision = reviewer.Decision
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is
 	// read here, and the moment decides nothing but which of the two waits a null `mergeable` comes
 	// to (MergeOutcomeOf), so the stored read time answers this as the clock would.
-	return pr.State == record.PullRequestOpen && reviewer.Decision.State == "approved" &&
-		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)
+	return judged.State == record.PullRequestOpen && ApprovalStands(judged) &&
+		MergeOutcomeOf(judged, judged.StateReadAt) != MergeEndsRound && !ConflictRound(judged)
 }
 
 // MergeOutcome is what the merge state the record holds for a pull request's head comes to for
@@ -1789,7 +2025,7 @@ func GreenContexts(pr record.PullRequest) []string {
 
 // ConflictRound reports a confirmed conflict at the current head. The second conflicting read
 // marks the head, and a mergeable read clears it. The review and the merge on phase entry use
-// this mark. The work-back count and the review cap instead use an open merge request.
+// this mark. The work-back count uses an open merge request.
 func ConflictRound(pr record.PullRequest) bool {
 	return pr.ConflictingHead != "" && pr.ConflictingHead == pr.HeadSHA
 }
