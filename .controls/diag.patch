@@ -1,0 +1,19 @@
+--- a/packages/dispatch/e2e/inbox-thread-parity.e2e.ts	2026-12-17 16:04:58.310849908 +0000
++++ b/packages/dispatch/e2e/inbox-thread-parity.e2e.ts	2026-12-17 16:04:58.349849882 +0000
+@@ -1098,6 +1098,7 @@
+     const marks: Json[] = [];
+     page.on("request", (request) => {
+       const path = new URL(request.url()).pathname;
++      if (request.method() === "PUT") console.log("DIAG-PUT", path, request.postData());
+       if (
+         request.method() === "PUT" &&
+         (path === `/api/v1/me/threads/${thread.id}/read` ||
+@@ -1138,6 +1139,8 @@
+     expect(hidden).toEqual([]);
+     await expose(true);
+     await newest.scrollIntoViewIfNeeded();
++    console.log("DIAG", kind, JSON.stringify(await newest.evaluate((el) => { const r = el.getBoundingClientRect(); const s = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect(); return { tag: el.tagName, attrs: [...el.attributes].map((a) => `${a.name}=${a.value.slice(0, 60)}`), text: (el.textContent ?? "").slice(0, 100), r: [r.top, r.bottom, r.height], s: s && [s.top, s.bottom] }; })));
++    console.log("DIAG-COUNT", kind, await host.count(), await host.locator("[data-inbox-thread-turn], [data-reply]").count(), JSON.stringify(await host.first().evaluate((el) => el.outerHTML.replace(/\s+/g, " ").slice(0, 3000))));
+     if (kind !== "open-ask")
+       await expect.poll(() => marks.length, { timeout: 10_000 }).toBeGreaterThan(0);
+     else {
