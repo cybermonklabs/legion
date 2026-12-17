@@ -54,7 +54,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `always()` once the leg's checkout succeeded (after a failed checkout there is no `ci-leg.sh` to run, and its failure would read as the change's), copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.

@@ -115,6 +115,8 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-uv",
 	"Set up Bazel",
 	"Set up Bazel for the selector harnesses",
+	"Set up Go for the graph checks",
+	"Set up Bazel for the graph checks",
 	"Setup Bun",
 	"Install dependencies",
 	"Install pinned Quint for model replay",
