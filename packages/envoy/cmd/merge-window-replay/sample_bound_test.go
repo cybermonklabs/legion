@@ -62,6 +62,8 @@ func buildFixture(t *testing.T) fixtureData {
 	base2 := origin.Commit(t, work, base1, "advance base2", map[string]string{
 		"base2.txt": "second base commit\n",
 	})
+	// The snapshot of the main clone must hold an index and files for the test to catch a rewrite.
+	origin.Git(t, work, "checkout", "--quiet", "--detach", base2)
 
 	// Make a fresh bare clone without uploadpack.allowFilter / allowAnySHA1InWant
 	// configured on it so the tests prove setupReadOnlyOrigin never relies on or

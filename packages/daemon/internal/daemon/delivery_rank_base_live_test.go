@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,10 +124,16 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// startBase runs the archived executable on an empty database of r's own, which its boot migrates
+// to its release's schema, as a daemon of that release does. The clone the project began with holds
+// this build's schema, which the archived statements need not read: every daemon of one database
+// moves to a release together (docs/rollbacks/20261207052831_step_runs.md), and that release drops
+// plan_tasks columns the archived build reads. A step that boots this build on r after the archived
+// one stops upgrades that database, as a deployment's roll does. An isolated tmux server runs the
+// repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
+	r.useDatabase(testdb.Database(t, "legion_rank_base"))
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, p.baseContract, p.baseStandin)
 

@@ -671,15 +671,24 @@ marked with tags or annotations:
   ask and the owner approves each request; an agent-tier one may not, and neither may a secret the
   deployment binds to a `dev-<name>` account, at either tier, since that token is one person's own.
   Set the list with `agent-secrets secret create|retag --requesters "<email> <service>"`.
-- **`scopes`** is optional, read on a `google-service-account` secret and refused on any other
-  type (`scopes-type`). It lists the OAuth scopes the minted token carries, each the part of a
-  Google scope after `https://www.googleapis.com/auth/`, separated by spaces
-  (`cloud-platform bigquery`). A secret without it mints the `cloud-platform` scope alone, which
-  is what every such secret minted before the tag existed. The list is in the fingerprint of the
-  secret by its own name and of each profile of it with no `google` block of its own, so a changed
-  list, or the tag added or taken off, ends each live grant decided under the old one at its next
-  release, and the session asks again: a grant never mints at scopes it was not decided under. The
-  names are the short ones because an AWS tag value holds at most 256
+- **`scopes`** is optional, read on a `google-service-account` secret and on a `google-login`
+  secret whose owner is a person, and refused on any other secret (`scopes-type`). It lists OAuth
+  scopes, each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by
+  spaces (`cloud-platform bigquery`). On a `google-service-account` secret it is the scopes the
+  minted token carries, and a secret without it mints the `cloud-platform` scope alone, which
+  is what every such secret minted before the tag existed. On a person's `google-login` secret it
+  is the scopes that person's login was consented for: each time the broker mints a token from the
+  login, it reads the token back at Google's tokeninfo endpoint, and releases it only when the
+  token carries exactly those scopes (Google's `email` counts as `userinfo.email`, `profile` as
+  `userinfo.profile`, and `openid`, which reaches no API, may come beside a declared userinfo scope)
+  and acts as the secret's owner. Any other token is refused and given to
+  nobody, so a read login (`cloud-platform.read-only`) never serves a token that also carries
+  `cloud-platform`, and a login consented by another Google account never acts in the owner's
+  name. A `google-login` secret without the tag is minted unchecked. The list is in the
+  fingerprint of the secret by its own name and of each profile of it with no `google` block of
+  its own, so a changed list, or the tag added or taken off, ends each live grant decided under the
+  old one at its next release, and the session asks again: a grant never mints at scopes it was
+  not decided under. The names are the short ones because an AWS tag value holds at most 256
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
@@ -765,10 +774,12 @@ In Secret Manager these fields are annotations rather than labels because a labe
 hold an email (`@` and `.` are outside its alphabet), and the broker compares the owner with a
 Dispatch login byte for byte. An annotation holds the email as it is.
 
-People and agents write the secrets and their tags, not the broker: `agent-secrets secret` creates
-and changes them under whatever cloud credential its environment gives it, in both stores, and the
-store's IAM decides what that credential may change
-([manage a secret](/legion/broker/guides/manage-a-secret/)).
+People and agents write the secrets and their tags: `agent-secrets secret` creates and changes them
+under whatever cloud credential its environment gives it, in both stores, and the store's IAM
+decides what that credential may change
+([manage a secret](/legion/broker/guides/manage-a-secret/)). The one secret the broker writes is a
+person's container, which the person stores through the broker
+([A person's container](#a-persons-container)).
 
 A `requesters` list is read before owner and tier. Where a secret carries one, a session whose
 person it does not name, and a pod whose service it does not name, is denied
@@ -1295,6 +1306,31 @@ before it, and the pod's requests and releases are refused `503 MEMBER_KIND_UNCH
 Dispatch cannot say what kind of member that person is and the broker last kept them as no full
 member.
 [Operate](/legion/broker/operate/#what-to-run) says what else a removal or a move does.
+
+### A person's container
+
+A deployment can let each person store their own credentials without any grant on the store:
+`BROKER_PERSON_CONTAINERS` declares the kinds of container, and `BROKER_PERSON_DOMAIN` the domain
+whose people own them ([Operate](/legion/broker/operate/#what-to-run)). A container is named
+`<kind>.<the part of the person's email before its @>`, such as `githubtoken.ada` for
+`ada@example.com`, and each kind says its type (a stored value, `github-app` or `google-login`),
+the tiers a person may store it at, and, for a `google-login` kind, the scopes each login of it is
+consented for, which the broker holds each minted token to (the `scopes` tag above).
+
+The person runs `agent-secrets container set <kind>.<you>` from their own shell, outside every
+agent session, under their machine's login (`PUT /v1/operator/containers/{name}`, a launcher proof
+the machine's helper signs). The broker writes the container with its own store credential, the
+person as its owner, the kind as its `proxy` tag, the kind's type and lists, and the tier the
+person chose, or adds the value to the person's container where there is one, and serves it at
+once. It refuses a person's pod login (`PERSON_POD_LOGIN`) and a service's login, a kind it does
+not declare, a tier the kind does not offer, a value the kind's type cannot be minted from, and,
+as `NOT_YOUR_CONTAINER`, another person's container, a person of another domain and a namespace
+the profiles file declares. It takes no secret over: a secret of the name that another owns, or of
+another type, is refused `CONTAINER_HELD`. No answer quotes the value.
+
+A container goes behind its kind, so each container kind is also a kind of the profiles file, a
+word of the letters a to z, and the broker refuses to start on a container kind the file does not
+declare, or on a store it does not write (only Google Secret Manager and the memory store are).
 
 ### A group's secret
 
