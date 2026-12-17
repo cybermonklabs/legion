@@ -689,11 +689,10 @@ func (s *causalStore) reset(t *testing.T) {
 // actually leave (causalEnabled), through the real routes: a route's own refusal (rerun_child of a
 // child it cannot run again, a reading another write holds) and Dispatch's refusal leave nothing,
 // a lost answer of a committed write leaves its event, and a request sent again after it was never
-// sent is one operation. Each pair of askers runs at the same time as the other pairs, and its 25
-// rows in five lanes, one for each outcome of its first request, run at once (subtestsAtOnce). Each
-// lane has a scratch Dispatch and a store of its own, so no two schedules that run at once share
-// the child or the record they write; a lane's schedules run one at a time on its store, which each
-// empties first.
+// sent is one operation. Each pair of askers runs its 25 rows in a subtest of its own, at the same
+// time as the other pairs, on a scratch Dispatch and a store of its own, so no two schedules that
+// run at once share the child or the record they write; a pair's schedules run one at a time on its
+// store, which each empties first.
 func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
@@ -702,42 +701,36 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	for _, first := range roles {
 		for _, second := range roles {
 			askers := [2]claim.Role{first, second}
-			lanes := make([][][2]causalWriteOutcome, len(causalWriteOutcomes))
-			for i, firstOutcome := range causalWriteOutcomes {
+			var pairRows [][2]causalWriteOutcome
+			for _, firstOutcome := range causalWriteOutcomes {
 				for _, secondOutcome := range causalWriteOutcomes {
 					rows++
-					lanes[i] = append(lanes[i], [2]causalWriteOutcome{firstOutcome, secondOutcome})
+					pairRows = append(pairRows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
 				}
 			}
 			t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
 				t.Parallel()
-				run, wait := subtestsAtOnce(t)
-				for _, laneRows := range lanes {
-					run(string(laneRows[0][0]), func(t *testing.T) {
-						d, client, rootSeq := causalDispatch(t)
-						shared := newCausalStore(t)
-						for _, outcomes := range laneRows {
-							t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
-								pending := [][]causalRouteAction{nil}
-								explored := 0
-								for len(pending) != 0 {
-									prefix := pending[len(pending)-1]
-									pending = pending[:len(pending)-1]
-									explored++
-									schedules.Add(1)
-									t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
-										shared.reset(t)
-										r := newCausalRig(t, d, client, rootSeq, shared.pool)
-										calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
-										t.Logf("trace %v", trace)
-										r.assertCausalRequests(t, calls, trace)
-									})
-								}
+				d, client, rootSeq := causalDispatch(t)
+				shared := newCausalStore(t)
+				for _, outcomes := range pairRows {
+					t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
+						pending := [][]causalRouteAction{nil}
+						explored := 0
+						for len(pending) != 0 {
+							prefix := pending[len(pending)-1]
+							pending = pending[:len(pending)-1]
+							explored++
+							schedules.Add(1)
+							t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
+								shared.reset(t)
+								r := newCausalRig(t, d, client, rootSeq, shared.pool)
+								calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+								t.Logf("trace %v", trace)
+								r.assertCausalRequests(t, calls, trace)
 							})
 						}
 					})
 				}
-				wait()
 			})
 		}
 	}
