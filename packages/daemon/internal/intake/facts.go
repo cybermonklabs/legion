@@ -1756,16 +1756,24 @@ type PullRequestClosed struct {
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
 
 // PullRequestDequeued is GitHub's pull_request action `dequeued`: the pull request left the merge
-// queue, and HeadSHA is the head it left the queue at. The listener relays GitHub's `reason` for
-// the removal, and the fact leaves it out: the merger reads the removal, its reason with it, on
-// GitHub (record.MergeQueueRemoval.Message).
+// queue, and HeadSHA is the head it left the queue at. Reason is GitHub's reason for the removal as
+// the listener relays it, "" where it relays none, and DequeuedByMerge where the pull request left
+// the queue by its merge (workflow's dequeued). Merge is the merge the event reports when it says
+// `merged`, as the pull request's closed reports it, and nil when it does not: GitHub sends a
+// removal by the merge after it records the merge, so that removal carries it.
 type PullRequestDequeued struct {
 	Repo    string
 	Number  int
 	HeadSHA string
+	Reason  string
+	Merge   *PullRequestMerged
 }
 
 func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
+
+// DequeuedByMerge is GitHub's reason for a removal from the merge queue by the pull request's merge
+// (PullRequestDequeued.Reason).
+const DequeuedByMerge = "MERGE"
 
 // MergeQueueReadDone is the outbox's merge-queue read (record.MergeQueueRead) finishing with no
 // merge: never decoded from an event. GitHub answered that pull request Number of Repo, a pull
