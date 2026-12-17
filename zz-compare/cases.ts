@@ -1796,6 +1796,56 @@ export function tabAuditTexts(): TextSpec[] {
   return [...twins, ...lists];
 }
 
+/** The pairs of `linkCrossingTexts`' marks that cross, by `MARK_LEVELS` name: a strikethrough and an
+ *  emphasis or strong, either opening first. */
+const CROSSING_PAIRS: readonly (readonly [first: string, second: string])[] = [
+  ["star", "tilde"], ["tilde", "star"], ["star2", "tilde2"], ["tilde2", "star2"], ["under", "tilde2"],
+  ["tilde2", "under"], ["under2", "tilde"], ["tilde", "under2"], ["star", "tilde2"], ["tilde", "star2"],
+];
+
+/** The mark a link beside a crossing holds in `linkCrossingTexts`: of the second mark's kind, an
+ *  emphasis or strong written with the other character. */
+const CROSSING_LINK_MARK: Readonly<Record<string, string>> = {
+  star: "under", under: "star", star2: "under2", under2: "star2", tilde: "tilde", tilde2: "tilde2",
+};
+
+/** Where `linkCrossingTexts` puts two crossing marks (`x` opens first, `y` second) and a link, whose
+ *  close is `close` and which holds `z` where it stands beside the crossing: inside the link's
+ *  words, with words around them or opening them; right after the link or right before it; and
+ *  each crossing one of its brackets. */
+const LINK_CROSSINGS: readonly (readonly [string, (x: string, y: string, z: string, close: string) => string])[] = [
+  ["inside", (x, y, _z, close) => `[a ${x}b ${y}c d${x} e${y} f${close}`],
+  ["inside-start", (x, y, _z, close) => `[${x}a ${y}b c${x} d${y} e${close} g`],
+  ["after-link", (x, y, z, close) => `[${z}x${z}${close} ${x}a ${y}b c${x} d${y} e`],
+  ["before-link", (x, y, z, close) => `${x}a ${y}b c${x} d${y} [${z}x${z}${close}`],
+  ["across", (x, y, _z, close) => `${x}a [b${x} ${y}c${close} d${y} e`],
+];
+
+/** The link-crossing family: a strikethrough and an emphasis or strong that cross (`CROSSING_PAIRS`),
+ *  in an inline link's words or a full reference's (`[1]: /u` defined after a blank line), beside
+ *  such a link, or across its brackets (`LINK_CROSSINGS`), each text in one holder of
+ *  `MARK_HOLDERS`, the holders taken in turn, with Enter at every caret of its words
+ *  (`exactCarets`). */
+export function linkCrossingTexts(): TextSpec[] {
+  const texts: TextSpec[] = [];
+  for (const [pairAt, [first, second]] of CROSSING_PAIRS.entries()) {
+    for (const [pattern, words] of LINK_CROSSINGS) {
+      for (const [link, close, definitions] of [["inline", "](u)", ""], ["reference", "][1]", "\n\n[1]: /u"]] as const) {
+        const [kind, holder, lead] = MARK_HOLDERS[(texts.length + pairAt) % MARK_HOLDERS.length];
+        const body = words(MARK_LEVELS[first][0], MARK_LEVELS[second][0], MARK_LEVELS[CROSSING_LINK_MARK[second]][0], close);
+        texts.push({
+          exactCarets: Array.from({ length: body.length + 1 }, (_, index) => lead.length + index),
+          id: `${kind}/link-crossing/${holder}-${pattern}-${link}-${first}.${second}`,
+          kind,
+          shape: "link-crossing",
+          text: `${lead}${body}${definitions}`,
+        });
+      }
+    }
+  }
+  return texts;
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -2407,7 +2457,7 @@ export function generateTexts(): TextSpec[] {
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
   texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts(), ...markSplitTexts());
-  texts.push(...markFamilyTexts(), ...tabAuditTexts());
+  texts.push(...markFamilyTexts(), ...tabAuditTexts(), ...linkCrossingTexts());
   return texts;
 }
 
@@ -2916,7 +2966,8 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const markSplit = plans.findIndex(({ spec }) => spec.id.includes("/mark-split/"));
   const markFamily = plans.findIndex(({ spec }) => spec.id.includes("/mark-family/"));
   const tabAudit = plans.findIndex(({ spec }) => spec.id.includes("/tab-audit/"));
-  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily, tabAudit];
+  const linkCrossing = plans.findIndex(({ spec }) => spec.id.includes("/link-crossing/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily, tabAudit, linkCrossing];
   if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
   const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
