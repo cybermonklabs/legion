@@ -10,8 +10,12 @@ import (
 )
 
 // JournalledQueueEntries is the head of each of entries' pull requests the journal wrote, by
-// number: an enqueue intent at that head GitHub did not refuse, with no confirmed dequeue or
-// observed removal of it after, in the same staging.
+// number: an enqueue intent at that head GitHub did not refuse, of a staging still in flight, with
+// no confirmed dequeue or observed removal of it after, in the same staging. A staging ends only
+// once none of its entries is queued (FinishLanding after every member merged, DiscardStaging after
+// its rollback or drain found nothing of it queued), so an entry at the same head after that is
+// someone else's, even where the bot could not read who took its own entry out. discarded_at does
+// not end that: FailLanding sets it before the rollback removes the landing's entries.
 func (s *Store) JournalledQueueEntries(ctx context.Context, repo string, entries []mergebot.QueueEntry) (map[int]string, error) {
 	journalled := map[int]string{}
 	if len(entries) == 0 {
@@ -23,6 +27,7 @@ func (s *Store) JournalledQueueEntries(ctx context.Context, repo string, entries
 	}
 	rows, err := s.pool.Query(ctx, `select distinct e.number, e.head from merge_bot_queue_actions e
 		join unnest($2::int[], $3::text[]) q(number, head) on q.number=e.number and q.head=e.head
+		join merge_bot_stagings s on s.repo=e.repo and s.id=e.staging and s.ended_at is null
 		where e.repo=$1 and e.action='enqueue' and e.failure=''
 		and not exists (select 1 from merge_bot_queue_actions d where d.repo=e.repo and d.staging=e.staging
 			and d.number=e.number and d.head=e.head and d.action in ('dequeue','removed') and d.confirmed_at is not null)`,

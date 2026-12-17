@@ -363,6 +363,11 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
 					return err
 				}
+			} else if !attempted && !enqueue.ConfirmedAt.IsZero() {
+				// Someone else took the entry out: journal that removal, as the rollback does.
+				if _, err := observeQueueRemoval(ctx, store, reads, s, member, enqueue); err != nil {
+					return err
+				}
 			}
 			continue
 		}

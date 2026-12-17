@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge bot's queue sweep treats an entry as its own only while the landing
+  that entered it is in flight. A landing ends only once none of its entries is
+  queued, so a pull request entered again at the same head after that is
+  removed and its issue told, even where the bot could not read who took its
+  own entry out. Drain also journals a removal of one of its entries that it
+  did not make.
+time: 2026-12-17T11:44:53Z
+custom:
+  Issue: merge-bot-landing

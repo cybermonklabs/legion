@@ -48,8 +48,8 @@ type QueueStore interface {
 	// once, for its issue's comment.
 	RecordLandingDeparture(context.Context, StagingLeft) error
 	// JournalledQueueEntries is the head of each of entries' pull requests the journal wrote, by
-	// number: an enqueue intent at that head GitHub did not refuse, with no confirmed removal of it
-	// after.
+	// number: an enqueue intent at that head GitHub did not refuse, of a staging still in flight,
+	// with no confirmed removal of it after.
 	JournalledQueueEntries(ctx context.Context, repo string, entries []QueueEntry) (map[int]string, error)
 	// IntendForeignDequeue journals the removal of an entry the journal did not write before it is
 	// sent, and answers the one unsettled intent of that entry, a new one or one a lost answer left.

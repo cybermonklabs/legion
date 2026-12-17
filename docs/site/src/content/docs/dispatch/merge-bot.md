@@ -442,7 +442,8 @@ confirmations for a UTC day; unconfirmed intents have a null confirmation time.
 
 In land and drain mode the bot is the queue's one writer. At each of its queue reads, at every
 staging step whether or not a landing is in flight, and at a landing's read before its entries, it
-removes each entry no enqueue of its journal wrote, or whose enqueue a confirmed removal followed:
+removes each entry no enqueue of its journal wrote, whose enqueue a confirmed removal followed, or
+whose landing has ended (a landing ends only once none of its entries is queued):
 GitHub lets anyone who can merge enter the queue, and with one App per deployment its timeline
 cannot show who did. It journals the removal before sending it, settles one whose answer was lost
 once a read shows the entry gone, records GitHub's refusal and logs it, and writes on the pull
