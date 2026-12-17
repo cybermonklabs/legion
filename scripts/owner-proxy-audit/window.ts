@@ -1,5 +1,5 @@
 // The audit's window of time, and the UTC days it spans.
-export const DAY_MS = 24 * 3_600_000;
+import { DAY_MS } from "../owner-proxy/graph/day.ts";
 
 export function inside(at: string, from: Date, to: Date): boolean {
   const ms = Date.parse(at);

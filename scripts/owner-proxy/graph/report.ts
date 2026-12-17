@@ -4,6 +4,7 @@ import { type GraphConfig, GraphConfigError, graphConfigOf, parseDuration } from
 import { COST_LINE, costLine, dayOutcomes, type MetricsGet } from "./cost.ts";
 import type { GhGet } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
+import { DAY_MS } from "./day.ts";
 import { type GraphEntry, latestEntries } from "./entry.ts";
 import { field, isStrings } from "./json.ts";
 import { datedFacts, githubHistory, outcomeEvents } from "./outcome.ts";
@@ -30,8 +31,6 @@ export interface ReportDeps {
   now: () => Date;
   out: (line: string) => void;
 }
-
-const DAY_MS = 86_400_000;
 
 /** Why the judge cost is a floor: model calls with no price, or an advisor whose calls no stream prices. */
 function costFloor(unpriced: number, advisor: number): string {

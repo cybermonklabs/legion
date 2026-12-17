@@ -1,5 +1,13 @@
 import { shadowAskAct } from "./ask-marker.ts";
-import { type GraphAct, GraphEntryError, type GraphVerdict, parseJudgedAct } from "./entry.ts";
+import {
+  type GraphAct,
+  type GraphEntry,
+  GraphEntryError,
+  type GraphVerdict,
+  MAX_ID,
+  parseJudgedAct,
+  renderGraphEntry,
+} from "./entry.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { answerOf } from "./judge.ts";
 
@@ -7,19 +15,35 @@ import { answerOf } from "./judge.ts";
 const MAX_SEARCHES = 3;
 export const MAX_NEEDED_ISSUES = 5;
 /**
- * The longest answer an entry takes. Text a record's cited sources fed the judge reaches the day's
- * record document, which Dispatch holds to 1 MiB, and a reason is written there twice (the line
- * and its JSON). The shadow pass's longest answer was an ask of 4,000 characters.
+ * The most UTF-8 bytes an entry the judge's text makes may take in the day's record document,
+ * which Dispatch holds to 1 MiB: text a record's cited sources fed the judge reaches it, and a
+ * backlog day holds a few hundred entries.
  */
-const MAX_REASON = 2_000;
-const MAX_ANSWER = 12_000;
+const MAX_ENTRY_BYTES = 16_384;
+/**
+ * The fields of the entry that the runner, not the judge, sets, each at its widest: so the entry
+ * the runner writes is never larger than the one measured, and the backtest, which knows none of
+ * them, refuses the same answers.
+ */
+const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence" | "reason"> = {
+  kind: "graph_items",
+  id: "i".repeat(MAX_ID),
+  at: new Date(0).toISOString(),
+  session: "s".repeat(MAX_ID),
+  revision: "0".repeat(64),
+  roles: ["owner", "waiting_on"],
+  mode: "shadow",
+  sha_after: null,
+  sha_expected: null,
+  reverse: null,
+};
 /** One Dispatch search a judge asks for in its first round. */
 export interface Search {
   query: string;
   project: string | null;
 }
 
-type JudgeReading =
+export type JudgeReading =
   /** The judge asked for more evidence and gave no verdict. */
   | { kind: "needs"; searches: Search[]; issues: string[] }
   /** The owner reversed the previous act. */
@@ -47,18 +71,59 @@ function searchesOf(value: unknown): Search[] | null {
   return searches;
 }
 
+/**
+ * Why `reading` is too large, or null: the entry the runner writes from it passes the limit, or,
+ * for needs, which make no entry but reach the packet and the next round's prompt, the answer does.
+ */
+function sizeFault(
+  reading: JudgeReading,
+  answer: Record<string, unknown>,
+  item: string
+): string | null {
+  if (reading.kind === "refused") return null;
+  if (reading.kind === "needs") {
+    const bytes = Buffer.byteLength(JSON.stringify(answer), "utf8");
+    return bytes > MAX_ENTRY_BYTES
+      ? `the judge's needs are too large: an answer of ${bytes} bytes, at most ${MAX_ENTRY_BYTES}`
+      : null;
+  }
+  let entry: GraphEntry;
+  if (reading.kind === "act") {
+    const { kind: _, ...judged } = reading;
+    entry = { ...WIDEST, item, state: "final", ...judged };
+  } else {
+    const state = reading.kind === "none" ? "retry" : "reversed";
+    entry = {
+      ...WIDEST,
+      item,
+      state,
+      verdict: null,
+      act: null,
+      evidence: [],
+      reason: reading.reason,
+    };
+  }
+  const bytes = Buffer.byteLength(renderGraphEntry(entry), "utf8");
+  return bytes > MAX_ENTRY_BYTES
+    ? `the judge's answer is too large: its entry would take ${bytes} bytes of the day's record, at most ${MAX_ENTRY_BYTES}`
+    : null;
+}
+
 /** Reads one judge's reply: its JSON answer, normalised for `item` in `recordsProject`. */
 export function readJudgeAnswer(text: string, item: string, recordsProject: string): JudgeReading {
   const answer = answerOf(text);
   if (answer === null) return { kind: "refused", reason: "the judge gave no JSON answer" };
-  const reasonLength = stringField(answer, "reason").length;
-  const answerLength = JSON.stringify(answer).length;
-  if (reasonLength > MAX_REASON || answerLength > MAX_ANSWER) {
-    return {
-      kind: "refused",
-      reason: `the judge's answer is too long: a reason of ${reasonLength} characters (at most ${MAX_REASON}) in an answer of ${answerLength} (at most ${MAX_ANSWER})`,
-    };
-  }
+  const reading = readAnswer(answer, item, recordsProject);
+  const fault = sizeFault(reading, answer, item);
+  return fault === null ? reading : { kind: "refused", reason: fault };
+}
+
+/** The reading of a judge's JSON answer, before `sizeFault` weighs it. */
+function readAnswer(
+  answer: Record<string, unknown>,
+  item: string,
+  recordsProject: string
+): JudgeReading {
   const verdict = answer.verdict ?? null;
   const needs = answer.needs;
   const searches = searchesOf(field(needs, "search"));

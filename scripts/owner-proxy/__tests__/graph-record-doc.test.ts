@@ -4,6 +4,7 @@ import { sha256Hex } from "../graph/frontmatter.ts";
 import {
   appendRecordEntry,
   type RecordDeps,
+  readDayRecord,
   readRecordEntries,
   recordName,
   recordSlug,
@@ -342,5 +343,39 @@ test("Dispatch's refusal of a document too large to store ends the sends, named 
     full: false,
     reason:
       "3 sends were refused, the last: CAP_EXCEEDED: options is 1 over the 8-item limit (9/8)",
+  });
+});
+
+test("an artifact under the day's slug whose kind is not doc is not read as the day's record", async () => {
+  const docs = new DispatchDocuments();
+  docs.put(
+    "REC",
+    NAME,
+    `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`
+  );
+  const metaPath = `/api/v1/projects/REC/artifacts/${SLUG}`;
+  const kinded = (kind: string): RecordDeps => {
+    const deps = depsOf(docs);
+    const get = deps.dispatchGet;
+    deps.dispatchGet = async (path) => {
+      const answer = await get(path);
+      if (path !== metaPath) return answer;
+      return { ...answer, body: { ...(answer.body as Record<string, unknown>), kind } };
+    };
+    return deps;
+  };
+  const why = `${NAME} of project REC cannot be read: ${metaPath} answered no document`;
+  await expect(readDayRecord(kinded("file").dispatchGet, "REC", DAY)).rejects.toThrow(why);
+  expect(await appendRecordEntry(kinded("file"), "REC", CLOSED)).toEqual({
+    ok: false,
+    sends: 0,
+    full: false,
+    reason: why,
+  });
+  expect(docs.calls).toEqual([]);
+  // Control: the same answer of kind doc is the day's record, which holds the listed entry.
+  expect(await readDayRecord(kinded("doc").dispatchGet, "REC", DAY)).toEqual({
+    entries: [LISTED],
+    bad: [],
   });
 });

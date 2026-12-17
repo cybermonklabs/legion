@@ -58,8 +58,13 @@ const VERDICTS: readonly GraphVerdict[] = ["close", "link", "hand_on", "ask"];
 const CLOSE_STATUSES: readonly CloseStatus[] = ["completed", "answered", "decided", "closed"];
 const STATES: readonly EntryState[] = ["in_progress", "final", "retry", "unknown", "reversed"];
 const HASH = /^[0-9a-f]{64}$/;
-/** Within ctx's 128-character session id once `owner-proxy.graph_items.` is put before it. */
-const ID = /^[A-Za-z0-9._:-]{1,100}$/;
+/**
+ * The longest id, within ctx's 128-character session id once `owner-proxy.graph_items.` is put
+ * before it, and the longest session, so the answer's size limit can measure an entry at its widest.
+ */
+export const MAX_ID = 100;
+const ID = new RegExp(`^[A-Za-z0-9._:-]{1,${MAX_ID}}$`);
+const ID_FORM = `1 to ${MAX_ID} ASCII letters, digits, '.', '_', ':' or '-'`;
 /** `toISOString`'s form: the latest entry is chosen by comparing `at` as text, so one form only. */
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -195,13 +200,13 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   const raw = objectOf(value, "entry");
   if (raw.kind !== "graph_items") fail("entry.kind must be graph_items");
   const id = stringOf(raw.id, "entry.id");
-  if (!ID.test(id)) fail("entry.id must be 1 to 100 ASCII letters, digits, '.', '_', ':' or '-'");
+  if (!ID.test(id)) fail(`entry.id must be ${ID_FORM}`);
   const at = stringOf(raw.at, "entry.at");
   if (!AT.test(at) || Number.isNaN(Date.parse(at))) {
     fail("entry.at must be an RFC 3339 UTC time with milliseconds, as toISOString writes it");
   }
   const session = stringOf(raw.session, "entry.session");
-  if (session === "") fail("entry.session must not be empty");
+  if (!ID.test(session)) fail(`entry.session must be ${ID_FORM}`);
   const item = stringOf(raw.item, "entry.item");
   if (!item.endsWith(".md")) fail("entry.item must be a record path ending .md");
   const roles = stringsOf(raw.roles, "entry.roles").map((r) => oneOf(r, ROLES, "entry.roles"));

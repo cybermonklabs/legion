@@ -1,6 +1,7 @@
 import { captureCommand } from "./commands.ts";
 import type { GhGet } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
+import { DAY_MS } from "./day.ts";
 import type { GraphEntry } from "./entry.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
 import { asObject, field, listField, stringField, stringsField } from "./json.ts";
@@ -91,9 +92,8 @@ interface OutcomeReading {
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
 const PROXY_SESSION = "owner-proxy.graph_items.";
 const SECOND = 1000;
-const DAY = 24 * 60 * 60 * SECOND;
 /** An outcome counts for a verdict only when it shows within this long after the verdict. */
-export const OUTCOME_WINDOW_MS = 7 * DAY;
+export const OUTCOME_WINDOW_MS = 7 * DAY_MS;
 const GIT_TIMEOUT_MS = 60_000;
 const PAGE = 100;
 

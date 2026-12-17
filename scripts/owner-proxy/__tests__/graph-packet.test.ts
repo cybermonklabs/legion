@@ -354,31 +354,48 @@ test("a skipped read is visible in the packet, not just in the builder's return 
   ]);
 });
 
-test("an ARCHITECTURE.md that answers 404 is named in skipped as unread, and one that answers 200 is written", async () => {
+/** `deps()` whose GitHub answers acme/app#4 with `issue` and its ARCHITECTURE.md with `file`. */
+function githubAnswering(issue: number, file: number): PacketDeps {
   const base = deps();
-  const architecture = (status: number) =>
-    deps({
-      gh: async (path) =>
-        path === "repos/acme/app/contents/ARCHITECTURE.md"
-          ? {
-              status,
-              body:
-                status === 200
-                  ? { content: Buffer.from("# Architecture\n").toString("base64") }
-                  : {},
-            }
-          : base.gh(path),
-    });
-  const absent = await buildPacket(work({ entry_id: "arch-404" }), architecture(404), root);
+  return deps({
+    gh: async (path) => {
+      if (path === "repos/acme/app/contents/ARCHITECTURE.md") {
+        const content = Buffer.from("# Architecture\n").toString("base64");
+        return { status: file, body: file === 200 ? { content } : {} };
+      }
+      if (path === "repos/acme/app/issues/4" && issue !== 200) return { status: issue, body: {} };
+      return base.gh(path);
+    },
+  });
+}
+
+test("an ARCHITECTURE.md that answers 404 is absent when a read of its repository answered 200, and named unread when none did", async () => {
+  const absent = await buildPacket(
+    work({ entry_id: "arch-absent" }),
+    githubAnswering(200, 404),
+    root
+  );
   const status = JSON.parse(readFileSync(join(absent.dir, "packet-status.json"), "utf8"));
-  const named = status.skipped.filter((s: string) => s.startsWith("ARCHITECTURE.md of acme/app: "));
-  expect(named).toHaveLength(1);
-  expect(named[0]).toContain("404");
-  expect(absent.skipped).toEqual(status.skipped);
+  expect(status.skipped).toEqual([]);
+  expect(absent.skipped).toEqual([]);
   expect(readdirSync(absent.dir)).not.toContain("architecture-acme-app.md");
 
-  const read = await buildPacket(work({ entry_id: "arch-200" }), architecture(200), root);
-  expect(read.skipped.some((s) => s.startsWith("ARCHITECTURE.md"))).toBe(false);
+  // The issue read of the same repository failed, so the 404 may be GitHub refusing access.
+  const unread = await buildPacket(
+    work({ entry_id: "arch-unread" }),
+    githubAnswering(404, 404),
+    root
+  );
+  const unreadStatus = JSON.parse(readFileSync(join(unread.dir, "packet-status.json"), "utf8"));
+  expect(unreadStatus.skipped).toEqual([
+    "github acme/app#4: answered 404",
+    expect.stringMatching(/^ARCHITECTURE\.md of acme\/app: answered 404, .*\bunread\b/),
+  ]);
+  expect(unread.skipped).toEqual(unreadStatus.skipped);
+  expect(readdirSync(unread.dir)).not.toContain("architecture-acme-app.md");
+
+  const read = await buildPacket(work({ entry_id: "arch-200" }), githubAnswering(200, 200), root);
+  expect(read.skipped).toEqual([]);
   expect(readFileSync(join(read.dir, "architecture-acme-app.md"), "utf8")).toBe("# Architecture\n");
 });
 
@@ -416,23 +433,23 @@ The pull request is https://github.com/acme/app/pull/9, and the earlier question
 dispatch://REC/artifact/daily-md/ask/01930000-0000-7000-8000-0000000000a1.
 `;
 
-test("a GitHub item and a Dispatch ask the record names only in its text are read, with the repository's ARCHITECTURE.md", async () => {
-  const base = deps();
-  const run: RunCtx = async (args, options) =>
+/** `base`'s ctx, but `record show` shows `text`. */
+function showing(text: string, base: PacketDeps): RunCtx {
+  return async (args, options) =>
     args[1] === "record" && args[2] === "show"
       ? ok(
           JSON.stringify({
             version: 1,
             command: "record show",
-            data: {
-              path: args[3],
-              sha256: sha256Hex(NAMED_RECORD),
-              text: NAMED_RECORD,
-              frontmatter: { status: "open" },
-            },
+            data: { path: args[3], sha256: sha256Hex(text), text, frontmatter: { status: "open" } },
           })
         )
       : base.run(args, options);
+}
+
+test("a GitHub item and a Dispatch ask the record names only in its text are read, with the repository's ARCHITECTURE.md", async () => {
+  const base = deps();
+  const run = showing(NAMED_RECORD, base);
   const architecture = Buffer.from("# Architecture\n\nPrefer the standard tool.\n").toString(
     "base64"
   );
@@ -497,6 +514,45 @@ test("a GitHub item and a Dispatch ask the record names only in its text are rea
   });
 });
 
+test("a cited ask whose answer carries another id is skipped and named, never written as that ask", async () => {
+  const cited = "01930000-0000-7000-8000-0000000000a1";
+  const base = deps();
+  const answering = (id: string) =>
+    deps({
+      run: showing(NAMED_RECORD, base),
+      dispatchGet: async (path) =>
+        path === `/api/v1/asks/${cited}`
+          ? {
+              status: 200,
+              body: {
+                ask: {
+                  id,
+                  state: "answered",
+                  question: "Keep it?",
+                  answer: { selected: ["Drop"] },
+                },
+              },
+            }
+          : base.dispatchGet(path),
+    });
+  const revision = sha256Hex(NAMED_RECORD);
+  const other = await buildPacket(
+    work({ entry_id: "ask-other", revision }),
+    answering("01930000-0000-7000-8000-0000000000b2"),
+    root
+  );
+  expect(other.skipped.filter((s) => s.startsWith(`ask ${cited}: `))).toHaveLength(1);
+  const status = JSON.parse(readFileSync(join(other.dir, "packet-status.json"), "utf8"));
+  expect(status.skipped).toEqual(other.skipped);
+  expect(readdirSync(other.dir).filter((name) => name.startsWith("ask-"))).toEqual([]);
+  // Control: the same answer carrying the cited id is written as that ask.
+  const own = await buildPacket(work({ entry_id: "ask-own", revision }), answering(cited), root);
+  expect(own.skipped.some((s) => s.startsWith("ask "))).toBe(false);
+  expect(readdirSync(own.dir).filter((name) => name.startsWith("ask-"))).toEqual([
+    `ask-${cited}.json`,
+  ]);
+});
+
 test("a thread cut to its newest part is named in the packet's status, and the packet text holds every file", async () => {
   const base = deps();
   const long = "x".repeat(70_000);
@@ -556,21 +612,7 @@ Body.
 
 test("a cited pointer that starts with - never reaches ctx, and its thread read fails naming it", async () => {
   const base = deps();
-  const run: RunCtx = async (args, options) =>
-    args[1] === "record" && args[2] === "show"
-      ? ok(
-          JSON.stringify({
-            version: 1,
-            command: "record show",
-            data: {
-              path: args[3],
-              sha256: sha256Hex(FLAG_RECORD),
-              text: FLAG_RECORD,
-              frontmatter: { status: "open" },
-            },
-          })
-        )
-      : base.run(args, options);
+  const run = showing(FLAG_RECORD, base);
   const packet = await buildPacket(
     work({ entry_id: "flag-1", revision: sha256Hex(FLAG_RECORD) }),
     deps({ run }),

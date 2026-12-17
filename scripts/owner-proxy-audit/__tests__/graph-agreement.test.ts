@@ -287,6 +287,19 @@ test("no scored case is unknown, never a score", async () => {
   expect(run.out.join("\n")).toContain("UNKNOWN");
 }, 30_000);
 
+test("a judge whose setup fails, as with no omp to run, gives each case a failed answer, counted as failed and never scored", async () => {
+  const judge = caseJudge(async () => {
+    throw new Error("no omp on PATH");
+  });
+  const run = await backtest([], undefined, [], { judge });
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.code).toBe(2);
+  expect(run.out.join("\n")).toContain("UNKNOWN");
+  expect(report).toContain("that failed 2;");
+  expect(report.match(/: failed: Error: no omp on PATH\. Packet: /g)).toHaveLength(2);
+}, 30_000);
+
 test("the report names an unpriced judge run as unpriced, not as one that had a tool", async () => {
   const run = await backtest([], () =>
     answer("hand_on", {

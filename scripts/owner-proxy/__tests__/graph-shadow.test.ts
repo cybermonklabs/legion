@@ -376,6 +376,39 @@ test("a first-round need is served from Dispatch and the judge chooses in its se
   expect(entries().find((e) => e.item === A && e.state === "final")?.verdict).toBe("link");
 });
 
+test("a judge's search scoped to a project not in the project list is served unscoped, never sent with that project", async () => {
+  const headers: string[] = [];
+  const search = [
+    { query: "renew contract", project: "ZETA" },
+    // Control: a project in the list scopes its search.
+    { query: "renewal owner", project: "ACME" },
+  ];
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({ text: fenced({ verdict: null, needs: { search } }) }),
+        (dir) => {
+          for (const name of ["search-1.md", "search-2.md"]) {
+            headers.push(readFileSync(join(dir, name), "utf8").split("\n")[0] as string);
+          }
+          return { text: fenced(CLOSE) };
+        },
+      ],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls.filter((call) => call.startsWith("dispatch search"))).toEqual([
+    "dispatch search renew contract",
+    "dispatch search renewal owner in ACME",
+  ]);
+  expect(headers).toEqual([
+    "# dispatch search renew contract",
+    "# dispatch search renewal owner (project ACME)",
+  ]);
+});
+
 test.each([
   [
     "a judge that asked for a local file outside its packet",
@@ -515,6 +548,20 @@ test.each([
     "retry",
     NO_LINE,
   ],
+  [
+    "its line names an entry whose id starts with that entry's",
+    `\n${REVERSED_LINE}0\n`,
+    "retry",
+    NO_LINE,
+  ],
+  [
+    "its line lacks a word",
+    `\nReversed at the owner's word: owner entry ${EARLIER_ACT}\n`,
+    "retry",
+    NO_LINE,
+  ],
+  ["its line has more text after it", `\n${REVERSED_LINE} once Ada signs\n`, "retry", NO_LINE],
+  ["its line has text before it", `\nNot yet. ${REVERSED_LINE}\n`, "retry", NO_LINE],
   [
     // The record's frontmatter is the graph's, not the owner's words in the body.
     "its line is only in the frontmatter",
@@ -734,13 +781,13 @@ test("a project row with no default_repo key is a project with no repository, ne
   expect(wakes().at(-1)?.ok).toBe(true);
 });
 
-test("concurrent judges append complete lines to the same log, at the largest an answer may make", async () => {
-  // 2,000 is the longest reason an answer may give, and the evidence brings each answer near 12,000.
-  const reasonA = "A".repeat(2_000);
-  const reasonB = "B".repeat(2_000);
+test("concurrent judges append complete lines to the same log, near the largest an entry may be", async () => {
+  // The evidence is only in the entry's JSON, so the log's line is most of the entry's 16 KiB.
+  const reasonA = "A".repeat(1_000);
+  const reasonB = "B".repeat(1_000);
   const evidence = Array.from(
-    { length: 9 },
-    (_, i) => `https://example.org/${String(i).repeat(990)}`
+    { length: 13 },
+    (_, i) => `https://example.org/${String.fromCharCode(97 + i).repeat(990)}`
   );
   const h = harness({
     answers: {
@@ -751,7 +798,9 @@ test("concurrent judges append complete lines to the same log, at the largest an
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   const finals = byItem(entries().filter((e) => e.state === "final"));
   expect(finals.map((e) => e.reason)).toEqual([reasonA, reasonB]);
-  expect(finals.every((e) => e.evidence.length === 9)).toBe(true);
+  expect(finals.every((e) => e.evidence.length === 13)).toBe(true);
+  const lines = readFileSync(join(state, "entries.jsonl"), "utf8").split("\n");
+  expect(Math.max(...lines.map((line) => Buffer.byteLength(line, "utf8")))).toBeGreaterThan(14_000);
 });
 
 test("overlapping wakes cannot both reserve the same two judge slots", async () => {
@@ -891,6 +940,10 @@ test.each([
   ],
   ["an act of another type than the verdict", fenced({ ...CLOSE, verdict: "link" })],
   ["an ask with no question", fenced({ ...ASK, act: { ...ASK.act, question: "" } })],
+  [
+    "an act whose entry passes 16 KiB in 3-byte characters, its reason under 2,000 characters",
+    fenced({ ...CLOSE, reason: "\u2603".repeat(1_999), evidence: ["\u2603".repeat(2_000)] }),
+  ],
 ])("the runner and the backtest refuse the same answer: %s", async (_name, text) => {
   const backtest = refusalOf({ verdict: null, text, excluded: null, models: [] }, A, "REC");
   expect(backtest).not.toBeNull();

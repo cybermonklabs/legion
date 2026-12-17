@@ -1,4 +1,5 @@
 import type { CommandResult } from "./commands.ts";
+import { DAY_MS } from "./day.ts";
 import { asObject, field, listField, stringField } from "./json.ts";
 import type {
   OutcomeEvent,
@@ -27,7 +28,6 @@ export type MetricsGet = (
 
 const COST_METRIC = "ctx-agent-cost-usd";
 export const COST_LINE = "graph_items cost per acted-on item:";
-const DAY_MS = 86_400_000;
 const EPOCH = new Date(0).toISOString();
 /** How many record histories are read at once. */
 const HISTORY_READS = 8;

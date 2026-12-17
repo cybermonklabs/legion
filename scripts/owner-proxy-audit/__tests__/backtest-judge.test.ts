@@ -19,7 +19,7 @@ afterEach(() => {
   }
 });
 
-test("an answer the runner would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs, malformed needs, no JSON", () => {
+test("an answer the runner would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs, malformed needs, an entry too large, no JSON", () => {
   const refused = [
     { ...CLOSE_ANSWER, act: undefined },
     { ...CLOSE_ANSWER, act: { ...CLOSE_ANSWER.act, status: "finished" } },
@@ -28,6 +28,8 @@ test("an answer the runner would refuse is never scored: a bad act, an empty or 
     askAnswer(`\n${graphAskLine(ITEM)}\n`),
     { ...CLOSE_ANSWER, needs: { search: ["acme renewal"], issues: [] } },
     { verdict: null, act: null, needs: { search: "acme renewal" } },
+    // A reason under 2,000 characters whose entry passes 16 KiB in 3-byte characters.
+    { ...CLOSE_ANSWER, reason: "\u2603".repeat(1_999), evidence: ["\u2603".repeat(2_000)] },
   ];
   for (const json of refused) expect(refusalOf(judgedAs(json), ITEM, "ACME")).not.toBeNull();
   const prose = { verdict: null, text: "Done.", excluded: null, models: [] };

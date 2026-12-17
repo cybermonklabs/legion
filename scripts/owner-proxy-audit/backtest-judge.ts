@@ -78,12 +78,12 @@ export async function caseJudgeRequest(input: {
 }
 
 /** The answer of a judge that could not run, which is counted as failed, never scored. */
-export function failedAnswer(why: string): JudgeAnswer {
+function failedAnswer(why: string): JudgeAnswer {
   return { verdict: null, text: "", excluded: { as: "failed", why }, models: [] };
 }
 
 /** Runs one case's judge, once its effective settings show no advisor and no memory. */
-export async function askPacketJudge(request: JudgeRequest, prompt: string): Promise<JudgeAnswer> {
+async function askPacketJudge(request: JudgeRequest, prompt: string): Promise<JudgeAnswer> {
   const settings = await checkJudge(request);
   if (settings !== null) return failedAnswer(`the judge is not isolated: ${settings}`);
   return judgeAnswerOf(await runJudge(request, prompt, GRAPH_JUDGE_LIMIT_MS));

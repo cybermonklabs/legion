@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
-import { readJudgeAnswer } from "../graph/answer.ts";
+import { type JudgeReading, readJudgeAnswer } from "../graph/answer.ts";
 import { graphAskLine } from "../graph/ask-marker.ts";
-import type { GraphAct, GraphVerdict } from "../graph/entry.ts";
+import {
+  type GraphAct,
+  type GraphEntry,
+  type GraphVerdict,
+  renderGraphEntry,
+} from "../graph/entry.ts";
 
 const ITEM = "questions/a.md";
 
@@ -31,46 +36,92 @@ test("a reply with no JSON answer is refused", () => {
   });
 });
 
+const SNOWMAN = "\u2603";
+const LIMIT = 16_384;
+
+/**
+ * The bytes `fields` make as an entry of the day's record, with the runner's own fields at their
+ * widest: an id and a session of 100 characters, and both roles.
+ */
+function widestBytes(fields: Pick<GraphEntry, "state" | "reason"> & Partial<GraphEntry>): number {
+  const entry: GraphEntry = {
+    kind: "graph_items",
+    id: "i".repeat(100),
+    at: "2026-12-10T00:00:00.000Z",
+    session: "s".repeat(100),
+    item: ITEM,
+    revision: "0".repeat(64),
+    roles: ["owner", "waiting_on"],
+    mode: "shadow",
+    verdict: null,
+    act: null,
+    evidence: [],
+    sha_after: null,
+    sha_expected: null,
+    reverse: null,
+    ...fields,
+  };
+  return Buffer.byteLength(renderGraphEntry(entry), "utf8");
+}
+
+function expectTooLarge(reading: JudgeReading, bytes: number) {
+  expect(reading).toEqual({ kind: "refused", reason: expect.stringContaining(`${bytes} bytes`) });
+  // The refusal's own reason is short, so its retry entry is small.
+  expect(reading.kind === "refused" && reading.reason.length).toBeLessThan(200);
+}
+
+test("an act whose entry is 16,384 bytes, mostly of 3-byte characters, is read; one byte more is refused", () => {
+  const snowmen = { ...CLOSE, reason: SNOWMAN.repeat(2_500) };
+  // Evidence is only in the entry's JSON, so each character of it adds one byte.
+  const pad =
+    LIMIT - widestBytes({ state: "final", ...snowmen, evidence: [...CLOSE.evidence, ""] });
+  const exact = { ...snowmen, evidence: [...CLOSE.evidence, "x".repeat(pad)] };
+  const over = { ...snowmen, evidence: [...CLOSE.evidence, "x".repeat(pad + 1)] };
+  expect(widestBytes({ state: "final", ...exact })).toBe(LIMIT);
+  expect(read(exact)).toEqual({ kind: "act", ...exact });
+  expectTooLarge(read(over), LIMIT + 1);
+});
+
+test("an act within the old character limits whose entry passes 16,384 bytes in 3-byte characters is refused", () => {
+  const answer = {
+    ...CLOSE,
+    reason: SNOWMAN.repeat(1_999),
+    evidence: [...CLOSE.evidence, SNOWMAN.repeat(2_000)],
+  };
+  // A reason under 2,000 characters in an answer under 12,000.
+  expect(JSON.stringify(answer).length).toBeLessThan(12_000);
+  const bytes = widestBytes({ state: "final", ...answer });
+  expect(bytes).toBeGreaterThan(LIMIT);
+  expectTooLarge(read(answer), bytes);
+});
+
 test.each([
-  // A reason is written twice, on the record line and in its JSON, so it has the tighter limit.
-  ["a reason past 2,000 characters", { verdict: null, reason: "x".repeat(2_001) }],
-  [
-    "a reversal whose reason is past 2,000 characters",
-    { verdict: null, reversed: true, reason: "x".repeat(2_001) },
-  ],
-  ["an act whose reason is past 2,000 characters", { ...CLOSE, reason: "x".repeat(2_001) }],
-  [
-    "an ask past 12,000 characters",
-    {
-      verdict: "ask",
-      act: {
-        type: "ask",
-        question: "Send it?",
-        options: [{ label: "Done", description: "Sent." }],
-        drafts: ["y".repeat(12_001)],
-      },
-      evidence: [],
-      reason: "Only the owner can send it.",
-    },
-  ],
-])(
-  "%s is refused, so text a cited source fed the judge cannot fill the day's record",
-  (_name, answer) => {
-    const reading = read(answer);
-    expect(reading.kind).toBe("refused");
-    expect(reading.kind === "refused" && reading.reason).toMatch(/too long/);
-    // The refusal's own reason is short, so its retry entry is small.
-    expect(reading.kind === "refused" && reading.reason.length).toBeLessThan(200);
+  ["a retry for no act", "retry", {}, "none"],
+  ["a reversal", "reversed", { reversed: true }, "reversed"],
+] as const)(
+  "%s whose entry passes 16,384 bytes is refused, so text a cited source fed the judge cannot fill the day's record",
+  (_name, state, claim, kind) => {
+    // The reason is on the entry's line and in its JSON, so each 3-byte character adds six bytes.
+    let n = 2_800;
+    while (widestBytes({ state, reason: SNOWMAN.repeat(n) }) > LIMIT) n -= 1;
+    const within = SNOWMAN.repeat(n);
+    const past = SNOWMAN.repeat(n + 1);
+    expect(read({ verdict: null, ...claim, reason: within })).toEqual({ kind, reason: within });
+    expectTooLarge(
+      read({ verdict: null, ...claim, reason: past }),
+      widestBytes({ state, reason: past })
+    );
   }
 );
 
-test("an answer at the limits is read", () => {
-  // Control for the limits above: the largest answer the shadow pass saw was an ask of 4,000.
-  expect(read({ verdict: null, reason: "x".repeat(2_000) })).toEqual({
-    kind: "none",
-    reason: "x".repeat(2_000),
-  });
-  expect(read({ ...CLOSE, reason: "x".repeat(2_000) }).kind).toBe("act");
+test("needs, which make no entry, are held to 16,384 bytes of answer", () => {
+  const needs = (query: string) => ({ verdict: null, needs: { search: [query] } });
+  const bytes = (query: string) => Buffer.byteLength(JSON.stringify(needs(query)), "utf8");
+  let n = 5_500;
+  while (bytes(SNOWMAN.repeat(n)) > LIMIT) n -= 1;
+  expect(read(needs(SNOWMAN.repeat(n))).kind).toBe("needs");
+  const past = SNOWMAN.repeat(n + 1);
+  expectTooLarge(read(needs(past)), bytes(past));
 });
 
 test.each([

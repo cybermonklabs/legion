@@ -17,6 +17,7 @@ import { writeFile } from "node:fs/promises";
 import { captureCommand, dispatchApiAnswer, ghAnswer } from "../owner-proxy/graph/commands.ts";
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
+import { DAY_MS } from "../owner-proxy/graph/day.ts";
 import { type GraphEntry, type GraphVerdict, latestEntries } from "../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
 import { field } from "../owner-proxy/graph/json.ts";
@@ -29,7 +30,7 @@ import { noteBadLines, readRecords } from "./records.ts";
 import { checkJudgeRuns, runnerActors } from "./runner-state.ts";
 import { readSnapshot } from "./snapshot.ts";
 import { checkTranscripts } from "./transcripts.ts";
-import { DAY_MS, daysOf, inside } from "./window.ts";
+import { daysOf, inside } from "./window.ts";
 
 export interface AuditDeps {
   /** A ctx runner bound to one server, as `spawnCtx` makes it. */

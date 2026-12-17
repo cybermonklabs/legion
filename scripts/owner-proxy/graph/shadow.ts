@@ -13,6 +13,7 @@ import {
 } from "./config.ts";
 import { type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
+import { DAY_MS } from "./day.ts";
 import { type GraphEntry, latestEntries, parseGraphEntry, renderGraphEntry } from "./entry.ts";
 import { FRONTMATTER } from "./frontmatter.ts";
 import { field, isStrings, stringField } from "./json.ts";
@@ -82,7 +83,6 @@ const RUNNER_SESSION = "graph-shadow-runner";
  */
 export const RUNNER_CTX_SESSION = "owner-proxy.graph_items.shadow-runner";
 const SEARCH_BYTES = 8_000;
-const DAY_MS = 86_400_000;
 
 /** Adds reads that failed or were cut after the packet was built to its `packet-status.json`. */
 async function addPacketStatus(dir: string, skipped: string[], cut: string[]): Promise<void> {

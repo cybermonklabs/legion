@@ -68,10 +68,22 @@ test.each([
   ["mode", "off"],
   ["revision", "abc"],
   ["id", ""],
+  ["id", "i".repeat(101)],
+  ["session", ""],
+  ["session", "s".repeat(101)],
+  ["session", "judge session"],
   ["roles", []],
   ["kind", "approvals"],
 ])("refuses %s = %j", (field, value) => {
   expect(() => parseGraphEntry({ ...entry({}), [field]: value })).toThrow(GraphEntryError);
+});
+
+test("an id and a session of 100 characters are taken, as omp's session ids and the runner's are", () => {
+  const widest = entry({ id: "i".repeat(100), session: "s".repeat(100) });
+  expect(parseGraphEntry(widest)).toEqual(widest);
+  for (const session of ["01930000-0000-7000-8000-0000000000ff", "graph-shadow-runner"]) {
+    expect(parseGraphEntry(entry({ session })).session).toBe(session);
+  }
 });
 
 test("a final entry needs a verdict and an act", () => {

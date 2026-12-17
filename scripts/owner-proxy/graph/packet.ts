@@ -294,7 +294,11 @@ export async function buildPacket(
     const read = await deps.dispatchGet(`/api/v1/asks/${id}`);
     const ask = field(read.body, "ask");
     if (read.status !== 200 || stringField(ask, "id") !== id) {
-      skipped.push(`ask ${id}: answered ${read.status}`);
+      skipped.push(
+        read.status === 200
+          ? `ask ${id}: answered no ask of that id`
+          : `ask ${id}: answered ${read.status}`
+      );
       continue;
     }
     const answer = field(ask, "answer") ?? null;
@@ -319,6 +323,9 @@ export async function buildPacket(
     ...keys.map((key) => key.split("-")[0] as string),
   ]);
   const repos = new Set<string>();
+  // GitHub answers 404 both for an absent file and for a repository the token may not see; a read
+  // of the repository that answered 200 shows the token sees it, so a 404 there means absent.
+  const visible = new Set<string>();
   for (const ref of githubRefs) {
     const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
     if (match === null) continue;
@@ -327,14 +334,16 @@ export async function buildPacket(
       repo: match[2] as string,
       number: Number(match[3]),
     };
-    const project = deps.repoProjects.get(`${pr.owner}/${pr.repo}`.toLowerCase());
+    const repo = `${pr.owner}/${pr.repo}`;
+    const project = deps.repoProjects.get(repo.toLowerCase());
     if (project !== undefined) projects.add(project);
-    repos.add(`${pr.owner}/${pr.repo}`);
-    const read = await deps.gh(`repos/${pr.owner}/${pr.repo}/issues/${pr.number}`);
+    repos.add(repo);
+    const read = await deps.gh(`repos/${repo}/issues/${pr.number}`);
     if (read.status !== 200) {
       skipped.push(`github ${ref}: answered ${read.status}`);
       continue;
     }
+    visible.add(repo);
     const body = asObject(read.body);
     if (body === null) {
       skipped.push(`github ${ref}: answered no JSON object`);
@@ -376,9 +385,11 @@ export async function buildPacket(
   for (const repo of [...repos].slice(0, MAX_ARCHITECTURES)) {
     const read = await deps.gh(`repos/${repo}/contents/ARCHITECTURE.md`);
     if (read.status === 404) {
-      skipped.push(
-        `ARCHITECTURE.md of ${repo}: answered 404, which GitHub answers both when the file is absent and when it refuses access, so the file is unread, not known to be absent`
-      );
+      if (!visible.has(repo)) {
+        skipped.push(
+          `ARCHITECTURE.md of ${repo}: answered 404, which GitHub answers both when the file is absent and when it refuses access, so the file is unread, not known to be absent`
+        );
+      }
       continue;
     }
     const content = field(read.body, "content");

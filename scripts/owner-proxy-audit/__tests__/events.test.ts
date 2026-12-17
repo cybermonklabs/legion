@@ -252,3 +252,20 @@ test("check-shadow reads the window as before once the log's horizon is past --u
   expect(r.output).not.toContain("safe horizon");
   expect(r.code).toBe(0);
 });
+
+test("check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole", async () => {
+  // After event 20 the log holds events 30 to 60 and 996 operator comments of the window: one full
+  // page of 1,000, all before --until, and then nothing.
+  const page = Array.from({ length: 996 }, (_, i) =>
+    comment(100 + i, "2026-12-10T06:00:00.000000Z", OPERATOR)
+  );
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+    events: [...EVENTS.filter((e) => e.created_at < "2026-12-11"), ...page],
+    records: SHADOW,
+  });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  const gap = r.output.split("\n").find((line) => line.includes("safe horizon"));
+  expect(gap).toStartWith("UNKNOWN: ");
+  expect(gap).toContain("event 1095 made 2026-12-10T06:00:00.000000Z");
+  expect(r.code).toBe(2);
+});
