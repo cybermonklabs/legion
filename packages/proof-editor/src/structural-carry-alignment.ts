@@ -12,9 +12,16 @@ import type { ItemId, ItemRange } from "./item-ranges";
 
 /**
  * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
- * content is gone, so it matches any character. No character's key is empty.
+ * content is gone, so it matches any character. No character's key is empty. A tombstone stands
+ * inside a text, so it never held an inline node: an inline node's key, `<name attributes>`, is
+ * longer than any character's, and a wildcard does not match it.
  */
 export const WILDCARD = "";
+
+/** Whether `key` is an inline node's rather than a character's. */
+function isInlineKey(key: string): boolean {
+  return key.length > 2 && key.startsWith("<");
+}
 
 /**
  * The most entries one alignment's table may hold: (m+1)·(n+1) for a unit of m tokens and its
@@ -525,7 +532,7 @@ function alignBand(
       }
       const matched = target[j - 1];
       const wildcard = matched.key === WILDCARD;
-      if (wildcard || matched.key === token.key) {
+      if ((wildcard && !isInlineKey(token.key)) || matched.key === token.key) {
         const c = diagCount + (token.own ? SCALE : SCALE + 1);
         const other = !wildcard && marks.target[j - 1] !== tokenMarks;
         const a = diagUnlike + (other ? 1 : 0);

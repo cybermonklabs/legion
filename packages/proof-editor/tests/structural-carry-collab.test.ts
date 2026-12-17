@@ -1985,6 +1985,42 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
   }
 });
 
+describe("a hard break Bob inserted is carried where Alice's copy holds collected format items", () => {
+  // Alice's emphasized letter makes her copy write format items that the same transaction
+  // collects; each reaches Bob's page as a tombstone, which matches any character but held no
+  // inline node, so his break stays unmatched and is carried.
+  for (const relay of ["sender", "room"] as const) {
+    for (const via of VIAS) {
+      for (const order of ORDERS) {
+        test(`in aed Bob puts a hard break at the start and deletes a, e and d; Alice types an emphasized c after a and a at the start, Tabs and types a at the end, ${order}, through the ${relay} relay, ${via}: <hardbreak>aca`, async () => {
+          await withRoom(
+            "- first\n- aed\n- last\n",
+            { author: SEED_AUTHOR, relay },
+            async (room) => {
+              const unitId = await deleteBesideATab(
+                room,
+                bobEdits(["break", 0], 1, 1, 1),
+                "aed",
+                relay,
+                via,
+                order,
+                [
+                  (inner, unit) =>
+                    typesAs(inner.alice.view, unit, 1, "c", "human:alice", "emphasis"),
+                  (inner, unit) => typesAs(inner.alice.view, unit, 0, "a", "human:alice"),
+                  alicePresses("Tab"),
+                  (inner, unit) => typesAs(inner.alice.view, unit, 5, "a", "human:alice"),
+                ]
+              );
+              expectHeld(room, unitId, { text: "<hardbreak>aca" });
+            }
+          );
+        });
+      }
+    }
+  }
+});
+
 describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", () => {
   const SEED = "by human:seed";
   const BREAK = '<hardbreak[["isInline",false]]>';
