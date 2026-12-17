@@ -1047,10 +1047,30 @@ function frozenProofs(): SelectedConversationProof[] {
   const common = { reader: "alice", root: "agent/root", scope };
   const failed = { pending: false, unavailable: true, turns: 0 };
   const held = { at: 15, drawn: structuredClone(stage.drawn), interaction };
+  // The order both builds allow: the held answer is computed (10) before the failure (30), the
+  // refresh is queued (40), the held answer is released (50) and delivered (55) with the content
+  // it holds, and the follow-up read it lets go (56) draws the failure (65).
+  const heldRead = () => ({
+    id: "proxy-request-1",
+    process: "a",
+    path: "/api/v1/agents/session/messages?root=agent/root",
+    status: 200,
+    computedAt: 10,
+    deliveredAt: 55,
+    reads: [{ sentAt: 56, status: 503 }],
+  });
+  const realized = () => [
+    { at: 55, drawn: structuredClone(stage.drawn), interaction },
+    {
+      at: 65,
+      drawn: { ...structuredClone(stage.drawn), unavailable: true, root: null, turns: [] },
+      interaction,
+    },
+  ];
   const oracleOf = (kind: SelectedFailure): ConversationStage["authoritative"] => {
     const read = structuredClone(stage.authoritative);
     if (kind === "deleted") read.turns[0] = { ...read.turns[0], deleted: true, body: "" };
-    if (kind === "access-lost") read.admitted = false;
+    if (kind === "admission-removed") read.admitted = false;
     return read;
   };
   return [
@@ -1085,24 +1105,21 @@ function frozenProofs(): SelectedConversationProof[] {
       stages: [{ ...structuredClone(stage), key: "recovered" }],
       failure: {
         held: { selected: structuredClone(held), control: structuredClone(held) },
+        heldReads: { selected: heldRead(), control: heldRead() },
+        listed: { at: 20, roots: ["agent/other"] },
         old: { selected: structuredClone(old.turns), control: structuredClone(old.turns) },
         oracle: { selected: oracleOf(kind), control: oracleOf(kind) },
         rootAnswer: { status: 200, roots: [] },
         answered: { selected: { ...failed }, control: { ...failed } },
-        computedAt: 10,
         changedAt: 30,
+        queuedAt: 40,
         releasedAt: 50,
-        deliveredAt: 60,
         finishedAt: 70,
-        before: interaction,
-        after: interaction,
-        observations: [
-          {
-            at: 65,
-            drawn: { ...structuredClone(stage.drawn), unavailable: true, root: null, turns: [] },
-            interaction,
-          },
-        ],
+        interaction: {
+          failed: { selected: { ...interaction }, control: { ...interaction } },
+          recovered: { selected: { ...interaction }, control: { ...interaction } },
+        },
+        observations: { selected: realized(), control: realized() },
       },
     })),
   ];
@@ -1290,43 +1307,117 @@ describe("the frozen selected-conversation proof", () => {
     );
   });
 
-  for (const form of SELECTED_FAILURES)
-    test(`refuses a ${form} proof whose candidate drew otherwise than the base control while held or once failed, whose older answer drew over the failure, or whose form did not take`, () => {
-      const at = `selected-proof:${form}`;
-      const failing = (
-        change: (failure: NonNullable<SelectedConversationProof["failure"]>) => void
-      ) => {
-        const proofs = frozenProofs();
-        const proof = proofs.find((entry) => entry.kind === form);
-        if (proof?.failure === undefined) throw new Error(`missing ${form} fixture`);
-        change(proof.failure);
-        return selectedProofDifferences(proofs);
-      };
+  for (const form of SELECTED_FAILURES) {
+    const at = `selected-proof:${form}`;
+    const failing = (
+      change: (failure: NonNullable<SelectedConversationProof["failure"]>) => void
+    ) => {
+      const proofs = frozenProofs();
+      const proof = proofs.find((entry) => entry.kind === form);
+      if (proof?.failure === undefined) throw new Error(`missing ${form} fixture`);
+      change(proof.failure);
+      return selectedProofDifferences(proofs);
+    };
+    const content = JSON.stringify({ pending: false, unavailable: false, turns: 2 });
+    const pending = JSON.stringify({ pending: true, unavailable: false, turns: 2 });
+    const failed = JSON.stringify({ pending: false, unavailable: true, turns: 0 });
+
+    test(`passes a ${form} proof in the order the refetch hold gives: the older answer delivered, then the follow-up read drawing the failure on both pages`, () => {
       expect(failing(() => undefined)).toEqual([]);
+    });
+
+    test(`${form === "admission-removed" ? "passes" : "refuses"} a ${form} proof in which neither page sent a read after the held answer`, () => {
+      expect(
+        failing((failure) => {
+          failure.heldReads.selected.reads = [];
+          failure.heldReads.control.reads = [];
+        })
+      ).toEqual(
+        form === "admission-removed"
+          ? []
+          : (["selected", "control"] as const).map(
+              (side) => `${at}.${side}: no follow-up read was answered after the held answer`
+            )
+      );
+    });
+
+    test(`refuses a ${form} proof whose released older answer draws the old content again after the failure`, () => {
+      expect(
+        failing((failure) => {
+          failure.observations.selected.push({
+            at: 68,
+            drawn: structuredClone(failure.held.selected.drawn),
+            interaction: failure.interaction.failed.selected,
+          });
+        })
+      ).toEqual([
+        `${at}.selected: ${content} drawn after the failure ${failed}`,
+        `${at}.views: the candidate drew ${content}, ${failed}, ${content} where the control drew ${content}, ${failed}`,
+      ]);
+    });
+
+    test(`refuses a ${form} proof whose candidate draws a view the control never draws`, () => {
+      expect(
+        failing((failure) => {
+          failure.observations.selected.splice(1, 0, {
+            at: 60,
+            drawn: {
+              ...structuredClone(failure.held.selected.drawn),
+              turns: failure.held.selected.drawn.turns.slice(1),
+            },
+            interaction: failure.interaction.failed.selected,
+          });
+        })
+      ).toEqual([
+        `${at}.views: the candidate drew ${content}, ${JSON.stringify({ pending: false, unavailable: false, turns: 1 })}, ${failed} where the control drew ${content}, ${failed}`,
+      ]);
+    });
+
+    test(`refuses a ${form} proof whose candidate loses a draft the base control keeps once the failure is drawn`, () => {
+      expect(
+        failing((failure) => {
+          failure.interaction.failed.selected = {
+            draft: null,
+            focused: false,
+            start: null,
+            end: null,
+          };
+        })
+      ).toEqual([
+        `${at}.interaction.failed.draft: "Kept draft" -> null`,
+        `${at}.interaction.failed.focused: true -> false`,
+        `${at}.interaction.failed.start: 2 -> null`,
+        `${at}.interaction.failed.end: 5 -> null`,
+      ]);
+    });
+
+    test(`refuses a ${form} proof whose candidate drew otherwise than the base control while held or once failed, whose page read again while its read was held, whose held answer was computed after the failure, or whose form did not take`, () => {
       expect(
         failing((failure) => {
           failure.held.selected.drawn.pending = true;
         })
-      ).toEqual([`${at}.held.pending: false -> true`]);
-      expect(
-        failing((failure) => {
-          failure.answered.selected = { pending: false, unavailable: false, turns: 2 };
-          failure.observations[0].drawn = structuredClone(failure.held.selected.drawn);
-        })
-      ).toEqual([`${at}.answered.unavailable: true -> false`, `${at}.answered.turns: 0 -> 2`]);
-      expect(
-        failing((failure) => {
-          failure.observations[0].drawn = structuredClone(failure.held.selected.drawn);
-        })
       ).toEqual([
-        `${at}.late-response.unavailable: true -> false`,
-        `${at}.late-response.turns: 0 -> 2`,
+        `${at}.held.pending: false -> true`,
+        `${at}.views: the candidate drew ${pending}, ${content}, ${failed} where the control drew ${content}, ${failed}`,
       ]);
       expect(
         failing((failure) => {
-          failure.observations[0].interaction = { ...failure.before, draft: "" };
+          failure.answered.selected = { pending: false, unavailable: false, turns: 2 };
+          failure.observations.selected[1].drawn = structuredClone(failure.held.selected.drawn);
         })
-      ).toEqual([`${at}.interaction-after-delivery.draft: "Kept draft" -> ""`]);
+      ).toEqual([
+        `${at}.answered.unavailable: true -> false`,
+        `${at}.answered.turns: 0 -> 2`,
+        `${at}.views: the candidate drew ${content} where the control drew ${content}, ${failed}`,
+      ]);
+      expect(
+        failing((failure) => {
+          failure.interaction.recovered.selected = {
+            ...failure.interaction.recovered.control,
+            focused: false,
+          };
+        })
+      ).toEqual([`${at}.interaction.recovered.focused: true -> false`]);
       expect(
         failing((failure) => {
           failure.oracle.selected = structuredClone(failure.oracle.selected);
@@ -1337,9 +1428,39 @@ describe("the frozen selected-conversation proof", () => {
       ).toEqual([`${at}.oracle.status: 200 -> 404`, `${at}.oracle.code: null -> "NOT_FOUND"`]);
       expect(
         failing((failure) => {
-          failure.deliveredAt = failure.finishedAt + 1;
+          failure.heldReads.selected.computedAt = failure.changedAt;
         })
       ).toEqual([`${at}: invalid failure delivery order`]);
+      expect(
+        failing((failure) => {
+          failure.heldReads.control.reads.unshift({ sentAt: 45, status: 200 });
+        })
+      ).toEqual([
+        `${at}.control: the page read its conversation again while its held read was out`,
+      ]);
+      expect(
+        failing((failure) => {
+          failure.heldReads.selected.reads = [];
+        })
+      ).toEqual(
+        form === "admission-removed"
+          ? []
+          : [`${at}.selected: no follow-up read was answered after the held answer`]
+      );
+      expect(
+        failing((failure) => {
+          failure.listed.roots.push("agent/root");
+        })
+      ).toEqual([
+        `${at}: the selected page's list answer before the failure holds the root, so the page draws it from the list and never reads the failure`,
+      ]);
+      expect(
+        failing((failure) => {
+          failure.listed.at = failure.changedAt;
+        })
+      ).toEqual([
+        `${at}: no answer of the session's list reached the selected page before the failure`,
+      ]);
       if (form === "deleted")
         expect(
           failing((failure) => {
@@ -1347,7 +1468,7 @@ describe("the frozen selected-conversation proof", () => {
               read.turns[0] = { ...read.turns[0], deleted: false, body: "Root current" };
           })
         ).toEqual([`${at}: the frozen oracle does not read the root as deleted`]);
-      if (form === "access-lost")
+      if (form === "admission-removed")
         expect(
           failing((failure) => {
             failure.oracle.selected.admitted = true;
@@ -1357,6 +1478,80 @@ describe("the frozen selected-conversation proof", () => {
       const uncovered = frozenProofs().filter((proof) => proof.kind !== form);
       expect(selectedProofDifferences(uncovered)[0]).toStartWith("selected-proof:coverage");
     });
+  }
+
+  /** `form`'s proof with each page drawing the conversation, then the empty view a dismissed
+   *  thread leaves, and `pendingOn` drawing a pending view between them whose two samples are
+   *  `span` ms apart: after the empty view where `after` is set, else before it. */
+  const pendingSequence = (
+    form: SelectedFailure,
+    pendingOn: "selected" | "control",
+    span: number,
+    after = false
+  ) => {
+    const proofs = frozenProofs();
+    const failure = proofs.find((entry) => entry.kind === form)?.failure;
+    if (failure === undefined) throw new Error(`missing ${form} fixture`);
+    const content = failure.held.selected.drawn;
+    const empty = { ...structuredClone(content), selected: false, root: null, turns: [] };
+    const interaction = failure.interaction.failed.selected;
+    failure.answered = {
+      selected: { pending: false, unavailable: false, turns: 0 },
+      control: { pending: false, unavailable: false, turns: 0 },
+    };
+    failure.finishedAt = 200;
+    for (const side of ["selected", "control"] as const) {
+      const pending =
+        side === pendingOn
+          ? [60, 60 + span].map((at) => ({ at, drawn: { ...empty, pending: true }, interaction }))
+          : [];
+      const emptied = [{ at: 65 + span, drawn: structuredClone(empty), interaction }];
+      failure.observations[side] = [
+        { at: 55, drawn: structuredClone(content), interaction },
+        ...(after ? [...emptied, ...pending] : [...pending, ...emptied]),
+      ];
+    }
+    return selectedProofDifferences(proofs);
+  };
+  const views = (...drawn: string[]) => drawn.join(", ");
+  const shown = JSON.stringify({ pending: false, unavailable: false, turns: 2 });
+  const waiting = JSON.stringify({ pending: true, unavailable: false, turns: 0 });
+  const emptied = JSON.stringify({ pending: false, unavailable: false, turns: 0 });
+
+  for (const [run, pendingOn] of [
+    ["oc-accept3", "selected"],
+    ["oc-accept2", "control"],
+  ] as const) {
+    const [candidate, control] =
+      pendingOn === "selected"
+        ? [views(shown, waiting, emptied), views(shown, emptied)]
+        : [views(shown, emptied), views(shown, waiting, emptied)];
+    const at = "selected-proof:admission-removed";
+
+    test(`passes an admission-removed proof whose ${pendingOn} page drops the thread through one pending frame, as in run ${run}`, () => {
+      expect(pendingSequence("admission-removed", pendingOn, 2)).toEqual([]);
+    });
+
+    test(`refuses an admission-removed proof whose ${pendingOn} page holds the pending view over 34 ms, or draws it where the other page does not bracket it, as in run ${run} otherwise`, () => {
+      expect(pendingSequence("admission-removed", pendingOn, 35)).toEqual([
+        `${at}.views: the candidate drew ${candidate} where the control drew ${control}`,
+      ]);
+      expect(pendingSequence("admission-removed", pendingOn, 2, true)).toEqual([
+        `${at}.${pendingOn}: ${waiting} drawn after the failure ${emptied}`,
+        `${at}.views: the candidate drew ${
+          pendingOn === "selected" ? views(shown, emptied, waiting) : views(shown, emptied)
+        } where the control drew ${
+          pendingOn === "selected" ? views(shown, emptied) : views(shown, emptied, waiting)
+        }`,
+      ]);
+    });
+  }
+
+  test("refuses the same one-frame pending view in a deleted proof, whose sequences stay whole", () => {
+    expect(pendingSequence("deleted", "selected", 2)).toEqual([
+      `selected-proof:deleted.views: the candidate drew ${views(shown, waiting, emptied)} where the control drew ${views(shown, emptied)}`,
+    ]);
+  });
 
   test("records a retention update's drawn content failure as its pair's content result, and an oracle read that failed, was refused or answered another reader or conversation, or a name not read, as none", () => {
     const [retention] = frozenProofs();
