@@ -217,6 +217,7 @@ import {
   type RoleTimerRecord,
   r3Waiver,
   readGitSource,
+  readLogPieces,
   readRollbackRows,
   readWitnessMissing,
   reconcileEvidence,
@@ -292,6 +293,7 @@ import {
   timerWindowsOf,
   tokenAsOf,
   transactionEvidence,
+  transactionsOfPieces,
   tryDriveCase,
   tryDriveOrder,
   tryRefusals,
@@ -303,6 +305,7 @@ import {
   WATERMARK_MADE_HOLD,
   type WaitRecord,
   WITNESS_LOG_PREFIX,
+  WITNESS_READ_BYTES,
   type WindowRow,
   type WindowState,
   WRITER_BOUNDS,
@@ -319,6 +322,7 @@ import {
   withPostWindowStorage,
   withSamplerCoverage,
   writeLockWaits,
+  writeRelay,
   writerDriveProof,
   writerDriveReason,
   writerName,
@@ -15338,6 +15342,10 @@ mkdir -p "$st_out/logs" "$st_work"
 st_log() { :; }
 st_die() { printf 'died: %s\n' "$*" >>"$ST_RECORD"; exit 1; }
 st_now_us() { date +%s%6N; }
+st_psql() {
+  [[ "$*" == *"create extension if not exists pg_buffercache"* ]] &&
+    printf 'psql pg_buffercache %s\n' "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" >>"$ST_RECORD"
+}
 timeout() { shift 3; "$@"; }
 st_statements() {
   printf 'statements %s %s\n' "$(basename "$3")" "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" >>"$ST_RECORD"
@@ -15386,6 +15394,7 @@ printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ 
   expect(readFileSync(record, "utf8").split("\n").filter(Boolean)).toEqual([
     "statements statements-post-window-start.json load",
     "small-cases load -",
+    "psql pg_buffercache load",
     "meaning-cases load -",
     "statements statements-post-window-end.json load",
     "post-window-storage load",
@@ -21056,7 +21065,13 @@ st_admin_psql() {
     *) printf 'short-transactions fixture fp\\n' ;;
   esac
 }
-st_psql() { case "$*" in *parent_status_fix*) printf '1\\n' ;; *) printf '0\\n' ;; esac; }
+st_psql() {
+  case "$*" in
+    *parent_status_fix*) printf '1\\n' ;;
+    *"create extension if not exists pg_buffercache"*) printf 'psql pg_buffercache\\n' >>"$record" ;;
+    *) printf '0\\n' ;;
+  esac
+}
 run_database_url_env() { printf -v "$1" 'dbname=%s' "$3"; }
 baseline_start() {
   printf 'boot1\\n' >>"$record"
@@ -21187,6 +21202,7 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "reboot measured",
     "timeout 2700s",
     "lock-waits meaning-owner-window-write,meaning-task-progress-try",
+    "psql pg_buffercache",
     "timeout 19632s",
     "meaning-cases measured.log",
     "stop",
@@ -22412,7 +22428,7 @@ test("R18 3: the writes' cover is their inner intervals, each from its write's c
   ).toEqual([`no read of ${B7_PROJECT} followed the release, so its writes' cover is not shown`]);
   // Each inner interval opens once the write's statement has answered and closes before COMMIT.
   expect(readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8")).toMatch(
-    /await writer\.unsafe\("begin"\);\s*const rows: unknown\[\] = await writer\.unsafe\(ATTACH_EMBEDDING_WRITE, \[[^\]]*\]\);\s*const innerFromUs = nowMicros\(\);\s*await writer\.unsafe\(`select pg_sleep\([^`]*`\);\s*const innerToUs = nowMicros\(\);\s*await writer\.unsafe\("commit"\);/
+    /await writer\.unsafe\("begin"\);\s*const rows: unknown\[\] = await writer\.unsafe\(ATTACH_EMBEDDING_WRITE, \[[^\]]*\]\);\s*const innerFromUs = nowMicros\(\);\s*relay\.enter\(\);\s*inside = true;\s*await writer\.unsafe\(`select pg_sleep\([^`]*`\);\s*await relay\.leave\(\);\s*inside = false;\s*const innerToUs = nowMicros\(\);\s*await writer\.unsafe\("commit"\);/
   );
 });
 
@@ -22645,7 +22661,7 @@ test("R19 3: the completing read stays under the writes, and a read after every 
   });
   const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
   expect(script).toMatch(
-    /writing = false;\s*await Promise\.all\(loops\);\s*run\.final = await sampleOf\(ATTACH_AWAITED_STATE\);\s*const closing = run\.samples\.at\(-1\);/
+    /writing = false;\s*relay\.stop\(\);\s*await Promise\.all\(loops\);\s*run\.final = await sampleOf\(ATTACH_AWAITED_STATE\);\s*const closing = run\.samples\.at\(-1\);/
   );
 });
 
@@ -25843,4 +25859,131 @@ test("F34 25: a barrier's outage ends where the restored rules first admit a new
   expect(reloaded).toBeGreaterThan(marked);
   expect(admitted).toBeGreaterThan(reloaded);
   expect(admitted).toBeLessThan(barrier.indexOf("record.release_verified_us = nowMicros();"));
+});
+
+test("MH2: a case's statement log is read in pieces under PostgreSQL's 1 GiB a read, decoded as one stream, so a character cut between two reads comes out whole", async () => {
+  // Two- and four-byte characters, so most fall across a 3-byte read's end.
+  const sea = "\u00e9t\u00e9 \u00e0 la plage \u{1F30A}\u{1F30A}\u{1F30A}";
+  const text = `${witnessLine("01.000", 11, "3/7", "LOG", `statement: select '${sea}'`)}\n`;
+  const bytes = new TextEncoder().encode(text);
+  const lengths: number[] = [];
+  const stand = (async (_parts: TemplateStringsArray, ...values: unknown[]) => {
+    const [, at, length] = values as [string, number, number];
+    // PostgreSQL's own refusal of one read past its limit, here 16 bytes.
+    if (length > 16) throw new Error("requested length too large");
+    lengths.push(length);
+    return [{ bytes: bytes.subarray(at, at + length) }];
+  }) as unknown as SQL;
+  const pieces = await readLogPieces(stand, "postgresql.log", 0, bytes.length, 3);
+  expect(pieces.join("")).toBe(text);
+  expect(Math.max(...lengths)).toBeLessThanOrEqual(3);
+  expect(lengths.length).toBe(Math.ceil(bytes.length / 3));
+  expect(WITNESS_READ_BYTES).toBeLessThan(1024 ** 3 - 4);
+  // The undo control: round 18 read all the log gained since the open in one pg_read_file.
+  const script = readFileSync(SCRIPT, "utf8");
+  const open = script.slice(
+    script.indexOf("async function openWitnessLog("),
+    script.indexOf("export function boundedShutdownEvidence(")
+  );
+  expect(open).toContain(
+    "const own = await readLogPieces(stage, path, bytes, first?.size ?? bytes);"
+  );
+  expect(open).not.toContain("pg_read_file(");
+});
+
+test("MH5: a statement log parses in pieces cut anywhere as it parses whole, in time linear in its length, a piece a turn of the event loop", async () => {
+  const whole = serverTransactions(EXECUTION_LOG);
+  for (const size of [13, 257]) {
+    const pieces: string[] = [];
+    for (let at = 0; at < EXECUTION_LOG.length; at += size)
+      pieces.push(EXECUTION_LOG.slice(at, at + size));
+    expect(await transactionsOfPieces(pieces)).toEqual(whole);
+  }
+  // Another drive's timer runs while a long log parses: here before the second piece.
+  let done = false;
+  let ranWhileParsing = false;
+  const parsing = transactionsOfPieces([EXECUTION_LOG, EXECUTION_LOG]).then(() => {
+    done = true;
+  });
+  setTimeout(() => {
+    ranWhileParsing = !done;
+  }, 0);
+  await parsing;
+  expect(ranWhileParsing).toBe(true);
+  // 60,000 transactions of one backend and a plan of 20,000 lines: the undo control (round 18's
+  // copy of the log's tail for each statement, and its fold of a record's whole text again for
+  // each line) takes tens of seconds here.
+  const lines: string[] = [];
+  for (let n = 0; n < 60_000; n++) {
+    lines.push(witnessLine("10.000", 21, `7/${n}`, "LOG", "statement: select 1"));
+    lines.push(witnessLine("10.000", 21, `7/${n}`, "LOG", "duration: 0.010 ms"));
+  }
+  const plan = `duration: 1 ms  plan:\n${"\t  ->  Seq Scan on embeddings\n".repeat(20_000)}`;
+  lines.push(witnessLine("59.000", 22, "8/1", "LOG", plan));
+  const started = performance.now();
+  const parsed = serverTransactions(lines.join("\n"));
+  expect(performance.now() - started).toBeLessThan(5_000);
+  expect(parsed.length).toBe(60_001);
+});
+
+test("MH3: a fill try drive sees a server batch only in a backend running it or inside its transaction, never in an idle backend, whose query is the last statement it ran", () => {
+  // The undo control: round 18 read every backend whose query matched, idle ones too.
+  expect(readFileSync(SCRIPT, "utf8")).toMatch(
+    /and a\.application_name not like 'short-transactions%' and a\.state <> 'idle'\s+and a\.query ~\* \$\{statement\.source\}`;/
+  );
+});
+
+test("MH6: B7's writers relay: a writer's interval closes only once another's is open, or once the writes stop, so their aligned commits leave no hole in the cover", async () => {
+  let running = true;
+  const relay = writeRelay(() => running);
+  relay.enter();
+  let first = false;
+  const leaving = relay.leave().then(() => {
+    first = true;
+  });
+  await Bun.sleep(20);
+  // The undo control: round 18's writers committed as soon as their sleep ended.
+  expect(first).toBe(false);
+  relay.enter();
+  await leaving;
+  expect(first).toBe(true);
+  // The second, alone inside now, waits in turn, until the writes stop.
+  let second = false;
+  const last = relay.leave().then(() => {
+    second = true;
+  });
+  await Bun.sleep(20);
+  expect(second).toBe(false);
+  running = false;
+  relay.stop();
+  await last;
+  expect(second).toBe(true);
+  // A writer whose interval failed leaves no one waiting on it.
+  const other = writeRelay(() => true);
+  other.enter();
+  other.enter();
+  other.exit();
+  let third = false;
+  const after = other.leave().then(() => {
+    third = true;
+  });
+  await Bun.sleep(20);
+  expect(third).toBe(false);
+  other.enter();
+  await after;
+});
+
+test("MH8: the project-key fill's drive waits for the first boot's logs as long as the boot takes, its migrations included, since the drive's caller names them once it listens and stops the drive on any exit", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const drive = script.slice(script.indexOf("async function runKeyFillDrive("));
+  // The undo control: round 18 gave up at the cold reset's 300 s, before an 8-minute first boot.
+  expect(drive.slice(0, drive.indexOf("const refusalsOf = logRefusals(logs);"))).not.toContain(
+    "MEANING_COLD_LIMIT_S"
+  );
+  expect(drive).toMatch(
+    /while \(logs === ""\) \{\s*logs = existsSync\(logsFile\) \? readFileSync\(logsFile, "utf8"\)\.trim\(\) : "";\s*if \(logs === ""\) await Bun\.sleep\(200\);\s*\}/
+  );
+  const shell = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  expect(shell).toContain('  st_stop_pid "$st_key_fill_pid"\n');
+  expect(shell).toContain('printf \'%s\\n\' "$baseline_work/logs" >"$key_fill.logs"');
 });

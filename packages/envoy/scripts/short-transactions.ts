@@ -21833,17 +21833,25 @@ interface StatementLogEntry {
 const STATEMENT_LOG_LINE =
   /^(?<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(?<pid>\d+)\] \S*@\S* (?<app>.*?) ?xid=(?<xid>\d+) (?:vxid=(?<vxid>\S*) session=(?<start>[0-9a-f]+)\.(?<spid>[0-9a-f]+) )?(?:qid=(?<qid>-?\d+) )?(?<level>[A-Z]+):\s+(?<text>.*)$/;
 
-function statementLogEntries(log: string): StatementLogEntry[] {
+/**
+ * logEntryParser reads PostgreSQL's log as StatementLogEntry records a piece at a time (add), a
+ * line cut between two pieces joined again, and answers them once the last piece is in (end). A
+ * continuation line is folded on its own and appended, so a record costs its own length, however
+ * many lines it has.
+ */
+function logEntryParser(): { add: (piece: string) => void; end: () => StatementLogEntry[] } {
   const entries: StatementLogEntry[] = [];
-  for (const line of log.split("\n")) {
+  let partial = "";
+  const read = (line: string) => {
     const match = STATEMENT_LOG_LINE.exec(line);
     const last = entries.at(-1);
     if (match === null) {
       if (last !== undefined) {
-        last.text = `${last.text} ${line}`.replace(/\s+/g, " ").trim();
+        const folded = line.replace(/\s+/g, " ").trim();
+        if (folded !== "") last.text = last.text === "" ? folded : `${last.text} ${folded}`;
         if (last.raw !== undefined) last.raw = `${last.raw}\n${line}`;
       }
-      continue;
+      return;
     }
     const fields = match.groups ?? {};
     const session = fields.start === undefined ? undefined : Number.parseInt(fields.start, 16);
@@ -21861,17 +21869,34 @@ function statementLogEntries(log: string): StatementLogEntry[] {
       ...(fields.xid === undefined || fields.xid === "0" ? {} : { xid: fields.xid }),
       ...(fields.level === "DETAIL" ? { raw: fields.text ?? "" } : {}),
     });
-  }
-  const active = new Map<number, StatementLogEntry>();
-  for (const entry of entries) {
-    if (loggedStatement(entry) !== null) active.set(entry.pid, entry);
-    else if (entry.level === "LOG" && /^duration: [\d.]+ ms$/.test(entry.text)) {
-      const statement = active.get(entry.pid);
-      if (statement !== undefined) statement.ended_ms = entry.at_ms;
-      active.delete(entry.pid);
-    } else if (entry.level === "ERROR") active.delete(entry.pid);
-  }
-  return entries;
+  };
+  return {
+    add: (piece) => {
+      const lines = `${partial}${piece}`.split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) read(line);
+    },
+    end: () => {
+      read(partial);
+      partial = "";
+      const active = new Map<number, StatementLogEntry>();
+      for (const entry of entries) {
+        if (loggedStatement(entry) !== null) active.set(entry.pid, entry);
+        else if (entry.level === "LOG" && /^duration: [\d.]+ ms$/.test(entry.text)) {
+          const statement = active.get(entry.pid);
+          if (statement !== undefined) statement.ended_ms = entry.at_ms;
+          active.delete(entry.pid);
+        } else if (entry.level === "ERROR") active.delete(entry.pid);
+      }
+      return entries;
+    },
+  };
+}
+
+function statementLogEntries(log: string): StatementLogEntry[] {
+  const parser = logEntryParser();
+  parser.add(log);
+  return parser.end();
 }
 
 /** The SQL a LOG line of log_statement names, simple or extended protocol, or null. */
@@ -22215,13 +22240,43 @@ export function statementLogWitness(
 }
 
 /**
- * A read witness's statement log: what PostgreSQL's log gained since it opened, its close, and when
- * it opened.
+ * A read witness's statement log: what PostgreSQL's log gained since it opened, whole (read) or in
+ * the pieces it was read in (pieces, readLogPieces), its close, and when it opened.
  */
 interface WitnessLog {
   read: () => Promise<string>;
+  pieces: () => Promise<string[]>;
   close: () => Promise<void>;
   opened_us: number;
+}
+
+/**
+ * The most one read of PostgreSQL's log takes: far under the 1 GiB PostgreSQL refuses in one
+ * pg_read_binary_file ("requested length too large"), which a case's statement log passes, and a
+ * piece whose parse is one short turn of the event loop that the case's other drives share.
+ */
+export const WITNESS_READ_BYTES = 64 * 1024 * 1024;
+
+/**
+ * readLogPieces reads bytes from to to of PostgreSQL's log file in reads of at most pieceBytes and
+ * decodes them as one UTF-8 stream, so a character cut between two reads comes out whole.
+ */
+export async function readLogPieces(
+  sql: SQL,
+  file: string,
+  from: number,
+  to: number,
+  pieceBytes = WITNESS_READ_BYTES
+): Promise<string[]> {
+  const decoder = new TextDecoder();
+  const pieces: string[] = [];
+  for (let at = from; at < to; at += pieceBytes) {
+    const rows: { bytes: Uint8Array }[] = await sql`
+      select pg_read_binary_file(${file}, ${at}::bigint, ${Math.min(pieceBytes, to - at)}::bigint) as bytes`;
+    pieces.push(decoder.decode(rows[0]?.bytes ?? new Uint8Array(), { stream: true }));
+  }
+  pieces.push(decoder.decode());
+  return pieces;
 }
 
 /** The settings a statement log runs under: every statement, under WITNESS_LOG_PREFIX. */
@@ -22283,19 +22338,24 @@ async function openWitnessLog(
   if (!start?.path || start.bytes === null)
     throw new Error("the statement log needs the PostgreSQL collector's log");
   const { path, bytes } = start;
-  const read = async () => {
-    const rows: { text: string; current: string | null }[] = await stage`
-      select pg_read_file(${path}, ${bytes}::bigint, (pg_stat_file(${path})).size - ${bytes}::bigint) as text,
-        pg_current_logfile() as current`;
+  const pieces = async () => {
+    const rows: { size: number; current: string | null }[] = await stage`
+      select (pg_stat_file(${path})).size::float8 as size, pg_current_logfile() as current`;
     const first = rows[0];
+    const own = await readLogPieces(stage, path, bytes, first?.size ?? bytes);
     if (first?.current === null || first?.current === undefined || first.current === path)
-      return first?.text ?? "";
+      return own;
     // The collector moved to a new file since the open: the rest of the old one, then the new.
-    const next: { text: string }[] = await stage`
-      select pg_read_file(${first.current}) as text`;
-    return `${first.text}${next[0]?.text ?? ""}`;
+    const next: { size: number }[] = await stage`
+      select (pg_stat_file(${first.current})).size::float8 as size`;
+    return [...own, ...(await readLogPieces(stage, first.current, 0, next[0]?.size ?? 0))];
   };
-  return { read, close, opened_us: nowMicros() };
+  return {
+    read: async () => (await pieces()).join(""),
+    pieces,
+    close,
+    opened_us: nowMicros(),
+  };
 }
 
 /**
@@ -27601,14 +27661,46 @@ const MESSAGE_DURATION = /^duration: ([\d.]+) ms (?:parse|bind|execute(?: fetch 
 
 /** serverTransactions reads every transaction of a statement log as the database ran it. */
 export function serverTransactions(log: string): ServerTransaction[] {
-  const entries = statementLogEntries(log);
+  return transactionsOf(statementLogEntries(log));
+}
+
+/**
+ * transactionsOfPieces reads every transaction of a statement log read in pieces (readLogPieces),
+ * each piece parsed in a turn of the event loop of its own: the drives that share it time what they
+ * read, as B5 follows its owners every second while B7 reads its log.
+ */
+export async function transactionsOfPieces(pieces: string[]): Promise<ServerTransaction[]> {
+  const parser = logEntryParser();
+  for (const piece of pieces) {
+    parser.add(piece);
+    // Bun.sleep(0) and setImmediate resume before any due timer runs; a 1 ms timer lets them run.
+    await Bun.sleep(1);
+  }
+  return transactionsOf(parser.end());
+}
+
+/**
+ * transactionsOf groups a statement log's entries into the transactions the database ran, each
+ * entry's next line of its own backend found through one index of them, so a log costs its own
+ * length: a case's log holds millions of entries.
+ */
+function transactionsOf(entries: StatementLogEntry[]): ServerTransaction[] {
   const byKey = new Map<string, number[]>();
   entries.forEach((entry, index) => {
     const key = loggedKey(entry);
-    if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), index]);
+    if (key === null) return;
+    const indices = byKey.get(key);
+    if (indices === undefined) byKey.set(key, [index]);
+    else indices.push(index);
   });
-  const nextOf = (index: number, pid: number) =>
-    entries.slice(index + 1).find((other) => other.pid === pid);
+  const nextSame = new Array<number>(entries.length).fill(-1);
+  const later = new Map<number, number>();
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const pid = (entries[index] as StatementLogEntry).pid;
+    nextSame[index] = later.get(pid) ?? -1;
+    later.set(pid, index);
+  }
+  const nextOf = (index: number) => entries[nextSame[index] ?? -1];
   return [...byKey.entries()].map(([key, indices]) => {
     const own = indices.map((index) => entries[index] as StatementLogEntry);
     const first = own[0] as StatementLogEntry;
@@ -27617,7 +27709,7 @@ export function serverTransactions(log: string): ServerTransaction[] {
       const entry = entries[index] as StatementLogEntry;
       const text = loggedStatement(entry);
       if (text === null) continue;
-      const next = nextOf(index, entry.pid);
+      const next = nextOf(index);
       statements.push({
         text,
         params: next?.level === "DETAIL" ? (next.raw ?? next.text) : null,
@@ -27631,7 +27723,7 @@ export function serverTransactions(log: string): ServerTransaction[] {
       const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
       if (plan === null) return [];
       const query = plan.query;
-      const context = nextOf(index, entry.pid);
+      const context = nextOf(index);
       const named = context?.level === "CONTEXT" ? CONTEXT_FUNCTION.exec(context.text) : null;
       const nested = !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200)));
       const contextFunction = named === null ? null : (named[1] ?? named[2] ?? null);
@@ -27665,10 +27757,8 @@ export function serverTransactions(log: string): ServerTransaction[] {
     const errors = own
       .filter((entry) => entry.level === "ERROR")
       .map((entry) => ({ at_ms: entry.at_ms, text: entry.text }));
-    const lastIndex = indices[indices.length - 1] ?? 0;
-    const after = entries
-      .slice(lastIndex + 1)
-      .find((other) => other.pid === first.pid && loggedKey(other) !== key);
+    // The transaction's last entry is its key's last, so its backend's next line is another's.
+    const after = nextOf(indices[indices.length - 1] ?? 0);
     let outcome: ServerTransaction["outcome"] = "unknown";
     if (errors.length > 0) outcome = "rolled back";
     else if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
@@ -31277,16 +31367,13 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
     await holder.unsafe(MEANING_HOLDS["meaning-owner"], [owner]);
     const heldFromUs = nowMicros();
     writeFileSync(ready, `${heldFromUs}\n`);
+    // st_drive names the logs once the first boot listens, its migrations done, and stops this
+    // drive on any exit, so its wait is the boot's own.
     let logs = "";
-    await pollUntil(
-      async () => {
-        logs = existsSync(logsFile) ? readFileSync(logsFile, "utf8").trim() : "";
-        return logs !== "";
-      },
-      heldFromUs + MEANING_COLD_LIMIT_S * 1_000_000,
-      200
-    );
-    if (logs === "") throw new Error("--logs-file never named the booted server's log directory");
+    while (logs === "") {
+      logs = existsSync(logsFile) ? readFileSync(logsFile, "utf8").trim() : "";
+      if (logs === "") await Bun.sleep(200);
+    }
     const refusalsOf = logRefusals(logs);
     const refusals: TryRefusal[] = [];
     let token: string | null = null;
@@ -31983,7 +32070,9 @@ async function readCaseLog(
   sql: SQL
 ): Promise<ServerTransaction[]> {
   const server = async () =>
-    serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
+    (await transactionsOfPieces(await log.pieces())).filter(
+      (tx) => !tx.app.startsWith("short-transactions")
+    );
   let transactions: ServerTransaction[];
   try {
     transactions = await server();
@@ -32114,8 +32203,9 @@ function sightingKey(sighting: Pick<ServerSighting, "pid" | "session_start_s" | 
 }
 
 /**
- * sightServer reads, every 100 ms until done, each server backend whose statement matches
- * statement (ServerSighting), into seen.
+ * sightServer reads, every 100 ms until done, each server backend running a statement that matches
+ * statement, or in that statement's transaction (ServerSighting), into seen. An idle backend's
+ * query is the last statement it ran, long ended, so an idle one is no sighting.
  */
 async function sightServer(
   watch: SQL,
@@ -32132,7 +32222,8 @@ async function sightServer(
              exists (select 1 from pg_locks l where l.pid = a.pid and not l.granted) as waiting
       from pg_stat_activity a
       where a.datname = current_database() and a.pid <> pg_backend_pid()
-        and a.application_name not like 'short-transactions%' and a.query ~* ${statement.source}`;
+        and a.application_name not like 'short-transactions%' and a.state <> 'idle'
+        and a.query ~* ${statement.source}`;
     seen.push(...rows);
     await Bun.sleep(100);
   }
@@ -33752,6 +33843,48 @@ export function uncoveredMs(spans: [number, number][], fromUs: number, toUs: num
 }
 
 /**
+ * WriteRelay keeps B7's writes continuous: a writer enters once its write has answered (its inner
+ * interval opens) and leaves before its COMMIT, and leave waits until another writer is inside or
+ * the writes stop (stop), so the writers never all stand between two writes at once, as their
+ * commits, flushed together, would line them up to. A writer whose interval failed exits at once.
+ */
+export interface WriteRelay {
+  enter: () => void;
+  leave: () => Promise<void>;
+  exit: () => void;
+  stop: () => void;
+}
+
+/** writeRelay is a WriteRelay over writers that write while running() holds. */
+export function writeRelay(running: () => boolean): WriteRelay {
+  let inside = 0;
+  let waiting: (() => void)[] = [];
+  const wake = () => {
+    const woken = waiting;
+    waiting = [];
+    for (const resume of woken) resume();
+  };
+  return {
+    enter: () => {
+      inside++;
+      wake();
+    },
+    leave: async () => {
+      while (running() && inside < 2) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        waiting.push(resolve);
+        await promise;
+      }
+      inside--;
+    },
+    exit: () => {
+      inside--;
+    },
+    stop: wake,
+  };
+}
+
+/**
  * AttachOwnerState is one expected owner of B7 as one read of its project found it: how many owner
  * repairs of it were queued, whether its embeddings row held a vector, that row's content hash and
  * the digest of its vector and model (attachDigest); and its copies, in any project before the
@@ -34102,6 +34235,7 @@ async function attachLivenessDrive(
   let writing = false;
   let held = false;
   let loops: Promise<void>[] = [];
+  const relay = writeRelay(() => writing);
   try {
     await nameSession(keyHolder, "stage", "short-transactions-meaning-attach-key");
     await nameSession(reader, "watch", "short-transactions-meaning-attach-reader");
@@ -34190,6 +34324,7 @@ async function attachLivenessDrive(
       await Bun.sleep((index * MEANING_ATTACH_HOLD_MS) / MEANING_ATTACH_WRITERS);
       const owner = owners[index] ?? "";
       for (let n = 0; writing; n++) {
+        let inside = false;
         try {
           await writer.unsafe("begin");
           const rows: unknown[] = await writer.unsafe(ATTACH_EMBEDDING_WRITE, [
@@ -34198,7 +34333,11 @@ async function attachLivenessDrive(
             model,
           ]);
           const innerFromUs = nowMicros();
+          relay.enter();
+          inside = true;
           await writer.unsafe(`select pg_sleep(${MEANING_ATTACH_HOLD_MS / 1000})`);
+          await relay.leave();
+          inside = false;
           const innerToUs = nowMicros();
           await writer.unsafe("commit");
           if (rows.length !== 1) throw new Error(`a write of ${owner} wrote ${rows.length} rows`);
@@ -34206,6 +34345,7 @@ async function attachLivenessDrive(
           writes.count++;
           writes.written[owner] = (writes.written[owner] ?? 0) + 1;
         } catch (error) {
+          if (inside) relay.exit();
           await writer.unsafe("rollback").catch(() => undefined);
           writes.failed++;
           writes.first_error ??= messageOf(error);
@@ -34261,6 +34401,7 @@ async function attachLivenessDrive(
       await Bun.sleep(1000);
     }
     writing = false;
+    relay.stop();
     await Promise.all(loops);
     run.final = await sampleOf(ATTACH_AWAITED_STATE);
     const closing = run.samples.at(-1);
@@ -34309,6 +34450,7 @@ async function attachLivenessDrive(
     );
   } finally {
     writing = false;
+    relay.stop();
     await Promise.all(loops);
     if (held)
       await keyHolder
