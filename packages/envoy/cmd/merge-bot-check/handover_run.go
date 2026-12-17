@@ -108,6 +108,7 @@ func gitBlobSHA(content string) string {
 type handoverRun struct {
 	c, rc     *apiClient
 	repo      string
+	order     string
 	r         *handoverRecord
 	prefix    string
 	rulesetID int64
@@ -117,6 +118,7 @@ type handoverRun struct {
 	posted    map[string]bool
 	groups    map[string][]int
 	queue     []queuedEntry
+	opened    int
 }
 
 func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRecord) (retErr error) {
@@ -128,7 +130,7 @@ func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRe
 		return fmt.Errorf("GH_TOKEN and GH_RULESET_TOKEN are required for the scratch repository's writes")
 	}
 	r.Repo, r.Order = o.repo, o.order
-	rules, err := rc.scratchMergeQueueRuleset(ctx, o.repo)
+	rules, err := rc.scratchMergeQueueRuleset(ctx, o.repo, checkQueueShape)
 	r.Ruleset = rules
 	if err != nil {
 		return err
@@ -140,7 +142,7 @@ func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRe
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	h := &handoverRun{c: c, rc: rc, repo: o.repo, r: r, prefix: "merge-bot-handover-" + hex.EncodeToString(nonce[:]), rulesetID: rules.ID, rules: rules, journal: map[int]bool{}, posted: map[string]bool{}, groups: map[string][]int{}}
+	h := &handoverRun{c: c, rc: rc, repo: o.repo, order: o.order, r: r, prefix: "merge-bot-handover-" + hex.EncodeToString(nonce[:]), rulesetID: rules.ID, rules: rules, journal: map[int]bool{}, posted: map[string]bool{}, groups: map[string][]int{}}
 	// On every exit, remove what the run left queued, from the tail, so no removal rebuilds a group.
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -158,15 +160,22 @@ func collectHandover(ctx context.Context, c *apiClient, o options, r *handoverRe
 			retErr = errors.Join(retErr, h.remove(cleanup, queue[i].Number, by, "cleanup"))
 		}
 	}()
-	if err := h.setRequired(ctx, requiredBeforeCutover); err != nil {
+	if err := h.setRuleset(ctx, requiredBeforeCutover, buildBefore, mergeBefore); err != nil {
 		return err
 	}
 	h.setRole("land")
 	if err := h.setup(ctx); err != nil {
 		return err
 	}
-	if err := h.play(ctx, o.order); err != nil {
-		return err
+	// The first cycle raises the entries to build alone, the second both sizes.
+	for cycle := 1; cycle <= 2; cycle++ {
+		done, err := h.cycle(ctx, cycle)
+		if err != nil {
+			return err
+		}
+		if done {
+			break
+		}
 	}
 	return h.finish(ctx)
 }
@@ -184,8 +193,9 @@ func (h *handoverRun) pull(number int) (handoverPull, bool) {
 	return h.r.PullRequests[i], true
 }
 
-// setRequired writes the merge-queue ruleset's required checks and records them as read back.
-func (h *handoverRun) setRequired(ctx context.Context, want []requiredCheck) error {
+// setRuleset writes the merge-queue ruleset's required checks and its entries to build and to
+// merge, and records them as read back.
+func (h *handoverRun) setRuleset(ctx context.Context, want []requiredCheck, build, merge int) error {
 	path := fmt.Sprintf("/repos/%s/rulesets/%d", h.repo, h.rulesetID)
 	var raw map[string]any
 	if err := h.rc.get(ctx, path, &raw); err != nil {
@@ -199,21 +209,33 @@ func (h *handoverRun) setRequired(ctx context.Context, want []requiredCheck) err
 	for i, check := range want {
 		checks[i] = map[string]any{"context": check.Context, "integration_id": check.App}
 	}
-	found := false
+	foundChecks, foundQueue := false, false
 	for _, rule := range rules {
 		rule, ok := rule.(map[string]any)
-		if !ok || rule["type"] != "required_status_checks" {
+		if !ok {
 			continue
 		}
 		params, _ := rule["parameters"].(map[string]any)
-		if params == nil {
-			params = map[string]any{"strict_required_status_checks_policy": false}
-			rule["parameters"] = params
+		switch rule["type"] {
+		case "required_status_checks":
+			if params == nil {
+				params = map[string]any{"strict_required_status_checks_policy": false}
+				rule["parameters"] = params
+			}
+			params["required_status_checks"] = checks
+			foundChecks = true
+		case "merge_queue":
+			if params == nil {
+				return fmt.Errorf("ruleset %d's merge queue rule has no parameters", h.rulesetID)
+			}
+			params["max_entries_to_build"], params["max_entries_to_merge"] = build, merge
+			foundQueue = true
 		}
-		params["required_status_checks"] = checks
-		found = true
 	}
-	if !found {
+	if !foundQueue {
+		return fmt.Errorf("ruleset %d has no merge queue rule", h.rulesetID)
+	}
+	if !foundChecks {
 		rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": checks}})
 	}
 	if err := h.rc.send(ctx, http.MethodPut, path, map[string]any{"rules": rules}, nil); err != nil {
@@ -223,24 +245,28 @@ func (h *handoverRun) setRequired(ctx context.Context, want []requiredCheck) err
 	if err := h.rc.get(ctx, path, &back); err != nil {
 		return err
 	}
-	var got []requiredCheck
+	s := handoverStep{Kind: "ruleset"}
 	for _, rule := range back.Rules {
-		if rule.Type != "required_status_checks" {
-			continue
-		}
-		for _, check := range rule.Parameters.RequiredChecks {
-			var app int64
-			if check.IntegrationID != nil {
-				app = *check.IntegrationID
+		switch rule.Type {
+		case "required_status_checks":
+			for _, check := range rule.Parameters.RequiredChecks {
+				var app int64
+				if check.IntegrationID != nil {
+					app = *check.IntegrationID
+				}
+				s.Required = append(s.Required, requiredCheck{check.Context, app})
 			}
-			got = append(got, requiredCheck{check.Context, app})
+		case "merge_queue":
+			if rule.Parameters.MaxBuild != nil && rule.Parameters.MaxMerge != nil {
+				s.Build, s.Merge = *rule.Parameters.MaxBuild, *rule.Parameters.MaxMerge
+			}
 		}
 	}
-	got = sortedRequired(got)
+	s.Required = sortedRequired(s.Required)
 	h.rules = back
-	h.step(handoverStep{Kind: "required", Required: got})
-	if !slices.Equal(got, sortedRequired(want)) {
-		return fmt.Errorf("ruleset %d requires %v after the write, want %v", h.rulesetID, got, want)
+	h.step(s)
+	if !slices.Equal(s.Required, sortedRequired(want)) || s.Build != build || s.Merge != merge {
+		return fmt.Errorf("ruleset %d reads back %v, %d to build and %d to merge after the write, want %v, %d and %d", h.rulesetID, s.Required, s.Build, s.Merge, want, build, merge)
 	}
 	return nil
 }
@@ -250,30 +276,16 @@ func (h *handoverRun) setRole(role string) {
 	h.step(handoverStep{Kind: "role", Role: role})
 }
 
-// mainHead answers main's head commit and its tree.
-func (h *handoverRun) mainHead(ctx context.Context) (string, string, error) {
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := h.c.get(ctx, "/repos/"+h.repo+"/git/ref/heads/main", &ref); err != nil {
-		return "", "", err
-	}
-	tree, err := h.c.tree(ctx, h.repo, ref.Object.SHA)
-	return ref.Object.SHA, tree, err
-}
-
 // openPull commits files (a nil content deletes the path) on main's current head and opens a pull
 // request of them.
 func (h *handoverRun) openPull(ctx context.Context, part, name string, files map[string]*string) (handoverPull, error) {
-	head, baseTree, err := h.mainHead(ctx)
+	base, baseTree, err := h.c.mainHead(ctx, h.repo)
 	if err != nil {
 		return handoverPull{}, err
 	}
 	paths := mapKeys(files)
 	slices.Sort(paths)
-	var entries []any
+	entries := make([]any, 0, len(paths))
 	for _, path := range paths {
 		entry := map[string]any{"path": path, "mode": "100644", "type": "blob"}
 		if files[path] == nil {
@@ -283,27 +295,7 @@ func (h *handoverRun) openPull(ctx context.Context, part, name string, files map
 		}
 		entries = append(entries, entry)
 	}
-	var tree, commit struct {
-		SHA string `json:"sha"`
-	}
-	if err := h.c.send(ctx, http.MethodPost, "/repos/"+h.repo+"/git/trees", map[string]any{"base_tree": baseTree, "tree": entries}, &tree); err != nil {
-		return handoverPull{}, err
-	}
-	title := "test: handover " + name
-	if err := h.c.send(ctx, http.MethodPost, "/repos/"+h.repo+"/git/commits", map[string]any{"message": title, "tree": tree.SHA, "parents": []string{head}}, &commit); err != nil {
-		return handoverPull{}, err
-	}
-	branch := h.prefix + "/" + name
-	if err := h.c.send(ctx, http.MethodPost, "/repos/"+h.repo+"/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commit.SHA}, nil); err != nil {
-		return handoverPull{}, err
-	}
-	var opened struct {
-		Number int `json:"number"`
-	}
-	if err := h.c.send(ctx, http.MethodPost, "/repos/"+h.repo+"/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": "A pull request of the merge bot's handover run."}, &opened); err != nil {
-		return handoverPull{}, err
-	}
-	read, err := h.c.pullRequest(ctx, h.repo, opened.Number)
+	read, err := h.c.openScratchPull(ctx, h.repo, base, baseTree, h.prefix+"/"+name, "test: handover "+name, "A pull request of the merge bot's handover run.", entries)
 	if err != nil {
 		return handoverPull{}, err
 	}
@@ -458,11 +450,16 @@ func (h *handoverRun) started(ctx context.Context, queue []queuedEntry, want int
 	return true, nil
 }
 
+// waitStarted reads the queue until it holds want entries whose merge groups have started.
+func (h *handoverRun) waitStarted(ctx context.Context, what string, want int) error {
+	return h.until(ctx, what, handoverWait, false, func(q []queuedEntry) (bool, error) { return h.started(ctx, q, want) })
+}
+
 // setup makes the mirrored ci.yaml main's only workflow, through a pull request the queue lands
 // under ci-ok and pr-title, unless main already holds exactly that. Any other workflow would be a
 // second producer of a required check and hide the one the handover moves.
 func (h *handoverRun) setup(ctx context.Context) error {
-	_, mainTree, err := h.mainHead(ctx)
+	_, mainTree, err := h.c.mainHead(ctx, h.repo)
 	if err != nil {
 		return err
 	}
@@ -511,117 +508,141 @@ func (h *handoverRun) setup(ctx context.Context) error {
 	return h.until(ctx, "the setup pull request's merge", handoverWait, false, func([]queuedEntry) (bool, error) { return h.merged(ctx, pr) })
 }
 
-func (h *handoverRun) note(n int) map[string]*string {
-	return map[string]*string{fmt.Sprintf("%s/%d.txt", h.prefix, n): new(fmt.Sprintf("handover entry %d\n", n))}
+// note opens a one-file pull request of the given part.
+func (h *handoverRun) note(ctx context.Context, part string) (handoverPull, error) {
+	h.opened++
+	name := fmt.Sprintf("%s-%d", part, h.opened)
+	return h.openPull(ctx, part, name, map[string]*string{h.prefix + "/" + name + ".txt": new(name + "\n")})
 }
 
-// play runs the cutover and the rollback, or the control order named.
-func (h *handoverRun) play(ctx context.Context, order string) error {
+// cycle plays one cutover and its rollback: the first cycle raises the entries to build alone,
+// the second both sizes. It answers true when a control order ended the run.
+func (h *handoverRun) cycle(ctx context.Context, n int) (bool, error) {
+	if n > 1 {
+		h.setRole("land")
+	}
 	var bot []handoverPull
-	for n := 1; n <= 3; n++ {
-		pr, err := h.openPull(ctx, "bot", fmt.Sprintf("entry-%d", n), h.note(n))
+	for range 3 {
+		pr, err := h.note(ctx, "bot")
 		if err != nil {
-			return err
+			return false, err
 		}
 		bot = append(bot, pr)
 	}
-	foreign, err := h.openPull(ctx, "foreign", "foreign", h.note(4))
+	foreign, err := h.note(ctx, "foreign")
 	if err != nil {
-		return err
+		return false, err
 	}
-	cutover, err := h.openPull(ctx, "cutover", "cutover", map[string]*string{handoverCIPath: new(handoverCIAfter), handoverTitlePath: new(handoverTitleAfter)})
+	cutover, err := h.openPull(ctx, "cutover", fmt.Sprintf("cutover-%d", n), map[string]*string{handoverCIPath: new(handoverCIAfter), handoverTitlePath: new(handoverTitleAfter)})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := h.ready(ctx, append(slices.Clone(bot), foreign)...); err != nil {
-		return err
+		return false, err
 	}
 	for _, pr := range bot {
 		if err := h.enter(ctx, pr, "bot", false); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := h.enter(ctx, foreign, "other", false); err != nil {
-		return err
+		return false, err
 	}
-	if err := h.until(ctx, "the four entries' merge groups", handoverWait, false, func(q []queuedEntry) (bool, error) {
-		return len(q) == 4 && q[3].Group != "", nil
-	}); err != nil {
-		return err
+	// The foreign entry's group has its checks before it leaves, as the drain's entries do.
+	if err := h.waitStarted(ctx, "the four entries' merge groups and their checks", 4); err != nil {
+		return false, err
 	}
 	// The bot removes the entry it did not make, in land mode, before the ruleset changes.
 	if err := h.remove(ctx, foreign.Number, "bot", "remove"); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.until(ctx, "the foreign entry's removal", handoverWait, false, func(q []queuedEntry) (bool, error) {
 		return !slices.Contains(numbers(q), foreign.Number), nil
 	}); err != nil {
-		return err
+		return false, err
 	}
-	if order == orderWrong {
+	if h.order == orderWrong {
 		// The cutover pull request enters while ci-ok is still required.
 		if err := h.ready(ctx, cutover); err != nil {
-			return err
+			return false, err
 		}
 		if err := h.enter(ctx, cutover, "bot", false); err != nil {
-			return err
+			return false, err
 		}
-		return h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, cutover) })
+		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, cutover) })
 	}
-	if err := h.setRequired(ctx, requiredAfterCutover); err != nil {
-		return err
+	// The cutover: the required checks first, with the bot's entries queued, then the sizes one at
+	// a time.
+	if err := h.setRuleset(ctx, requiredAfterCutover, buildBefore, mergeBefore); err != nil {
+		return false, err
+	}
+	if err := h.setRuleset(ctx, requiredAfterCutover, raisedSize, mergeBefore); err != nil {
+		return false, err
+	}
+	if n == 2 {
+		if err := h.setRuleset(ctx, requiredAfterCutover, raisedSize, raisedSize); err != nil {
+			return false, err
+		}
 	}
 	if err := h.ready(ctx, cutover); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.enter(ctx, cutover, "bot", false); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.until(ctx, "the cutover's merge", handoverWait, false, func([]queuedEntry) (bool, error) {
 		return h.merged(ctx, append(slices.Clone(bot), cutover)...)
 	}); err != nil {
-		return err
+		return false, err
 	}
-	if err := h.rollback(ctx, order); err != nil || order == orderDrainHead {
-		return err
+	if done, err := h.rollback(ctx, n); err != nil || done {
+		return done, err
 	}
-	if err := h.setRequired(ctx, requiredBeforeCutover); err != nil {
-		return err
+	build, merge := buildBefore, mergeBefore
+	switch {
+	case h.order == orderKeepBuild:
+		build = raisedSize
+	case h.order == orderKeepMerge && n == 2:
+		merge = raisedSize
 	}
-	return h.revert(ctx, order)
+	if err := h.setRuleset(ctx, requiredBeforeCutover, build, merge); err != nil {
+		return false, err
+	}
+	if build != buildBefore || merge != mergeBefore {
+		return true, nil
+	}
+	return h.revert(ctx, n)
 }
 
 // rollback drains the bot's entries from the tail, one per queue read, then goes to stage mode on
 // an empty queue; drain-from-head goes to stage mode at once and removes the head instead.
-func (h *handoverRun) rollback(ctx context.Context, order string) error {
+func (h *handoverRun) rollback(ctx context.Context, n int) (bool, error) {
 	var drain []handoverPull
-	for n := 5; n <= 7; n++ {
-		pr, err := h.openPull(ctx, "drain", fmt.Sprintf("drain-%d", n), h.note(n))
+	for range 3 {
+		pr, err := h.note(ctx, "drain")
 		if err != nil {
-			return err
+			return false, err
 		}
 		drain = append(drain, pr)
 	}
 	if err := h.ready(ctx, drain...); err != nil {
-		return err
+		return false, err
 	}
 	for _, pr := range drain {
 		if err := h.enter(ctx, pr, "bot", false); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if err := h.until(ctx, "the drain entries' merge groups and their checks", handoverWait, false, func(q []queuedEntry) (bool, error) {
-		return h.started(ctx, q, len(drain))
-	}); err != nil {
-		return err
+	if err := h.waitStarted(ctx, "the drain entries' merge groups and their checks", len(drain)); err != nil {
+		return false, err
 	}
 	h.step(handoverStep{Kind: "rollback"})
-	if order == orderDrainHead {
+	if h.order == orderDrainHead {
 		h.setRole("stage")
 		if err := h.remove(ctx, h.queue[0].Number, "bot", "remove"); err != nil {
-			return err
+			return false, err
 		}
-		return h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return false, nil })
+		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return false, nil })
 	}
 	pending := 0
 	if err := h.until(ctx, "the drain", handoverWait, false, func(q []queuedEntry) (bool, error) {
@@ -638,54 +659,52 @@ func (h *handoverRun) rollback(ctx context.Context, order string) error {
 		pending = tail
 		return false, h.remove(ctx, tail, "bot", "remove")
 	}); err != nil {
-		return err
+		return false, err
 	}
 	h.setRole("stage")
-	return nil
+	return false, nil
 }
 
 // revert lands the revert as the only entry, after it leaves once unmerged and enters again; the
 // entry-ahead control puts another entry ahead of it instead.
-func (h *handoverRun) revert(ctx context.Context, order string) error {
-	revert, err := h.openPull(ctx, "revert", "revert", map[string]*string{handoverCIPath: new(handoverCIBefore), handoverTitlePath: nil})
+func (h *handoverRun) revert(ctx context.Context, n int) (bool, error) {
+	revert, err := h.openPull(ctx, "revert", fmt.Sprintf("revert-%d", n), map[string]*string{handoverCIPath: new(handoverCIBefore), handoverTitlePath: nil})
 	if err != nil {
-		return err
+		return false, err
 	}
 	prs := []handoverPull{revert}
 	var ahead handoverPull
-	if order == orderAhead {
-		if ahead, err = h.openPull(ctx, "ahead", "ahead", h.note(8)); err != nil {
-			return err
+	if h.order == orderAhead {
+		if ahead, err = h.note(ctx, "ahead"); err != nil {
+			return false, err
 		}
 		prs = append(prs, ahead)
 	}
 	if err := h.ready(ctx, prs...); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.enter(ctx, revert, "other", false); err != nil {
-		return err
+		return false, err
 	}
-	if err := h.until(ctx, "the revert's merge group and its checks", handoverWait, false, func(q []queuedEntry) (bool, error) {
-		return h.started(ctx, q, 1)
-	}); err != nil {
-		return err
+	if err := h.waitStarted(ctx, "the revert's merge group and its checks", 1); err != nil {
+		return false, err
 	}
-	if order == orderAhead {
+	if h.order == orderAhead {
 		if err := h.enter(ctx, ahead, "other", true); err != nil {
-			return err
+			return false, err
 		}
-		return h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert, ahead) })
+		return true, h.until(ctx, "", handoverWatch, true, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert, ahead) })
 	}
 	if err := h.remove(ctx, revert.Number, "other", "remove"); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.until(ctx, "the revert's removal", handoverWait, false, func(q []queuedEntry) (bool, error) { return len(q) == 0, nil }); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.enter(ctx, revert, "other", false); err != nil {
-		return err
+		return false, err
 	}
-	return h.until(ctx, "the revert's merge", handoverWait, false, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert) })
+	return false, h.until(ctx, "the revert's merge", handoverWait, false, func([]queuedEntry) (bool, error) { return h.merged(ctx, revert) })
 }
 
 // finish records each pull request's head and merge and every check run on each merge group seen.

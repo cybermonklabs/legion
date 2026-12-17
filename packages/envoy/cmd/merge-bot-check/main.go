@@ -80,7 +80,7 @@ var subcommands = []subcommand{
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail, at most 5 minutes after its last entry.\nEvidence: scratch queue settings, merge-group trees, checks, timeline entry times and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
-	newSubcommand("handover", "Checks that each required check has a producer on each merge group through the cutover and its rollback.\nEvidence: the run's required-check changes, bot modes, entries, removals and queue reads in order, and every check run on each merge group.\nWrites pull requests, check runs, queue entries, workflows and required checks to the scratch repository.",
+	newSubcommand("handover", "Checks that each required check has a producer on each merge group through the cutover and its rollback, run twice: after the entries to build alone rose to 50, and after both queue sizes did.\nEvidence: the run's ruleset writes (required checks and queue sizes), bot modes, entries, removals and queue reads in order, and every check run on each merge group.\nWrites pull requests, check runs, queue entries, workflows, required checks and queue sizes to the scratch repository.",
 		collectHandover, checkHandover),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
@@ -141,18 +141,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
 	case "handover":
+		setOrder := func(order string) error {
+			if o.order != "" {
+				return fmt.Errorf("--%s and --%s are separate runs", o.order, order)
+			}
+			o.order = order
+			return nil
+		}
 		for _, order := range []string{orderWrong, orderAhead, orderDrainHead} {
 			fs.BoolFunc(order, "play the control order "+order+" (c-handover's negative control)", func(value string) error {
 				if set, err := strconv.ParseBool(value); err != nil || !set {
 					return err
 				}
-				if o.order != "" {
-					return fmt.Errorf("--%s and --%s are separate runs", o.order, order)
-				}
-				o.order = order
-				return nil
+				return setOrder(order)
 			})
 		}
+		fs.Func(keepSettingsFlag, "build or merge: the rollback leaves that queue size at 50 (c-handover's negative control)", func(value string) error {
+			if value != "build" && value != "merge" {
+				return fmt.Errorf("--%s takes build or merge", keepSettingsFlag)
+			}
+			return setOrder(keepSettingsFlag + "=" + value)
+		})
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":

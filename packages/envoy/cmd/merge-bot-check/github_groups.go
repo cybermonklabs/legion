@@ -37,55 +37,6 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
 }
 
-// scratchMergeQueueRuleset reads the scratch repository's one merge-queue ruleset, refused unless
-// its queue settings are ruleset 12331919's. It answers what it found, also with an error, so a
-// record keeps it.
-func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string) (ruleset, error) {
-	var found ruleset
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+repo+"/rulesets", "")
-	if err != nil {
-		return found, err
-	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
-			return found, err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if found.ID != 0 {
-					return found, fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				found = rules
-				settings := checkMergeQueueSettings(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return found, fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if found.ID == 0 {
-		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	return found, nil
-}
-
-// requireMainDefault refuses a scratch repository whose default branch is not main.
-func (c *apiClient) requireMainDefault(ctx context.Context, repo string) error {
-	var meta struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+repo, &meta); err != nil {
-		return err
-	}
-	if meta.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
-	}
-	return nil
-}
-
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("github-groups refuses the production repository")
@@ -97,21 +48,13 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
 	var err error
-	if r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo); err != nil {
+	if r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings); err != nil {
 		return err
 	}
 	if err := c.requireMainDefault(ctx, o.repo); err != nil {
 		return err
 	}
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/main", &ref); err != nil {
-		return err
-	}
-	baseTree, err := c.tree(ctx, o.repo, ref.Object.SHA)
+	base, baseTree, err := c.mainHead(ctx, o.repo)
 	if err != nil {
 		return err
 	}
@@ -124,35 +67,14 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	for n := 1; n <= o.entries; n++ {
 		change := map[string]any{"path": fmt.Sprintf("%s/%d.txt", prefix, n), "mode": "100644", "type": "blob", "content": fmt.Sprintf("merge queue measurement %d\n", n)}
 		changes = append(changes, change)
-		var tree struct {
-			SHA string `json:"sha"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/trees", map[string]any{"base_tree": baseTree, "tree": []any{change}}, &tree); err != nil {
-			return err
-		}
-		var commit struct {
-			SHA string `json:"sha"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{ref.Object.SHA}}, &commit); err != nil {
-			return err
-		}
-		branch := fmt.Sprintf("%s/%d", prefix, n)
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commit.SHA}, nil); err != nil {
-			return err
-		}
-		var opened struct {
-			Number int `json:"number"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/pulls", map[string]any{"title": fmt.Sprintf("test: measure merge queue entry %d", n), "head": branch, "base": "main", "body": "One-file pull request for the merge queue measurement."}, &opened); err != nil {
-			return err
-		}
-		pr, err := c.pullRequest(ctx, o.repo, opened.Number)
+		title := fmt.Sprintf("test: measure merge queue entry %d", n)
+		pr, err := c.openScratchPull(ctx, o.repo, base, baseTree, fmt.Sprintf("%s/%d", prefix, n), title, "One-file pull request for the merge queue measurement.", []any{change})
 		if err != nil {
 			return err
 		}
 		r.PullRequests = append(r.PullRequests, pr)
 		// The bot's own head check. pr-title comes from the repository's CI, as on main.
-		check, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, "merge-bot", "success")
+		check, err := c.postMeasurementCheck(ctx, o.repo, pr.Head, "merge-bot", "success")
 		if err != nil {
 			return err
 		}
@@ -378,64 +300,6 @@ func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, e
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
-// queuedEntry is one entry of the merge queue and the head commit of its merge group, empty while
-// GitHub has not built it.
-type queuedEntry struct {
-	Number int    `json:"number"`
-	Group  string `json:"group,omitempty"`
-}
-
-// mergeQueueEntries reads the merge queue whole, in queue order. An empty queue is an empty list.
-func (c *apiClient) mergeQueueEntries(ctx context.Context, repo string) ([]queuedEntry, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	type queueNode struct {
-		Head *struct {
-			OID string `json:"oid"`
-		} `json:"headCommit"`
-		PR struct {
-			Number int `json:"number"`
-		} `json:"pullRequest"`
-		Position int `json:"position"`
-	}
-	var response struct {
-		Repository struct {
-			Queue *struct {
-				Entries struct {
-					PageInfo struct {
-						Next bool `json:"hasNextPage"`
-					} `json:"pageInfo"`
-					Nodes []queueNode `json:"nodes"`
-				} `json:"entries"`
-			} `json:"mergeQueue"`
-		} `json:"repository"`
-	}
-	if err := c.graphql(ctx, `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{headCommit{oid} position pullRequest{number}}}}}}`, map[string]any{"owner": owner, "name": name}, &response); err != nil {
-		return nil, err
-	}
-	if response.Repository.Queue == nil {
-		return nil, fmt.Errorf("scratch merge queue is unreadable")
-	}
-	if response.Repository.Queue.Entries.PageInfo.Next {
-		return nil, fmt.Errorf("scratch merge queue exceeds one page")
-	}
-	nodes := response.Repository.Queue.Entries.Nodes
-	if nodes == nil {
-		return nil, fmt.Errorf("scratch merge queue entry list is unreadable")
-	}
-	slices.SortFunc(nodes, func(a, b queueNode) int {
-		return a.Position - b.Position
-	})
-	entries := make([]queuedEntry, 0, len(nodes))
-	for _, node := range nodes {
-		entry := queuedEntry{Number: node.PR.Number}
-		if node.Head != nil {
-			entry.Group = node.Head.OID
-		}
-		entries = append(entries, entry)
-	}
-	return entries, nil
-}
-
 func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
 	entries, err := c.mergeQueueEntries(ctx, repo)
 	if err != nil {
@@ -631,57 +495,6 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 				out.fail("last merge group has no passed pr-title check")
 			}
 		}
-	}
-	return out
-}
-
-func checkMergeQueueSettings(r ruleset) result {
-	var out result
-	count := 0
-	for _, rule := range r.Rules {
-		if rule.Type != "merge_queue" {
-			continue
-		}
-		count++
-		p := rule.Parameters
-		for _, setting := range []struct {
-			name  string
-			value *int
-			want  int
-		}{
-			{"max_entries_to_build", p.MaxBuild, 50},
-			{"max_entries_to_merge", p.MaxMerge, 50},
-			{"min_entries_to_merge", p.MinMerge, 1},
-			{"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0},
-		} {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %d, want %d", setting.name, *setting.value, setting.want)
-			}
-		}
-		for _, setting := range []struct {
-			name  string
-			value *string
-			want  string
-		}{
-			{"grouping_strategy", p.GroupingStrategy, "HEADGREEN"},
-			{"merge_method", p.MergeMethod, "SQUASH"},
-		} {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %q, want %s", setting.name, *setting.value, setting.want)
-			}
-		}
-		if p.CheckTimeoutMinutes == nil {
-			out.unread("merge queue check_response_timeout_minutes is unreadable")
-		} else if *p.CheckTimeoutMinutes <= 0 {
-			out.fail("merge queue check_response_timeout_minutes must be positive")
-		}
-	}
-	if count != 1 {
-		out.unread("measurement records %d merge queue rules, want one", count)
 	}
 	return out
 }
