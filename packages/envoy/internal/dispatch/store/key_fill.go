@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // keyFill is one table's key fill: the pass that keys the rows stored before the table's key
@@ -368,7 +369,7 @@ func (f keyFill) run(ctx context.Context, db *Store, log *slog.Logger) error {
 // table's key_fills row for update, so a second process's batch waits for this one's commit and
 // then starts from the cursor it moved.
 func (f keyFill) batch(ctx context.Context, db *Store, size int, log *slog.Logger) (int64, string, keyFillBatchState, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		return 0, "", keyFillMore, fmt.Errorf("begin a key fill batch of %s: %w", f.Table, err)

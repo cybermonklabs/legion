@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,10 +39,10 @@ import (
 // cannot raise since it holds no statement but those, and a wait that times out is tried again
 // within the run's retry budget (pgmigrate.LockTimeoutRetryBudget), so a long read on the table
 // stalls the requests queued behind it for one bounded wait at a time and no other table's requests
-// at all. A migration of any other shape, or one that names a second
-// table, keeps the refusal. The held list is this test's own rule. Each of this change's migrations
-// that wantAboveAccessRead names has an exact list of locks above ACCESS SHARE; a later migration
-// added to migrations/ enters the selected set without an edit to this test and is held to the
+// at all. A migration of any other shape, or one that names a second table, keeps the refusal. The
+// held list is this test's own rule. Each of this change's migrations that wantAboveAccessRead
+// names has an exact list of locks above ACCESS SHARE; a later migration added to migrations/
+// enters the selected set without an edit to this test and is held to the
 // held-list check. The held list leaves out graph_edges, on which the two restatements take ACCESS
 // EXCLUSIVE, because a sample of the production database's locks found graph_edges with no holder
 // in 66.5% of samples, with gaps up to 9.2 s.
@@ -701,5 +703,127 @@ create policy limited_reader on public.issues as restrictive for select to dispa
 		if got := rowSecurityTableOf(row.sql); got != row.want {
 			t.Errorf("%s: rowSecurityTableOf = %q, want %q", row.name, got, row.want)
 		}
+	}
+}
+
+// rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it
+// names: <UTC>_row_security_<table>.up.sql.
+var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
+
+// rlsKeyMigration is the name of a key migration, its group 1 the table it names:
+// <UTC>_rls_key_<table>.up.sql.
+var rlsKeyMigration = regexp.MustCompile(`^[0-9]{14}_rls_key_([a-z0-9_]+)\.up\.sql$`)
+
+// TestEveryOneTableMigrationIsItsShape: the slice line count ("How every slice runs", item 1)
+// leaves out every migration named *_row_security_*.sql or *_rls_key_*.sql, so a file of either
+// name holds no code. Each embedded migration named *_row_security_*.sql is
+// <UTC>_row_security_<table>.up.sql and holds only the statements rowSecurityStatements reads
+// (`alter table … enable row level security`, `create policy … on …` and `alter policy … on …`),
+// each on the table its name names, in schema public (meaning_vectors's on meaning_vectors_default
+// too). Each embedded migration named *_rls_key_*.sql is <UTC>_rls_key_<table>.up.sql and holds
+// only the key statements keyStatementOf reads (`alter table … add column … text`, the table's key
+// trigger, and foreign keys added not valid to a key column main holds), each on the table its name
+// names, a table classed in a class with policies; one that adds a column names a table of
+// keyFills, whose fill keys the rows stored before it (checkKeyMigrationShape). The test holds each
+// file to its shape alone, not to the tables that carry policies now: a later slice alters a
+// table's policy in a second file named for that table, and a removal slice drops a table whose
+// file stays. Which tables carry policies is TestEveryTableIsClassedForRowSecurity's to hold,
+// against the catalog. A read that finds no file of either name fails, so the test cannot pass by
+// reading none.
+func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
+	t.Parallel()
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var files, keyFiles int
+	for _, entry := range entries {
+		name := entry.Name()
+		if key, _ := path.Match("*_rls_key_*.sql", name); key {
+			keyFiles++
+			checkKeyMigrationShape(t, name)
+			continue
+		}
+		if oneTable, _ := path.Match("*_row_security_*.sql", name); !oneTable {
+			continue
+		}
+		files++
+		match := rlsOneTableMigration.FindStringSubmatch(name)
+		if match == nil {
+			t.Errorf("%s matches *_row_security_*.sql, which the slice line count leaves out, but is not named <UTC>_row_security_<table>.up.sql", name)
+			continue
+		}
+		table := match[1]
+		tables := []string{table}
+		if table == "meaning_vectors" {
+			tables = append(tables, "meaning_vectors_default")
+		}
+		sql, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		statements := pgmigrate.Statements(string(sql))
+		if len(statements) == 0 {
+			t.Errorf("%s holds no statement", name)
+		}
+		for _, statement := range statements {
+			var groups []string
+			for _, form := range rowSecurityStatements {
+				if groups = form.FindStringSubmatch(statement); groups != nil {
+					break
+				}
+			}
+			switch {
+			case groups == nil:
+				t.Errorf("%s holds %q, which is none of `alter table … enable row level security`, `create policy … on …` and `alter policy … on …`", name, statement)
+			case groups[1] != "" && foldedIdentifier(groups[1]) != "public":
+				t.Errorf("%s holds %q, on a table of schema %s, not public", name, statement, foldedIdentifier(groups[1]))
+			case !slices.Contains(tables, foldedIdentifier(groups[2])):
+				t.Errorf("%s holds %q, on the table %s, where its name names %s", name, statement, foldedIdentifier(groups[2]), strings.Join(tables, " and "))
+			}
+		}
+	}
+	if files == 0 {
+		t.Fatal("the embedded migrations hold no file named *_row_security_*.sql, so this test checks nothing")
+	}
+	if keyFiles == 0 {
+		t.Fatal("the embedded migrations hold no file named *_rls_key_*.sql, so this test checks no key migration")
+	}
+}
+
+// checkKeyMigrationShape holds the embedded key migration name to its shape
+// (TestEveryOneTableMigrationIsItsShape), naming the file in each error.
+func checkKeyMigrationShape(t *testing.T, name string) {
+	t.Helper()
+	match := rlsKeyMigration.FindStringSubmatch(name)
+	if match == nil {
+		t.Errorf("%s matches *_rls_key_*.sql, which the slice line count leaves out, but is not named <UTC>_rls_key_<table>.up.sql", name)
+		return
+	}
+	table := match[1]
+	if classed, ok := RowSecurityClasses[table]; !ok || classed.Class == RowSecurityNone {
+		t.Errorf("%s names the table %s, which store.RowSecurityClasses does not put in a class with policies", name, table)
+	}
+	sql, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	statements := pgmigrate.Statements(string(sql))
+	if len(statements) == 0 {
+		t.Errorf("%s holds no statement", name)
+	}
+	addsColumn := false
+	for _, statement := range statements {
+		on, adds, problem := keyStatementOf(statement)
+		switch {
+		case problem != "":
+			t.Errorf("%s holds %q: %s", name, statement, problem)
+		case on != table:
+			t.Errorf("%s holds %q, on the table %s, where its name names %s", name, statement, on, table)
+		}
+		addsColumn = addsColumn || adds
+	}
+	if addsColumn && !slices.Contains(KeyFillTables(), table) {
+		t.Errorf("%s adds a key column to %s, which no fill of store's keyFills keys, so its rows stored before it would stay unkeyed", name, table)
 	}
 }

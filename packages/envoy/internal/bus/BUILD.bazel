@@ -110,6 +110,7 @@ go_test(
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
+        "conn_lives_handshake_test.go",
         "conn_requester_loss_test.go",
         "conn_status_closed_test.go",
         "conn_status_test.go",

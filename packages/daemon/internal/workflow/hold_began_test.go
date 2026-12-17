@@ -31,7 +31,7 @@ func TestTheMoveIntoHeldKeepsWhenTheHoldBegan(t *testing.T) {
 	began := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	hold := func(eventID string) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "supervise", eventID,
+		if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", eventID,
 			intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the implementer's failed claim: %v", err)

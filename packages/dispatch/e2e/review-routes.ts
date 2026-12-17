@@ -6,14 +6,14 @@
  *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
  *  or excluded with a reason, never silently unreviewed.
  *
- *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
- *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
- *  test's own page, for routes. The visual review runs in a container that carries no `psql`
- *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
- *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
- *  `web/src/route-data.ts`, imports nothing. */
+ *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
+ *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
+ *  flight from, each saying what answers its page: `listedRequests`, Playwright's own list, for a
+ *  real server, and `trackDocumentRequests`, which opens a CDP session on the test's own page, for
+ *  routes. The visual review runs in a container that carries no `psql` binary, so nothing here
+ *  may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its
+ *  types and `expect`, which the waits assert with - and `./two-builds-routes`'s route paths, a
+ *  type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -81,7 +81,8 @@ export type ReviewRoute =
       /** Everything whose content has to be on the screen before this page has settled, one
        *  locator per fact: a page draws in parts, and the part that arrives last is not always the
        *  part a heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone; the sweep
+       *  of boxes that scroll waits on its first half, `waitForRouteDrawn`, which reads them all. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
@@ -786,10 +787,7 @@ export async function waitForRouteSettled(
   route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests
 ): Promise<void> {
-  for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
-  }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);
@@ -803,6 +801,23 @@ export async function waitForRouteSettled(
         `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
       );
   }
+}
+
+/** Waits until `route`'s page has drawn everything its row names (`ready`) and no element carries
+ *  `data-markdown-pending`: the first half of `waitForRouteSettled`, which waits on this before
+ *  the artifact header's ring and the Inbox number. A reader that reads neither of those two waits
+ *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
+ *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
+ *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
+ *  second a page for nothing it reads. */
+export async function waitForRouteDrawn(
+  page: Page,
+  route: Pick<ReviewedRoute, "ready">
+): Promise<void> {
+  for (const locator of route.ready(page)) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing

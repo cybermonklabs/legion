@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -417,7 +418,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	wake, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
-		Durable:       wakeConsumerName(spec.Project),
+		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
@@ -431,7 +432,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: opened}
 	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
 }
@@ -1271,12 +1272,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 
 	// One message's work is one entry point of the daemon's pool, and it takes a hold mark of its
-	// own (store.ForConcurrentWorker): the three durable consumers run beside each other on one
+	// own (pg.Worker): the three durable consumers run beside each other on one
 	// context, so a mark they shared would have one consumer's open transaction refuse the other
 	// two their first connection, while a mark per message refuses only the handling that already
-	// holds one (store.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
+	// holds one (poolguard.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
 	// mark covers one handling and is gone with it.
-	work, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), spec.HandlerLimit)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), spec.HandlerLimit)
 	defer cancel()
 	stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 	log := func(level slog.Level, line string, attributes ...any) {
@@ -1930,7 +1931,10 @@ func githubConsumerName(project string) string {
 	return "legion-go-" + project + "-github"
 }
 
-func wakeConsumerName(project string) string {
+// WakeConsumerName is the durable consumer of project's daemon that reads the listener's wake
+// reports (legionWakeSubject). A test that waits for the daemon to have taken a wake report reads
+// this consumer's acknowledgement floor.
+func WakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
 }
 

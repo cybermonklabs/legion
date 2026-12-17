@@ -171,13 +171,18 @@ func (r *seedRun) do(ctx context.Context) error {
 
 // ensureMeaningVectorPartitions creates each seeded project's partition before vectors are
 // written, so the first server pass has no seeded default rows to move or owners to repair.
-// An older schema seeded with --no-migrate may not have the table.
+// An older schema seeded with --no-migrate may not have the table. Where it has the table, the
+// step fails on any project left without its partition (store.AttachMeaningVectorPartitions), as
+// on a schema with meaning_vectors from before row security, whose attach fails: the policies the
+// attach gives the new table call a function that schema lacks. The server's own pass logs such a
+// project and goes on, but the seed would then write that project's vectors into the default
+// partition.
 func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
 	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
 	if err != nil || !present {
 		return err
 	}
-	return r.database.EnsureMeaningVectorPartitions(ctx)
+	return r.database.AttachMeaningVectorPartitions(ctx)
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress
