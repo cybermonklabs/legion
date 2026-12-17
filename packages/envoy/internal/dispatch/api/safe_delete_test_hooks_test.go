@@ -171,10 +171,7 @@ func TestTheSafeDeleteSwitchesRefuseANegativeTime(t *testing.T) {
 	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
 	const path = "/api/v1/artifacts/_test/safe-delete"
 	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
-	set := map[string]any{
-		"generation_check_off": true, "store_delay_ms": 5, "observer_delay_ms": 7,
-		"hold_off_artifact": document,
-	}
+	set := map[string]any{"generation_check_off": true, "store_delay_ms": 5, "observer_delay_ms": 7, "hold_off_artifact": document}
 	switches := deps.SafeDeleteHooks
 	for _, member := range []string{"store_delay_ms", "observer_delay_ms"} {
 		t.Run(member, func(t *testing.T) {
