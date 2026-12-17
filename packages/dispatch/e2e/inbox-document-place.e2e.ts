@@ -3754,6 +3754,9 @@ for (const failure of [
           .toBeGreaterThan(0);
         // Past the settle timer and the read grace, a refused room taken as retirement would replace the form.
         await pause(PAST_SETTLE_AND_GRACE_MS);
+        // Retirement is looked for before the form, so a close taken for it fails on the retired
+        // notice it draws, not on the form that notice replaces.
+        await expectNotRetired(pane);
         await expect(
           earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
         ).toBeVisible();
