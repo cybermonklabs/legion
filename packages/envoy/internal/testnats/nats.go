@@ -984,15 +984,14 @@ const unbounded = time.Duration(math.MaxInt64)
 // package on a server's own fact gives up (testDeadline), so a server that never gets there fails
 // its test, naming the wait, rather than the binary panicking with every goroutine's stack. With
 // less than twice that left, the wait gives up halfway to the deadline instead, so a short
-// -timeout still leaves it half of what remains. It is main's end for these waits, kept so that
-// every caller of main's names waits as long as it did on main: the shared wait
-// (testwait.GiveUpAt) gives up 30 s before the deadline however little is left, so with less than
-// a minute left it gives up sooner, and under a -timeout of 30 s or less it asks once and fails.
+// -timeout still leaves it half of what remains. The shared wait (testwait.GiveUpAt) gives up 30 s
+// before the deadline however little is left, so with less than a minute left it gives up sooner
+// than these waits.
 const startMargin = 30 * time.Second
 
 // testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
 // deadline, or halfway to it, as startMargin says, and never when t names no deadline (bounded
-// false), so the wait lasts as long as the binary does. It reads the wall clock, as main's did.
+// false), so the wait lasts as long as the binary does. It reads the wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
 // seed the server admits (awaitSeed). A server can take longer than a fixed wait
@@ -1905,16 +1904,29 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 			conn.Close()
 		}
 	}()
+	AwaitJetStream(t, conn)
+	returned = true
+	return conn
+}
+
+// AwaitJetStream returns once JetStream answers an account info on conn, the readiness Connect
+// waits for: a relay, or a server whose JetStream is still starting, can complete the handshake
+// before JetStream answers, and only the leader of a cluster's meta group answers an account info,
+// so a member asked while that group has no leader answers nothing. Each probe is bounded by
+// readWait and every failed one is sent again (waitForJetStream), until the end of a wait on a
+// server's own fact (until, testDeadline): an account info nats.go reads as no responders
+// (nats.ErrJetStreamNotEnabled, for a subscription not yet routed) is sent again as well. conn may
+// be any connection, a bus client's among them.
+func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
 	js, err := conn.JetStream(natsgo.MaxWait(readWait))
 	if err != nil {
-		t.Fatalf("open JetStream on the connection to %s: %v", uri, err)
+		t.Fatalf("open JetStream on the connection to %s: %v", conn.ConnectedUrlRedacted(), err)
 	}
 	waitForJetStream(t, func() error {
 		_, err := js.AccountInfo()
 		return err
 	})
-	returned = true
-	return conn
 }
 
 // RequestTimeout is the option every JetStream client a test makes takes

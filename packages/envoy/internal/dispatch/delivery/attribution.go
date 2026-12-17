@@ -706,10 +706,8 @@ type Attributor struct {
 	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
-	linkedQuery        string
 	headQuery          string
 	windowQuery        string
-	headsRead          headsStatement
 	mergeInRead        headsStatement
 	waits              pageClock
 }
@@ -720,10 +718,8 @@ func NewAttributor() *Attributor {
 		candidatesQuery: attributionCandidatesQuery(),
 		batchQuery:      attributionBatchQuery(),
 		resolvedQuery:   resolvedCandidatesQuery(),
-		linkedQuery:     linkedPullRequestsQuery(),
 		headQuery:       headAttributedQuery(),
 		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
-		headsRead:       headsAttributedRead(),
 		mergeInRead:     mergeInRead(),
 		waits:           clock.Real(),
 	}

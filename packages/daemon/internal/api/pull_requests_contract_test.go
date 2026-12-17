@@ -27,11 +27,13 @@ import (
 )
 
 // pullRequestsProject is the Dispatch project the issues below are recorded under,
-// pullRequestsNow the instant their state is projected at, and pullRequestsCaller the address its
-// callers ask from, in no pod, so each is served the contract it states.
+// pullRequestsNow the instant their state is projected at, pullRequestsCaller the address its
+// callers ask from, in no pod, so each is served the contract it states, and pullRequestsOperator
+// the operator bearer of the daemon, which every state read of these tests presents.
 const (
-	pullRequestsProject = "LEGION"
-	pullRequestsCaller  = "192.0.2.1:41000"
+	pullRequestsProject  = "LEGION"
+	pullRequestsCaller   = "192.0.2.1:41000"
+	pullRequestsOperator = "pull-requests-operator-bearer"
 )
 
 var pullRequestsNow = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
@@ -138,10 +140,12 @@ func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRe
 }
 
 // stateServedAt is the answer of GET target, the state or an issue's record, asked from
-// pullRequestsCaller stating contract in the plugin's contract header.
+// pullRequestsCaller stating contract in the plugin's contract header, with the operator's bearer
+// (pullRequestsOperator), since every state read presents a credential of the daemon.
 func stateServedAt(t *testing.T, handler http.Handler, target string, contract int) []byte {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("Authorization", "Bearer "+pullRequestsOperator)
 	request.RemoteAddr = pullRequestsCaller
 	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
 	recorder := httptest.NewRecorder()
@@ -304,7 +308,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 		t.Fatalf("record the issues: %v", err)
 	}
 
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool()}).Handler
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool(), OperatorToken: pullRequestsOperator}).Handler
 	for _, tc := range []struct {
 		name     string
 		contract int

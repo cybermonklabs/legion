@@ -26,6 +26,12 @@ import (
 // turns on. The number is arbitrary and fixed: only agreement matters.
 const migrateLock int64 = 1208001
 
+// claimIndexBuildLock is the session advisory key Store.BuildClaimIndexes holds on its own
+// connection while it builds, so two builders never race on one index of claims and one never
+// drops the INVALID index another still builds. It is "CLAIMIDX" as a 64-bit key: past every key
+// hashtext gives, and distinct from migrateLock.
+const claimIndexBuildLock int64 = 0x434C41494D494458
+
 // pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
 // is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
 // for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginTx).
