@@ -1385,7 +1385,8 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 // them, each artifact_versions row with its render stamp witness beside it, as captureEffectTables
 // reads it (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are its partitions',
 // each a table of its own. A third statement then reads the rows a document compaction writes
-// with their xmin (readIdentifierDocRows), by which a window names one (identifierCompactionLandings).
+// with their xmin (readIdentifierDocRows), by which a window names one (identifierCompactionLandings),
+// and a fourth each decision keep's document and block (identifierReadDecisionBlocks).
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -1484,6 +1485,9 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		}
 	}
 	if snap.DocRows, err = readIdentifierDocRows(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	if snap.DecisionBlocks, err = identifierReadDecisionBlocks(ctx, pool, snap); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
 	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
