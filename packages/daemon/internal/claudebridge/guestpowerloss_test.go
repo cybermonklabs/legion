@@ -53,6 +53,11 @@ type guestEvidence struct {
 	Transcript string `json:"transcript,omitempty"`
 	// Durable are the ids of the frames Append answered durable.
 	Durable []string `json:"durable,omitempty"`
+	// Taken are the ids of the frames whose take Append answered durable.
+	Taken []string `json:"taken,omitempty"`
+	// Older is a copy, in the guest's memory, of the journal's file as it was when half of its
+	// frames were durable: the older local file the launcher-restore check puts back.
+	Older string `json:"older,omitempty"`
 	// Database and DSNFile are the store's database, which the check phase drops, and the file
 	// naming its URL.
 	Database string `json:"database,omitempty"`
@@ -83,10 +88,14 @@ type guestEvidence struct {
 //     rewrite, cut right after the appends behind that rewrite. Every frame answered durable
 //     survives. The device holds ext4 with no journal of its own, so a rename is durable only
 //     through the directory's fsync.
-//   - launcher-restore: a journal whose store is a PostgreSQL database, cut after its appends,
-//     then restored into a fresh workspace from the store alone, as the launcher restores the
-//     journal's row (claudeKeeper in internal/launcher), and opened on its store. Every frame
-//     answered durable survives.
+//   - launcher-restore: a journal whose store is a PostgreSQL database, cut after twenty frames
+//     and a take of the last, with a copy of its file kept from when ten frames were durable. It
+//     is restored into a fresh workspace from the store alone, as the launcher restores the
+//     journal's row (claudeKeeper in internal/launcher), and opened on its store; then the older
+//     copy is put back as the local file and the journal is opened on its store again, as a
+//     bridge restarts on a disk that came back older than its row. Each time every frame and take
+//     answered durable survives: the rebuild from the store keeps the take, and an older local
+//     file is joined with the row by seq, never taken in its place.
 func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *testing.T) {
 	value := os.Getenv(guestPowerLossVariable)
 	if value == "" {
@@ -106,7 +115,7 @@ func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *tes
 	case "take-boundary check", "answer-observed check":
 		guestCheckFrame(t, name, readGuestEvidence(t, evidence))
 	case "create-or-replace check":
-		guestCheckDurable(t, readGuestEvidence(t, evidence), JournalOptions{})
+		guestCheckDurable(t, readGuestEvidence(t, evidence), JournalOptions{}, "after the loss")
 	case "launcher-restore check":
 		guestCheckRestore(t, readGuestEvidence(t, evidence))
 	default:
@@ -221,8 +230,9 @@ func guestCreateOrReplace(t *testing.T, evidence string) {
 }
 
 // guestLauncherRestore keeps a journal whose store is a database of its own on the server
-// LEGION_TEST_PG_DSN names, and appends to it. The database outlives this process, which the
-// script kills, and the check phase drops it.
+// LEGION_TEST_PG_DSN names, and appends twenty frames and a take of the last to it, keeping a copy
+// of the journal's file, in the guest's memory, from when ten frames were durable. The database
+// outlives this process, which the script kills, and the check phase drops it.
 func guestLauncherRestore(t *testing.T, evidence string) {
 	ctx := context.Background()
 	database, url := guestDatabase(t)
@@ -230,6 +240,7 @@ func guestLauncherRestore(t *testing.T, evidence string) {
 	if err := os.WriteFile(dsnFile, []byte(url+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	older := filepath.Join(filepath.Dir(evidence), "launcher-restore.older")
 	path := guestJournalPath(t)
 	store := guestStore(t, dsnFile, path)
 	j, err := OpenJournal(ctx, JournalOptions{Path: path, Sink: store})
@@ -243,8 +254,24 @@ func guestLauncherRestore(t *testing.T, evidence string) {
 			t.Fatal(err)
 		}
 		durable = append(durable, id)
+		if i == 9 {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(older, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	writeGuestEvidence(t, evidence, guestEvidence{Journal: path, Durable: durable, Database: database, DSNFile: dsnFile})
+	taken := durable[len(durable)-1]
+	take := journalRow(JournalTake, taken)
+	take.Evidence = JournalEvidenceEcho
+	if err := j.Append(take); err != nil {
+		t.Fatal(err)
+	}
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: path, Durable: durable, Taken: []string{taken}, Older: older,
+		Database: database, DSNFile: dsnFile})
 	guestReady(t, "launcher-restore")
 }
 
@@ -317,14 +344,17 @@ func guestTranscriptRows(t *testing.T, path string) []string {
 	return rows
 }
 
-// guestCheckDurable holds the journal left after the loss, opened with opts, to every frame its
-// write phase saw answered durable.
-func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions) {
+// guestCheckDurable holds the journal at seen.Journal, opened with opts, to every frame and take
+// its write phase saw answered durable; where says when the journal was opened.
+func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions, where string) {
 	records := guestRecords(t, seen.Journal, opts)
-	held := map[string]bool{}
+	held, taken := map[string]bool{}, map[string]bool{}
 	for _, r := range records {
-		if r.Kind == JournalHandover {
+		switch r.Kind {
+		case JournalHandover:
 			held[r.ID] = true
+		case JournalTake:
+			taken[r.ID] = true
 		}
 	}
 	var lost []string
@@ -334,14 +364,25 @@ func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions) {
 		}
 	}
 	if len(lost) > 0 {
-		t.Errorf("%d of the %d frames answered durable are not in the journal after the loss: %v", len(lost), len(seen.Durable), lost)
+		t.Errorf("%d of the %d frames answered durable are not in the journal %s: %v", len(lost), len(seen.Durable), where, lost)
 	}
-	t.Logf("the journal after the loss holds %d records, %d frames answered durable", len(records), len(seen.Durable))
+	var untaken []string
+	for _, id := range seen.Taken {
+		if !taken[id] {
+			untaken = append(untaken, id)
+		}
+	}
+	if len(untaken) > 0 {
+		t.Errorf("the takes of %v were answered durable, and the journal %s holds none of them", untaken, where)
+	}
+	t.Logf("the journal %s holds %d records; %d frames and %d takes were answered durable", where, len(records), len(seen.Durable), len(seen.Taken))
 }
 
 // guestCheckRestore restores the journal from its store into a fresh workspace, as the launcher
 // restores the journal's row before the bridge starts (claudeKeeper.open in internal/launcher),
-// and holds the journal its store then opens to every frame answered durable.
+// and holds the journal its store then opens to every frame and take answered durable. It then
+// puts back the older copy of the journal's file the write phase kept, as a bridge finds a disk
+// that came back older than its row, and holds the journal opened on its store again to the same.
 func guestCheckRestore(t *testing.T, seen guestEvidence) {
 	ctx := context.Background()
 	defer guestDropDatabase(t, seen.Database)
@@ -368,7 +409,15 @@ func guestCheckRestore(t *testing.T, seen guestEvidence) {
 	if err := os.WriteFile(seen.Journal, row, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	guestCheckDurable(t, seen, JournalOptions{Sink: guestStore(t, seen.DSNFile, seen.Journal)})
+	guestCheckDurable(t, seen, JournalOptions{Sink: guestStore(t, seen.DSNFile, seen.Journal)}, "restored from its store into a fresh workspace")
+	older, err := os.ReadFile(seen.Older)
+	if err != nil {
+		t.Fatalf("the write phase kept no older copy of the journal's file: %v", err)
+	}
+	if err := os.WriteFile(seen.Journal, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guestCheckDurable(t, seen, JournalOptions{Sink: guestStore(t, seen.DSNFile, seen.Journal)}, "opened on its store beside an older local file")
 }
 
 // guestRecords opens the journal at path with opts, as a restarted bridge does, and answers what

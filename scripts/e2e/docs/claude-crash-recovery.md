@@ -370,13 +370,15 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 
 - `final-waits-for-result`, in `settle-final-no-result`, after a restart: a frame with a final state waits for a result with no bound, so the dropped fold is not answered within 100 s, and the claim fails.
 
-- `parents-from-order`, in `owned-turn-start-ctl-parents-from-order`: a lost row's parent is the row Claude Code showed before it, so a repaired row rests on that row though the transcript holds the parent Claude Code gave it, and the `branch` claim fails.
+- `parents-from-order`, in `owned-turn-start-ctl-parents-from-order`, `owned-fold-ctl-parents-from-order` and `owned-folds-ctl-parents-from-order`: a lost row's parent is the row Claude Code showed before it, so a repaired row rests on that row though the transcript holds the parent Claude Code gave it, and the `branch` claim fails.
+  It has no row on `owned-killed-turn`: in run `20261217T133219Z-458ad7494771-97db`, on both pins, each repaired row of that fixture rested on the row Claude Code showed before it or on a row the repair wrote, so the control changes no parent there.
 
-- `repair-as-new-leaf`, in `owned-turn-start-ctl-new-active-leaf`: the repair rests its first row on the transcript's last row, so the walk by parent from the later Send's row comes round to it again and the probe's request carries the lost turn after the later Send, and the `continuity` and `resume` claims both fail.
+- `repair-as-new-leaf`, in `owned-turn-start-ctl-new-active-leaf`, `owned-fold-ctl-new-active-leaf`, `owned-folds-ctl-new-active-leaf` and `owned-killed-turn-ctl-new-active-leaf`: the repair rests its first row on the transcript's last row, so the walk by parent from the later Send's row comes round to it again and the probe's request carries the lost turn after the later Send, and the `continuity` and `resume` claims both fail.
 
 - `false-native-id`, in `owned-unnamed-answer-ctl-false-native-id`: the repair gives an answer whose line named no message id one made from its display id, and the `repair` claim fails.
+  It has no row on `owned-fold`, `owned-folds` or `owned-killed-turn`: in run `20261217T133219Z-458ad7494771-97db`, on both pins, every answer those fixtures repaired named its message id (no repaired row got a `display_id`), so the control has no answer to give one.
 
-- `duplicate-on-retry`, in `owned-turn-start-interrupted-ctl-duplicate-retry`: the repair writes every recorded row without reading the transcript for it, and the finishing start's `repair` claim fails.
+- `duplicate-on-retry`, in `owned-turn-start-interrupted-ctl-duplicate-retry`, `owned-fold-interrupted-ctl-duplicate-retry`, `owned-folds-interrupted-ctl-duplicate-retry` and `owned-killed-turn-interrupted-ctl-duplicate-retry`: the repair writes every recorded row without reading the transcript for it, and the finishing start's `repair` claim fails.
 
 - `owned-turn-start-ctl-keeper-old-transcript`: the later restart's restore brings back the transcript from before the repair and drops the journal's row, as a keeper that kept neither would, so the repaired rows are in no transcript and the `later` claim fails.
 

@@ -3,7 +3,7 @@
 - `guest-power-loss.sh`
 
   boots a pinned Debian kernel under QEMU and, inside it, cuts the power under the Claude Code bridge's delivery journal.
-  It checks that every record the journal answered durable is still there after the loss, that the bridge answered nothing before the record that decides it was durable, that a Send the bridge answered taken still has its row in Claude Code's transcript after the loss, and that a journal whose pod's disk is gone comes back whole from its store.
+  It checks that every record the journal answered durable is still there after the loss, that the bridge answered nothing before the record that decides it was durable, that a Send the bridge answered taken still has its row in Claude Code's transcript after the loss, and that a journal whose pod's disk is gone comes back whole from its store, its take included, also where a local file older than the store's row is found beside it.
   Manual: the daemon's own test binary in the guest, the fake Claude Code of the bridge's tests, a PostgreSQL server for one case, and no daemon, no Envoy and no real Claude Code.
 
 Run from the checkout on Linux x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and a writable, absolute `TMPDIR`.
@@ -60,9 +60,12 @@ The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, a
 - Case `create-or-replace` opens a journal in a new directory, appends ten frames, closes it, opens it again, which replaces the file with a rewrite, and appends ten more, and is cut there.
   After the loss the journal must hold all twenty frames.
 
-- Case `launcher-restore` opens a journal whose store is a new database on the `LEGION_TEST_PG_DSN` server, as the bridge opens its store from its environment, and appends twenty frames.
+- Case `launcher-restore` opens a journal whose store is a new database on the `LEGION_TEST_PG_DSN` server, as the bridge opens its store from its environment, and appends twenty frames and then a take of the last.
+  Once ten frames are durable, the write phase copies the journal's file into the guest's memory, which the loss does not touch: a local file older than the store's row.
   After the loss the guest deletes the journal's directory, as a new pod starts with nothing of the old one's disk.
-  The check phase restores the journal's row from the store into that directory, as the launcher does before the bridge starts (`claudeKeeper` in `packages/daemon/internal/launcher/claude.go`), opens the journal on its store, and must find all twenty frames; it then drops the database.
+  The check phase restores the journal's row from the store into that directory, as the launcher does before the bridge starts (`claudeKeeper` in `packages/daemon/internal/launcher/claude.go`), opens the journal on its store, and must find all twenty frames and the take.
+  It then puts the older copy back as the local file, as a bridge finds a disk that came back older than its row, opens the journal on its store again, and must find the same: the journal joins its file with the row by seq.
+  It then drops the database.
   The guest reaches the server only through QEMU's user network with `restrict=on` and one forward, of `10.0.2.100:5432`, which starts busybox `nc` to the server for each connection.
 
 Real Claude Code is not needed for any case.
@@ -96,3 +99,15 @@ Each control is the same command at a head with one change.
 
 - No store append: `Append` skips `j.sink.Append`.
   `launcher-restore` fails, since the restored row holds none of the twenty frames.
+  This is the control for a journal that answers durable on its pod-local file alone.
+  The case runs no keeper, and the launcher's keeper never saves the journal, so a head that leaves the journal's store to the keeper's periodic copy leaves the row here as empty as this change does.
+
+- Prefer the local file over the store row: `restore`, in the same file, returns the local file's records whenever the file holds any.
+  `launcher-restore` fails at its second open: the journal beside the older local file holds ten of the twenty frames and no take.
+
+- Drop the take at a rebuild: `restore` returns every record but the take records.
+  `launcher-restore` fails at its first open: the journal restored from the store holds the twenty frames and no take.
+
+- Commit the store's writes asynchronously: `OpenWrite16` and `OpenWrite17`, in `packages/daemon/internal/ompsessions/open.go`, set `synchronous_commit = off`.
+  No case here can fail under it: such a commit loses a write only where the PostgreSQL server crashes before the write's WAL is flushed, the guest's power loss never reaches that server, and a Postgres crash cannot make that loss happen every time.
+  `TestTheOpeningsSetEachEntryTheListMarksAndNoOther`, in `packages/daemon/internal/ompsessions/leftsettings_test.go`, fails under it instead, since each write opening must set `synchronous_commit` as `LeftSettings` lists it.
