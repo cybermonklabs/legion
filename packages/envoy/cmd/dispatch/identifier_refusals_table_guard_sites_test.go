@@ -1024,6 +1024,9 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // whose end, and the comment watermark it moves (comment_side_table_watermark,
 // 20261213074229_comment_list_marks.up.sql:98-117 at B b8d58194), would land in the next window.
 func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
+	if pending >= 0 {
+		return "", false
+	}
 	if held&r4HeldDeliveries != 0 || pending == 0 {
 		return "", false
 	}
