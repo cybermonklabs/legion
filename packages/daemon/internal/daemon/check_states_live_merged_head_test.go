@@ -43,7 +43,17 @@ import (
 //   - rerun-after-merge: acme-unit is rerun at H after the merge. While the rerun goes on the record
 //     holds it and no row moves (no-move-without-settlement); its terminal success reaches the
 //     listener, which settles #a, and acme-unit's row moves to the rerun, written by the settlement,
-//     while acme-lint's row stays as it was (row-moves-to-rerun).
+//     while acme-lint's row stays as it was (row-moves-to-rerun). Its check_run deliveries list #a,
+//     as the rig's checkRunHook lists every pull request.
+//   - rerun-as-github-sends: acme-lint, which failed at the merge, is rerun at H after the merge and
+//     passes, and its terminal delivery is posted as GitHub sends a check run of a merged pull
+//     request's head: GitHub lists only open pull requests on a check run ("Pull requests that are
+//     open with a head_sha or head_branch that matches the check", GitHub's REST description of
+//     check-run.pull_requests; on cybermonklabs/legion the check runs of merged #10019's head list
+//     none, those of open #10024's head list #10024), so pull_requests is empty and the check
+//     suite's head_branch is #a's branch. The plan (INFRA-3663 W2-R1, D4) says the settlement
+//     handler "covers a run that ends, or is rerun, after the merge": acme-lint's row must move to
+//     the rerun's success (row-moves-to-rerun).
 //   - restart: Dispatch is stopped and started again on its database: every row reads as before
 //     (rows-survive-restart).
 //   - record-expired: the record of #a at H leaves the bucket at its age limit
@@ -53,7 +63,7 @@ import (
 const statesMergedHeadGroup = "merged-head-ci"
 
 // statesMergedHeadRows is the rows of the group, in the order a run makes them.
-var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "restart", "record-expired"}
+var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "restart", "record-expired"}
 
 // statesLintJob is the second CI job of merge-keeps, recorded under the second spelling.
 const statesLintJob = "acme-lint"
@@ -114,12 +124,13 @@ func (r *statesProof) mergedHeadCI() {
 	}
 	r.note("pull requests #%d at H %.12s and #%d at H2 %.12s on %s", m.a.number, m.a.head, m.b.number, m.b.head, liveRepo)
 	rows := map[string]func(){
-		"merge-keeps":       func() { r.mergeKeeps(m) },
-		"redelivery":        func() { r.mergedRedelivery(m) },
-		"unmerged-close":    func() { r.unmergedClose(m) },
-		"rerun-after-merge": func() { r.rerunAfterMerge(m) },
-		"restart":           func() { r.keptAcrossRestart(m) },
-		"record-expired":    func() { r.keptPastRecord(m) },
+		"merge-keeps":           func() { r.mergeKeeps(m) },
+		"redelivery":            func() { r.mergedRedelivery(m) },
+		"unmerged-close":        func() { r.unmergedClose(m) },
+		"rerun-after-merge":     func() { r.rerunAfterMerge(m) },
+		"rerun-as-github-sends": func() { r.rerunAsGitHubSends(m) },
+		"restart":               func() { r.keptAcrossRestart(m) },
+		"record-expired":        func() { r.keptPastRecord(m) },
 	}
 	failed := len(r.failed)
 	for _, name := range statesMergedHeadRows {
@@ -313,6 +324,50 @@ func (r *statesProof) rerunAfterMerge(m *mergedHeadRun) {
 	}
 	r.note("read back: the listener settled #%d on %s; acme-unit's row moved to the rerun %d, written by the settlement, and acme-lint's row is as the merge kept it",
 		m.a.number, settled.subject, done.id)
+}
+
+// rerunAsGitHubSends is the row rerun-as-github-sends (the group's comment).
+func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
+	head := m.a.head
+	before, raw := r.keptRuns(head)
+	lintBefore, kept := keptRow{}, false
+	for _, row := range before {
+		if row.name == statesLintJob {
+			lintBefore, kept = row, true
+		}
+	}
+	if !kept {
+		r.fail("merged", "ci_merged_head_runs holds no acme-lint row at H to rerun:\n%s", indent(raw))
+	}
+	rerun := mergedHeadRunOf(statesLintJob, "completed", "success")
+	r.github.holds(head, rerun)
+	body := checkRunHook("completed", m.merged, head, rerun)
+	object := body["check_run"].(map[string]any)
+	object["pull_requests"] = []any{}
+	object["check_suite"] = map[string]any{"id": rerun.id + 1_000_000, "head_branch": m.a.branch, "head_sha": head}
+	terminal := time.Now()
+	r.listener.post("check_run", body)
+	r.note("posted %s's rerun %d at H after the merge, passing, as GitHub sends a check run of a merged pull request's head: pull_requests [], check_suite.head_branch %s; the row kept at the merge is run %s, %s",
+		statesLintJob, rerun.id, m.a.branch, lintBefore.checkRunID, lintBefore.conclusion)
+	want := strconv.FormatInt(rerun.id, 10)
+	deadline := time.Now().Add(statesWait)
+	for {
+		rows, now := r.keptRuns(head)
+		for _, row := range rows {
+			if row.name == statesLintJob && row.checkRunID == want && row.conclusion == "success" {
+				r.note("read back: acme-lint's row at H moved to the rerun %d:\n%s", rerun.id, indent(now))
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			record, keys := r.recordRuns(m.a.number, head)
+			r.fail("row-moves-to-rerun", "%s after the rerun's terminal delivery acme-lint's row at H is still run %s %s, not the rerun %d's success; "+
+				"the CI record of #%d at H holds %s under %v, and the listener published %d settlements of #%d since the delivery; psql reads:\n%s",
+				statesWait, lintBefore.checkRunID, lintBefore.conclusion, rerun.id, m.a.number, recordLines(record), keys,
+				len(r.bus.settlementsOf(m.a.number, terminal)), m.a.number, indent(now))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // keptAcrossRestart is the row restart (the group's comment).
