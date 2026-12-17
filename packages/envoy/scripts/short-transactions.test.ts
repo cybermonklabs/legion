@@ -349,6 +349,9 @@ interface PlannedSite {
 let inputs: Record<string, unknown> & {
   lock_waits: { sites: PlannedSite[]; not_driven: { id: string; reason: string }[] };
 };
+/** The role's timer as inputs.json records it: a head's 5 s, and the counted base's none. */
+const ROLE_TIMER_ON = { on: true, transaction_timeout_ms: 5000 };
+const ROLE_TIMER_OFF = { on: false, transaction_timeout_ms: null };
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "short-transactions-"));
@@ -583,7 +586,8 @@ function writeShared(dir: string, runInputs: unknown, resources: unknown): void 
 /**
  * writeBaseRun writes a base run's shared files and its analysis' cache pressure into dir: by
  * default a share of 0.6 and a valid pair of reads of the embedding commit, over its load span,
- * which a head is compared with, and over its whole measured window alike.
+ * which a head is compared with, and over its whole measured window alike. It ran as the counted
+ * base runs, without the role's timer.
  */
 function writeBaseRun(
   dir: string,
@@ -592,7 +596,11 @@ function writeBaseRun(
   pressure: { share?: number | null; validPair?: boolean } = {}
 ): void {
   mkdirSync(dir, { recursive: true });
-  writeShared(dir, runInputs, resources);
+  writeShared(
+    dir,
+    { ...(runInputs as Record<string, unknown>), role_timer: ROLE_TIMER_OFF },
+    resources
+  );
   const span = {
     read_share: {
       read_share: pressure.share === undefined ? 0.6 : pressure.share,
@@ -4065,7 +4073,7 @@ test("drive and cold-case run the first boot's preflight only once its fills and
     writeFileSync(record, "");
     rmSync(join(root, "filled"), { force: true });
     const ran = recipeShell(
-      ["st_drive", "st_cold_case", "st_value"],
+      ["st_drive", "st_counted_base", "st_cold_case", "st_value"],
       FIRST_BOOT_SHELL,
       [record, root, ...command, "--out", join(root, `out-${runs++}`)],
       { TMPDIR: root, ST_TEST_FILLS_FAIL: fills === "fails" ? "1" : "" }
@@ -7176,9 +7184,10 @@ function isoOf(micros: number): string {
 }
 
 /**
- * noPhaseBaseRun is a base run with no lock-wait phase (--lock-waits none): its measured window
+ * noPhaseBaseRun is the counted base: a base whose inputs name no lock-wait phase, whose window
  * ends with the load span, each R1 group has a transaction past 5 s that R3 confirms long, and no
- * moved wait is driven, each wait's control being a drive of its own.
+ * moved wait is driven, each wait's control being a drive of its own. It runs without the role's
+ * timer, as main runs in production: no role setting, no inventory of timers.
  */
 function noPhaseBaseRun(extra: Case = {}): string {
   const groups = baselineTransactions().slice(0, R1_STATEMENTS.length);
@@ -7186,9 +7195,166 @@ function noPhaseBaseRun(extra: Case = {}): string {
     lockWaitPhase: "none",
     transactions: groups,
     r3: { Transactions: groups.map((tx) => r3Of(tx, 7000)) },
+    inputs: { ...inputs, role_timer: ROLE_TIMER_OFF },
+    timer: { role: null, inventory: null },
     ...extra,
   });
 }
+
+test("F1: the counted base makes and reads no role timer, and every other drive does", () => {
+  const drive = (expectation: string, lockWaits: string) => {
+    const out = join(work, `timer-${runs++}`);
+    mkdirSync(join(out, "logs"), { recursive: true });
+    const ran = recipeShell(
+      ["st_counted_base", "st_timer_mark", "st_timer_setup"],
+      `calls=$1/calls expect=$2 lock_waits=$3 st_out=$1
+bun() { printf '%s\\n' "$2" >>"$calls"; return 1; }
+st_log() { :; }
+st_die() { printf 'died\\n'; exit 3; }
+st_ts=st.ts st_app_role=dispatch admin_conninfo=a st_conninfo=b commit=c server_repo=r
+st_timer_mark cold start
+st_timer_setup
+if st_counted_base; then printf 'off\\n'; else printf 'on\\n'; fi`,
+      [out, expectation, lockWaits],
+      {}
+    );
+    const calls = join(out, "calls");
+    return { ran, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+  };
+  const base = drive("baseline", "none");
+  expect(base.ran.exitCode).toBe(0);
+  expect(base.ran.stdout.toString()).toBe("off\n");
+  expect(base.calls).toBe("");
+  for (const [expectation, lockWaits] of [
+    ["head", "drives"],
+    ["head", "none"],
+    ["baseline", "drives"],
+  ]) {
+    const timed = drive(expectation as string, lockWaits as string);
+    expect(timed.ran.exitCode).toBe(3);
+    expect(timed.calls).toBe("role-timer\ntimer-inventory\nrole-timer\n");
+  }
+});
+
+test("F1: inputs.json records the role's timer, on with 5 s by default and off at 0", () => {
+  expect(inputs.role_timer).toEqual(ROLE_TIMER_ON);
+  const zero = "0".repeat(64);
+  const made = (...flags: string[]) =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "inputs",
+      "--fixture-fingerprint",
+      zero,
+      "--loadgen-sha256",
+      zero,
+      "--stub-port",
+      "18443",
+      "--query-vectors-sha256",
+      zero,
+      "--recipe-sha256",
+      zero,
+      ...flags,
+    ]);
+  expect(JSON.parse(made("--role-timer-ms", "0").stdout.toString()).role_timer).toEqual(
+    ROLE_TIMER_OFF
+  );
+  expect(made("--role-timer-ms", "6000").exitCode).toBe(2);
+});
+
+test("F1: a counted base without the role's timer is held to c-cause-named's whole default proof, and each part missing fails it", () => {
+  expect(analyze(noPhaseBaseRun(), "baseline").failures).toEqual([]);
+  const groups = baselineTransactions().slice(0, R1_STATEMENTS.length);
+  const r3Gap = {
+    Transactions: groups.map((tx) => r3Of(tx, 7000)),
+    Gaps: [
+      {
+        Source: "measured.log",
+        Process: "f1",
+        From: isoOf(LOAD_START + 0.2 * S),
+        To: isoOf(LOAD_START + 0.6 * S),
+        Reason: "incomplete observation",
+        Candidates: "",
+      },
+    ],
+  };
+  for (const [part, extra, line] of [
+    [
+      "the samplers' coverage",
+      { missedSamples: { from: LOAD_START + 0.2 * S, to: LOAD_START + 0.5 * S } },
+      ONE_SAMPLER_GAP,
+    ],
+    ["R3's coverage", { r3: r3Gap }, /R3's coverage does not hold its span/],
+    [
+      "the statement pair",
+      { loadSpanEndStatements: [] },
+      /^the load span has no valid pair of reads of the embedding commit's statement/,
+    ],
+    [
+      "the 0.521 share",
+      { loadSpanAccesses: { read: 400, hit: 600 } },
+      /below the base's floor of 0\.521/,
+    ],
+    [
+      "storage no faster than production's",
+      { loadSpanEndStatements: wholeWith(commitRow(3, 6, 40, 15)) },
+      /^the base's load span reads 0\.333\d* ms per block read, faster than production's 0\.6869\d* ms/,
+    ],
+  ] as const) {
+    const failures = analyze(noPhaseBaseRun(extra as Case), "baseline").failures;
+    expect(
+      failures.some((failure) => line.test(failure)),
+      part
+    ).toBe(true);
+  }
+});
+
+test("F1: a counted base under the role's timer does not count", () => {
+  const timed = analyze(
+    noPhaseBaseRun({ inputs: { ...inputs, role_timer: ROLE_TIMER_ON }, timer: {} }),
+    "baseline"
+  );
+  expect(timed.failures).toEqual([
+    expect.stringMatching(
+      /^the counted base ran under the role's timer \(inputs\.json role_timer /
+    ),
+    expect.stringMatching(
+      /^the counted base ran under the role's timer: role-timer\.json records /
+    ),
+  ]);
+});
+
+test("F1: --match-run pairs only a head under the role's timer with a counted base without it", () => {
+  const { headInputs, base } = matchRunCase();
+  const baseInputs = JSON.parse(readFileSync(join(base, "inputs.json"), "utf8"));
+  const write = (value: unknown) => {
+    const path = join(work, `match-${runs++}.json`);
+    writeFileSync(path, JSON.stringify(value));
+    return path;
+  };
+  const match = (ours: unknown, theirs: unknown) =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "match-inputs",
+      "--inputs",
+      write({ ...headInputs, role_timer: ours }),
+      "--compared",
+      write({ ...baseInputs, role_timer: theirs }),
+    ]);
+  const paired = match(ROLE_TIMER_ON, ROLE_TIMER_OFF);
+  expect(paired.exitCode).toBe(0);
+  expect(paired.stdout.toString()).toBe("");
+  for (const [ours, theirs] of [
+    [ROLE_TIMER_ON, ROLE_TIMER_ON],
+    [ROLE_TIMER_OFF, ROLE_TIMER_OFF],
+    [ROLE_TIMER_OFF, ROLE_TIMER_ON],
+  ]) {
+    const refused = match(ours, theirs);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout.toString()).toStartWith("role_timer: ");
+  }
+});
 
 /** editRequests are the measured load's records of edits begun at these times, in order. */
 function editRequests(times: number[]): Record<string, unknown>[] {
@@ -14774,6 +14940,7 @@ test("F8: a drive is held before its setup to the compared run or the expected e
     query_vectors_sha256: "2".repeat(64),
     loadgen_sha256: "3".repeat(64),
     recipe_sha256: "4".repeat(64),
+    role_timer: ROLE_TIMER_ON,
   };
   const write = (name: string, value: unknown) => {
     const path = join(root, `${runs++}-${name}`);
@@ -14795,7 +14962,7 @@ test("F8: a drive is held before its setup to the compared run or the expected e
     writeFileSync(record, "");
     rmSync(join(root, "filled"), { force: true });
     const ran = recipeShell(
-      ["st_drive", "st_value"],
+      ["st_drive", "st_counted_base", "st_value"],
       MATCH_SHELL,
       [
         record,
@@ -14833,7 +15000,10 @@ test("F8: a drive is held before its setup to the compared run or the expected e
   const runDir = (theirs: { resources?: unknown; settings?: unknown; inputs?: unknown } = {}) => {
     const dir = join(root, `compared-${runs++}`);
     mkdirSync(dir);
-    writeFileSync(join(dir, "inputs.json"), JSON.stringify(theirs.inputs ?? inputs));
+    writeFileSync(
+      join(dir, "inputs.json"),
+      JSON.stringify(theirs.inputs ?? { ...inputs, role_timer: ROLE_TIMER_OFF })
+    );
     writeFileSync(join(dir, "resources.json"), JSON.stringify(theirs.resources ?? resources));
     writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(theirs.settings ?? settings));
     return dir;
@@ -16379,7 +16549,7 @@ test("G5: a drive takes main's build only for a diagnostic, and its binary and c
   writeFileSync(record, "");
   const drive = (...extra: string[]) => {
     const ran = recipeShell(
-      ["st_drive", "st_value"],
+      ["st_drive", "st_counted_base", "st_value"],
       FIRST_BOOT_SHELL,
       [
         record,
@@ -20969,6 +21139,7 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     const ran = recipeShell(
       [
         "st_drive",
+        "st_counted_base",
         "st_cold_case",
         "st_value",
         "st_meaning_only",
