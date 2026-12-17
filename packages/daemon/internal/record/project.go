@@ -1602,9 +1602,9 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // into that tree before admission reads the line (admit's adoptQueuedRoots), so it is not read as
 // waiting there. A root under a parent unrecorded or recorded as a root, whose Dispatch chain
 // (Ancestry) holds any live root but its own key, is held under an unreleased child of that tree
-// (the ancestry hold) and waits for nothing: it is that tree's unreleased work, which its
-// architect's release, or its parent's, brings into the tree, exactly as release_children's own
-// walk of the chain reaches it. A recorded root on the chain that is not live is passed over. A
+// (the ancestry hold) and waits for nothing: it is that tree's unreleased work, which a todo on
+// its child in Dispatch brings into the tree. A recorded root on the chain that is not live is
+// passed over. A
 // tree is live here as everywhere (LiveRoots), so the tree of a root held under an unreleased
 // child, or of a root waiting on a person, is live too; once no live root is left on its chain
 // (each leaves the workflow, or a person moves an ancestor out from under it), the

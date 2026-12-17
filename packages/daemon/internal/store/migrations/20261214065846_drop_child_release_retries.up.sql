@@ -3,9 +3,10 @@
 -- release_children kept, for each todo child whose parent had not reached the daemon, a bounded
 -- retry in child_release_retries (0041_child_release_retries), and told the releasing architect by
 -- a notice of the kind child-release-stalled when the retries ran out or a repository the child
--- waited on stayed unread. The route is removed: set_child_todo refuses a child whose parent the
--- daemon has not recorded, so no child waits on its parent, and this release reads no retry and
--- writes no such notice. validNoticeKind knows no child-release-stalled, so a row left queued would
+-- waited on stayed unread. The route is removed, and so is set_child_todo after it: a child is set
+-- todo in Dispatch and the daemon records it from that event, so no child waits on a release
+-- retry; this release reads no retry and writes no such notice. validNoticeKind knows no
+-- child-release-stalled, so a row left queued would
 -- fail at every attempt and hold its lane: the migration deletes those rows, then the table.
 --
 -- The way back is the transaction below, run with every daemon of the database stopped and before

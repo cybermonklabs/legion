@@ -1832,8 +1832,8 @@ func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository
 // costs one atomic load of the set and a comparison of owner and name, without case, against each
 // repository in it: no lock, no allocation and no call. So the ordinary recording, on a
 // repository another record already named, waits on nothing and asks JetStream nothing; a
-// recording runs on the Dispatch consumer's goroutine or in release_children's handler, so a lock
-// taken first would have intake stand still behind every publication of the set.
+// recording runs on the Dispatch consumer's goroutine, so a lock taken first would have intake
+// stand still behind every publication of the set.
 //
 // Answering from the held set without the lock is sound because that set is what intake was last
 // told and it only grows: every write of it holds heardMu — the boot's (heardAtBoot), the whole
@@ -2310,16 +2310,16 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 	return w.prepareIssue(ctx, issue, true)
 }
 
-// prepareObserved readies release_children's todo child, already observed as Dispatch's row of
-// the issue shows it now (intake.ObservedIssue), as prepareRepository readies an event's, but
-// reads no other root's chain again: the view is no re-parent.
+// prepareObserved readies an issue already observed as Dispatch's row of it shows it now
+// (intake.ObservedIssue), as prepareRepository readies an event's, but reads no other root's chain
+// again: the view is no re-parent.
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, false)
 }
 
 // prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
-// reading other roots' chains again, only when observe is set: release_children's child is that
-// view already. It first applies, in order, the Dispatch events of an earlier status write a
+// reading other roots' chains again, only when observe is set: an observed view is that view
+// already. It first applies, in order, the Dispatch events of an earlier status write a
 // caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
 // them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
@@ -3157,10 +3157,9 @@ type ancestry map[string]string
 
 // chainOf is the keys of key's Dispatch parent chain, read up walk from parent upward, stopping at
 // a repeated key, back at key, or before the first ancestor of another project than key's; nil
-// when parent is "" or is of another project. It reads no record: it is the chain
-// release_children's own walk reads (api's releasableChild), which ends at the same edge, so an
-// ancestry hold lasts exactly while a live root on it could release the issue into its tree
-// (record.Waiting).
+// when parent is "" or is of another project. It reads no record, and it ends at the edge where
+// record.Waiting's ancestry ends, so an ancestry hold lasts exactly while a live root on the chain
+// could take the issue into its tree.
 //
 // The chain ends before an ancestor of another project because that ancestor's own project's
 // daemon runs its tree, and this daemon runs none of it: a key's project is the text before its

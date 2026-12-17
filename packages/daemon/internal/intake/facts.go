@@ -172,7 +172,7 @@ type DispatchIssue struct {
 	// (ApplyRepositoryChange says why).
 	PreparedAgainst string
 	// Ancestry is the keys of the issue's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the issue: the chain release_children's own walk
+	// stopping only at a repeated key or back at the issue: the chain record.Waiting's ancestry
 	// reads. It is read from Dispatch when the fact is prepared, outside the fact lock, for a
 	// labelled todo of an unrecorded issue or a recorded root under a parent, recorded or not;
 	// empty for any other fact. Admission records it, and keeps such a root out of its waiting line
@@ -210,13 +210,12 @@ type DispatchIssue struct {
 	// issue fact of the issue has applied (the copy's applied sequence,
 	// record.Store.DispatchIssueApplied): ApplyFact,
 	// under the fact lock, applies Delivered in its place once the issue is recorded
-	// (release_children, or another delivery, recording it meanwhile), or nothing when Delivered is
-	// nil, so a state the view shows never reaches a record without the actor of the event that
-	// wrote it.
+	// (another delivery recording it meanwhile), or nothing when Delivered is nil, so a state the
+	// view shows never reaches a record without the actor of the event that wrote it.
 	Observed bool
 	// Delivered is the event an Observed fact was prepared in place of, as it was delivered, or the
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
-	// place of no event (release_children's view of a child Dispatch already showed todo).
+	// place of no event.
 	Delivered *DispatchIssue
 	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
 	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
@@ -362,8 +361,8 @@ func (i DispatchIssue) DispatchUser() string {
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
 // Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
 // labels, blockers, repository and links to pull requests (DetailLinks), with no
-// event's type or actor, since no one event wrote that state. release_children's todo child and
-// an unrecorded issue's admission event are applied from it.
+// event's type or actor, since no one event wrote that state. An unrecorded issue's admission
+// event and a route's own status write are applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
