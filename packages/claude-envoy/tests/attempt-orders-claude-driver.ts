@@ -604,7 +604,7 @@ export class ClaudeOrderDriver implements HostDriver {
       session,
       sessionId: () => SESSION,
       state,
-      taken: () => undefined,
+      taken: async () => undefined,
       warn: (text) => warnings.push(text),
       log: (text) => warnings.push(text),
       // The driver's bridge guards the attempt's own row id, which its fake transcript holds

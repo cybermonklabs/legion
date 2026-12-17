@@ -501,6 +501,9 @@ export interface UserTurnState {
    *  session's own. It says which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
+  /** Resolves once every write queued so far has landed. It returns the same promise until a new
+   *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
+   *  (`routerWrites`, `./user-turn-router`). */
   idle(): Promise<void>
   /** The reason a Stop gave when it withdrew the write of the attempt `key` names: the bridge's
    *  words, or "" where the Stop held the write back before the host was asked. Undefined for an

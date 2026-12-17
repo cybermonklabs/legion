@@ -861,9 +861,9 @@ describe("the Codex router of a person's messages", () => {
           },
         }) as unknown as DispatchClient,
       expect: (text, id) => expected.push(`${id}:${text}`),
-      taken: (take) => {
+      taken: async (take) => {
         if (!options.recordTakes) return
-        void recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
       },
       reply: async (_delivery, result, acceptingSessionId) => {
         await options.beforeReply?.()
@@ -1255,7 +1255,7 @@ test("a resumed Codex reservation with a live native claimant is not enqueued ag
     },
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     nativeAdmission: { ready: () => true, held: () => true },
     sessionId: () => "s1",
     state: resumed,
@@ -1302,7 +1302,7 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
     }),
   } as unknown as DispatchClient
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     nativeAdmission: { ready: () => true, held: () => false },
     sessionId: () => "s1",
     state: resumed,
@@ -1379,7 +1379,7 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
     const state = userTurnState(stateFile, await readUserTurnState(stateFile))
     const client = new DispatchClient(url, bearerCredential(token), fetch)
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => "s1",
       state,
       dispatch: async () => client,
@@ -1425,7 +1425,7 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   const posted = Promise.withResolvers<void>()
   const handing = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
@@ -1505,7 +1505,7 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   const acceptOpen = Promise.withResolvers<void>()
   const acceptCommitted = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => true, held: () => false },
@@ -1596,7 +1596,7 @@ for (const [failure, error] of [
       ...(stored > 0 ? { answered: true } : {}),
     })
     const router = createCodexUserTurnRouter({
-      taken: (take) => {
+      taken: async (take) => {
         takes.push(take)
       },
       sessionId: () => "s1",
@@ -1680,7 +1680,7 @@ test("a Codex / Send a dead process reserved and never queued is refused by the 
   const warnings: string[] = []
   let stored = 0
   const router = createCodexUserTurnRouter({
-    taken: (take) => {
+    taken: async (take) => {
       takes.push(take)
     },
     sessionId: () => "s1",
@@ -1753,7 +1753,7 @@ for (const status of ["started", "queued"] as const) {
     const posted: { readonly id: string; readonly reply: Readonly<Record<string, unknown>> }[] = []
     const warnings: string[] = []
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => "s1",
       state,
       nativeAdmission: { ready: () => true, held: () => false },
@@ -1817,7 +1817,7 @@ test("a resumed Codex Send its redelivered frame refuses while a recovery pass c
   const posted = Promise.withResolvers<void>()
   let recoveries = 0
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
@@ -1895,7 +1895,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
   const posting = Promise.withResolvers<void>()
   const posted = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
@@ -1981,7 +1981,7 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
       sessionId: "s1",
     })
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => "s1",
       state,
       nativeAdmission: { ready: () => true, held: () => false },
@@ -2081,7 +2081,7 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
     write_receipt: "pending",
   }
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => true, held: () => false },
@@ -2194,7 +2194,7 @@ for (const entry of ["redelivered frame", "recovery pass"] as const) {
         answered: true,
       }
       const router = createCodexUserTurnRouter({
-        taken: () => undefined,
+        taken: async () => undefined,
         nativeAdmission: { ready: () => true, held: () => false },
         sessionId: () => "s1",
         state,
@@ -2440,7 +2440,7 @@ test("a positive receipt lost after frame settlement recovers on restart without
   } as unknown as DispatchClient
   const state = userTurnState(file, await readUserTurnState(file))
   const options = {
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () => client,
@@ -2512,7 +2512,7 @@ test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until
   const stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
   const state = userTurnState(file, await readUserTurnState(file))
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -2592,7 +2592,7 @@ test("a Send this Codex server queued whose turn ended without its row is queued
   const stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
   const state = userTurnState(file, await readUserTurnState(file))
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -2678,7 +2678,7 @@ test("a heartbeat while a Codex Send's native row is being saved waits behind it
   const state = userTurnState(file, await readUserTurnState(file))
   const { held, recording, saving } = heldRowSave(state)
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state: held,
     dispatch: async () =>
@@ -2763,7 +2763,7 @@ for (const moved of [false, true]) {
     const writes: Promise<void>[] = []
     const warnings: string[] = []
     const router = createCodexUserTurnRouter({
-      taken: (take) => {
+      taken: async (take) => {
         taken.push(take)
         writes.push(recordTakenMessage(takeDirectory, take))
       },
@@ -2833,7 +2833,7 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
       let queued = 0
       const replies: { body?: string; error?: string }[] = []
       const router = createCodexUserTurnRouter({
-        taken: () => undefined,
+        taken: async () => undefined,
         sessionId: () => "s1",
         state,
         dispatch: async () =>
@@ -2923,7 +2923,7 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
       write_receipt: "pending",
     }
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => "s1",
       state,
       nativeAdmission: { ready: () => false, held: () => false },
@@ -3007,7 +3007,7 @@ for (const path of [
     } as unknown as DispatchClient
     const routerOf = (state: UserTurnState, stream: CodexAgentStream) =>
       createCodexUserTurnRouter({
-        taken: () => undefined,
+        taken: async () => undefined,
         sessionId: () => "s1",
         state,
         dispatch: async () => client,
@@ -3109,7 +3109,7 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
     write_receipt: "pending",
   }
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: {
@@ -3199,7 +3199,7 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
   const posting = Promise.withResolvers<void>()
   const posted = Promise.withResolvers<void>()
   const options = {
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
@@ -3284,7 +3284,7 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
   let queued = 0
   const lines: string[] = []
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -3360,7 +3360,7 @@ test("a Codex reservation whose accept never reached Dispatch is accepted and qu
     write_receipt: "pending",
   }
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -3418,7 +3418,7 @@ test("a Codex frame whose accept after no acceptance Dispatch refuses for good i
   const state = userTurnState(file, await readUserTurnState(file))
   const requests: string[] = []
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -3709,7 +3709,7 @@ test("permanent Codex refusals survive restart as handled cards without heartbea
       },
     } as unknown as DispatchClient
     const options = {
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => "s1",
       state,
       dispatch: async () => client,
@@ -3786,7 +3786,7 @@ for (const boundary of ["transcript", "capability", "credentials", "accept", "ha
         },
       } as unknown as DispatchClient
       const router = createCodexUserTurnRouter({
-        taken: () => undefined,
+        taken: async () => undefined,
         sessionId: () => session,
         state,
         nativeReady: () => pause("transcript"),
@@ -3856,7 +3856,7 @@ for (const ending of ["session moved", "readiness failed"] as const) {
     let requests = 0
     const warnings: string[] = []
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => session,
       state,
       nativeReady: async () => {
@@ -3908,7 +3908,7 @@ test("a Codex refusal whose HTTP answer is lost settles once and never becomes a
   await state.handle(`${MESSAGE}#1`)
   let replies = 0
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     dispatch: async () =>
@@ -3951,7 +3951,7 @@ test("a refused Codex Send stays consumed after hook enablement and restart; a n
   let deliveries = 0
   const replies: { body?: string; error?: string }[] = []
   const options = {
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => ready, held: () => false },
@@ -4024,7 +4024,7 @@ test("Codex rechecks native admission after a legacy accept and never queues wit
   let ready = true
   const replies: { body?: string; error?: string }[] = []
   const router = createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => ready, held: () => false },
@@ -4069,7 +4069,7 @@ for (const change of ["actor", "relay"] as const) {
     let open = true
     let accepts = 0
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => session,
       state,
       nativeAdmission: { ready: () => true, held: () => false },

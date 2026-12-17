@@ -22,6 +22,7 @@ import {
   preparedFrame,
   recoverCommandReplies,
   replyWarning,
+  routerWrites,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
@@ -105,6 +106,7 @@ export interface CodexUserTurnRouter extends UserTurnRouter {
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexUserTurnRouter {
   const { log, state, warn } = options
+  const writes = routerWrites(options.taken, state, warn)
   /** The attempts this server queued to Codex: a queue can be repeated after a restart, but need
    *  not be flooded within this server's lifetime. The handoff reads it as its action on the
    *  attempt, and so does a recovery pass's step, which asks Dispatch nothing of such a Send
@@ -258,9 +260,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
             receipt: "unwritten",
             confirmWrite: (row) => {
               const recorded = state.delivered(row, turn.messageId)
-              void recorded.then(
-                () => options.taken({ sessionId: actorId, messageId: turn.messageId }),
-                () => undefined,
+              void writes.track(
+                recorded.then(
+                  () => writes.take({ sessionId: actorId, messageId: turn.messageId }),
+                  () => undefined,
+                ),
               )
               return actOnAttempt(key, async () => {
                 await recorded
@@ -320,7 +324,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
       return
     }
     if (options.sessionId() !== actorId) return
-    await recoverCommandReplies(options, codexCommandRefusal(), actorId)
+    await recoverCommandReplies({ ...options, taken: writes.take }, codexCommandRefusal(), actorId)
     await recoverReservations({
       actorId,
       dispatch: async () => {
@@ -357,7 +361,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
               // its take is recorded under that session once the refusal posted or landed.
               await postThenRecordTake(
                 () => options.reply(delivery, codexCommandRefusal(), actorId),
-                () => options.taken({ sessionId: actorId, messageId: delivery.id }),
+                () => writes.take({ sessionId: actorId, messageId: delivery.id }),
               )
               return true
             })
@@ -396,7 +400,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
               options.ask,
               (target, result) => options.reply(target, result, actorId),
               warn,
-              () => options.taken({ sessionId: actorId, messageId: btw.id }),
+              () => writes.take({ sessionId: actorId, messageId: btw.id }),
             )
           },
         }
@@ -497,7 +501,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
                 await state.settleCommand(key, async () => {
                   await postThenRecordTake(
                     () => options.reply(delivery, codexCommandRefusal(), actorId),
-                    () => options.taken({ sessionId: actorId, messageId: delivery.id }),
+                    () => writes.take({ sessionId: actorId, messageId: delivery.id }),
                   )
                   return true
                 })
@@ -521,6 +525,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         }
       })
     },
+    idle: writes.idle,
     observe() {
       // Codex reports no mod events: the live view tags a person's row from the transcript.
     },

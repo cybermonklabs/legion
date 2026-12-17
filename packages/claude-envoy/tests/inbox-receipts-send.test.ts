@@ -450,9 +450,9 @@ async function pane(
             }
             return undefined
           },
-          taken: (take) => {
+          taken: async (take) => {
             takes.push(take)
-            taken(take)
+            await taken(take)
           },
           sessionId: () => SESSION,
           dispatch: async () => dispatch,

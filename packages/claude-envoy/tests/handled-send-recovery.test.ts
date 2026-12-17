@@ -329,7 +329,7 @@ async function restartedPane(
     sessionOptions(identity, directory, {
       router: (state) => {
         const router = createUserTurnRouter({
-          taken: ({ messageId }) => {
+          taken: async ({ messageId }) => {
             takes.push(messageId)
           },
           state,

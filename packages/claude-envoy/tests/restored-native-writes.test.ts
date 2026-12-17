@@ -92,7 +92,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         router: (state, reply) => {
           trace.push("router")
           const router = createUserTurnRouter({
-            taken: (take) => {
+            taken: async (take) => {
               takes.push(take)
             },
             state,
@@ -279,7 +279,7 @@ async function restartedPane(input: {
       },
       router: (state) => {
         const router = createUserTurnRouter({
-          taken: (take) => {
+          taken: async (take) => {
             takes.push(take)
           },
           state,

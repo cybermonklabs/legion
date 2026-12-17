@@ -435,7 +435,7 @@ async function paneProcess(input: {
         : { nativeRowSync: () => rowSync(transcriptOf(input.directory)) }),
       router: (state) => {
         const router = createUserTurnRouter({
-          taken: (take) => {
+          taken: async (take) => {
             takes.push(take)
           },
           state,

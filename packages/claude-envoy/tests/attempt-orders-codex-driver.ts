@@ -307,7 +307,7 @@ export class CodexOrderDriver implements HostDriver {
         userAgent: CODEX_ENVOY_USER_AGENT,
       })
     const router = createCodexUserTurnRouter({
-      taken: () => undefined,
+      taken: async () => undefined,
       sessionId: () => SESSION,
       state,
       dispatch: async (ms) => codexDispatchClient(this.#dispatchConfig, ms, processFetch),

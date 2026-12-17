@@ -333,7 +333,7 @@ function nativeRouter(options: {
 }) {
   const { rig, admission, child, state, messageId } = options
   return createCodexUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     sessionId: () => admission.sessionId,
     state,
     dispatch: async () =>

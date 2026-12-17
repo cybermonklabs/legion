@@ -103,7 +103,7 @@ const register = () =>
 const file = userTurnStateFile(stateDirectory, session)
 const state = userTurnState(file, await readUserTurnState(file))
 const router = createCodexUserTurnRouter({
-  taken: () => undefined,
+  taken: async () => undefined,
   sessionId: () => session,
   state,
   dispatch: async (ms) => {

@@ -628,8 +628,9 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
-  /** Records a confirmed take under its original recipient, even after a /clear. */
-  readonly taken: (take: TakenMessage) => void
+  /** Records a confirmed take under its original recipient, even after a /clear. The router
+   *  keeps the write it returns until it lands (`idle`). */
+  readonly taken: (take: TakenMessage) => Promise<void>
   readonly state: UserTurnState
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
@@ -768,6 +769,73 @@ export interface UserTurnRouter {
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
+  /** Resolves once every write this router started has landed: each recognised row's record, and
+   *  each take it recorded, then the state's own writes. A stop awaits it, so a message taken
+   *  just before the stop is on disk when the process goes. */
+  idle(): Promise<void>
+}
+
+/** Writes nothing else waits for: each is kept from `track` until it settles, and `idle` resolves
+ *  once none is left. A write that settles can start another (a row's record starts its take), so
+ *  `idle` looks again after each wait. */
+export function pendingWrites(): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly idle: () => Promise<void>
+  /** How many tracked writes have not settled yet. */
+  readonly pending: () => number
+} {
+  const pending = new Set<Promise<void>>()
+  return {
+    track(write) {
+      pending.add(write)
+      const settle = (): void => {
+        pending.delete(write)
+      }
+      write.then(settle, settle)
+      return write
+    },
+    async idle() {
+      while (pending.size > 0) await Promise.allSettled(pending)
+    },
+    pending: () => pending.size,
+  }
+}
+
+/** The writes a router starts that nothing else waits for, and the router's `idle` over them and
+ *  the state's own writes. Every host's router records its takes through `take`, which says a
+ *  write that failed on stderr (`warn`) and never rejects. */
+export function routerWrites(
+  taken: UserTurnRouterOptions["taken"],
+  state: UserTurnState,
+  warn: (text: string) => void,
+): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly take: (take: TakenMessage) => Promise<void>
+  readonly idle: () => Promise<void>
+} {
+  const writes = pendingWrites()
+  return {
+    track: writes.track,
+    take: (take) =>
+      writes.track(
+        taken(take).catch((error: unknown) => {
+          warn(
+            `could not record the take of Dispatch message ${take.messageId} — ${messageFor(error)}`,
+          )
+        }),
+      ),
+    async idle() {
+      // A row recognised meanwhile queues a state write, and its take starts once that lands
+      // (`record`), so neither wait alone covers the other: both are waited for until one look,
+      // with nothing in between, finds no tracked write and no state write queued since.
+      for (;;) {
+        const queued = state.idle()
+        await writes.idle()
+        await queued
+        if (writes.pending() === 0 && state.idle() === queued) return
+      }
+    },
+  }
 }
 
 /**
@@ -1018,7 +1086,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         `the settled line of delivery ${hold[0]} names no attempt: its uuid ${hold[1]} matches no saved reservation and carries no attempt number`,
       )
     }
-    options.taken({ sessionId: rowRecipient, messageId: attempt.messageId })
+    void writes.take({ sessionId: rowRecipient, messageId: attempt.messageId })
     void nativeWrite(key, () =>
       confirmWrite(
         () => options.dispatch(ACCEPT_TIMEOUT_MS),
@@ -1267,13 +1335,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (state.nativeWritten(key)) await written?.()
   }
 
+  const writes = routerWrites(options.taken, state, warn)
   const record = (row: string, messageId: string): void => {
-    void state.delivered(row, messageId).then(
-      () => options.taken({ sessionId: rowRecipient, messageId }),
-      (error: unknown) =>
-        warn(
-          `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
-        ),
+    void writes.track(
+      state.delivered(row, messageId).then(
+        () => writes.take({ sessionId: rowRecipient, messageId }),
+        (error: unknown) =>
+          warn(
+            `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
+          ),
+      ),
     )
   }
 
@@ -1290,7 +1361,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     for (const key of state.newWrittenEvidence()) {
       const parsed = parseAttemptKey(key)
       if (parsed === undefined) continue
-      options.taken({ sessionId: rowRecipient, messageId: parsed.messageId })
+      void writes.take({ sessionId: rowRecipient, messageId: parsed.messageId })
     }
   }
 
@@ -1354,7 +1425,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return
       }
       if (typeof outcome === "object") await outcome.decided
-      options.taken({ sessionId: rowRecipient, messageId: attempt.messageId })
+      void writes.take({ sessionId: rowRecipient, messageId: attempt.messageId })
       await bridgeTake(key, () => nativeWrite(key, confirm))
     })()
       .catch((error: unknown) => {
@@ -1693,8 +1764,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             recordRecovered: async (uuid) => {
               forgetRow(expected)
               recovered = true
-              await state.delivered(uuid, turn.messageId)
-              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              const landed = state.delivered(uuid, turn.messageId)
+              // The record and the take after it are one write the router keeps (`idle`).
+              void writes.track(
+                landed.then(
+                  () => writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId }),
+                  () => undefined,
+                ),
+              )
+              await landed
             },
             failed: (error) => {
               forgetRow(expected)
@@ -1784,7 +1862,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (typeof outcome === "object" && outcome.outcome === "held") {
           const decided = outcome.decided.then(
             async () => {
-              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
               for (const address of pictures.shown) shownPictures.add(address)
               // Only the bridge's settled line ends a person's Send's hold taken, and the bridge
               // sends it only once a read of the transcript found the Send's row and an fsync
@@ -1812,7 +1890,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           return outcome
         }
-        options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+        void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
         // A taken answer records the take alone: the write receipt posts beside the Send's own
         // row, or at the settled line the bridge sends of the take, which the inbox watches for.
         if (receiptBridge) await bridgeTake(key, bridgeWritten)
@@ -2460,7 +2538,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       final?.acceptingSessionId,
       final === undefined
         ? undefined
-        : () => options.taken({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
+        : () => writes.take({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
     ).catch((error: unknown) => {
       warn(replyWarning(delivery.id, error))
     })
@@ -2600,7 +2678,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       },
       (target, result) => reply(target, result, acceptingSessionId),
       warn,
-      () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+      () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )
   }
 
@@ -2759,7 +2837,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             )
           }
           if (options.sessionId() !== actorId) return
-          await recoverCommandReplies(options, undefined, actorId)
+          await recoverCommandReplies({ ...options, taken: writes.take }, undefined, actorId)
           await recoverUnknownWrites(actorId)
           await recoverGivenUpReplies(actorId)
           await recoverCardReplies(actorId)
@@ -2924,6 +3002,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         )
       })
     },
+    idle: writes.idle,
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
@@ -3082,7 +3161,7 @@ export async function recoverCommandReplies(
                 }),
               () => {
                 if (commandRecoveryTakes(answer)) {
-                  options.taken({ sessionId: actorId, messageId: id })
+                  void options.taken({ sessionId: actorId, messageId: id })
                 }
               },
             )
