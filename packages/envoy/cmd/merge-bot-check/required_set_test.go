@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -105,6 +106,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture, sha, contents string
 		protectionStatus             int
+		historyStatus                int
 		protection                   string
 		code                         int
 		want                         string
@@ -116,6 +118,8 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		{name: "protection the token cannot read", fixture: "cutover", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},
 		{name: "protection hidden as not found", fixture: "cutover", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},
 		{name: "protection that requires a check", fixture: "cutover", protectionStatus: http.StatusOK, protection: `{"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`, code: 1, want: "main's classic branch protection requires status checks ci-ok"},
+		{name: "a history GitHub refuses", fixture: "cutover", protectionStatus: http.StatusNotFound, protection: notProtected, historyStatus: http.StatusForbidden, code: 3, want: "GitHub refused the history of ruleset 12331919: HTTP 403"},
+		{name: "a cutover write that raised a queue setting", fixture: "cutover-changed-settings", protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "changed max_entries_to_build from 5 to 50"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,7 +139,27 @@ func TestRequiredSetLiveRead(t *testing.T) {
 				case "/repos/acme/widgets/contents/.github/workflows/ci.yaml":
 					ref = r.URL.Query().Get("ref")
 					_, _ = fmt.Fprint(w, contents)
+				case "/repos/acme/widgets/rulesets/12331919/history":
+					if tc.historyStatus != 0 {
+						w.WriteHeader(tc.historyStatus)
+						_, _ = fmt.Fprint(w, `{"message":"Must have admin rights to Repository."}`)
+						return
+					}
+					versions := []rulesetVersion{}
+					for _, v := range fixture.RulesetHistory.Versions {
+						v.State = nil
+						versions = append(versions, v)
+					}
+					_ = json.NewEncoder(w).Encode(versions)
 				default:
+					if id, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/rulesets/12331919/history/"); ok {
+						for _, v := range fixture.RulesetHistory.Versions {
+							if strconv.FormatInt(v.VersionID, 10) == id {
+								_ = json.NewEncoder(w).Encode(v)
+								return
+							}
+						}
+					}
 					t.Errorf("unexpected request %s", r.URL)
 					http.NotFound(w, r)
 				}
