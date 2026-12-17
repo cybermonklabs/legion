@@ -2,9 +2,8 @@
 --
 -- public.session_projects is class S of store.RowSecurityClasses.
 -- Its policies call public.dispatch_rule_s(session_id) and
--- public.dispatch_limited_rule_s(session_id), each `select true` until slice 6 writes the class's
--- rule (plan v192, "The rule functions and the slice whose policy first calls each"), so every row
--- is admitted and no answer changes.
+-- public.dispatch_limited_rule_s(session_id), each `select true`, so every row is
+-- admitted and no answer changes; slice rm2 drops the table.
 --
 -- viewer names dispatch_app alone, so no other role ever evaluates a request's rule, and a function
 -- in a policy expression is checked for EXECUTE against the querying role. other_roles admits every

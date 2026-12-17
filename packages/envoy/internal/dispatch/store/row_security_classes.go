@@ -1,100 +1,111 @@
 package store
 
-// RowSecurityClass is one class of row security: how a table's policies decide whether the request
-// role (dispatch_app) and the read login (dispatch_row_limited) see a row. Every class but
-// RowSecurityNone has row security enabled, not forced, and the three policies slice 1a's
-// migrations make: viewer, for all commands to dispatch_app, whose predicate is the class's rule
-// wrapper; other_roles, for all commands to public, which admits every statement that is not the
-// request role's (`not dispatch_request_role()`), so the owner and the old build read as before;
-// and limited_reader, a restrictive select policy to dispatch_row_limited, the role the read login
-// is a member of, whose predicate is the class's limited wrapper. RowSecurityNone has no policy
-// and row security off: a table none of whose rows names a project's row.
+// RowSecurityClass is one class of row security, slice 1a's grouping of the tables of schema public
+// by the rows their policies will hold. Every class but RowSecurityNone has row security enabled, not
+// forced, and three policies (migrations/*_row_security_<table>.up.sql): viewer, for all commands to
+// dispatch_app, the role every request runs as from slice 1c; other_roles, for all commands to
+// public, which admits every statement that is not the request role's (`not
+// dispatch_request_role()`), so the owner and the release before read and write as they did; and
+// limited_reader, a restrictive select policy to dispatch_row_limited, the role the read login is a
+// member of. viewer calls its class's wrapper dispatch_rule_<letter> (or its table's own,
+// RowSecurityTable.Rule), and limited_reader dispatch_limited_rule_<letter>; every wrapper's body is
+// `select true` (migrations/20261216193502_viewer_functions.up.sql), so in this slice every policy
+// admits every row and no answer changes.
 //
-// Until each class's slice lands, every wrapper body is `select true`, so every policy admits
-// every row and no answer changes. A later slice replaces a wrapper's body with `create or replace
-// function`, which takes no relation lock, so no later slice takes a table's lock again.
+// A class's flip slice alters its tables' viewer policies, one table per migration, to a check on
+// the stored key the key slice before it adds: project_key = any(the viewer's projects), the owner
+// form for a row of no project, the link form for a row naming a second project; and it drops the
+// wrappers its tables no longer call (RowSecurityWrapperDrops). RowSecurityNone has no policy and
+// row security off: a table none of whose rows names a project's row.
 type RowSecurityClass string
 
-// The classes, each named by its letters. Each predicate starts with the fast path (an open
-// viewer while no project is private sees every row).
+// The classes, each named by its letters, with the flip slice that gives its tables their stored-key
+// policy. Until then each admits every row.
 const (
-	// RowSecurityProject (P): the table's own project column, through dispatch_sees_project;
-	// projects reads its own key and visibility.
+	// RowSecurityProject (P): a project's own rows, keyed by the project column they hold (slice 2).
 	RowSecurityProject RowSecurityClass = "P"
-	// RowSecurityIssue (I): through the issue the row names, under issues' row security.
+	// RowSecurityIssue (I): rows an issue owns, keyed by their issue's project (slice 2;
+	// pull_request_heads slice 8).
 	RowSecurityIssue RowSecurityClass = "I"
-	// RowSecurityTwoIssues (L): both issues the row names, each through issues.
+	// RowSecurityTwoIssues (L): links between two issues, keyed by the source issue's project with the
+	// target's project as a link key (slice 2).
 	RowSecurityTwoIssues RowSecurityClass = "L"
-	// RowSecurityIssueOrDocument (O): through the issue when issue_key is set, else through the
-	// document (artifacts).
+	// RowSecurityIssueOrDocument (O): asks, comments and their kin, owned by an issue or by a document
+	// (slice 5).
 	RowSecurityIssueOrDocument RowSecurityClass = "O"
-	// RowSecurityDocuments (A): access.DocumentClause over dispatch_viewer().
+	// RowSecurityDocuments (A): documents, keyed by their project, or owned by the session of a
+	// conversation file (slice 4).
 	RowSecurityDocuments RowSecurityClass = "A"
-	// RowSecurityThroughDocument (D): through the document (artifacts) the row names.
+	// RowSecurityThroughDocument (D): rows a document owns, keyed by their document's key (slice 4).
 	RowSecurityThroughDocument RowSecurityClass = "D"
-	// RowSecurityThroughComment (C): through the comment the row names.
+	// RowSecurityThroughComment (C): rows a comment owns, keyed by their comment's key (slice 5).
 	RowSecurityThroughComment RowSecurityClass = "C"
-	// RowSecurityThroughAsk (K): through the ask the row names.
+	// RowSecurityThroughAsk (K): rows an ask owns, keyed by their ask's key (slice 5).
 	RowSecurityThroughAsk RowSecurityClass = "K"
-	// RowSecurityMessages (M): access.MessageClause over dispatch_viewer().
+	// RowSecurityMessages (M): messages, keyed by their issue's project or owned by their parties
+	// (slice 6).
 	RowSecurityMessages RowSecurityClass = "M"
-	// RowSecurityThroughMessage (MC): through the message the row names.
+	// RowSecurityThroughMessage (MC): rows a message owns, keyed by their message's key (slice 6).
 	RowSecurityThroughMessage RowSecurityClass = "MC"
-	// RowSecurityCommentOrMessage (PB): through the comment or message the row names, selected by
-	// alternate owner columns or a post_kind/post_id discriminator (kept_delivery_expiries).
+	// RowSecurityCommentOrMessage (PB): rows of a comment or a message, keyed by that post's key
+	// (slice 6).
 	RowSecurityCommentOrMessage RowSecurityClass = "PB"
-	// RowSecurityEvents (E): the event's owner (project, issue or document), and for an event of
-	// no owner its key: agent:<session> through SessionContentClause, priority: and
-	// access_group: to an open viewer, references:<artifact> through the payload's document.
+	// RowSecurityEvents (E): events, keyed by their subject's project or owned by a session or the
+	// deployment (slice 3).
 	RowSecurityEvents RowSecurityClass = "E"
-	// RowSecurityThroughEvent (EC): through the event the row names.
+	// RowSecurityThroughEvent (EC): rows an event owns, keyed by their event's key (slice 3).
 	RowSecurityThroughEvent RowSecurityClass = "EC"
-	// RowSecurityGraphNodes (G): the node's project, else its parties (PartyClause), else an open
-	// viewer while no project is private.
+	// RowSecurityGraphNodes (G): graph nodes, keyed by their item's project or owned by their parties
+	// (slice 9).
 	RowSecurityGraphNodes RowSecurityClass = "G"
-	// RowSecurityGraphTuples (GT): both nodes, through graph_nodes.
+	// RowSecurityGraphTuples (GT): graph tuples, keyed by their source node with the target's project
+	// as a link key (slice 9).
 	RowSecurityGraphTuples RowSecurityClass = "GT"
-	// RowSecurityReferences (R): the from item and the to item, each through its own table by
-	// kind, or open where the kind holds no project.
+	// RowSecurityReferences (R): references, keyed by their source item with the target's project as a
+	// link key (slice 9).
 	RowSecurityReferences RowSecurityClass = "R"
-	// RowSecurityWorkflow (WF): the step node through workflow_nodes, a node through the issue it
-	// is part_of.
+	// RowSecurityWorkflow (WF): workflow nodes and tuples, keyed by their issue's project (slice 9).
 	RowSecurityWorkflow RowSecurityClass = "WF"
-	// RowSecurityPriorities (PR): a priority node passes an open viewer; a priority tuple both its
-	// ends.
+	// RowSecurityPriorities (PR): priorities, the deployment's, with each tuple's issue as a link key
+	// (slice 9).
 	RowSecurityPriorities RowSecurityClass = "PR"
-	// RowSecurityGoingRequests (GR): through going_requests.
+	// RowSecurityGoingRequests (GR): rows a going request owns, keyed by its project (slice 10).
 	RowSecurityGoingRequests RowSecurityClass = "GR"
-	// RowSecurityCheckResults (CR): through check_results.
+	// RowSecurityCheckResults (CR): rows a check result owns, keyed by its two issues' projects
+	// (slice 2).
 	RowSecurityCheckResults RowSecurityClass = "CR"
-	// RowSecurityEmbeddings (EM): the project column, else the owning row by kind and id.
+	// RowSecurityEmbeddings (EM): embeddings and meaning vectors, keyed by their item's project
+	// (slice 10).
 	RowSecurityEmbeddings RowSecurityClass = "EM"
-	// RowSecurityBroadcasts (B): access.BroadcastClause.
+	// RowSecurityBroadcasts (B): broadcasts, owned by their sender, with their target sessions'
+	// projects as link keys (slice 6).
 	RowSecurityBroadcasts RowSecurityClass = "B"
-	// RowSecuritySessions (S): access.SessionClause over the row's session and dispatch_viewer().
+	// RowSecuritySessions (S): a session's rows, keyed by the session's project or owned by the
+	// session (slice 6; session_projects and session_reached_projects are dropped by slice rm2).
 	RowSecuritySessions RowSecurityClass = "S"
-	// RowSecurityListenerAnswer (RR): an open viewer; the rule functions read it as the owner.
+	// RowSecurityListenerAnswer (RR): the listener's answer, the deployment's (slice 6;
+	// route_roster_session_projects is dropped by slice rm2).
 	RowSecurityListenerAnswer RowSecurityClass = "RR"
-	// RowSecurityRepositories (R-repo): the repository rule, dispatch_repo_visible(repo); a row
-	// with an issue goes through issues.
+	// RowSecurityRepositories (R-repo): repository and pull-request rows, keyed by the project that
+	// owns their repository or by their pull request's issue (slice 8; three tables are dropped by
+	// slice rm3).
 	RowSecurityRepositories RowSecurityClass = "R-repo"
-	// RowSecuritySearchRecords (SR): a search's record, to the viewer who made it (its caller, by
-	// the viewer's session or person where it names one) within the projects its filters name.
+	// RowSecuritySearchRecords (SR): a search's record, held to main's search-record rule over stored
+	// columns (slice 10).
 	RowSecuritySearchRecords RowSecurityClass = "SR"
-	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
+	// RowSecurityThroughSearchRecord (SH): rows a search record owns, keyed by it (slice 10).
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
-	// RowSecurityFastPath (FP): the fast path alone: an open viewer while no project is private;
-	// any other request role statement reads and writes no row.
+	// RowSecurityFastPath (FP): rows computed over every issue, keyed by their own issue's project
+	// (slice 2).
 	RowSecurityFastPath RowSecurityClass = "FP"
-	// RowSecurityWithheld (W): rows of projects that the request role reads and writes as it does
-	// on main, and that the read login reads until slice 11: row security on, not forced, the three
-	// policies, and the rule wrappers dispatch_rule_w() and dispatch_limited_rule_w(), which take no
-	// column. A table whose rows name a project's row but whose rule is the request role's own reach,
-	// not a project rule.
+	// RowSecurityWithheld (W): rows of projects that the request role reads and writes as it does on
+	// main: row security on, not forced, the three policies, and the wrappers dispatch_rule_w() and
+	// dispatch_limited_rule_w(), which take no column. Its viewer policy never changes; slice 11 makes
+	// its limited wrapper refuse every row, which hides the table from the read login.
 	RowSecurityWithheld RowSecurityClass = "W"
 	// RowSecurityNoPrivilege (X): rows of every project that only the system pool and owner-run
-	// sections touch, and on which dispatch_app holds no privilege once slice 10's revokes land. The
-	// three policies as class W has them, with dispatch_rule_x() and dispatch_limited_rule_x().
+	// sections touch, on which dispatch_app holds no privilege once slice 10's revokes land. The three
+	// policies as class W has them, with dispatch_rule_x() and dispatch_limited_rule_x().
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off. Only a table none of whose rows names
 	// a project's row, so the read login reads every row of it from slice 11 too.
@@ -147,10 +158,10 @@ var RowSecurityClassLetters = map[RowSecurityClass]string{
 	RowSecurityNoPrivilege:         "x",
 }
 
-// RowSecurityClassLive says whether a class's rule wrappers hold their real bodies yet. Every
-// class is false in slice 1a, where each body is `select true` and every policy admits every row;
-// the slice that writes a class's rule sets it true and gives
-// TestTheRuleOfEachClassIsItsSlicesBody the bodies to hold it to.
+// RowSecurityClassLive says whether a class's tables hold their stored-key policy. Every class is
+// false in slice 1a, where every policy calls its wrapper and admits every row; the flip slice that
+// alters a class's policies sets it true and records each table's predicate in
+// RowSecurityLivePolicies, which TestEachTableHoldsItsSlicesPolicy holds the catalog to.
 var RowSecurityClassLive = map[RowSecurityClass]bool{
 	RowSecurityDocuments:           false,
 	RowSecurityBroadcasts:          false,
@@ -196,9 +207,10 @@ const (
 )
 
 // ReadLoginHelpers is every owner-run (security definer) function of schema public that PUBLIC,
-// and so the read login, may run. From slice 1a each migration that makes such a function revokes
-// EXECUTE from PUBLIC and grants it to dispatch_app, so this list is empty until slice 11 adds its
-// four read-login helpers. TestNoOwnerRunFunctionIsOpenToTheReadLogin holds the catalog to it.
+// and so the read login, may run. It is empty, and no slice adds to it: slice 1a makes no owner-run
+// function, and each later one revokes EXECUTE from PUBLIC and grants it to dispatch_app
+// (cmd/dispatch/README.md, "Database migrations"). TestNoOwnerRunFunctionIsOpenToTheReadLogin
+// holds the catalog to it.
 var ReadLoginHelpers = []string{}
 
 // RowSecurityRuleOf answers the two wrapper names a table's policies call, and whether the table
@@ -218,25 +230,121 @@ func RowSecurityRuleOf(table string) (rule, limited string, ok bool) {
 	return "dispatch_rule_" + suffix, "dispatch_limited_rule_" + suffix, true
 }
 
-// The reasons RowSecurityClasses gives, shared by every table of a class whose row it
-// states no more of.
+// RowSecurityLivePolicies is, for each table whose class RowSecurityClassLive marks live, its viewer
+// policy's predicate as its flip slice writes it. Empty in slice 1a.
+var RowSecurityLivePolicies = map[string]string{}
+
+// RowSecurityWrapperDrops is every wrapper slice 1a makes, by name, and the slice that drops it, the
+// one that removes the last policy calling it: a class's viewer wrapper in the class's flip slice, but
+// dispatch_rule_s and dispatch_rule_rr in slice rm2, which drops session_projects,
+// session_reached_projects and route_roster_session_projects; dispatch_rule_r_repo in slice rm3,
+// which drops merge_window_queues, merge_bot_staging_prefixes and pull_request_deploys; and
+// dispatch_rule_pull_request_texts in slice rm1, which drops its table. Every limited wrapper goes in
+// slice 11, after rm1 to rm3. dispatch_rule_w and dispatch_rule_x map to "": the policies of classes W
+// and X never change, so no slice drops them. TestEachTableHoldsItsSlicesPolicy holds the catalog's
+// wrappers to these names.
+var RowSecurityWrapperDrops = map[string]string{
+	"dispatch_limited_rule_a":                              "11",
+	"dispatch_limited_rule_b":                              "11",
+	"dispatch_limited_rule_c":                              "11",
+	"dispatch_limited_rule_cr":                             "11",
+	"dispatch_limited_rule_d":                              "11",
+	"dispatch_limited_rule_definitions":                    "11",
+	"dispatch_limited_rule_delivery_changes":               "11",
+	"dispatch_limited_rule_delivery_pull_requests":         "11",
+	"dispatch_limited_rule_e":                              "11",
+	"dispatch_limited_rule_ec":                             "11",
+	"dispatch_limited_rule_em":                             "11",
+	"dispatch_limited_rule_embedding_window_states":        "11",
+	"dispatch_limited_rule_fp":                             "11",
+	"dispatch_limited_rule_g":                              "11",
+	"dispatch_limited_rule_going_requests":                 "11",
+	"dispatch_limited_rule_gr":                             "11",
+	"dispatch_limited_rule_gt":                             "11",
+	"dispatch_limited_rule_i":                              "11",
+	"dispatch_limited_rule_k":                              "11",
+	"dispatch_limited_rule_l":                              "11",
+	"dispatch_limited_rule_m":                              "11",
+	"dispatch_limited_rule_mc":                             "11",
+	"dispatch_limited_rule_o":                              "11",
+	"dispatch_limited_rule_p":                              "11",
+	"dispatch_limited_rule_pb":                             "11",
+	"dispatch_limited_rule_post_body_history":              "11",
+	"dispatch_limited_rule_pr":                             "11",
+	"dispatch_limited_rule_priority_tuples":                "11",
+	"dispatch_limited_rule_projects":                       "11",
+	"dispatch_limited_rule_pull_request_attribution_moves": "11",
+	"dispatch_limited_rule_pull_request_former_heads":      "11",
+	"dispatch_limited_rule_pull_request_heads":             "11",
+	"dispatch_limited_rule_pull_request_link_reads":        "11",
+	"dispatch_limited_rule_pull_request_reads_owed":        "11",
+	"dispatch_limited_rule_pull_request_texts":             "11",
+	"dispatch_limited_rule_r":                              "11",
+	"dispatch_limited_rule_r_repo":                         "11",
+	"dispatch_limited_rule_rr":                             "11",
+	"dispatch_limited_rule_s":                              "11",
+	"dispatch_limited_rule_search_term_queue":              "11",
+	"dispatch_limited_rule_sh":                             "11",
+	"dispatch_limited_rule_sr":                             "11",
+	"dispatch_limited_rule_w":                              "11",
+	"dispatch_limited_rule_wf":                             "11",
+	"dispatch_limited_rule_word_questions":                 "11",
+	"dispatch_limited_rule_workflow_tuples":                "11",
+	"dispatch_limited_rule_write_suggestions":              "11",
+	"dispatch_limited_rule_x":                              "11",
+	"dispatch_rule_a":                                      "4",
+	"dispatch_rule_b":                                      "6",
+	"dispatch_rule_c":                                      "5",
+	"dispatch_rule_cr":                                     "2",
+	"dispatch_rule_d":                                      "4",
+	"dispatch_rule_definitions":                            "5",
+	"dispatch_rule_delivery_changes":                       "8",
+	"dispatch_rule_delivery_pull_requests":                 "8",
+	"dispatch_rule_e":                                      "3",
+	"dispatch_rule_ec":                                     "3",
+	"dispatch_rule_em":                                     "10",
+	"dispatch_rule_embedding_window_states":                "10",
+	"dispatch_rule_fp":                                     "2",
+	"dispatch_rule_g":                                      "9",
+	"dispatch_rule_going_requests":                         "10",
+	"dispatch_rule_gr":                                     "10",
+	"dispatch_rule_gt":                                     "9",
+	"dispatch_rule_i":                                      "2",
+	"dispatch_rule_k":                                      "5",
+	"dispatch_rule_l":                                      "2",
+	"dispatch_rule_m":                                      "6",
+	"dispatch_rule_mc":                                     "6",
+	"dispatch_rule_o":                                      "5",
+	"dispatch_rule_p":                                      "2",
+	"dispatch_rule_pb":                                     "6",
+	"dispatch_rule_post_body_history":                      "6",
+	"dispatch_rule_pr":                                     "9",
+	"dispatch_rule_priority_tuples":                        "9",
+	"dispatch_rule_projects":                               "2",
+	"dispatch_rule_pull_request_attribution_moves":         "8",
+	"dispatch_rule_pull_request_former_heads":              "8",
+	"dispatch_rule_pull_request_heads":                     "8",
+	"dispatch_rule_pull_request_link_reads":                "8",
+	"dispatch_rule_pull_request_reads_owed":                "8",
+	"dispatch_rule_pull_request_texts":                     "rm1",
+	"dispatch_rule_r":                                      "9",
+	"dispatch_rule_r_repo":                                 "rm3",
+	"dispatch_rule_rr":                                     "rm2",
+	"dispatch_rule_s":                                      "rm2",
+	"dispatch_rule_search_term_queue":                      "5",
+	"dispatch_rule_sh":                                     "10",
+	"dispatch_rule_sr":                                     "10",
+	"dispatch_rule_w":                                      "",
+	"dispatch_rule_wf":                                     "9",
+	"dispatch_rule_word_questions":                         "2",
+	"dispatch_rule_workflow_tuples":                        "9",
+	"dispatch_rule_write_suggestions":                      "2",
+	"dispatch_rule_x":                                      "",
+}
+
+// The reasons RowSecurityClasses gives, shared by every table of a class whose row it states no more
+// of.
 const (
-	reasonOwnProject    = "its own project column, through dispatch_sees_project"
-	reasonGoingRequests = "its own project column through dispatch_going_request_visible: every non-empty key by the project rule, " +
-		"whether or not a project holds it, and only a question about every project ('') by its own author alone, the viewer's caller " +
-		"(dispatch_viewer_credential) compared as model.Actor.SameCredential compares it"
-	reasonThroughIssue    = "the issue it names, under the row security of issues"
-	reasonIssueOrDocument = "the issue when issue_key is set, else the document it names"
-	reasonThroughDocument = "the document (artifacts) it names, under the row security of artifacts"
-	reasonThroughComment  = "the comment it names, under the row security of comments"
-	reasonThroughAsk      = "the ask it names, under the row security of asks"
-	reasonThroughMessage  = "the message it names, under the row security of messages"
-	reasonThroughEvent    = "the event it names, under the row security of events"
-	reasonSession         = "access.SessionClause over the session it names and dispatch_viewer()"
-	reasonListenerAnswer  = "the listener's answer, one row of every session's projects: an open viewer reads it, and the rule functions read it as the owner"
-	reasonRepository      = "the repository rule (dispatch_repo_visible); a row with an issue goes through issues"
-	reasonPullRequest     = "the rule of its pull request (dispatch_pull_request_visible): the rule of the head row pull_request_heads stores for it, " +
-		"the issue that row names, else its repository; with no head row stored, the repository rule (dispatch_repo_visible)"
 	reasonMachinery    = "machinery or identity, no content of a project"
 	reasonMainCoverage = "the deployment-wide search coverage counts, totals over every project; dispatch_app holds no privilege on them " +
 		"once slice 10's revokes land, which bring the counters by project in their place"
@@ -253,292 +361,237 @@ const (
 // makes a table classes it (cmd/dispatch/README.md, "Database migrations"). An entry whose reason
 // starts with UNREVIEWED is a table no review has classed yet, and the test fails on it.
 var RowSecurityClasses = map[string]RowSecurityTable{
-	// P: own project column.
-	"architecture_snapshots":    {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"architecture_sources":      {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"component_depends":         {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"component_facts":           {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"components":                {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"going_requests":            {RowSecurityProject, reasonGoingRequests, "going_requests", "project, author"},
-	"issue_component_members":   {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"issue_facts":               {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"issue_filings":             {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"issues":                    {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"legion_current":            {RowSecurityProject, reasonOwnProject, "", "project"},
-	"legion_event_cursors":      {RowSecurityProject, reasonOwnProject, "", "project"},
-	"legion_event_parts":        {RowSecurityProject, reasonOwnProject, "", "project"},
-	"legion_observations":       {RowSecurityProject, reasonOwnProject, "", "project"},
-	"legion_reads":              {RowSecurityProject, reasonOwnProject, "", "project"},
-	"legion_settings":           {RowSecurityProject, reasonOwnProject, "", "project"},
-	"near_copy_checks":          {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"project_access":            {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"project_controllers":       {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"project_rank_orders":       {RowSecurityProject, "its project_key owns the delivery-rank setting; deliveryrank.Load and API project reads use the caller's viewer; the past-time shadow reads the visible project first and its setting through dispatch_project_rank_order with the setting's own project rule; the project create inserts its own new row as owner because that viewer predates the project", "", "project_key"},
-	"project_role_holder_marks": {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"projects":                  {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public. Slice 2, which writes this rule, also brings #6138's second permissive policy own_project, a project whose owner is the viewer's person where the project is public or the credential is the person's browser, and gives TestEveryTableIsClassedForRowSecurity that fourth policy", "projects", "key, visibility"},
-	"question_project_revisions": {RowSecurityProject, "its own project column (project_key), through dispatch_sees_project: " +
-		"the question map's kept revision of a project's access rule, which a request reads under its viewer beside the map " +
-		"(refs.QuestionMap) and in the validator's check (refs.ReadQuestionMapRevisions); only question_project_bump writes it, " +
-		"as the owner, from the triggers of projects and project_access", "", "project_key"},
-	"related_checks":       {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"repo_projects":        {RowSecurityProject, reasonOwnProject, "", "project"},
-	"search_term_stats":    {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"search_term_totals":   {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"search_text_versions": {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"spec_check_results":   {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"spec_check_run_reads": {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"spec_sources":         {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"user_threads":         {RowSecurityProject, reasonOwnProject, "", "project_key"},
-	"word_questions":       {RowSecurityProject, "its source text's project column through dispatch_sees_project; a null project passes an open viewer alone, as ReaderWords keeps project filtering on request and model-record reads", "word_questions", "project"},
+	// P: a project's own rows.
+	"architecture_snapshots":     {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"architecture_sources":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"component_depends":          {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by FK to components (project_key, id) (main)", "", "project_key"},
+	"component_facts":            {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"components":                 {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"going_requests":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project (main), plus new owner, parties for '', held by check (project = '') = (owner is not null)", "going_requests", "project, author"},
+	"issue_component_members":    {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by new FK (issue_key, project_key) to issues (key, project_key)", "", "project_key"},
+	"issue_facts":                {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"issue_filings":              {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"issues":                     {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by FK to projects (main); immutable: no route moves an issue (api/issue_patch.go:747-801)", "", "project_key"},
+	"legion_current":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project"},
+	"legion_event_cursors":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project"},
+	"legion_event_parts":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by FK to legion_event_cursors (project) (main)", "", "project"},
+	"legion_observations":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project"},
+	"legion_reads":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project"},
+	"legion_settings":            {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project"},
+	"near_copy_checks":           {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"project_access":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"project_controllers":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"project_rank_orders":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"project_role_holder_marks":  {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"projects":                   {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by key (main), held by \u2014", "projects", "key, visibility"},
+	"question_project_revisions": {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"related_checks":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"repo_projects":              {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects; filled from projects.default_repo and kept by the administrator route (slice 8k)", "", "project"},
+	"search_term_stats":          {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"search_term_totals":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"search_text_versions":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"spec_check_results":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"spec_check_run_reads":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"spec_sources":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"user_threads":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key"},
+	"word_questions":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main) as its key, and new owner, parties, held by check num_nonnulls(project, owner) = 1", "word_questions", "project"},
 
-	// I: through an issue.
-	"check_results":           {RowSecurityIssue, "the issue it names (issue_key), under the row security of issues", "", "issue_key"},
-	"check_state_serials":     {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"check_state_sets":        {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"check_states":            {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"design_gates":            {RowSecurityIssue, reasonThroughIssue, "", "issue"},
-	"embedding_issue_sources": {RowSecurityIssue, reasonThroughIssue, "", "key"},
-	"handoffs":                {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"issue_components":        {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"issue_external_links":    {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"issue_role_holders":      {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"issue_role_session_holders": {RowSecurityIssue, "the issue it names (issue_key), under the row security of issues, as issue_role_holders: " +
-		"the role-holder routes read and write it in the request's transaction (api's readIssueRoleHolderSet, putIssueRoleHoldersFrom), " +
-		"the collaborators, results and spec writer's reads join it beside the issue they read, and role_holders_mirror writes it as its invoker " +
-		"from a write of issue_role_holders, which passes the same rule (20261206113005)", "", "issue_key"},
-	"issue_sessions":            {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"issue_task_progress_rules": {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"pull_request_heads":        {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)", "pull_request_heads", "issue_key, repo"},
-	"search_coverage_issues":    {RowSecurityIssue, "the issue its key names, under the row security of issues", "", "key"},
-	"search_text_versions_spec": {RowSecurityIssue, "the issue its id names, under the row security of issues: the keyword fill's mark of an issue version " +
-		"of search_text_versions (kind 'issue'), written on the system pool (textversions' sweepNarrowQuery) and read by a request only beside " +
-		"the version row it marks (store.TextVersionSearch) (20261206113007)", "", "id"},
-	"user_issue_state":  {RowSecurityIssue, reasonThroughIssue, "", "issue_key"},
-	"write_suggestions": {RowSecurityIssue, "its source issue, artifact or ask, whichever is set, each under its own row security", "write_suggestions", "source_ask_id, source_issue_key, source_artifact_id"},
+	// I: rows an issue owns.
+	"check_results":              {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key"},
+	"check_state_serials":        {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"check_state_sets":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"check_states":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"design_gates":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue"},
+	"embedding_issue_sources":    {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key"},
+	"handoffs":                   {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"issue_components":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"issue_external_links":       {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"issue_role_holders":         {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"issue_role_session_holders": {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"issue_sessions":             {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "issue_key"},
+	"issue_task_progress_rules":  {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "issue_key"},
+	"pull_request_heads":         {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; new target_project_key, held by trigger (repository and issue); re-derived on a re-attribution and on a repository's re-key", "pull_request_heads", "issue_key, repo"},
+	"search_coverage_issues":     {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key"},
+	"search_text_versions_spec":  {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "id"},
+	"user_issue_state":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key"},
+	"write_suggestions":          {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null; target_project_key, held by trigger (three kinds of source, any kind of target); the reader sees both", "write_suggestions", "source_ask_id, source_issue_key, source_artifact_id"},
 
 	// L: two issues.
-	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues", "", "issue_key, target_key"},
+	"issue_links": {RowSecurityTwoIssues, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key, target_key"},
 
-	// O: issue or document.
-	"asks":               {RowSecurityIssueOrDocument, reasonIssueOrDocument, "", "issue_key, artifact_id"},
-	"comment_list_marks": {RowSecurityIssueOrDocument, reasonIssueOrDocument, "", "issue_key, artifact_id"},
-	"comment_watermarks": {RowSecurityIssueOrDocument, reasonIssueOrDocument, "", "issue_key, artifact_id"},
-	"comments":           {RowSecurityIssueOrDocument, reasonIssueOrDocument, "", "issue_key, artifact_id"},
-	"definitions":        {RowSecurityIssueOrDocument, "its ask through dispatch_ask_visible or its document through dispatch_artifact_visible, restricted to the requesting person; the separately writer-authorized side-question reply and keyed replay use reviewed owner sections", "definitions", "person, ask_id, artifact_id"},
-	"question_owner_revisions": {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document no issue owns (artifact_id), " +
-		"exactly one of them: the question map's kept revision of a source's owner, which a request reads under its viewer beside the map " +
-		"and its scope (refs.QuestionMap, refs.ScopeOf) and in the validator's check (refs.ReadQuestionMapRevisions); " +
-		"only question_owner_bump writes it, as the owner, from the triggers of artifacts, asks, comments, graph_nodes and messages", "", "issue_key, artifact_id"},
-	"search_term_queue": {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document it names, else, for a message on no issue, the message (item_id)", "search_term_queue", "issue_key, artifact_id, kind, item_id"},
+	// O: an issue or a document.
+	"asks":                     {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id"},
+	"comment_list_marks":       {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id"},
+	"comment_watermarks":       {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id"},
+	"comments":                 {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id"},
+	"definitions":              {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties (project is main's column, kept as the key), held by trigger re-derives it from ask_id or artifact_id; the requesting-person arm stays", "definitions", "person, ask_id, artifact_id"},
+	"question_owner_revisions": {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id"},
+	"search_term_queue":        {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (three kinds of owner)", "search_term_queue", "issue_key, artifact_id, kind, item_id"},
 
 	// A: documents.
-	"artifacts": {RowSecurityDocuments, "access.DocumentClause over dispatch_viewer(): a project's document through dispatch_sees_project, an issue's through issues, a conversation file through PartyClause over its one session party", "", "issue_key, project_key, session_id"},
+	"artifacts": {RowSecurityDocuments, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by new subject_project, owner, parties (project_key stays main's, and builds ref_key), held by trigger on insert and on an update of issue_key, project_key or session_id; new FK (issue_key, project_key) to issues; unique artifacts (id, subject_project) for the children's FKs", "", "issue_key, project_key, session_id"},
 
-	// D: through a document.
-	"artifact_deletions":         {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"artifact_retirements":       {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"artifact_reviews":           {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"artifact_versions":          {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"block_refs":                 {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"decision_keeps":             {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_ask_block_authors":      {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_checkpoints":            {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_closed_edit_sources":    {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_conditional_edit_queue": {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_pending_authors":        {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_retired_clients":        {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_snapshots":              {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"doc_updates":                {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_block_texts":       {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_block_versions":    {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_blocks":            {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_edit_notices":      {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_indexed_versions":  {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"document_search":            {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
-	"question_document_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
-		"the question map's kept revision of a document, which a request reads under its viewer beside the map and its copies " +
-		"(refs.QuestionMap, refs.QuestionMapCopies) and in the validator's check (refs.ReadQuestionMapRevisions); " +
-		"only question_document_bump writes it, as the owner, from the triggers of artifact_versions, artifacts, artifact_deletions, asks, document_blocks, " +
-		"graph_nodes and graph_tuples", "", "artifact_id"},
-	"question_version_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
-		"the stamp of one stored version of a document, which a request reads under its viewer beside the question map (refs.QuestionMap) " +
-		"for the parsed-blocks cache; only question_version_bump writes it, as the owner, from the triggers of artifact_versions", "", "artifact_id"},
-	"reference_excerpt_freshness": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
-		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and deletes it in a document's removal (refs.ForgetDocument), " +
-		"under a viewer who sees the document, so it is no machinery that only owner-run sections and the system pool touch; " +
-		"its record (refs.QueueRecordExcerpts) writes it as the owner inside the request's transaction", "", "artifact_id"},
-	"reference_excerpt_owed": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
-		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and in the references routes' stored excerpts (refs.StoredExcerpts), " +
-		"and deletes it in a document's removal (refs.ForgetDocument), each under a viewer who sees the document, " +
-		"so it is no machinery that only owner-run sections and the system pool touch; " +
-		"its owe (refs.OweExcerpts) and record (refs.QueueRecordExcerpts) write it as the owner inside the request's transaction", "", "artifact_id"},
-	"user_document_reads": {RowSecurityThroughDocument, reasonThroughDocument, "", "artifact_id"},
+	// D: rows a document owns.
+	"artifact_deletions":          {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"artifact_retirements":        {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"artifact_reviews":            {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"artifact_versions":           {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"block_refs":                  {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, target_project_key, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties and sets the target; the reader sees both", "", "artifact_id"},
+	"decision_keeps":              {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_ask_block_authors":       {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_checkpoints":             {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_closed_edit_sources":     {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_conditional_edit_queue":  {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_pending_authors":         {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_retired_clients":         {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_snapshots":               {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"doc_updates":                 {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_block_texts":        {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_block_versions":     {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_blocks":             {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_edit_notices":       {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_indexed_versions":   {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
+	"document_search":             {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "artifact_id"},
+	"question_document_revisions": {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "artifact_id"},
+	"question_version_revisions":  {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "artifact_id"},
+	"reference_excerpt_freshness": {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "artifact_id"},
+	"reference_excerpt_owed":      {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "artifact_id"},
+	"user_document_reads":         {RowSecurityThroughDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 4 keys it by project_key, owner, parties, held by FK (artifact_id, project_key) to artifacts (id, subject_project); trigger copies owner, parties", "", "artifact_id"},
 
-	// C: through a comment.
-	"comment_block_refs":      {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_block_state":     {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_block_texts":     {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_blocks":          {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_deliveries":      {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_fallback_copies": {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_mentions":        {RowSecurityThroughComment, reasonThroughComment, "", "comment_id"},
-	"comment_thread_follows":  {RowSecurityThroughComment, "the thread's root comment it names (comment_id), under the row security of comments", "", "comment_id"},
+	// C: rows a comment owns.
+	"comment_block_refs":      {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, target_project_key, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties and sets the target; the reader sees both", "", "comment_id"},
+	"comment_block_state":     {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
+	"comment_block_texts":     {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
+	"comment_blocks":          {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
+	"comment_deliveries":      {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
+	"comment_fallback_copies": {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "comment_id"},
+	"comment_mentions":        {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
+	"comment_thread_follows":  {RowSecurityThroughComment, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (comment_id, project_key) to comments (id, project_key); trigger copies owner, parties", "", "comment_id"},
 
-	// K: through an ask.
-	"ask_block_refs":  {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"ask_block_state": {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"ask_block_texts": {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"ask_blocks":      {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"ask_followers":   {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"ask_rewrites":    {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
-	"user_ask_snooze": {RowSecurityThroughAsk, reasonThroughAsk, "", "ask_id"},
+	// K: rows an ask owns.
+	"ask_block_refs":  {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, target_project_key, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties and sets the target; the reader sees both", "", "ask_id"},
+	"ask_block_state": {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
+	"ask_block_texts": {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
+	"ask_blocks":      {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
+	"ask_followers":   {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
+	"ask_rewrites":    {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
+	"user_ask_snooze": {RowSecurityThroughAsk, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by FK (ask_id, project_key) to asks (id, project_key); trigger copies owner, parties", "", "ask_id"},
 
 	// M: messages.
-	"messages": {RowSecurityMessages, "access.MessageClause over dispatch_viewer(): an issue's message through issues, a message on no issue through its conversation's parties (dispatch_message_visible: its node's, else those its thread root's author and target give it) and, where it carries a project's text (source_project), that project too (dispatch_message_source_visible)", "", "id, issue_key, author, target, in_reply_to"},
+	"messages": {RowSecurityMessages, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (issue_key, project_key) to issues; trigger for the rest", "", "id, issue_key, author, target, in_reply_to"},
 
-	// MC: through a message.
-	"message_block_refs":  {RowSecurityThroughMessage, reasonThroughMessage, "", "message_id"},
-	"message_block_state": {RowSecurityThroughMessage, reasonThroughMessage, "", "message_id"},
-	"message_blocks":      {RowSecurityThroughMessage, reasonThroughMessage, "", "message_id"},
-	"message_deliveries":  {RowSecurityThroughMessage, reasonThroughMessage, "", "message_id"},
-	"message_send_request_keys": {RowSecurityThroughMessage, "the message it names (message_id), under the row security of messages: " +
-		"a direct Send's request key, which a request inserts under its viewer in the write batch that inserts the message (api's createStoredMessage) " +
-		"and reads under its viewer only for the messages of the viewer's own that the agent conversation reads have just read under it " +
-		"(api's sendRequestKeys), and a read at a cut reads beside the messages shadow (asof.CutReadTables); the carry " +
-		"(20261206082611) writes it as the owner, and no write changes or deletes a row after its insert (20261206113030)", "", "message_id"},
-	"user_agent_thread_dismissed": {RowSecurityThroughMessage, reasonThroughMessage, "", "message_id"},
+	// MC: rows a message owns.
+	"message_block_refs":          {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_key, held by FK (message_id, project_key) to messages (id, project_key); trigger copies owner, parties and sets the target; the reader sees both", "", "message_id"},
+	"message_block_state":         {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (message_id, project_key) to messages (id, project_key); trigger copies owner, parties", "", "message_id"},
+	"message_blocks":              {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (message_id, project_key) to messages (id, project_key); trigger copies owner, parties", "", "message_id"},
+	"message_deliveries":          {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (message_id, project_key) to messages (id, project_key); trigger copies owner, parties", "", "message_id"},
+	"message_send_request_keys":   {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "message_id"},
+	"user_agent_thread_dismissed": {RowSecurityThroughMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by trigger alone (main has no FK)", "", "message_id"},
 
 	// PB: a comment or a message.
-	"kept_delivery_expiries": {RowSecurityCommentOrMessage, "the comment or the message it names (post_kind, post_id), under its own row security, " +
-		"as comment_deliveries and message_deliveries go through theirs: the outbox records the end of a copy the listener kept of a post's " +
-		"delivery to a role, and deletes a row past its bound, on its own pool as the owner (outbox's settleKeptDelivery, pruneKeptDeliveryExpiries); " +
-		"the API reads it in the transaction that writes the post's attempt queued, under the post's owner lock, which the outbox's record takes too " +
-		"(api's keptDeliveryExpired): on the request pool under the sender's viewer for a send a request makes (a message's create, its keyed repeat " +
-		"and Retry, a broadcast's workers, a mention's Retry), and as the owner for the mention sender's lanes and the delivery sweep, " +
-		"which run as the server's own work", "", "post_kind, post_id"},
-	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security", "post_body_history", "comment_id, message_id"},
+	"kept_delivery_expiries": {RowSecurityCommentOrMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by trigger (two kinds of post)", "", "post_kind, post_id"},
+	"post_body_history":      {RowSecurityCommentOrMessage, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by trigger (two kinds of post)", "post_body_history", "comment_id, message_id"},
 
 	// E: events.
-	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer, references:<artifact> through dispatch_artifact_visible of the payload's artifact_id), and a message's event of no owner by the source project of the message it names as well (dispatch_message_source_visible)", "", "project_key, issue_key, artifact_id, type, payload"},
+	"events": {RowSecurityEvents, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 3 keys it by new subject_project, subject_owner, subject_parties (main's project_key is an owner column, unique with seq), held by trigger (four kinds of owner); check num_nonnulls(subject_project, subject_owner) = 1", "", "project_key, issue_key, artifact_id, type, payload"},
 
-	// EC: through an event.
-	"event_write_ids":               {RowSecurityThroughEvent, reasonThroughEvent + "; its primary key still reserves each UUID globally, including events the writer cannot read", "", "event_id"},
-	"outbox_role_copy_expiries":     {RowSecurityThroughEvent, reasonThroughEvent, "", "event_id"},
-	"outbox_role_undelivered_notes": {RowSecurityThroughEvent, reasonThroughEvent, "", "event_id"},
-	"project_access_changes":        {RowSecurityThroughEvent, reasonThroughEvent, "", "event_id"},
+	// EC: rows an event owns.
+	"event_write_ids":               {RowSecurityThroughEvent, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 3 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues", "", "event_id"},
+	"outbox_role_copy_expiries":     {RowSecurityThroughEvent, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 3 keys it by new project_key, owner, parties, held by trigger alone (main has no FK)", "", "event_id"},
+	"outbox_role_undelivered_notes": {RowSecurityThroughEvent, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 3 keys it by new project_key, not null, held by trigger alone (main has no FK)", "", "event_id"},
+	"project_access_changes":        {RowSecurityThroughEvent, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 3 keys it by new project_key, not null, held by trigger alone: a unique index on events (id, subject_project) would be a second index over every event for one small table", "", "event_id"},
 
 	// G: graph nodes.
-	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer, and a message's node, and a block of a message, by its message's source project as well (dispatch_message_source_visible); an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; a recorded result by both its own issue and its check's issue, through dispatch_issue_visible and with no graph_nodes row required; the block schema's nodes to every viewer that is set: an open viewer, a person, a session, or one that sees a project", "", "kind, id, project_key, parties"},
+	"graph_nodes": {RowSecurityGraphNodes, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by project_key, parties (main), plus new owner, held by trigger re-derives on insert; check num_nonnulls(project_key, owner) = 1 (slice 9)", "", "kind, id, project_key, parties"},
 
 	// GT: graph tuples.
-	"graph_tuples": {RowSecurityGraphTuples, "both nodes it joins, each by dispatch_tuple_end_visible (the node read as the owner, judged by dispatch_node_visible); an attribute's value (to_kind value) is no node", "", "from_kind, from_id, to_kind, to_id"},
+	"graph_tuples": {RowSecurityGraphTuples, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by new project_key, owner, target_project_key, held by trigger (any node kind); the reader sees both", "", "from_kind, from_id, to_kind, to_id"},
 
 	// R: references.
-	"refs": {RowSecurityReferences, "the from item and the to item, each through its own table by kind, or open where the kind holds no project", "", "from_kind, from_id, to_kind, to_id"},
+	"refs": {RowSecurityReferences, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by new project_key, owner, target_project_key, held by trigger (many kinds); the reader sees both", "", "from_kind, from_id, to_kind, to_id"},
 
 	// WF: workflow.
-	"workflow_nodes":  {RowSecurityWorkflow, "the issue the node is part_of, its issue attribute or else its part_of tuple, read as the owner (dispatch_workflow_node_visible); a node that names no issue yet passes only the viewer that made it", "", "kind, id, attributes, made_by"},
-	"workflow_tuples": {RowSecurityWorkflow, "the step node, through workflow_nodes", "workflow_tuples", "from_kind, from_id"},
+	"workflow_nodes":  {RowSecurityWorkflow, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by project_key, owner, parties, held by trigger on workflow_nodes insert and on a part_of insert into workflow_tuples", "", "kind, id, attributes, made_by"},
+	"workflow_tuples": {RowSecurityWorkflow, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by project_key, owner, parties, held by FK (from_kind, from_id, project_key) to workflow_nodes on update cascade; trigger copies owner, parties", "workflow_tuples", "from_kind, from_id"},
 
 	// PR: priorities.
-	"priority_nodes":  {RowSecurityPriorities, "an open viewer: a priority belongs to no project", "", ""},
-	"priority_tuples": {RowSecurityPriorities, "both ends: a priority end passes an open viewer, an issue end goes through issues, and an attribute's value is no end", "priority_tuples", "from_kind, from_id, to_kind, to_id"},
+	"priority_nodes":  {RowSecurityPriorities, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by new owner = deployment, held by check owner = 'deployment'", "", ""},
+	"priority_tuples": {RowSecurityPriorities, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 9 keys it by new project_key or owner; target_project_key, held by trigger (priority, issue or value end); the reader sees both", "priority_tuples", "from_kind, from_id, to_kind, to_id"},
 
 	// GR: going requests.
-	"going_events":        {RowSecurityGoingRequests, "the going request it names, under the row security of going_requests", "", "request_id"},
-	"going_request_posts": {RowSecurityGoingRequests, "the going request it names, under the row security of going_requests", "", "request_id"},
+	"going_events":        {RowSecurityGoingRequests, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by new project, owner, parties, held by FK (request_id, project) to going_requests (id, project); trigger copies owner, parties", "", "request_id"},
+	"going_request_posts": {RowSecurityGoingRequests, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by new project, owner, parties, held by FK (request_id, project) to going_requests (id, project); trigger copies owner, parties", "", "request_id"},
 
 	// CR: check results.
-	"check_result_retractions": {RowSecurityCheckResults, "the check result it names, under the row security of check_results", "", "result_id"},
+	"check_result_retractions": {RowSecurityCheckResults, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by trigger; slice 2 adds the FK (result_id, project_key, target_project_key) to check_results after its guard", "", "result_id"},
 
 	// EM: embeddings and meaning vectors.
-	"embedding_window_states": {RowSecurityEmbeddings, "the owning row by owner_key, through its own table", "embedding_window_states", "kind, owner_key"},
-	"embeddings":              {RowSecurityEmbeddings, "project_key through the project rule; a null project_key through the owning row by kind and id", "", "project_key, kind, id"},
-	"meaning_vectors":         {RowSecurityEmbeddings, "its own project_key through the project rule, else the owning row by kind and id, as embeddings", "", "project_key, kind, id"},
-	"meaning_vectors_default": {RowSecurityEmbeddings, "the partition of meaning_vectors that holds the rows of no per-project partition: its parent's class and its parent's rule", "", "project_key, kind, id"},
+	"embedding_window_states": {RowSecurityEmbeddings, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project_key, owner, parties, held by trigger (four kinds of owner)", "embedding_window_states", "kind, owner_key"},
+	"embeddings":              {RowSecurityEmbeddings, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project_key, owner, parties (project_key is main's, 20261109120000), held by main's write functions, extended to set owner, parties", "", "project_key, kind, id"},
+	"meaning_vectors":         {RowSecurityEmbeddings, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project_key (main), not null, the partition key, held by main's repair on an owner move", "", "project_key, kind, id"},
+	"meaning_vectors_default": {RowSecurityEmbeddings, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by as meaning_vectors, held by its parent", "", "project_key, kind, id"},
 
 	// B: broadcasts.
-	"broadcasts": {RowSecurityBroadcasts, "access.BroadcastClause as the owner reads it (dispatch_broadcast_visible); a broadcast its own insert writes passes an open viewer and its sender", "", "id, author"},
+	"broadcasts": {RowSecurityBroadcasts, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_keys text[], held by trigger on the copies' insert; the reader sees every target", "", "id, author"},
 
 	// S: a session's rows.
-	"delivery_session_group_members": {RowSecuritySessions, reasonSession, "", "session_id"},
-	"session_owners":                 {RowSecuritySessions, reasonSession, "", "session_id"},
-	"session_projects":               {RowSecuritySessions, reasonSession, "", "session_id"},
-	"session_reached_projects":       {RowSecuritySessions, reasonSession, "", "session_id"},
-	"session_titles":                 {RowSecuritySessions, reasonSession, "", "session_id"},
-	"user_agent_pin":                 {RowSecuritySessions, reasonSession, "", "session_id"},
-	"user_agent_read":                {RowSecuritySessions, reasonSession, "", "session_id"},
-	"user_agent_reply_read":          {RowSecuritySessions, reasonSession, "", "session_id"},
-	"user_agent_state":               {RowSecuritySessions, reasonSession, "", "session_id"},
+	"delivery_session_group_members": {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"session_owners":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"session_projects":               {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", "session_id"},
+	"session_reached_projects":       {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", "session_id"},
+	"session_titles":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"user_agent_pin":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"user_agent_read":                {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"user_agent_reply_read":          {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
+	"user_agent_state":               {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
 
 	// RR: the listener's answer.
-	"route_roster":                  {RowSecurityListenerAnswer, reasonListenerAnswer, "", ""},
-	"route_roster_session_projects": {RowSecurityListenerAnswer, reasonListenerAnswer, "", ""},
+	"route_roster":                  {RowSecurityListenerAnswer, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by new owner = deployment, held by check owner = 'deployment'; its readers filter each session entry by that session's row in Go", "", ""},
+	"route_roster_session_projects": {RowSecurityListenerAnswer, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", ""},
 
 	// R-repo: repository rows.
-	"branch_commits":             {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"commit_holds":               {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"commit_pull_reads":          {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible): a commit of a repository and when GitHub may be asked again for its pull requests, which names no pull request and no issue", "", "repo"},
-	"delivery_changes":           {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible); a change of no repository passes an open viewer", "delivery_changes", "repo"},
-	"delivery_pull_requests":     {RowSecurityRepositories, "the issue it names (issue_key), else the repository rule on repo (dispatch_repo_visible)", "delivery_pull_requests", "issue_key, repo"},
-	"delivery_run_jobs":          {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"delivery_run_warnings":      {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"delivery_runs":              {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"deploys":                    {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_groups":           {RowSecurityRepositories, "its repo through dispatch_repo_visible; the bot writes proposals with issue ranks and omissions, and the groups and shadow reports read them only after complete-reader admission", "", "repo"},
-	"merge_bot_outcomes":         {RowSecurityRepositories, "its repo through dispatch_repo_visible; the bot records ended heads and the shadow report reads them", "", "repo"},
-	"merge_bot_queue_reads":      {RowSecurityRepositories, "its repo through dispatch_repo_visible; the reconcile records queue history and the shadow report reads days and queue-entry bounds through mergebotstore", "", "repo"},
-	"merge_bot_run_causes":       {RowSecurityRepositories, "its repo through dispatch_repo_visible; the bot records each run's cause and the shadow report reads it", "", "repo"},
-	"merge_bot_staging_cancels":  {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_staging_left":     {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_staging_prefixes": {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_staging_pushes":   {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_stagings":         {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_tells":            {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_bot_tree_checks":      {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_window_merge_groups":  {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_window_queues":        {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"merge_window_repositories":  {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
-		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)", "pull_request_attribution_moves", "repo, from_key, to_key"},
-	"pull_request_deploys": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), as the deploy it names: it holds the repository " +
-		"in lower case (delivery's attributePullRequest), which dispatch_repo_visible lower-cases too, so its rule is every deploy of that repository's; " +
-		"the delivery reads join it beside a pull request they read under row security (pullRequestShipJoin, earlierPullRequests), and only the " +
-		"reconcile's attribution writes it (20261206113006)", "", "repo"},
-	"pull_request_former_heads": {RowSecurityRepositories, reasonPullRequest, "pull_request_former_heads", "repo, number"},
-	"pull_request_link_reads": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), or the rule of its pull request (dispatch_pull_request_visible): " +
-		"a read of a pull request owed the merge window, which names no issue; a request writes it as the owner wherever the rule could refuse or hide the write " +
-		"(an issue write's read owed for a changed link, a results read's head write's unpark and its reads owed for an overtaken attribution or a refused read of GitHub), " +
-		"and the policy guards every read of the request role", "pull_request_link_reads", "repo, number"},
-	"pull_request_reads_owed":    {RowSecurityRepositories, reasonPullRequest, "pull_request_reads_owed", "repo, number"},
-	"pull_request_reviews":       {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"pull_request_texts":         {RowSecurityRepositories, reasonPullRequest, "pull_request_texts", "repo, number"},
-	"pull_request_window_checks": {RowSecurityRepositories, reasonRepository, "", "repo"},
-	"pull_request_window_facts":  {RowSecurityRepositories, reasonRepository, "", "repo"},
+	"branch_commits":                 {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"commit_holds":                   {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"commit_pull_reads":              {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"delivery_changes":               {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger", "delivery_changes", "repo"},
+	"delivery_pull_requests":         {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key; new deploy_id (from pull_request_deploys), held by trigger (repository and issue); re-derived on a repository's re-key", "delivery_pull_requests", "issue_key, repo"},
+	"delivery_run_jobs":              {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by FK (repo, run_id, project_key) to delivery_runs (repo, run_id, project_key) on update cascade; trigger copies owner", "", "repo"},
+	"delivery_run_warnings":          {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"delivery_runs":                  {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"deploys":                        {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_groups":               {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_outcomes":             {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
+	"merge_bot_queue_reads":          {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_run_causes":           {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_staging_cancels":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_staging_left":         {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
+	"merge_bot_staging_prefixes":     {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm3 drops the table", "", "repo"},
+	"merge_bot_staging_pushes":       {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_stagings":             {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_bot_tells":                {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
+	"merge_bot_tree_checks":          {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger", "", "repo"},
+	"merge_window_merge_groups":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"merge_window_queues":            {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm3 drops the table", "", "repo"},
+	"merge_window_repositories":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo"},
+	"pull_request_attribution_moves": {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, from_project_key, held by trigger; the reader sees all three", "pull_request_attribution_moves", "repo, from_key, to_key"},
+	"pull_request_deploys":           {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm3 drops the table", "", "repo"},
+	"pull_request_former_heads":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by FK (repo, number, project_key) to pull_request_heads (repo, number, project_key) on update cascade", "pull_request_former_heads", "repo, number"},
+	"pull_request_link_reads":        {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "pull_request_link_reads", "repo, number"},
+	"pull_request_reads_owed":        {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "pull_request_reads_owed", "repo, number"},
+	"pull_request_reviews":           {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
+	"pull_request_texts":             {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm1 drops the table", "pull_request_texts", "repo, number"},
+	"pull_request_window_checks":     {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
+	"pull_request_window_facts":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
 
 	// SR: search records.
-	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
-		"(dispatch_search_record_made_by_viewer, its caller by the viewer's session or person; a caller that names neither names no viewer), " +
-		"within the projects that viewer still sees, as the read route's rule (api's searchRecordSeenSQL) holds a reader to them (dispatch_search_record_visible); " +
-		"a record that names no project passes an open viewer and its own maker by the strict match (dispatch_search_record_maker_is_viewer); " +
-		"the read route reads it as the owner under that rule", "", "filters, caller_kind, caller_id"},
+	"search_records": {RowSecuritySearchRecords, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by new target_project_keys text[], projects_truncated boolean, owner, parties, caller_project, held by trigger on insert; a record never changes; the policy is main's rule over these columns, judged when read, and the maker arm", "", "filters, caller_kind, caller_id"},
 
-	// SH: through a search record.
-	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)", "", "search_id"},
+	// SH: rows a search record owns.
+	"search_opened_hits": {RowSecurityThroughSearchRecord, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by owner, parties, target_project_keys, projects_truncated, caller_project, held by trigger alone (a record never changes)", "", "search_id"},
 
-	// FP: the fast path alone.
-	"issue_resolved": {RowSecurityFastPath, "what each issue resolves by the walks up its chain, its repository, its priority with the issue that priority comes from " +
-		"(priority_source) and its component owner, computed as the owner over every issue (issue_resolved_recompute): a row of a visible issue can hold " +
-		"a priority and its source from an issue above it in a project the viewer does not see, which the walk under that viewer leaves out, " +
-		"and a policy on the row's own issue would show its row and so tell the viewer of the hidden issue its priority_source names; " +
-		"its readers, the issue listings' priority list (api's issueResolvedJoin, listingValuesResolved) and their component owners " +
-		"(issue_components.go's issueComponentsTermsResolved), which climb each row's chain until the fill is done (api's listingSource, issueResolvedFilled), " +
-		"read it only on the fast path, as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain otherwise", "", ""},
-	"priority_members": {RowSecurityFastPath, "the stored `advances` membership, computed as the owner over every issue (priority_members_recompute): " +
-		"a visible issue that takes a priority only through an issue above it the viewer does not see is no member in the walk that viewer reads, " +
-		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
-		"its two readers, the priorities read (api's readPriorities) and the issue listings (api's listingSource), read it only on the fast path, " +
-		"as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk the issues otherwise", "", ""},
+	// FP: rows computed over every issue.
+	"issue_resolved":   {RowSecurityFastPath, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues; inherited priorities stay visible (INFRA-9224)", "", ""},
+	"priority_members": {RowSecurityFastPath, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main, #7266), not null after validate, held by new FK (issue_key, project_key) to issues; inherited priorities stay visible (INFRA-9224)", "", ""},
 
 	// W: withheld from the read login from slice 11; the request role reads them as it does on main.
 	"agent_tokens":                    {RowSecurityWithheld, "the projects a token is held to (projects text[]), private ones among them, so a row names project keys", "", ""},

@@ -2,9 +2,8 @@
 --
 -- public.embeddings is class EM of store.RowSecurityClasses.
 -- Its policies call public.dispatch_rule_em(project_key, kind, id) and
--- public.dispatch_limited_rule_em(project_key, kind, id), each `select true` until slice 10 writes the class's
--- rule (plan v192, "The rule functions and the slice whose policy first calls each"), so every row
--- is admitted and no answer changes.
+-- public.dispatch_limited_rule_em(project_key, kind, id), each `select true`, so every row is
+-- admitted and no answer changes; flip slice 10 alters this table's viewer policy to its stored-key form (plan v195, "The schema").
 --
 -- viewer names dispatch_app alone, so no other role ever evaluates a request's rule, and a function
 -- in a policy expression is checked for EXECUTE against the querying role. other_roles admits every

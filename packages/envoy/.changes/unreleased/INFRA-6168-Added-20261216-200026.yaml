@@ -2,7 +2,8 @@ kind: Added
 body: |-
   Dispatch's database carries row security. The migrations make two roles, `dispatch_app`, which a
   request will run as, and `dispatch_row_limited`, which holds nothing and which the read login is
-  a member of; they make every rule function the policies will call; and they enable row security
+  a member of; they make the readers of a request's viewer settings, each of which fails closed
+  where its setting is unset, and no owner-run function; and they enable row security
   on every table whose rows can name a project's row, with three policies on each: `viewer`, for
   the request role; `other_roles`, which admits every statement that is not the request role's, so
   the owner, the release before this one and the read login read and write as they do; and
