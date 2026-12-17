@@ -12,9 +12,11 @@
 // host's registrations is `./relay-registration.test.ts`,
 // and which settings choose the socket is `./envoy-settings.test.ts`.
 //
-// The reopen rows read the real clock against a real socket, but what they hold is the wait each
-// close logs, never how long a reopen took beyond it; the waits themselves, each cause and streak,
-// are the table at the end (`relayReopenDelay`), which reads no clock.
+// The rows that wait out a reopen or a deadline run on Bun's fake clock (`onFakeClock`), against
+// a real socket: each reads the wait the close logs, and where it reads the wait itself, it reads
+// it from the relay's ask for the next open's headers, made inside the timer that starts the open
+// (`asksAfter`), so to the millisecond. The waits themselves, each cause and streak, are the table
+// at the end (`relayReopenDelay`), which reads no clock.
 
 import { describe, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -236,6 +238,7 @@ describe("a relay socket", () => {
   // bound. A relay subject the listener refuses is the listener's answer, so the socket tells it
   // at once, inside that same hold.
   test("a first open that fails within its bound is held, and a refused relay subject is told at once", async () => {
+    useRowGuard(15_000);
     let clock = 0;
     const told: string[] = [];
     const held: (string | undefined)[] = [];
@@ -257,13 +260,27 @@ describe("a relay socket", () => {
         log: () => undefined,
       }).catch(() => undefined);
 
-    // Every upgrade is refused 429, which says nothing of the token: no socket opens in the bound.
+    // Every upgrade is refused 429, which says nothing of the token: no socket opens in the bound,
+    // which the row moves the fake clock through once the first refusal is logged.
     const unopened = standIn();
     unopened.refuseUpgrades = 429;
-    const failure = await opened(unopened, "ses_a", { outage, boundMs: 1_500 }).then(
-      () => undefined,
-      (error: unknown) => messageFor(error)
-    );
+    const logs: string[] = [];
+    let failure: string | undefined;
+    await onFakeClock(async () => {
+      let ended = false;
+      void opened(unopened, "ses_a", { outage, logs, boundMs: 1_500 }).then(
+        () => {
+          ended = true;
+        },
+        (error: unknown) => {
+          ended = true;
+          failure = messageFor(error);
+        }
+      );
+      await turnsUntil("the first upgrade refused 429", () => logs.length > 0);
+      jest.advanceTimersByTime(1_500);
+      await turnsUntil("the first open to end", () => ended);
+    });
     if (failure === undefined) throw new Error("a socket opened though every upgrade was refused");
     await registerWithNoRelay(failure);
     clock = 59_999;
