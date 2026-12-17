@@ -970,10 +970,10 @@ var claimBoundStatement = `
 			 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + pendingHeadBound("e") + `
 			 order by e.next_attempt_at, e.kind, e.id
 			 limit 1),
-			h.writers_since,
+			w.since,
 			now()) - $2::interval as next_attempt_at
-		from embeddings_pending_head h
-		where h.writers_since is not null
+		from writers w
+		where w.since is not null
 	),
 	advanced as (
 		update embeddings_pending_head h
