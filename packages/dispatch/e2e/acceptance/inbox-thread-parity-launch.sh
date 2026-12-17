@@ -56,6 +56,7 @@ verdict_sources=(
   packages/dispatch/e2e/acceptance/timing-placement.sh
   packages/dispatch/e2e/acceptance/timing-label
   packages/dispatch/e2e/acceptance/timing-instance-type
+  packages/dispatch/e2e/acceptance/timing-calibration.mjs
 )
 same_sources() {
   git -C "$dispatch/../.." diff --quiet "$1" -- "${verdict_sources[@]}" || {

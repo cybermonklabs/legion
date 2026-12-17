@@ -6,24 +6,28 @@
  * A timed record passes when its placement names the issue's timing label (the value committed in
  * `timing-label`), a CPU request of 6 CPU (6000m), the machine type committed in
  * `timing-instance-type`, a processor model that every other timed record names too (the pod
- * cannot read its node's type, so the model is what it observed of the machine), a start after the
- * posted moment, a command that ended, the commit its side builds (the posted head or a posted
- * control on the candidate side, the frozen base on the base side) and a node that no other Job of
- * the record set held in an overlapping window. Every pair of records with a node and a start is
- * compared, whatever label each carries. A partial launch's placement whose command never ended
- * ends where the manager's record of the Job ended it (its `endedFrom` names which time); one with
- * no end at all, a Job the manager never showed, holds its node from its start on. An untimed
- * record is never of record: it is held to the label and the commit, and shares no node with a
- * timed one, but takes no CPU, machine or start rule. Two records of one run must hold one
- * placement.
+ * cannot read its node's type, so the model is what it observed of the machine), the fixed CPU
+ * work unit's duration before its browser started and after its last press
+ * (`timing-calibration.mjs`), each inside the bound the terms post where they post one, a start
+ * after the posted moment, a command that ended, the commit its side builds (the posted head or a
+ * posted control on the candidate side, the frozen base on the base side) and a node that no other
+ * Job of the record set held in an overlapping window. A record whose calibration falls outside
+ * the bound is never judged: its Job is launched once more at the same head and terms. Every pair
+ * of records with a node and a start is compared, whatever label each carries. A partial launch's
+ * placement whose command never ended ends where the manager's record of the Job ended it (its
+ * `endedFrom` names which time); one with no end at all, a Job the manager never showed, holds its
+ * node from its start on. An untimed record is never of record: it is held to the label and the
+ * commit, and shares no node with a timed one, but takes no CPU, machine, calibration or start
+ * rule. Two records of one run must hold one placement.
  *
  *   bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] \
- *     [--control <40-hex>]... [--after <RFC 3339>] <record.json>...
+ *     [--control <40-hex>]... [--after <RFC 3339>] [--calibration-bound <low ms>,<high ms>] \
+ *     <record.json>...
  *
- * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later. It
- * prints `pass <file>`, `untimed <file>: never of record` or `fail <file>: <reasons>` for each
- * record, and exits 0 when no record fails, 1 when one fails and 2 when it cannot read its
- * arguments or a file.
+ * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later, and
+ * `--calibration-bound` the bound the terms post for both calibration durations. It prints
+ * `pass <file>`, `untimed <file>: never of record` or `fail <file>: <reasons>` for each record, and
+ * exits 0 when no record fails, 1 when one fails and 2 when it cannot read its arguments or a file.
  */
 
 import { readFileSync } from "node:fs";
@@ -55,6 +59,10 @@ export interface Placement {
   readonly cpuRequestMillis: number | null;
   readonly instanceType: string | null;
   readonly cpuModel: string | null;
+  readonly calibration?: {
+    readonly before: CalibrationUnit | null;
+    readonly after: CalibrationUnit | null;
+  } | null;
   readonly builtCommit: string;
   readonly side: string;
   readonly timed: boolean;
@@ -64,12 +72,21 @@ export interface Placement {
   readonly pressure: unknown;
 }
 
-/** The posted terms a record is held to; `after` is `TIMED_RUNS_AFTER` where unset. */
+/** One run of `timing-calibration.mjs`: the median of its runs, each run, and the work's result. */
+export interface CalibrationUnit {
+  readonly ms: number;
+  readonly runs: readonly number[];
+  readonly check: number;
+}
+
+/** The posted terms a record is held to; `after` is `TIMED_RUNS_AFTER` where unset, and with no
+ *  `calibration` bound a timed record need only hold both calibration durations. */
 export interface RunTerms {
   readonly head: string;
   readonly base?: string;
   readonly controls: readonly string[];
   readonly after?: string;
+  readonly calibration?: { readonly low: number; readonly high: number };
 }
 
 /** One record file: its name, for the verdict, and its parsed contents. */
@@ -152,6 +169,20 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
             : `it names no machine type, so its Job was not pinned to ${TIMING_INSTANCE_TYPE}`
         );
       if (!text(placement.cpuModel)) problems.push("it names no CPU model");
+      for (const [point, words] of [
+        ["before", "before its browser started"],
+        ["after", "after its last press"],
+      ] as const) {
+        const ms = placement.calibration?.[point]?.ms;
+        if (typeof ms !== "number") problems.push(`it names no CPU calibration ${words}`);
+        else if (
+          terms.calibration !== undefined &&
+          (ms < terms.calibration.low || ms > terms.calibration.high)
+        )
+          problems.push(
+            `its CPU calibration ${words} took ${ms} ms, outside the posted bound of ${terms.calibration.low} to ${terms.calibration.high} ms: the run is never judged, and its Job is launched once more at the same head and terms`
+          );
+      }
     }
     const commit = placement.builtCommit;
     if (typeof commit !== "string" || !COMMIT.test(commit))
@@ -224,6 +255,7 @@ function terms(args: string[]): { terms: RunTerms; files: string[] } {
     options: {
       after: { type: "string" },
       base: { type: "string" },
+      "calibration-bound": { type: "string" },
       control: { type: "string", multiple: true },
       head: { type: "string" },
       label: { type: "string" },
@@ -237,19 +269,32 @@ function terms(args: string[]): { terms: RunTerms; files: string[] } {
     (commit) => commit !== undefined
   );
   const after = values.after ?? TIMED_RUNS_AFTER;
+  const bound = values["calibration-bound"]?.match(/^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
+  const calibration =
+    bound === undefined || bound === null
+      ? undefined
+      : { high: Number(bound[2]), low: Number(bound[1]) };
   if (
     values.head === undefined ||
     commits.some((commit) => !COMMIT.test(commit)) ||
     !RFC3339.test(after) ||
     Date.parse(after) < Date.parse(TIMED_RUNS_AFTER) ||
+    (values["calibration-bound"] !== undefined &&
+      (calibration === undefined || calibration.low >= calibration.high)) ||
     positionals.length === 0
   )
     throw new Error(
-      `usage: bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339, ${TIMED_RUNS_AFTER} or later>] <record.json>...`
+      `usage: bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339, ${TIMED_RUNS_AFTER} or later>] [--calibration-bound <low ms>,<high ms>, low below high] <record.json>...`
     );
   return {
     files: positionals,
-    terms: { after, base: values.base, controls: values.control ?? [], head: values.head },
+    terms: {
+      after,
+      base: values.base,
+      calibration,
+      controls: values.control ?? [],
+      head: values.head,
+    },
   };
 }
 

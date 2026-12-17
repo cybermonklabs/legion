@@ -188,12 +188,16 @@ function rig({ parity = false } = {}): Rig {
   const dir = directories();
   const repo = committed(directories, {
     ...Object.fromEntries(
-      ["timing-job-launch.sh", "timing-placement.sh", "timing-label", "timing-instance-type"].map(
-        (name) => [
-          `packages/dispatch/e2e/acceptance/${name}`,
-          readFileSync(join(acceptance, name), "utf8"),
-        ]
-      )
+      [
+        "timing-job-launch.sh",
+        "timing-placement.sh",
+        "timing-label",
+        "timing-instance-type",
+        "timing-calibration.mjs",
+      ].map((name) => [
+        `packages/dispatch/e2e/acceptance/${name}`,
+        readFileSync(join(acceptance, name), "utf8"),
+      ])
     ),
     ...(parity ? parityTree : {}),
   });
@@ -413,6 +417,13 @@ const stallFiles = {
     "some avg10=2.00 avg60=1.00 avg300=0.50 total=5555\nfull avg10=1.00 avg60=0.50 avg300=0.25 total=4444\n",
 };
 const cpuinfo = "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD EPYC 9B45\n";
+/** What `timing-calibration.mjs` answers on any machine: its five runs' durations vary, its work
+ *  does not. */
+const calibrationUnit = {
+  check: 105824335,
+  ms: expect.any(Number),
+  runs: Array.from({ length: 5 }, () => expect.any(Number)),
+};
 
 test(
   "each rendered Job carries the label, the anti-affinity, the held annotation, the machine-type pin and both downward-API values, and its pod's command writes one placement the record checker passes",
@@ -536,6 +547,7 @@ test(
     const started = JSON.parse(ranCandidate.lines[0]?.replace(/^placement-start: /, "") ?? "");
     expect({ ...started, pressure: started.pressure.end }).toEqual({
       ...runRecord,
+      calibration: { ...runRecord.calibration, after: null },
       endedAt: null,
       pressure: null,
     });
@@ -550,6 +562,7 @@ test(
       builtCommit: r.head,
       side: "candidate",
       timed: true,
+      calibration: { before: calibrationUnit, after: calibrationUnit },
       startedAt: "",
       endedAt: "",
       pressure: json(join(fixtures, "run.json")).pressure,
@@ -631,7 +644,8 @@ test(
       untimedRecord.placement.timed,
       untimedRecord.placement.cpuRequestMillis,
       untimedRecord.placement.instanceType,
-    ]).toEqual([false, 2000, null]);
+      untimedRecord.placement.calibration,
+    ]).toEqual([false, 2000, null, null]);
   },
   rowLimit("short", "short")
 );
