@@ -69,10 +69,10 @@ func routeSetCalls(file *ast.File) int {
 	return calls
 }
 
-// routeScanSkipped says which files of the module the text scan leaves out, and why: tests write
-// rows directly on purpose, a fixture's or a red proof's; and documents and other data hold no
-// writer.
-func routeScanSkipped(path string, entry fs.DirEntry) bool {
+// moduleTextScanSkipped says which files of the module the guards' text scans leave out, and why:
+// tests write rows directly on purpose, a fixture's or a red proof's; and documents and other data
+// hold no writer.
+func moduleTextScanSkipped(path string, entry fs.DirEntry) bool {
 	if entry.IsDir() {
 		return entry.Name() == "node_modules"
 	}
@@ -84,6 +84,38 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 		return false
 	}
 	return true
+}
+
+// readModuleText reads every file of the module the text scans read (moduleTextScanSkipped) and
+// hands read each one's module-relative path and its text, lower-cased with its whitespace
+// collapsed. It answers how many files it read.
+func readModuleText(t *testing.T, read func(path, text string)) int {
+	t.Helper()
+	scanned := 0
+	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if moduleTextScanSkipped(path, entry) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned++
+		read(moduleRelative(path), sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " "))
+		return nil
+	}); err != nil {
+		t.Fatalf("scan the module: %v", err)
+	}
+	return scanned
 }
 
 // TestOnlyTheIssuePatchWritesTheRoute enforces what the order of a mention's copy behind an
@@ -104,7 +136,7 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 // each statement (TestOnlyTheBrokerInsertsEvents): no statement there may write the column, and
 // exactly one set("route", ...) call may exist, in that file. And every other file of it - SQL,
 // shell, Python, TypeScript, JavaScript and Go read as written, migrations, seeds and scripts
-// included: no file may write it either (routeScanSkipped names what it leaves out). Outside the
+// included: no file may write it either (moduleTextScanSkipped names what it leaves out). Outside the
 // module, the Legion daemon's issues table is its own database's and has no route, and the web
 // app's end-to-end fixtures seed a fresh database whose issues have no event yet. A second writer
 // belongs behind the same rule: give it its event, then name it here.
@@ -128,32 +160,11 @@ func TestOnlyTheIssuePatchWritesTheRoute(t *testing.T) {
 			setCalls[path] += calls
 		}
 	}
-	scanned := 0
-	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	scanned := readModuleText(t, func(path, text string) {
+		if writesRoute(text) {
+			offences = append(offences, path)
 		}
-		if routeScanSkipped(path, entry) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		scanned++
-		if writesRoute(sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " ")) {
-			offences = append(offences, filepath.ToSlash(path))
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("scan the module: %v", err)
-	}
+	})
 	if len(offences) > 0 {
 		t.Fatalf("only %s may write an issue's route, and these write it too:\n\t%s\n"+
 			"Append an event of the issue in the same transaction, as the PATCH appends issue.updated, "+
@@ -225,14 +236,14 @@ func move(tx tx, key string) error {
 			t.Errorf("the guard counts %q as a route write", text)
 		}
 	}
-	if !routeScanSkipped("route_change_test.go", fakeFile("route_change_test.go")) ||
-		routeScanSkipped("issue_patch.go", fakeFile("issue_patch.go")) ||
-		routeScanSkipped("20261117190118_events_owed_keys.up.sql", fakeFile("20261117190118_events_owed_keys.up.sql")) {
+	if !moduleTextScanSkipped("route_change_test.go", fakeFile("route_change_test.go")) ||
+		moduleTextScanSkipped("issue_patch.go", fakeFile("issue_patch.go")) ||
+		moduleTextScanSkipped("20261117190118_events_owed_keys.up.sql", fakeFile("20261117190118_events_owed_keys.up.sql")) {
 		t.Error("the text scan reads a test file or leaves out a source or a migration")
 	}
 }
 
-// fakeFile is a file entry named name, for routeScanSkipped.
+// fakeFile is a file entry named name, for moduleTextScanSkipped.
 type fakeFile string
 
 func (f fakeFile) Name() string             { return string(f) }

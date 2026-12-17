@@ -4,8 +4,9 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE` and
- * `DISPATCH_ASKS_HEADER` here. Most other constants the dashboard reads are in
+ * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE`,
+ * `DISPATCH_ASKS_HEADER`, `DISPATCH_AGENT_HISTORY_PROBE_HEADER` and the GitHub snippet headers with
+ * their reader, `readGitHubSnippetMetadata`, here. Most other constants the dashboard reads are in
  * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
  * ones it derives from that module's constants. The dashboard takes a value of this module through
  * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
@@ -19,6 +20,53 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds the numeric GitHub repository id as a decimal string. */
+export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds remaining authority in whole milliseconds, rounded down, not a fresh lifetime.
+ * The browser measures this interval from request start. Cache hits do not restart it.
+ * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
+export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
+
+/** Authority received with a snippet. The deadline is request start plus the remaining interval,
+ * not response arrival plus that interval. It never changes on a browser cache hit. */
+export interface GitHubSnippetMetadata {
+  readonly repositoryId: string;
+  readonly deadline: number;
+}
+
+/** Read both headers after the body arrives. Missing, malformed, unsafe or spent values grant
+ * no reusable authority. `startedAt` and `now` use the same millisecond clock. */
+export function readGitHubSnippetMetadata(
+  headers: Pick<Headers, "get">,
+  startedAt: number,
+  now: number = Date.now()
+): GitHubSnippetMetadata | null {
+  const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
+  const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
+  if (
+    repositoryId === null ||
+    !/^[1-9][0-9]*$/.test(repositoryId) ||
+    validity === null ||
+    !/^[0-9]+$/.test(validity)
+  )
+    return null;
+  const milliseconds = Number(validity);
+  const deadline = startedAt + milliseconds;
+  if (
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0 ||
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(deadline) ||
+    !Number.isFinite(now) ||
+    now >= deadline
+  )
+    return null;
+  return { repositoryId, deadline };
+}
 
 /** Request header a dashboard press sends with value `1` to ask for a timing ID. */
 export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
@@ -70,6 +118,17 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
+ * The most minutes a write may set a typed block's `minutes` attribute to, a plan task's `size`
+ * among them, and it sets at least one. The plan document writes the value as a base-10 integer
+ * (`size="90"`), and the document holds the number. A write that sets or changes the value is held
+ * to 1..this, and refuses a unit, a fraction and a sign; a read takes any whole count a stored
+ * document holds, zero and counts above this among them. Generated into Go as
+ * `contracts.MinutesAttributeMax`, which pmdoc enforces; the document editor
+ * (`packages/proof-editor/src/minutes-attribute.ts`) refuses past the same number.
+ */
+export const MINUTES_ATTRIBUTE_MAX = 10_000;
 
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
@@ -519,6 +578,16 @@ export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
 
 /** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
 export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
+
+/** The request header an agent history support probe (`before` `AGENT_STREAM_HISTORY_PROBE`)
+ *  sends as `X-Dispatch-Agent-History-Probe: true`: Dispatch then answers a probe whose session
+ *  gives a missing, timed-out or invalid reply 200 with an empty page and `supported: false`,
+ *  rather than `409 AGENT_HISTORY_NO_ANSWER`. Any other value, and the header on a read of any
+ *  other cursor, changes nothing. A Dispatch older than it ignores it and answers that probe 409,
+ *  so a client reads both answers as no history support. It is a header rather than a query key
+ *  because such a Dispatch refuses a query key it does not declare. Generated into Go as
+ *  `contracts.DispatchAgentHistoryProbeHeader`. */
+export const DISPATCH_AGENT_HISTORY_PROBE_HEADER = "X-Dispatch-Agent-History-Probe";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than
