@@ -146,8 +146,9 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 
 // Every statement of a run, the version table's own and the read of the recorded versions
 // included, goes while the lock is held, and each migration's statements go in order before its
-// version is recorded. Control: a runner that read the versions before it took the lock would
-// send that read unlocked, which the first check fails on.
+// version is recorded, the migrations in the order of their versions. Control: a runner that read
+// the versions before it took the lock would send that read unlocked, which the first check fails
+// on.
 func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{}
@@ -162,15 +163,25 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	if len(fake.unlocked) > 0 {
 		t.Errorf("statements sent without the lock: %q", fake.unlocked)
 	}
-	statements, _ := Statements(strings.ReplaceAll(migrations[0].SQL, collectionToken, "legion_nats"))
-	if len(fake.statements) != 2+len(statements)+1 {
-		t.Fatalf("the run sent %d statements, want the version table, the read, the %d of the migration and its record", len(fake.statements), len(statements))
+	want := 2
+	for _, migration := range migrations {
+		statements, _ := Statements(strings.ReplaceAll(migration.SQL, collectionToken, "legion_nats"))
+		want += len(statements) + 1
 	}
-	if !slices.Equal(fake.statements[2:2+len(statements)], statements) {
-		t.Error("the migration's statements were not sent in their order")
+	if len(fake.statements) != want {
+		t.Fatalf("the run sent %d statements, want the version table, the read, and each of the %d migrations' statements and its record, %d in all",
+			len(fake.statements), len(migrations), want)
 	}
-	if last := fake.statements[len(fake.statements)-1]; !strings.HasPrefix(last, "INSERT INTO events.legion_schema_versions") || !strings.Contains(last, migrations[0].Checksum) {
-		t.Errorf("the run's last statement is %q, want the record of the migration with its checksum", last)
+	sent := fake.statements[2:]
+	for _, migration := range migrations {
+		statements, _ := Statements(strings.ReplaceAll(migration.SQL, collectionToken, "legion_nats"))
+		if !slices.Equal(sent[:len(statements)], statements) {
+			t.Errorf("the statements of %s were not sent in their order", migration.Name)
+		}
+		if record := sent[len(statements)]; !strings.HasPrefix(record, "INSERT INTO events.legion_schema_versions") || !strings.Contains(record, migration.Checksum) {
+			t.Errorf("the statement after %s's is %q, want its record with its checksum", migration.Name, record)
+		}
+		sent = sent[len(statements)+1:]
 	}
 }
 
@@ -179,10 +190,14 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
 	migrations, _ := embeddedSchema()
-	row := func(checksum string) string {
-		return `{"version":` + strconv.Itoa(migrations[0].Version) + `,"name":"` + migrations[0].Name + `","checksum":"` + checksum + `","applied_checksum":"` + checksum + `"}` + "\n"
+	row := func(migration pgmigrate.Migration, checksum string) string {
+		return `{"version":` + strconv.Itoa(migration.Version) + `,"name":"` + migration.Name + `","checksum":"` + checksum + `","applied_checksum":"` + checksum + `"}` + "\n"
 	}
-	current := &fakeClickHouse{recorded: row(migrations[0].Checksum)}
+	var every strings.Builder
+	for _, migration := range migrations {
+		every.WriteString(row(migration, migration.Checksum))
+	}
+	current := &fakeClickHouse{recorded: every.String()}
 	applied, err := Migrate(context.Background(), startFake(t, current), current.lock, "legion_nats")
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("Migrate over a current store = %v, %v; want nothing applied", applied, err)
@@ -190,7 +205,7 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	if len(current.statements) != 2 {
 		t.Errorf("a current store was sent %d statements, want the version table and the read alone", len(current.statements))
 	}
-	other := &fakeClickHouse{recorded: row(strings.Repeat("0", 64))}
+	other := &fakeClickHouse{recorded: row(migrations[0], strings.Repeat("0", 64))}
 	applied, err = Migrate(context.Background(), startFake(t, other), other.lock, "legion_nats")
 	if !pgmigrate.IsRefusal(err) || len(applied) != 0 {
 		t.Fatalf("Migrate over another file's version = %v, %v; want a refusal and nothing applied", applied, err)
