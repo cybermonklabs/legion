@@ -455,3 +455,17 @@ filegroup(
         "//packages/daemon/internal/ghroute:__pkg__",
     ],
 )
+
+# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
+# leakguardCurl is leakguardtest.NoCurl (internal/leakguard/leakguardtest/nocurl.go), which a go
+# build links with leakguardtest.NoCurlLinked. Bazel cannot read a Go constant, so the path is
+# written here too, and NoCurl's doc names this target: change both together.
+# keep
+go_binary(
+    name = "legion_test_nocurl",
+    basename = "legion",
+    embed = [":legion_lib"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+)
