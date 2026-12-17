@@ -71,6 +71,7 @@ import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeSendText } from "./claude-transcript"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
+import { attemptOfInboxRow } from "./inbox-uuid"
 import {
   type InboxDrop,
   type InboxHold,
@@ -844,14 +845,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     handedOver: (hold) => recordHandoff(hold),
   })
 
-  /** Records in Dispatch the handoff of the reserved attempt `hold` names, which the bridge asks
-   *  for before it writes the Send to Claude Code, so a gone session's Send reads as handed over.
-   *  It resolves once Dispatch holds the record, and the inbox acknowledges the bridge's line only
-   *  then; a record not taken rejects, and the line comes again. A hold that names no reserved
-   *  attempt has no record to make: it resolves at once, and stderr says so. */
+  /** Records in Dispatch the handoff of the attempt `hold` names, which the bridge asks for before
+   *  it writes the Send to Claude Code, so a gone session's Send reads as handed over: the reserved
+   *  attempt its row id names, or, where no reservation names it, the attempt that row id itself
+   *  gives (`attemptOfInboxRow`), as for a hold the turn state restored. Dispatch answers a record
+   *  of a settled attempt as it stands. It resolves once Dispatch holds the record, and the inbox
+   *  acknowledges the bridge's line only then; a record not taken rejects, and the line comes
+   *  again. A hold whose row id names no attempt, a line of an earlier release's form, has no
+   *  record to make: it resolves at once, and stderr says so. */
   const recordHandoff = async (hold: InboxHold): Promise<void> => {
     const key = heldAttempt(hold)
-    const attempt = key === undefined ? undefined : parseAttemptKey(key)
+    const attempt =
+      key === undefined
+        ? inboxRows === "attempt"
+          ? attemptOfInboxRow(hold[0], hold[1])
+          : undefined
+        : parseAttemptKey(key)
     if (attempt === undefined) {
       warn(
         `the Legion bridge asked for the handoff record of delivery ${hold[0]}, which names no attempt this session holds; it is handed over with none`,
@@ -865,7 +874,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       actor: { kind: "session", id: options.sessionId() },
     })
     options.log?.(
-      `recorded the handoff of attempt ${key} in Dispatch in ${Date.now() - started} ms`,
+      `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
     )
   }
 

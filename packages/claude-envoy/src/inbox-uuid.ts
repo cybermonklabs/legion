@@ -46,3 +46,16 @@ export function inboxAttemptUUID(
   const low = (Number.parseInt(tag.slice(-8), 16) ^ attempt.attempt) >>> 0
   return `${tag.slice(0, -8)}${low.toString(16).padStart(8, "0")}`
 }
+
+/** The attempt of message `messageId` whose row id is `uuid` (`inboxAttemptUUID`), read back from
+ *  the low 31 bits; undefined for a row id of the message alone or of another message. */
+export function attemptOfInboxRow(
+  messageId: string,
+  uuid: string,
+): NonNullable<ChannelNotification["nativeAttempt"]> | undefined {
+  const tag = inboxUserUUID(messageId)
+  const attempt = (Number.parseInt(tag.slice(-8), 16) ^ Number.parseInt(uuid.slice(-8), 16)) >>> 0
+  if (attempt < 1 || attempt > ATTEMPT_MAX) return undefined
+  const found = { messageId, attempt }
+  return inboxAttemptUUID(found) === uuid.toLowerCase() ? found : undefined
+}
