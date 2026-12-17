@@ -44,7 +44,8 @@ type Model struct {
 	Pace *modelpace.Caller
 	// Timeout bounds one call, its wait for the pacer included; zero is DefaultTimeout.
 	Timeout time.Duration
-	// Clock sets the call's deadline and measures each try's model time; nil is clock.Real().
+	// Clock sets the call's deadline, runs each try's own bound and measures each try's model
+	// time; nil is clock.Real().
 	Clock clock.Clock
 }
 
@@ -117,19 +118,23 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // try is paid for, and settles that charge to the tokens the provider reported it used, where the
 // provider reported them. Every try runs inside the call's one time bound (Model.Timeout, and
 // ctx's own deadline where it is sooner): a try that cannot start inside it is not made, and the
-// call ends on the fault of the try before it. So a retry never makes a call last longer. Every
-// failure is a *ModelError, and the Call holds every try made.
+// call ends on the fault of the try before it. So a retry never makes a call last longer. The
+// bound runs on the model's clock, and each try is given it as a moment as well as through ctx,
+// since a deadline context on a fake clock reports no deadline. Every failure is a *ModelError,
+// and the Call holds every try made.
 func call[T any](ctx context.Context, m Model, purpose, system, input string, schema json.RawMessage, usable func(T) string) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
-	ctx, cancel := context.WithDeadline(ctx, m.clock().Now().Add(cmp.Or(m.Timeout, DefaultTimeout)))
+	clk := m.clock()
+	deadline := clk.Now().Add(cmp.Or(m.Timeout, DefaultTimeout))
+	ctx, cancel := clk.WithDeadline(ctx, deadline)
 	defer cancel()
 	var last error
 	for c.Attempts < callTries {
 		if last != nil && ctx.Err() != nil {
 			break
 		}
-		value, made, err := m.try(ctx, &c, system, input, schema)
+		value, made, err := m.try(ctx, deadline, &c, system, input, schema)
 		switch {
 		case !made && last != nil:
 			return none, c, last
@@ -158,18 +163,18 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 	return none, c, last
 }
 
-// try makes one try of c: it waits for the pacer, runs the model and reads the object its reply
-// must be, and adds to c what the try used, its wait and its run's time, its served model and its
-// fault. It settles the try's reservation to the usage the provider reported, and keeps the whole
-// charge where the provider reported none, as after a stream that broke, since what the try used
-// is then unknown. made is false where no try was made, because the pacer could not serve it
-// inside the call's bound or the bound was spent; the error then says so, and a reservation the
-// pacer served for a try never sent is settled to nothing.
-func (m Model) try(ctx context.Context, c *Call, system, input string, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
+// try makes one try of c, which must end by deadline: it waits for the pacer, runs the model and
+// reads the object its reply must be, and adds to c what the try used, its wait and its run's
+// time, its served model and its fault. It settles the try's reservation to the usage the provider
+// reported, and keeps the whole charge where the provider reported none, as after a stream that
+// broke, since what the try used is then unknown. made is false where no try was made, because
+// the pacer could not serve it inside the call's bound or the bound was spent; the error then says
+// so, and a reservation the pacer served for a try never sent is settled to nothing.
+func (m Model) try(ctx context.Context, deadline time.Time, c *Call, system, input string, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
-		reservation, err = m.Pace.Reserve(ctx, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
+		reservation, err = m.Pace.ReserveBy(ctx, deadline, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
 		if err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
@@ -181,10 +186,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 	}
 	clk := m.clock()
 	// The run's own bound is the time the call has left after the pacer's wait.
-	left := cmp.Or(m.Timeout, DefaultTimeout)
-	if deadline, ok := ctx.Deadline(); ok {
-		left = deadline.Sub(clk.Now())
-	}
+	left := deadline.Sub(clk.Now())
 	if left <= 0 {
 		if reservation != nil {
 			reservation.Settle(0)
@@ -200,6 +202,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
 		Final:   schema,
+		Clock:   clk,
 	})
 	c.Elapsed += clk.Now().Sub(started)
 	if reservation != nil && result.Usage.Metered {

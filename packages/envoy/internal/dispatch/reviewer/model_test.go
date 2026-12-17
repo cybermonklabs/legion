@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -279,8 +280,13 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	if _, err := m.Pace.Reserve(t.Context(), 0, 2*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
-	fake.MoveAtEachArm(t)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	// The test moves the fake through the pacer's wait alone: the call's own deadline is armed on
+	// the fake too, and a move to it would end the call.
+	done := rewriteAside(t, m)
+	fake.AwaitArmedAt(t, "the try's wait for the pacer", fake.Now().Add(30*time.Second))
+	fake.Advance(30 * time.Second)
+	got := testwait.Receive(t, "the rewrite's end", done)
+	rewritten, err := got.rewritten, got.err
 	if err != nil || len(rewritten.Calls) != 1 {
 		t.Fatalf("Rewrite = %+v, %v, want the one rewrite call", rewritten.Calls, err)
 	}
@@ -461,4 +467,127 @@ func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 	if !holds(t, m.Pace, fake, charge) {
 		t.Errorf("the deployment does not serve its whole quota of %d after a try that was never sent", charge)
 	}
+}
+
+// rewriteResult is what one Rewrite answered.
+type rewriteResult struct {
+	rewritten Rewritten
+	err       error
+}
+
+// rewriteAside runs a Rewrite of askRecord with m on a goroutine of its own, and answers on the
+// channel it returns.
+func rewriteAside(t *testing.T, m Model) <-chan rewriteResult {
+	done := make(chan rewriteResult, 1)
+	go func() {
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+		done <- rewriteResult{rewritten, err}
+	}()
+	return done
+}
+
+// heldStandIn is a stand-in that holds every reply open until the test ends, so a call to it ends
+// only on its own bound.
+func heldStandIn(t *testing.T) *modeltest.Model {
+	hold := make(chan struct{})
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite()), Hold: hold}})
+	t.Cleanup(func() { close(hold) })
+	return stand
+}
+
+// endedOnItsBound fails t unless err is a call that ended on its time bound: a *ModelError whose
+// run ended because the call's context reached its deadline, as a call past its bound ends.
+func endedOnItsBound(t *testing.T, err error) {
+	t.Helper()
+	var failure *ModelError
+	if !errors.As(err, &failure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Rewrite = %v, want a *ModelError of a call that ended on its deadline", err)
+	}
+}
+
+// A call's time bound runs on the model's clock: under a fake clock, a call whose model holds its
+// reply ends on its bound as soon as the test moves the clock past it, and does not wait for the
+// wall clock to get there.
+func TestACallsDeadlineFollowsTheInjectedClock(t *testing.T) {
+	stand := heldStandIn(t)
+	fake := clocktest.New(time.Now())
+	m := chatModel(stand.URL, "rewriter")
+	m.Clock, m.Timeout = fake, time.Hour
+	done := rewriteAside(t, m)
+	testwait.Until(t, "the try's request to reach the stand-in", func() (int, bool) {
+		n := len(stand.Requests())
+		return n, n == 1
+	})
+	fake.Advance(time.Hour)
+	got := testwait.Receive(t, "the rewrite's end on its time bound", done)
+	endedOnItsBound(t, got.err)
+	if len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 1 {
+		t.Errorf("calls = %+v, want one call of one try", got.rewritten.Calls)
+	}
+}
+
+// A call the pacer cannot serve before the call's deadline is refused at once under a fake clock
+// too, whose deadline contexts report no deadline: the pacer weighs the call's own deadline, and
+// never sleeps on the fake for a wait that would pass it.
+func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) {
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	var slept atomic.Int32
+	sleep := func(ctx context.Context, d time.Duration) error {
+		slept.Add(1)
+		return fake.Sleep(ctx, d)
+	}
+	m := chatModel(stand.URL, "rewriter")
+	m.Clock, m.Timeout = fake, 30*time.Second
+	m.Pace = modelpace.New(modelpace.Config{Quotas: map[string]int{"rewriter": charge}, Now: fake.Now, Sleep: sleep}).Join(modelpace.Share{
+		Deployment: modelpace.Deployment{Kind: "azure", Host: "stand-in", Name: "rewriter"},
+	})
+	if _, err := m.Pace.Reserve(t.Context(), 0, charge); err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	// The try needs the whole minute's quota again, a minute's refill, and the call has 30 s.
+	got := testwait.Receive(t, "the rewrite's end", rewriteAside(t, m))
+	if !errors.Is(got.err, modelpace.ErrPastDeadline) || len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 0 {
+		t.Fatalf("Rewrite = %+v, %v, want one call of no try, refused by the pacer with ErrPastDeadline", got.rewritten.Calls, got.err)
+	}
+	if n := slept.Load(); n != 0 {
+		t.Errorf("the pacer slept %d times on the fake clock, want none: it waited for a call it could not serve in time", n)
+	}
+	if requests := len(stand.Requests()); requests != 0 {
+		t.Errorf("the stand-in got %d requests, want none", requests)
+	}
+}
+
+// A try gives its model run the time the call has left on the model's clock: after a pacer wait of
+// 10 s on a fake clock, the run's own bound, which it arms on that clock, ends with the call's
+// deadline, the call's Timeout less those 10 s after the run starts.
+func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
+	const timeout, wait = 2 * time.Minute, 10 * time.Second
+	stand := heldStandIn(t)
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	m := chatModel(stand.URL, "rewriter")
+	m.Timeout = timeout
+	// A quota of six tries a minute, all spent: the try's charge refills in 10 s.
+	m = pacedOn(m, fake, 6*charge)
+	if _, err := m.Pace.Reserve(t.Context(), 0, 6*charge); err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	deadline := fake.Now().Add(timeout)
+	done := rewriteAside(t, m)
+	fake.AwaitArmedAt(t, "the try's wait for the pacer", fake.Now().Add(wait))
+	fake.Advance(wait)
+	testwait.Until(t, "the try's request to reach the stand-in", func() (int, bool) {
+		n := len(stand.Requests())
+		return n, n == 1
+	})
+	// The call's deadline is armed before the try; the run's own bound is the second deadline.
+	armed := fake.AwaitArmedWhere(t, "the run's own bound beside the call's deadline", func(armed []time.Time) bool { return len(armed) >= 2 })
+	if last := armed[len(armed)-1]; !last.Equal(deadline) {
+		t.Errorf("the run's own bound ends %s after the call's deadline, want it to end there: the run got %s, the %s the call had left after the pacer's wait",
+			last.Sub(deadline), last.Sub(fake.Now()), timeout-wait)
+	}
+	fake.Advance(timeout)
+	endedOnItsBound(t, testwait.Receive(t, "the rewrite's end on its time bound", done).err)
 }
