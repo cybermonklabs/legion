@@ -371,18 +371,15 @@ func (b *bridge) settleWaiting(uuid string, answer func(delivery)) {
 
 // readAgain starts the read that an earlier one, or the open step's frame known started (seekRow),
 // put off by rereadDelay, where a delivery or a stop still waits for one (awaitsRead), or that
-// frame still waits for its row (seeking), and none is under way. Such a frame's read gap has then
-// passed, so the reads from now on may take it (sought). Where a read is under way for such a
-// frame, the next starts once it ends (readWanted): the one under way may have started before
+// frame still waits for its row (seeking), and none is under way. Where one is under way for such
+// a frame, the next starts once it ends (readWanted): the one under way may have started before
 // Claude Code wrote the row.
 func (b *bridge) readAgain() {
 	b.retryRead = nil
-	seeking := b.seeking()
-	b.input.sought = b.input.sought || seeking
 	switch {
-	case b.reading == nil && (b.awaitsRead() || seeking):
+	case b.reading == nil && (b.awaitsRead() || b.seeking()):
 		b.readNative()
-	case b.reading != nil && seeking:
+	case b.reading != nil && b.seeking():
 		b.readWanted = true
 	}
 }

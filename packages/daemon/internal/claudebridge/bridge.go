@@ -183,17 +183,16 @@ func (d delivery) wireID() string {
 //
 // models is the capture's count of model requests when the step's frame was handed over, and seek
 // that Claude Code is known to have started that frame since: the transcript is read for its row
-// while the step is open (seekRow); sought is that read's first gap having passed, from which a
-// read takes the frame on its row (takeSought). rowTaken is the step's delivery its row took
-// before its echo: that echo, where a stop is pending then, still keeps the take for the stopped
-// turn's repair (takenDuringStop), as it does for a frame no row took.
+// while the step is open (seekRow). rowTaken is the step's delivery its row took before its echo:
+// that echo, where a stop is pending then, still keeps the take for the stopped turn's repair
+// (takenDuringStop), as it does for a frame no row took.
 type nativeStep struct {
 	uuid                               string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
 	hasDeferred                        bool
 	models                             uint64
-	seek, sought                       bool
+	seek                               bool
 	rowTaken                           delivery
 }
 
