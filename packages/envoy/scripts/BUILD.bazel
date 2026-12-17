@@ -942,9 +942,10 @@ sh_binary(
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
 # first-rollout release, the keyed-write rollback build and the base release. Each commit is fetched
 # first, with its install and its Go modules (dispatch_release_source, the one action that reads the
-# network), then built from that alone with no network (dispatch_release_build). The remote cache
-# keeps both, so a run fetches and builds one only when its pin moves or the script or the pinned Go
-# and Bun change.
+# network), and refused there unless it is a commit of main at or after the floor release
+# (FLOOR_COMMIT), then built from that alone with no network (dispatch_release_build). The remote
+# cache keeps both, so a run fetches and builds one only when its pin moves or the script or the
+# pinned Go and Bun change.
 # Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
 # that hold them build them all the same.
 [
@@ -952,6 +953,7 @@ sh_binary(
         dispatch_release_source(
             name = "dispatch_%s_release_source" % build,
             commit = PINS[pin],
+            floor = PINS["FLOOR_COMMIT"],
             remote = "https://github.com/cybermonklabs/legion.git",
             tags = ["manual"],
         ),

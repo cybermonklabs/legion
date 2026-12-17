@@ -33,7 +33,10 @@ commit's tree (git archive), a tar of its install (bun install --frozen-lockfile
 node_modules directory), and its Go modules as a GOPROXY=file:// tree, each zip pinned by the
 commit's sums. It is the one action of a release that reads the network (requires-network): the
 commit is a string the BUILD file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its
-key is that commit, the pinned Bun and Go, and the remote cache keeps it until the pin moves.
+key is that commit, the floor below, the pinned Bun and Go, and the remote cache keeps it until the
+pin moves. It refuses a commit that is not a commit of main, and one the floor release
+(FLOOR_COMMIT, the commit of legion-envoy-v30.11.0) is not an ancestor of: a build from its archive
+makes no history check of its own (build-dispatch-build.sh --archive).
 
 It is a build action, not a repository rule, for the reason go_module_proxy is one
 (bazel/go/module_proxy.bzl): a repository is fetched in every output base that analyzes a target
@@ -245,6 +248,7 @@ downloader=$PWD/$4
 remote=$5
 commit=$6
 out=$PWD/$7
+floor=$8
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-release-source.XXXXXX")
 # Go's module cache and a package can hold directories without their write bit, which rm needs.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -255,10 +259,15 @@ git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
 # The pin must be a commit of main, not one of refs/pull/*: a fetch by sha takes any commit the
 # remote holds, and a pull request's head is one. main's history alone, without its trees or blobs,
-# answers that in a second (measured 1-2 s, about 8 MB).
-git -C "$work/repo" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+# answers that in seconds (measured 1-2 s, about 8 MB; 7 s with --unshallow). --unshallow gives the
+# pin its parents, which the fetch above left out, so the floor check below can walk them.
+git -C "$work/repo" fetch -q --filter=tree:0 --unshallow "$remote" refs/heads/main:refs/heads/main
 git -C "$work/repo" merge-base --is-ancestor "$commit" refs/heads/main ||
   { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
+# No pin older than the floor release, which build-dispatch-build.sh refuses only for a build from
+# git history: a build from this fetch's archive makes no history check of its own.
+git -C "$work/repo" merge-base --is-ancestor "$floor" "$commit" ||
+  { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 # A tar of the commit, not a bare repository: Bazel drops a tree artifact's empty directories, which
 # leaves a bare repo's refs/ missing, so git no longer recognizes it. build-dispatch-build.sh
 # --archive extracts this tar in place of `git archive`.
@@ -285,13 +294,14 @@ DispatchReleaseSourceInfo = provider(
 )
 
 def _dispatch_release_source_impl(ctx):
-    if not _is_commit(ctx.attr.commit):
-        fail("%s: commit must be a full sha of 40 lower-case hex, not %r" % (ctx.label, ctx.attr.commit))
+    for field in ["commit", "floor"]:
+        if not _is_commit(getattr(ctx.attr, field)):
+            fail("%s: %s must be a full sha of 40 lower-case hex, not %r" % (ctx.label, field, getattr(ctx.attr, field)))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _SOURCE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path, ctx.attr.floor],
         inputs = depset(
             [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
@@ -310,6 +320,7 @@ dispatch_release_source = rule(
     implementation = _dispatch_release_source_impl,
     attrs = {
         "commit": attr.string(mandatory = True, doc = "The full sha of the commit to fetch."),
+        "floor": attr.string(mandatory = True, doc = "The full sha of the floor release (FLOOR_COMMIT of dispatch-build-pins.txt), which must be an ancestor of commit or commit itself."),
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with go_module_proxy."),

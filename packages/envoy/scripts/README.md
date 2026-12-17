@@ -1977,7 +1977,10 @@ first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-`dispatch_release_source` (`defs.bzl`) makes the tar for a full build. `--node-modules <tar>`
+`dispatch_release_source` (`defs.bzl`) makes the tar for a full build, and makes those checks
+itself before it fetches anything more: the pin must be a commit of main, and `FLOOR_COMMIT` of
+`dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
+itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
 (`dispatch_release_source` makes this tar too). `go build` takes `GOTOOLCHAIN` from the caller,
@@ -2031,7 +2034,8 @@ and `:dispatch_first_rollout_build`. All three need `origin/main` and the releas
 and run from the checkout, never a runfiles copy.
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base and keyed-write rollback
-commits. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
+commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend from.
+`dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
 `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.

@@ -25,7 +25,8 @@
 # a scratch repository before this script runs (packages/dispatch/web_build.bzl). --archive <tar>
 # reads the commit's tree from that tar (git archive's output) instead of a repository, for a build
 # with no git at all: --commit then gives the sha COMMIT records, and the history checks are skipped
-# as with --repo (dispatch_release_source in packages/envoy/scripts/defs.bzl makes the tar).
+# as with --repo (dispatch_release_source in packages/envoy/scripts/defs.bzl makes the tar, and
+# refuses there a commit not of main or older than FLOOR_COMMIT of dispatch-build-pins.txt).
 # --node-modules <tar> extracts that tar of the commit's install, every node_modules directory at
 # its path from the root, into the archive in place of `bun install`, so the build reads no package
 # registry: the caller made the install before (dispatch_release_source again). go build takes

@@ -31,3 +31,10 @@ BASE_COMMIT=62110c253b58ea2c852b60b85a7cd371f4951eac
 # tag twobuild) reads from DISPATCH_RETRY_ROLLBACK_BUILD: a newer previous release cannot exercise
 # the deployed rollback reader. retryRollbackCommit in that file holds the same commit.
 RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
+# FLOOR_COMMIT: the commit of the release legion-envoy-v30.11.0, the oldest build either two-build
+# test may run as the earlier side (packages/envoy/scripts/README.md, build-dispatch-build.sh).
+# dispatch_release_source refuses to fetch a pin this commit is not an ancestor of, so a full build
+# from its archive cannot skip the floor; build-dispatch-build.sh holds a build from git history to
+# the same release by its tag. The tag is lightweight and no ruleset protects it, so the floor here
+# is the commit.
+FLOOR_COMMIT=0fde2dcff6e4eb08a172d6fe7309151dabe011b1
