@@ -3360,11 +3360,12 @@ func r4NativeCutLandingLine(landing r4NativeNATSCutLanding) string {
 }
 
 // r4NativeLogCutMiss logs one moved-role try whose cut missed the target read: its side, its
-// probe, the stack it ran on, its try, the miss's class and the stand-in's record of the cut.
-func r4NativeLogCutMiss(t *testing.T, side, probe string, s *identifierRoleStack, try int, class string, landing r4NativeNATSCutLanding) {
+// probe, the stack it ran on, its try, the miss's class, the digest of the answer's text, which
+// tells which of a class's texts the try met, and the stand-in's record of the cut.
+func r4NativeLogCutMiss(t *testing.T, side, probe string, s *identifierRoleStack, try int, class, errText string, landing r4NativeNATSCutLanding) {
 	t.Helper()
-	t.Logf("r4-cut-miss: case=%s side=%s probe=%s stack=%s database=%s try=%d class=%s record=%s",
-		t.Name(), side, probe, s.Role, identifierDatabaseKey(s.DatabaseURL), try, class, r4NativeCutLandingLine(landing))
+	t.Logf("r4-cut-miss: case=%s side=%s probe=%s stack=%s database=%s try=%d class=%s error_sha=%s record=%s",
+		t.Name(), side, probe, s.Role, identifierDatabaseKey(s.DatabaseURL), try, class, sha256HexString(errText)[:12], r4NativeCutLandingLine(landing))
 }
 
 // r4NativeSendAnswer is the status and error of the listener's answer to the first send proxy
@@ -3569,7 +3570,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				t.Fatalf("%s target-read/moved-role-send try %d: the answer is neither the target read's reconnect wait nor a named miss (status=%d error_sha=%s text=%s)",
 					role, try, lastAns.status, sha256HexString(lastErr)[:12], unnamed(lastErr))
 			}
-			r4NativeLogCutMiss(t, role, "native", eph.Stack, try, class, landing)
+			r4NativeLogCutMiss(t, role, "native", eph.Stack, try, class, lastErr, landing)
 		}
 		t.Fatalf("%s target-read/moved-role-send: each of its %d tries missed the target read", role, r4NativeMovedRoleCutTries)
 		return lastAns, r4Observation{}, r4NativeLogs{}
@@ -3735,7 +3736,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d error_sha=%s text=%s)",
 						role, try, sent, status, sha256HexString(answer)[:12], unnamed(answer))
 				}
-				r4NativeLogCutMiss(t, role, "dispatch", eph.Stack, try, class, landing)
+				r4NativeLogCutMiss(t, role, "dispatch", eph.Stack, try, class, answer, landing)
 				eph.stop(t)
 			}
 			t.Fatalf("%s D06 dispatch message attempt: each of its %d tries missed the target read", role, r4NativeMovedRoleDispatchTries)
