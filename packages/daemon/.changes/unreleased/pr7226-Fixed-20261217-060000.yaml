@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge answers undecided, at the evidence bound, a frame Claude Code reported started whose step ended with no final state, and no longer counts it as a turn Claude Code runs, so the frames queued behind it are decided at their own bounds. Before, nothing answered such a frame, and it stopped every later queued frame's bound for the rest of the bridge's life. A started frame whose step is still open, as while a tool runs, still waits.
