@@ -745,6 +745,38 @@ function resumedLeaf(native: JsonlIndex<NativeRow>): string | undefined {
   return leaf ?? native.leaf
 }
 
+/** How far before a row Claude Code looks for the row its chain goes on from, where the row's
+ *  parent is missing from its transcript (`rowBeforeMissingParent`). */
+const MISSING_PARENT_WINDOW_MS = 5_000
+
+/**
+ * The row the active chain goes on from where `row`'s parent is missing from the transcript, as
+ * Claude Code 2.1.310 and 2.1.311 build the conversation they resume: of the rows the chain has not
+ * walked, the one closest before `row` in time, at most `MISSING_PARENT_WINDOW_MS` before it, the
+ * earlier in the file of two of one time; none where `row` has no time or no row is in that window.
+ * A write Claude Code lost can take a row it never printed, such as a turn's closing
+ * `stop_hook_summary`, which the Legion bridge's repair has no copy of, so a later row names a
+ * parent no source keeps: stepping past it as Claude Code does draws the rows the resumed
+ * conversation holds, the repaired ones among them.
+ */
+function rowBeforeMissingParent(
+  native: JsonlIndex<NativeRow>,
+  row: NativeRow,
+  walked: ReadonlySet<string>,
+): NativeRow | undefined {
+  if (row.time === undefined) return undefined
+  let closest: NativeRow | undefined
+  let gap = Number.POSITIVE_INFINITY
+  for (const candidate of native.rows.values()) {
+    if (walked.has(candidate.uuid) || candidate.time === undefined) continue
+    const before = row.time - candidate.time
+    if (before < 0 || before > MISSING_PARENT_WINDOW_MS || before >= gap) continue
+    closest = candidate
+    gap = before
+  }
+  return closest
+}
+
 function activeRows(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
@@ -752,14 +784,14 @@ function activeRows(
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = resumedLeaf(native)
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
-    if (row === undefined) break
-    visited.add(leaf)
-    chain.push(row)
-    for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
-    leaf = row.parent
+  const leaf = resumedLeaf(native)
+  let step = leaf === undefined ? undefined : native.rows.get(leaf)
+  while (step !== undefined && !visited.has(step.uuid)) {
+    visited.add(step.uuid)
+    chain.push(step)
+    for (const result of step.append?.results ?? []) seenResults.add(result.toolCallId)
+    if (step.parent === undefined) break
+    step = native.rows.get(step.parent) ?? rowBeforeMissingParent(native, step, visited)
   }
   // Only results the active chain continued from can close a parallel batch.
   const lastBatchResult = new Map<string, number>()

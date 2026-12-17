@@ -477,6 +477,87 @@ test("an answer the Legion bridge wrote back shows once by its display identity,
   expect(answersOf(page?.frames ?? [])).toEqual(shown)
 })
 
+/**
+ * A transcript a lost write left: the write took a turn's rows and its closing
+ * `stop_hook_summary`, which Claude Code never printed, so the Legion bridge wrote back the lost
+ * Send and its answer, with their own times and labelled as Legion's, after the later Send Claude
+ * Code wrote, which names that missing row as its parent. The later Send comes `laterAfterMs` after
+ * the repaired answer, and Claude Code's `last-prompt` row names it as where Claude Code resumes.
+ */
+function lostTurnTranscript(laterAfterMs: number): string {
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
+  const rows = [
+    user("question", null, "the question"),
+    { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    { ...user("later-send", "closing-row", "the later Send"), ...at(5_100 + laterAfterMs) },
+    {
+      lastPrompt: "the later Send",
+      leafUuid: "later-send",
+      sessionId: SESSION,
+      type: "last-prompt",
+    },
+    { ...user("lost-send", "answer", "the lost Send"), ...at(5_000), ...lostRow("echo") },
+    {
+      ...assistant("repaired-answer", "lost-send", "msg_2", 0, text("the repaired answer")),
+      ...at(5_100),
+      ...lostRow("assistant"),
+    },
+  ]
+  return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`
+}
+
+/** The ids of what `lostTurnTranscript` draws, each at its place: the rows the bridge wrote back
+ *  stand after the later Send, which the file holds before them (`conversationPlace`). */
+const LOST_TURN = ["u:question", "a:native:msg_1", "u:later-send", "u:lost-send", "a:native:msg_2"]
+
+// Claude Code 2.1.310 and 2.1.311 resume the later Send past the parent the file lacks from the
+// row closest before it in time, here the repaired answer, so the resumed request holds all five
+// once. The view draws those five once, after reload and in history.
+test("a later Send whose parent a lost write took draws every row the resumed request holds once, the rows the Legion bridge wrote back among them, after reload and in history", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, lostTurnTranscript(4_800))
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ id }) => id)).toEqual(LOST_TURN)
+  expect(messagesOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(drawn)
+
+  let parent = "later-send"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = {
+      ...user(`later-${index}`, parent, `later ${index}`),
+      timestamp: new Date(AT + 20_000 + index * 1_000).toISOString(),
+    }
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(messagesOf(tail.frames).map(({ id }) => id)).not.toContain("u:question")
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = messagesOf((await reloaded.history(SESSION, tail.earlier))?.frames ?? [])
+  expect(page.slice(0, LOST_TURN.length)).toEqual(drawn)
+})
+
+// Claude Code looks for that row at most 5 s before the row whose parent is missing. With none
+// there, the chain is the later Send alone, and Claude Code resumes it alone too.
+for (const [laterAfterMs, ids] of [
+  [5_000, LOST_TURN],
+  [5_001, ["u:later-send"]],
+] as const) {
+  test(`a row whose parent the transcript lacks goes on from the row closest before it only within 5 s, as Claude Code resumes: ${laterAfterMs} ms`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(laterAfterMs))
+    const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+    expect(drawn.map(({ id }) => id)).toEqual([...ids])
+  })
+}
+
 // A Send folded into a running turn is a queued_command attachment, as Claude Code 2.1.310 writes
 // one (`packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl`): its prompt, source
 // and delivery, the reminder it rendered, and no origin. The Legion bridge writes such a row back

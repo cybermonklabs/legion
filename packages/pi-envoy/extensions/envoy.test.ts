@@ -3057,7 +3057,7 @@ describe("the live view's stop", () => {
     await until("the Stop's error reply", () => replies.length > 0);
     await actOnAttempt(key, () => undefined);
     expect(replies).toEqual([{ ...stopWithdrewReply, path: `/api/v1/messages/${restored}/reply` }]);
-    expect(relayAnswers(inbox)).toEqual(["received", "nak"]);
+    expect(relayAnswers(inbox)).toEqual(["received", "refused:other", "nak"]);
     expect(accepts).toHaveLength(100);
   });
 
@@ -5014,7 +5014,11 @@ describe("the live view's stop", () => {
         expect(replies).toEqual([]);
       } else {
         await settled("the held Send's error reply", replied(1));
-        expect(relayAnswers(`${slug}-queued-claim`)).toEqual(["received", "nak"]);
+        expect(relayAnswers(`${slug}-queued-claim`)).toEqual([
+          "received",
+          "refused:claim_release",
+          "nak",
+        ]);
         expect(stopEntries(fixture)).toEqual([heldEntry]);
         expect(replies).toEqual([stopWithdrewReply]);
       }
@@ -20562,6 +20566,14 @@ describe("envoy OMP extension", () => {
   // source from the caller - so the session takes it only once Dispatch records the one
   // acceptance of that attempt, and injects what Dispatch's answer says was stored.
   describe("a person's direct message", () => {
+    /** The words the session sent on a frame's reply subject, in order. */
+    const relayed = (subject: string): string[] =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    /** A frame's answers once the session released its delivery claim: the refusal's class just
+     *  before the `nak` that sends the frame again. */
+    const CLAIM_RELEASED = ["received", "refused:claim_release", "nak"];
     test("is accepted with Dispatch and arrives as the user's own turn, recorded first, with nothing posted", async () => {
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
@@ -21564,7 +21576,7 @@ describe("envoy OMP extension", () => {
         natsState.onPublish = (subject) => {
           if (subject !== inbox) return;
           const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-          if (reply !== "received") answered.resolve(reply);
+          if (reply === "done" || reply === "nak") answered.resolve(reply);
         };
         const disposition = await onTestClock(
           () => {
@@ -21577,6 +21589,7 @@ describe("envoy OMP extension", () => {
           () => host.accepts.length > 0
         );
         expect(disposition).toBe("nak");
+        expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
         expect(host.accepts).toHaveLength(attempts);
         expect(new Set(host.accepts.map((accept) => accept.key)).size).toBe(1);
         expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
@@ -21599,12 +21612,13 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
       original.agent.push(frame, inbox);
       expect(await settled("the committed acceptance to remain deferred", answered.promise)).toBe(
         "nak"
       );
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(original.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
       ]);
@@ -21631,12 +21645,13 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== unavailableInbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") unavailableAnswer.resolve(reply);
+        if (reply === "done" || reply === "nak") unavailableAnswer.resolve(reply);
       };
       unavailable.agent.push(frame, unavailableInbox);
       expect(
         await settled("recovery to defer while its token is refused", unavailableAnswer.promise)
       ).toBe("nak");
+      expect(relayed(unavailableInbox)).toEqual(CLAIM_RELEASED);
       expect(unavailable.sends).toEqual([]);
       expect(requestedWriteReceipts(unavailable.context.sessionManager.getEntries())).toContain(
         handledAttemptKey(DIRECT_MESSAGE_ID, 1)
@@ -21723,7 +21738,7 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
       const frame = directDispatchEnvelope(
         "steer",
@@ -21737,6 +21752,7 @@ describe("envoy OMP extension", () => {
         () => original.accepts.length > 0
       );
       expect(disposition).toBe("nak");
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(original.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
@@ -21924,7 +21940,7 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
 
       expect(
@@ -21936,6 +21952,7 @@ describe("envoy OMP extension", () => {
           () => accepts.length > 0
         )
       ).toBe("nak");
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(requestedWriteReceipts(context.sessionManager.getEntries())).toContain(
         handledAttemptKey(DIRECT_MESSAGE_ID, 1)
       );
@@ -21995,19 +22012,21 @@ describe("envoy OMP extension", () => {
       const answers = new Map<string, (reply: string) => void>();
       natsState.onPublish = (subject) => {
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answers.get(subject)?.(reply);
+        if (reply === "done" || reply === "nak") answers.get(subject)?.(reply);
       };
+      const inbox = (sequence: number) => `_INBOX.unresolved-before-later-send.${sequence}`;
       const deliver = (sequence: number, raw: string) => {
-        const inbox = `_INBOX.unresolved-before-later-send.${sequence}`;
         const answer = Promise.withResolvers<string>();
-        answers.set(inbox, answer.resolve);
-        host.agent.push(raw, inbox);
+        answers.set(inbox(sequence), answer.resolve);
+        host.agent.push(raw, inbox(sequence));
         return settled(`frame ${sequence} to settle without holding later Sends`, answer.promise);
       };
 
       expect(await deliver(1, first)).toBe("nak");
+      expect(relayed(inbox(1))).toEqual(CLAIM_RELEASED);
       for (const sequence of [2, 3]) {
         expect(await deliver(sequence, first)).toBe("nak");
+        expect(relayed(inbox(sequence))).toEqual(CLAIM_RELEASED);
         expect(host.sends).toEqual([]);
         expect(host.fixture.deliveries).toEqual([]);
         expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
@@ -22171,10 +22190,6 @@ describe("envoy OMP extension", () => {
         });
         return () => append.mockRestore();
       };
-      const relayed = (subject: string): string[] =>
-        natsState.published
-          .filter((published) => published.subject === subject)
-          .map(({ data }) => new TextDecoder().decode(data));
       /** Dispatch's recovery route, which refuses every recovery with `code`, recording the message
        *  each one named in `recoveries`. */
       function recoveryRefused(recoveries: string[], code: string) {
@@ -22212,7 +22227,7 @@ describe("envoy OMP extension", () => {
               () => relayed(inbox).includes("nak") || first.fixture.deliveries.length > 0
             );
             expect(first.fixture.deliveries).toEqual([]);
-            expect(relayed(inbox)).toEqual(["received", "nak"]);
+            expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
           }
         } finally {
           takeAgain();
@@ -22269,7 +22284,7 @@ describe("envoy OMP extension", () => {
             () => relayed(inbox).includes("nak") || session.fixture.deliveries.length > 0
           );
           expect(session.fixture.deliveries).toEqual([]);
-          expect(relayed(inbox)).toEqual(["received", "nak"]);
+          expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
         } finally {
           takeAgain();
         }
