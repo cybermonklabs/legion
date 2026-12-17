@@ -1,0 +1,196 @@
+/-!
+# The notice core's state, events and effects
+
+A notice holds no obligation (INFRA-3570 R42, spec v107: "The daemon holds no obligation for these
+waits, which changes R7 of dispatch://INFRA-6532/spec"). A pure notice core decides each notice
+from its recipient, the state of the recipient's role holder and the clock (INFRA-6532 R14, as
+LEGION aligned it on 2026-12-17 22:36Z): it delivers the notice to the recipient; it sends the
+notice to the controller at once when Legion cannot start the recipient, and when the notice
+reached no session within Envoy's one-hour keep; under R42's upgrade exception (a held stale-plugin
+refresh, or a pod notice that its owner architect cannot take) it writes the notice on the issue as
+a Dispatch message, alerts once and sends the controller no copy; and a notice the controller
+itself cannot take goes to the project's outage item.
+
+This module holds one project's state. Every identity is a `Nat`: a notice's id (producer-qualified
+in Go, so two producers never share one), a role, a time in milliseconds of runner time.
+
+- `Target`: whom a notice is addressed to: a role the producer names (for an architect notice, the
+  architect today's owner walk finds, `notice_routing.go:373-386`), or the project's controller.
+- `Kind`: `upgrade` is R42's upgrade exception, a held stale-plugin refresh or a pod notice
+  (`workspace-kept`, `workspace-taken`); every other notice is `plain`.
+- `Holder`: what the core was last told of a role's holder: its `HolderState` and whether its
+  issue is eligible (R14: "An owner is eligible when its issue is in the workflow, neither in
+  backlog nor without its `legion` label, with no issue above it in backlog or without that label,
+  and its project is not paused"). For the controller, eligible is its project not paused (R42: "A
+  person stops the controller by pausing its project").
+- `Notice`: one notice the core holds: published to its current target (`Notice.target`) and not
+  yet taken by a session there. `attempts` counts its publishes; `escalated` says it went on to the
+  controller; `sent` is when the publish to its current target went out, so that target's keep ends
+  at `sent` plus the keep.
+-/
+
+namespace Notice
+
+abbrev Time := Nat
+abbrev Id := Nat
+abbrev Role := Nat
+
+/-- Whom a notice goes to: a role its producer names, or the project's controller. -/
+inductive Target where
+  | role (r : Role)
+  | controller
+  deriving DecidableEq, Repr
+
+/-- `upgrade`: R42's upgrade exception, a held stale-plugin refresh or a pod notice; `plain`: every
+other notice. -/
+inductive Kind where
+  | plain
+  | upgrade
+  deriving DecidableEq, Repr
+
+/-- The state of a role's holder, as the sessions core and admission report it.
+
+- `running`: a session of the role runs (R42's "running").
+- `startable`: no session runs, and Legion can start one (R42: "The daemon starts, restarts or
+  stops sessions until the two states match, under the admission ceiling of R39").
+- `notStartable`: Legion cannot start one: its start failed (R42's "failed to start"), its role or
+  model is gone, or its claim failed or retired.
+- `suspended`: today's suspension by the controller, an operator or admission. R42 deletes it ("no
+  suspension from any source"); until then the core reads it as a holder Legion cannot start.
+- `notAdmitted`: its tree waits in the admission line with no slot.
+- `none`: no holder and no claim. -/
+inductive HolderState where
+  | running
+  | startable
+  | notStartable
+  | suspended
+  | notAdmitted
+  | none
+  deriving DecidableEq, Repr
+
+structure Holder where
+  state : HolderState
+  eligible : Bool
+  deriving DecidableEq, Repr
+
+/-- What the core knows of a role it was told nothing of: no holder, not eligible. -/
+def Holder.absent : Holder := ⟨.none, false⟩
+
+structure Notice where
+  id : Id
+  /-- The recipient its producer named. -/
+  to : Target
+  kind : Kind
+  created : Time
+  /-- Its publishes so far; a result names the publish it answers by this count. -/
+  attempts : Nat
+  /-- It went on to the controller. -/
+  escalated : Bool
+  /-- When its publish to its current target went out: that target's keep ends at `sent` plus the
+  keep. -/
+  sent : Time
+  deriving DecidableEq, Repr
+
+/-- Where a notice waits now: its recipient, until it went on to the controller. -/
+def Notice.target (x : Notice) : Target := if x.escalated then .controller else x.to
+
+structure State where
+  /-- The notices the core holds, in the order they came. -/
+  notices : List Notice
+  /-- Each role's holder as last told, newest first. -/
+  holders : List (Role × Holder)
+  /-- The project's controller's holder. -/
+  controller : Holder
+  /-- The clock: the latest runner time of an event. -/
+  now : Time
+  deriving DecidableEq, Repr
+
+def State.init : State := ⟨[], [], Holder.absent, 0⟩
+
+/-- Why a target's session or Envoy's listener refused a publish: the holder does not take the
+notice's delivery mode (`notify.ErrRefusedByHolder`), the listener's NATS grant denied the forward
+(`notify.ErrPublishDenied`), or the listener refused the message itself
+(`notify.ErrMessageRefused`). -/
+inductive Refusal where
+  | mode
+  | denied
+  | message
+  deriving DecidableEq, Repr
+
+/-- What Envoy answered one publish.
+
+- `reached`: a session of the target took it (design row 22's "reaches a session").
+- `held`: Envoy keeps it, and no session took it yet (an earlier listener's 200 before its
+  forward).
+- `refused`: the target's session or the listener refused it, for a `Refusal`.
+- `failed`: the publish did not reach Envoy, or the forward failed (a receipt timeout among
+  them). -/
+inductive Outcome where
+  | reached
+  | held
+  | refused (why : Refusal)
+  | failed
+  deriving DecidableEq, Repr
+
+/-- The core's inputs. Each carries its runner time.
+
+- `raise`: a producer raises notice `n` to `to`, of kind `k`.
+- `result`: Envoy's answer to publish `attempt` of notice `n`.
+- `holder`: the state of `t`'s holder changed to `h` (the controller's too).
+- `tick`: the runner's clock event. -/
+inductive Event where
+  | raise (n : Id) (to : Target) (k : Kind) (at_ : Time)
+  | result (n : Id) (attempt : Nat) (o : Outcome) (at_ : Time)
+  | holder (t : Target) (h : Holder) (at_ : Time)
+  | tick (at_ : Time)
+  deriving DecidableEq, Repr
+
+def Event.time : Event → Time
+  | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t => t
+
+/-- The core's outputs.
+
+- `deliver`: publish `attempt` of notice `n` to role `r`'s topic.
+- `start`: a session of `t` is wanted for notice `n` (design row 21: "A session started for a
+  message stays wanted until its first turn ends").
+- `escalate`: publish `attempt` of notice `n` to the project's controller.
+- `issue`: write notice `n` on its issue as a Dispatch message.
+- `alert`: the deployment's alert route takes one alert of notice `n`, or the daemon writes the
+  log line where no alert topic is set.
+- `outage`: write notice `n` into the project's outage item (R14's person stage). -/
+inductive Effect where
+  | deliver (n : Id) (r : Role) (attempt : Nat)
+  | start (n : Id) (t : Target)
+  | escalate (n : Id) (attempt : Nat)
+  | issue (n : Id)
+  | alert (n : Id)
+  | outage (n : Id)
+  deriving DecidableEq, Repr
+
+/-- The core's one allowance: Envoy's keep, the time a published message waits for a session of
+its role (design row 22: "A message that reaches no session in the hour goes to the controller"). -/
+structure Limits where
+  keep : Time
+  deriving DecidableEq, Repr
+
+def Limits.default : Limits := ⟨3_600_000⟩
+
+/-- The first notice of id `n`. -/
+def find (n : Id) : List Notice → Option Notice
+  | [] => none
+  | x :: xs => if x.id = n then some x else find n xs
+
+/-- The newest holder told of role `r`. -/
+def lookup (r : Role) : List (Role × Holder) → Option Holder
+  | [] => none
+  | (q, h) :: hs => if q = r then some h else lookup r hs
+
+/-- What the core was last told of `t`'s holder. -/
+def holderOf (s : State) : Target → Holder
+  | .controller => s.controller
+  | .role r => (lookup r s.holders).getD Holder.absent
+
+/-- The ids of the notices `s` holds are distinct. -/
+def Unique (s : State) : Prop := (s.notices.map Notice.id).Nodup
+
+end Notice

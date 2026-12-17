@@ -1,0 +1,34 @@
+import Cores.Notice.Cases
+
+/-!
+# F6: an unroutable notice is dropped with one ERROR line
+
+Today: a notice whose issue is not recorded, has no tree, or has no recorded root writes one ERROR
+line, and nobody is told (`outbox.go:2924-2927`, `notice_routing.go:63-67`, `:281-313`).
+
+The plant: a notice to a role the core was told nothing of is removed at its raise with no effect.
+It breaks `NoNoticeDropped` clause 2, where the model sends it to the controller: a role the core
+knows nothing of has no holder that takes the notice.
+-/
+
+namespace Notice.Faults.F6UnroutableDropped
+
+open Notice Notice.Cases
+
+def unroutable (s : State) : Target → Bool
+  | .role r => (lookup r s.holders).isNone
+  | .controller => false
+
+def rules : Rules :=
+  { Rules.model with
+    raise := fun l s x => if unroutable s x.to then (none, []) else publish l s x }
+
+def step : StepFn := rules.step
+
+def before : State := after [ctlUp]
+def raise : Event := .raise 1 (.role 7) .plain 1
+
+example : find 1 (step l before raise).1.notices = none ∧ (step l before raise).2 = [] ∧
+    (Notice.step l before raise).2 = [.escalate 1 1] := by decide
+
+end Notice.Faults.F6UnroutableDropped
