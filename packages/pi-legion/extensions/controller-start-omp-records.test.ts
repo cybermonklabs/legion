@@ -6,11 +6,7 @@ import {
   dispatchCliLive,
   useDispatchCliDirectories,
 } from "@legion/envoy-client/test/dispatch-cli-live";
-import {
-  type DispatchStack,
-  dispatchStackEnabled,
-  useDispatchServerBuild,
-} from "@legion/envoy-client/test/dispatch-stack";
+import { type DispatchStack, dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
@@ -28,6 +24,7 @@ import {
   recordProof,
   rereadArm,
   rereadIn,
+  useControllerDispatchServer,
 } from "../test/controller-start-omp-records-support";
 import {
   COLD_PANE_GUARD_MS,
@@ -50,7 +47,7 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 const recordsDirectories = useDispatchCliDirectories();
-const dispatchServer = useDispatchServerBuild();
+const dispatchServer = useControllerDispatchServer();
 
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes",

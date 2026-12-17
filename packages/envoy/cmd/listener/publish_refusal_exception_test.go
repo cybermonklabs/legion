@@ -250,7 +250,7 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 func TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
+	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithReplicas(1)})
 	d := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	const refused, kept = "refusal-exception-opted-out", "refusal-exception-kept"
 	prefix := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix

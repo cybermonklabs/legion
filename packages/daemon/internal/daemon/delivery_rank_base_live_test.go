@@ -21,13 +21,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -257,24 +255,18 @@ github_apps:
 }
 
 // archivedDatabase moves r's daemon onto an empty database of its own, once, before an archived
-// release's daemon first opens it, so that release migrates it with its own migrations. A clone of
-// the branch's template holds the branch's later migrations, and a later migration can drop what
-// the archived release still reads (20261207052831_step_runs drops plan_tasks.part_of, which the
-// reader release's state read selects). The branch's daemon that replaces the archived one on that
-// database migrates it forward, as an upgrade does.
+// release's daemon first opens it, so that release migrates it to its own schema, as a daemon of
+// that release does. A clone of the branch's template holds the branch's later migrations, which
+// the archived statements need not read: every daemon of one database moves to a release together
+// (docs/rollbacks/20261207052831_step_runs.md), and 20261207052831_step_runs drops
+// plan_tasks.part_of, which the reader release's state read selects. The branch's daemon that
+// replaces the archived one on that database migrates it forward, as a deployment's roll does.
 func archivedDatabase(r *rankProject) {
-	t := r.t
 	if r.ownMigrations {
 		return
 	}
-	r.cfg.PostgresDSN = testdb.PlainDatabase(t, "legion_rank_archived")
-	raw, err := pgxpool.New(t.Context(), r.cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
 	r.pool.Close()
-	r.pool = store.NewPool(raw)
-	t.Cleanup(r.pool.Close)
+	r.useDatabase(testdb.Database(r.t, "legion_rank_archived"))
 	r.ownMigrations = true
 }
 

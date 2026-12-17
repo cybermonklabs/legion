@@ -147,7 +147,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-209", 1, 3, "implementer", "reviewer", "tester")
 		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
@@ -163,7 +163,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
 		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
-		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
@@ -234,12 +234,12 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 					switch path {
 					case "owed entry", "ready":
 						// The owed case reaches sendOwedEntry through the ready handler's behind-entry branch.
-						if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready",
+						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready",
 							intake.ClaimReady{Issue: issue.Key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the ready: %v", err)
 						}
 					case "boot resume":
-						if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1",
+						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1",
 							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the boot: %v", err)
 						}

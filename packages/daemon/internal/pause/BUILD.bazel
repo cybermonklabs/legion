@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -23,16 +24,14 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":pause"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",

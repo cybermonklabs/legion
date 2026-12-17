@@ -10,6 +10,8 @@ Its `c-no-setting` steps hold that no project read, write or event carries a set
 It also keeps the checks of the reader release that still hold on the one order: what the daemon does with an answer in flight when its inputs change and when they do not, refused and missing reads, the pre-reader daemon and Dispatch beside this build, scoped and hidden inputs, and `legion rank-readers`.
 Each step starts a Dispatch of its own from the checkout, on a database of its own, with fresh projects and one daemon, on a database of its own, for each project the step names.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
+The archived `legion` executable starts on an empty database of its own, which its boot migrates to its release's schema, since every daemon of one database moves to a release together.
+A step that starts the current build on that database after the archived one stops upgrades it, as a deployment's roll does.
 The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
 No agent, Docker, live GitHub App or deployed Dispatch is required.
 
@@ -19,7 +21,7 @@ The `c-rank-readers` steps and `c-clients` also need bun and this checkout's roo
 Bun is also required when a `c-no-setting` step or `c-scope-expiry` builds the earlier Dispatch (below).
 The PostgreSQL role must be able to create and drop databases.
 The harness starts its own `nats-server` with JetStream.
-Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pinned version.
+Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinned version.
 
 `--base-commit` selects a commit before the reader release.
 It defaults to the merge base with `origin/main`.

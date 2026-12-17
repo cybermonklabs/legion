@@ -1465,6 +1465,26 @@ The broker evaluates every name
   the profile's token itself, for the grant's target and with the same cut, keeps it until five
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
+  A `"value": "token"` profile of a `github-app` secret behind the airlock mints one token for each
+  scope, and each broker pod keeps it: the exact stored value the release reads (so the App and its
+  key), the account, the repositories and the permissions. Every release of such a scope, a
+  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
+  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
+  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
+  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
+  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  revokes no token other grants are served, only a mint a reread dropped while it ran that no
+  other release took, and its proxy refuses any call with one to `/installation/token`,
+  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
+  401 to a call the proxy carried with such a token, the broker asks GitHub once whether the token
+  still works (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops
+  the token, so the next call of each grant of the scope is served one minted anew: what recovers
+  the scope after its App is uninstalled and installed again, which ends every token of the old
+  installation. A token GitHub minted moments ago is not checked for ten seconds, and one a check
+  did not drop is not checked again for a minute. While a held token lives, a release is served it
+  whatever a new mint would answer now (a suspended installation, a repository the installation no
+  longer reaches, lower installation permissions, an App key deleted at GitHub): the token's calls
+  get what GitHub answers that token, and the check acts on 401 alone.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,
