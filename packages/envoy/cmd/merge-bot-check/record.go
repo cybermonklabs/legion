@@ -79,6 +79,7 @@ type requiredSetRecord struct {
 	MainRules      *[]branchRule     `json:"main_rules"`
 	MainProtection *branchProtection `json:"main_protection"`
 	CIWorkflow     workflowFile      `json:"ci_workflow"`
+	RulesetHistory *rulesetHistory   `json:"ruleset_history"`
 }
 
 // branchProtection is GitHub's answer to GET /repos/{repo}/branches/main/protection: its HTTP
