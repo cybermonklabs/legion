@@ -141,6 +141,43 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 			t.Fatalf("a second conversion moved %q, want nothing", moved)
 		}
 	})
+
+	// The conversion's save fails, as it does while the pod holds unpushed work, and a person moves
+	// the issue to todo, as the save's failure notice asks: the pause ends before its save, and its
+	// stopped step, whose claim the daemon's rule still holds suspended, starts again where it
+	// stands, as the conversion's reason tells the person. Its control: the end of a saving pause
+	// starting nothing (returnFromBacklog), under which no start is queued and the task stands
+	// running with no worker until the next boot.
+	t.Run("a todo after a failed save starts the stopped step again", func(t *testing.T) {
+		pool, engine, now := seed(t)
+		if moved := convert(t, pool, engine); !reflect.DeepEqual(moved, []string{key}) {
+			t.Fatalf("the conversion moved %q, want %s", moved, key)
+		}
+		boot(t, pool, engine)
+		apply := applyFacts(t, pool, engine)
+		echo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: record.BacklogStatus,
+			Title: "a task its owner stopped", Rank: "U", DaemonActor: true}
+		if result := apply("backlog-echo", echo); result.Refusal != nil {
+			t.Fatalf("Dispatch's event of the backlog was refused: %+v", result.Refusal)
+		}
+		if result := apply("save-failed", intake.BacklogSaveFailed{Issue: key, Generation: 1, Failure: "the working copy holds unpushed work"}); result.Refusal != nil {
+			t.Fatalf("the failed save was refused: %+v", result.Refusal)
+		}
+		if issue := storedIssue(t, pool, key); !issue.SavingForBacklog() {
+			t.Fatalf("the premise: %s after the failed save holds the pause %+v, want one still saving", key, issue.Backlog)
+		}
+		todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
+			Title: "a task its owner stopped", Rank: "U"}
+		if result := apply("todo", todo); result.Refusal != nil {
+			t.Fatalf("the person's todo was refused: %+v", result.Refusal)
+		}
+		if issue := storedIssue(t, pool, key); issue.Backlog != nil {
+			t.Fatalf("%s after the todo holds the pause %+v, want it ended", key, issue.Backlog)
+		}
+		if starts := oneStartRowsOf(t, pool, key, now); len(starts) != 1 || starts[0].role != claim.RoleImplementer {
+			t.Fatalf("the start rows of %s after the todo = %+v, want the implementer's: its stopped step starts again", key, starts)
+		}
+	})
 }
 
 // stoppedTaskRemovedMigration is migration 20261215174634, which clears the stopped state and records

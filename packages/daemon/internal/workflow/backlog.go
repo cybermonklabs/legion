@@ -19,8 +19,9 @@ import (
 // agent. Once the save succeeds (backlogSaved) its claims stop with their sessions kept, its pod
 // goes and its slot returns (record.SlotRule.KeepsSlot). A save that fails keeps the pod and the
 // slot, records why (record.BacklogPause.SaveFailure), tells the owner once (backlogSaveFailed) and
-// runs again at the outbox's retry. A todo before the save succeeds ends the pause, since nothing
-// stopped; a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
+// runs again at the outbox's retry. A todo before the save succeeds ends the pause, which stopped
+// nothing, and starts each claim of the issue the daemon's own rule suspended (returnFromBacklog);
+// a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
 // whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
 // returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
 
@@ -169,16 +170,29 @@ func (e *Engine) backlogReleased(ctx context.Context, tx pgx.Tx, fact intake.Bac
 	return intake.Result{}, e.store.BacklogReleased(ctx, tx, issue.Key, e.now())
 }
 
-// returnFromBacklog is a todo on a paused issue. A pause whose save has not succeeded ends here:
-// nothing of the issue stopped. A saved pause stands in the line (record.Waiting), whose
-// promotion resumes it at once on the slot it still holds, or on the slot admission gives it.
+// returnFromBacklog is a todo on a paused issue. A pause whose save has not succeeded ends here,
+// and each claim of the issue that the daemon's own rule holds suspended starts again where it
+// stands (startSuspendedOwners, as the boot starts it): the step a release before stopped, whose
+// issue the first boot moved to backlog (BacklogStoppedTasks), stands so while its save fails. A
+// saved pause stands in the line (record.Waiting), whose promotion resumes it at once on the slot
+// it still holds, or on the slot admission gives it.
 func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !issue.SavingForBacklog() {
 		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back into the line", "issue", issue.Key, "holds_slot", issue.PauseHoldsSlot())
 		return nil
 	}
-	e.logOnCommit(ctx, "workflow: a todo ends the pause of the issue before its save; nothing of it stopped", "issue", issue.Key)
-	return e.store.EndBacklogPause(ctx, tx, issue.Key)
+	e.logOnCommit(ctx, "workflow: a todo ends the pause of the issue before its save", "issue", issue.Key)
+	if err := e.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	owners, err := e.suspendedPhaseOwners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	owners.suspended = slices.DeleteFunc(owners.suspended, func(owner suspendedOwner) bool {
+		return owner.scope.issue.Key != issue.Key
+	})
+	return e.startSuspendedOwners(ctx, tx, owners, "todo")
 }
 
 // ResumeFromBacklog is the promotion of a paused issue a todo brought back: the pause ends, and
