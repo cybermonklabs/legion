@@ -30,6 +30,7 @@ import {
 } from "../witness/report";
 import {
   type ItemPathRead,
+  itemFindings,
   type RollbackEvidence,
   reportedLines,
   rollbackFindings,
@@ -1104,7 +1105,7 @@ test("rollback: a line of each message the previous release logs where it refuse
   }
 });
 
-test("rollback: a list item whose path through b holds another list item or none above its first block is a finding", () => {
+test("rollback: a list item whose first block has no block ID, or whose path through b holds another list item or none above its first block, is a finding", () => {
   const doc = storedDoc();
   try {
     const evidence = rollbackEvidence(doc);
@@ -1124,6 +1125,20 @@ test("rollback: a list item whose path through b holds another list item or none
     ]);
     expect(findings([])).toEqual([
       "list_item i-item: the path of its first block p-item was not read",
+    ]);
+    const paragraph = { content: [{ text: "KITEM", type: "text" }], type: "paragraph" };
+    const unreadable: DocumentJSON = {
+      content: [
+        {
+          attrs: { blockId: "l-list" },
+          content: [{ attrs: { blockId: "i-item" }, content: [paragraph], type: "list_item" }],
+          type: "bullet_list",
+        },
+      ],
+      type: "doc",
+    };
+    expect(itemFindings(unreadable, [])).toEqual([
+      "list_item i-item: its first block has no block ID to read b's path by",
     ]);
   } finally {
     doc.destroy();

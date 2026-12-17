@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
-import { pageOrigin } from "../harness-processes";
 import {
   type OrderId,
   ordersOf,
@@ -21,7 +20,13 @@ import { measuredAtMergeBase } from "../witness/merge-base-results";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
-import { pageProcessOf, rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
+import {
+  pageOrigin,
+  pageProcessOf,
+  rollsBack,
+  topologiesOf,
+  topologyOf,
+} from "../witness/run-plan";
 
 function named(id: string): WitnessCase {
   const entry = witnessCases.find((candidate) => candidate.id === id);

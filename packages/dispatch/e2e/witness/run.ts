@@ -1167,6 +1167,7 @@ async function readItemPaths(
 ): Promise<ItemPathRead[]> {
   const reads: ItemPathRead[] = [];
   for (const { block, item } of listItemBlocks(tree)) {
+    if (block === undefined) continue;
     try {
       const path = await getArtifactBlockPath(artifactId, block, { as: "agent", process: target });
       reads.push({ block, item, path });

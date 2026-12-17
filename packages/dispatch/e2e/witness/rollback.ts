@@ -2,7 +2,7 @@
  *  alone, and each way that read fails what a rollback must hold (`rollbackFindings`): no close of
  *  the room observer on b, an unchanged stored state vector, every block of the stored tree read
  *  back from b's blocks, every list item's own block ID read back from b's block paths, and no
- *  line of b's log that reports a refusal, a deletion or a repair of a document. */
+ *  line of b's log that reports a refusal, a deletion, a repair or a failed room of a document. */
 import type { ArtifactBlock, BlockPath } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
@@ -56,13 +56,13 @@ export function storedVector(state: string): string {
 /** The messages b logs where it refuses a document's socket, update or settlement for the schema
  *  or for its admission, refuses or closes a socket, a write or a room's update for a document's
  *  delete, removal or retirement, finds, rebuilds or replaces a document's stored history, or
- *  fails a document's room, each as the server's text log writes its `msg`: from
- *  packages/envoy/internal/dispatch/docs of this tree and of the previous release
- *  (legion-envoy-v40.2.0), socket_admission.go, schema_admission.go, websocket.go, replica.go,
- *  settlement.go and deleted_socket.go (schema and admission), deleted_socket.go, service.go,
- *  settlement.go and retire.go (deletion), upload_rebuild.go, room_catch_up.go, service.go and
- *  livewrite.go (stored history), and service.go's failRoomLocked (a failed room, which its
- *  eviction closes with every socket in it). */
+ *  fails a document's room, each the start of the `msg` the server's text log writes for it: from
+ *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v40.2.0, the release
+ *  `--previous-release` builds for an older merge base, socket_admission.go, schema_admission.go,
+ *  websocket.go, replica.go, settlement.go and deleted_socket.go (schema and admission),
+ *  deleted_socket.go, service.go, settlement.go and retire.go (deletion), upload_rebuild.go,
+ *  room_catch_up.go, service.go and livewrite.go (stored history), and service.go's
+ *  failRoomLocked (a failed room, which its eviction closes with every socket in it). */
 const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[] = [
   [
     "a schema or admission refusal",
@@ -281,29 +281,31 @@ function boxFinding(
     : `reads checked=${box === "x"} on b, not checked=${checked}`;
 }
 
-/** Each list item of `tree` with a block ID, with the ID of its first block: the block whose path
- *  through b (`ItemPathRead`) reads the item's own ID back. */
+/** Each list item of `tree` with a block ID, with the ID of its first block, the block whose path
+ *  through b (`ItemPathRead`) reads the item's own ID back, or undefined where that block has none
+ *  or the item holds no block. */
 export function listItemBlocks(
   tree: DocumentJSON
-): { readonly item: string; readonly block: string }[] {
-  const items: { item: string; block: string }[] = [];
+): { readonly item: string; readonly block: string | undefined }[] {
+  const items: { item: string; block: string | undefined }[] = [];
   const visit = (node: DocumentJSON): void => {
     const item = node.type === "list_item" ? blockIdOf(node) : undefined;
     const first = node.content?.[0];
-    const block = first === undefined ? undefined : blockIdOf(first);
-    if (item !== undefined && block !== undefined) items.push({ block, item });
+    if (item !== undefined) items.push({ block: first && blockIdOf(first), item });
     if (!isTextBlock(node)) for (const child of node.content ?? []) visit(child);
   };
   visit(tree);
   return items;
 }
 
-/** Each list item of `tree` whose own block ID b does not read back: the path of its first block
- *  was not read or b refused it, or the node that path puts directly above that block is not a
- *  list item with the item's ID. */
+/** Each list item of `tree` whose own block ID b does not read back: its first block has no block
+ *  ID to read a path by, the path of that block was not read or b refused it, or the node that
+ *  path puts directly above that block is not a list item with the item's ID. */
 export function itemFindings(tree: DocumentJSON, reads: readonly ItemPathRead[]): string[] {
   return listItemBlocks(tree).flatMap(({ block, item }) => {
     const name = `list_item ${item}`;
+    if (block === undefined)
+      return [`${name}: its first block has no block ID to read b's path by`];
     const read = reads.find((each) => each.item === item && each.block === block);
     if (read === undefined) return [`${name}: the path of its first block ${block} was not read`];
     if ("refused" in read) return [`${name}: b refused its first block's path: ${read.refused}`];

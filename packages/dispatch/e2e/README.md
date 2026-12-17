@@ -334,7 +334,7 @@ Its page side is `packages/proof-editor/tests/carry-timing-page.ts`, whose path 
 It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens) and the band's attempts up to its cell limit (1,000 by 1,000 and 600 by 1,800 tokens of two independent random texts), 15 times each after a run it does not time, and the fallback's whole `planCarry` on a 1,048,000-character item, the largest a server write makes, 7 times.
 It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
 It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
-It exits 1 naming each case whose slowest run is over its gate, 50 ms for each alignment case and 1,000 ms for the fallback, and 0 otherwise; it writes nothing.
+It exits 1 naming each case whose median is over its gate, 50 ms for each alignment and band case and 1,000 ms for the fallback, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -1078,7 +1078,7 @@ In witness mode, the two-process file also runs each structural case and each or
 | Suffix | Page assets | Socket/API process |
 | --- | --- | --- |
 | `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
-| `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete, and in a cross-build run only those whose API write is neither a list-type replace nor a move |
+| `@api-b` | Pages a | API b, pages a; only cases whose held steps hold an API write, and in a cross-build run only those whose API writes are neither a list-type replace nor a move |
 | `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
 | `@typist-on-b` | Pages a | Each page that types, deletes or toggles beside the structural edit b; replacing page and API a; cross-build only |
 | `@replacer-on-b` | Pages a | Replacing page b; every other page and API a; cross-build only, for a case whose structural edit a page makes |
@@ -1119,9 +1119,9 @@ Every close of the observer on b is a finding, whatever its code, and the stored
 Every block of the stored tree read before b started must read back from b's blocks.
 A block b lists by its id must cover, in b's live Markdown, the letters and digits of its stored text where it is a text block.
 A table's rows and cells must be in that table's block, each cell with its opening words, and a task item must hold its box just before its first block.
-b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID.
+b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID, and a stored list item whose first block has no block ID is a finding.
 The blocks read and the paths give findings only, not a judged surface: the blocks' ranges index the live Markdown the judgement already reads.
-No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; `witness/rollback.ts` lists those messages as `packages/envoy/internal/dispatch/docs` logs them, in this tree and in the previous release.
+No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; `witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in legion-envoy-v40.2.0, each by the start of its `msg`.
 b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
 Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 

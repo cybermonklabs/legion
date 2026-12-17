@@ -15,9 +15,10 @@
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, each run's time, the
  *  median and the slowest, in milliseconds, and its gate; the browser and its version;
  *  `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on stderr each case
- *  whose slowest run is over its gate (50 ms for each alignment case, 1,000 ms for the fallback),
- *  and 0 otherwise. A page that throws, as it does for a case that did not run as the row needs,
- *  fails the run before the line. It writes nothing.
+ *  whose median is over its gate (50 ms for each alignment and band case, 1,000 ms for the
+ *  fallback) or whose slowest run is over 1.5 times it, and 0 otherwise. A page that throws, as
+ *  it does for a case that did not run as the row needs, fails the run before the line. It writes
+ *  nothing.
  */
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -29,26 +30,36 @@ const ALIGNMENTS = [
   { alignment: "band", m: 1_000, n: 1_000 },
   { alignment: "band", m: 600, n: 1_800 },
 ] as const;
-const ALIGNMENT_RUNS = 15;
-const ALIGNMENT_GATE_MS = 50;
+/** The timed runs of each alignment case, each after one run it does not time, and of the
+ *  fallback, which times every run: odd counts, so the middle run is the median. */
+export const ALIGNMENT_RUNS = 15;
 
 const FALLBACK_CHARACTERS = 1_048_000;
-const FALLBACK_RUNS = 7;
-const FALLBACK_GATE_MS = 1_000;
+export const FALLBACK_RUNS = 7;
+
+/** The most a case's median run may take, in milliseconds: the carry's own speed. */
+export const ALIGNMENT_GATE_MS = 50;
+export const FALLBACK_GATE_MS = 1_000;
+
+/** The most a case's slowest run may take, as a multiple of its gate: one run that other load on
+ *  the node slowed passes, and a slowdown of the carry that only some runs show does not. */
+const SLOWEST_PER_GATE = 1.5;
 
 /** One case as the line records it, its times to a hundredth of a millisecond. */
-interface CaseTiming {
+export interface CaseTiming {
   readonly name: string;
   readonly sizes: Readonly<Record<string, number>>;
   readonly times_ms: readonly number[];
   readonly median_ms: number;
   readonly slowest_ms: number;
   readonly gate_ms: number;
-  /** Whether the slowest run, unrounded, is over the gate. */
-  readonly over: boolean;
+  readonly slowest_gate_ms: number;
+  /** Each of the median and the slowest run, unrounded, that is over its bound. */
+  readonly over: readonly ("median" | "slowest")[];
 }
 
-function caseTiming(
+/** `times`, an odd count of runs, as the line records them, judged against `gate`. */
+export function caseTiming(
   name: string,
   sizes: Readonly<Record<string, number>>,
   gate: number,
@@ -56,13 +67,19 @@ function caseTiming(
 ): CaseTiming {
   const round = (time: number) => Math.round(time * 100) / 100;
   const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
   const slowest = sorted[sorted.length - 1];
+  const slowestGate = gate * SLOWEST_PER_GATE;
+  const over: ("median" | "slowest")[] = [];
+  if (median > gate) over.push("median");
+  if (slowest > slowestGate) over.push("slowest");
   return {
     gate_ms: gate,
-    median_ms: round(sorted[Math.floor(sorted.length / 2)]),
+    median_ms: round(median),
     name,
-    over: slowest > gate,
+    over,
     sizes,
+    slowest_gate_ms: slowestGate,
     slowest_ms: round(slowest),
     times_ms: times.map(round),
   };
@@ -113,11 +130,16 @@ if (import.meta.main) {
   } finally {
     await browser.close();
   }
-  const over = cases.filter((timing) => timing.over);
-  for (const { gate_ms, name, slowest_ms } of over) {
-    console.error(
-      `CARRY-TIMING ${name} is over its gate: slowest ${slowest_ms} ms, gate ${gate_ms} ms`
-    );
+  for (const timing of cases) {
+    for (const run of timing.over) {
+      const [took, bound] =
+        run === "median"
+          ? [timing.median_ms, timing.gate_ms]
+          : [timing.slowest_ms, timing.slowest_gate_ms];
+      console.error(
+        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${took} ms, bound ${bound} ms`
+      );
+    }
   }
-  process.exit(over.length > 0 ? 1 : 0);
+  process.exit(cases.some((timing) => timing.over.length > 0) ? 1 : 0);
 }

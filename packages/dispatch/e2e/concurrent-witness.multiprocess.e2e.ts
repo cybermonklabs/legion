@@ -4,10 +4,11 @@
  *  report rows (`witness c-report:<name>`) also read the real RUM SDK's actions from the proxy's
  *  receiver. The file runs only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or
  *  witness mode (e2e/playwright.config.ts), which CI's multiprocess-witness job does. Where b
- *  serves the previous release (`crossBuildRun`), it registers only the case rows that put each
- *  typing page's socket on b (`typist-on-b`) and the rollback rows, which run every writer on this
- *  release and let the previous release's server read what they stored: no page of the previous
- *  release runs. */
+ *  serves the previous release (`crossBuildRun`), it registers only the case rows that put a
+ *  typing page's socket on b (`typist-on-b`), the replacing page's (`replacer-on-b`) or the API
+ *  (`api-b`, for a case whose API writes are neither a list-type replace nor a move), and the
+ *  rollback rows, which run every writer on this release and let the previous release's server
+ *  read what they stored: no page of the previous release runs. */
 
 import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";

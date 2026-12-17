@@ -29,7 +29,6 @@ import {
   binaryB,
   type DispatchProcess,
   harnessProcessCount,
-  pageOrigin,
   pagePinCookie,
   pinnedTo,
   processPinCookie,
@@ -40,6 +39,7 @@ import { keepDocumentView } from "../unread-caret";
 import { signIn } from "../users";
 import { type DocWire, installDocWire, summariseUpdate, type UpdateSummary } from "./doc-wire";
 import type { CellContentRule } from "./judge";
+import { pageOrigin } from "./run-plan";
 
 /** What a hook or a read answered: its status and its body as JSON, or as text where it is none. */
 export interface Answer {
