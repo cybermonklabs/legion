@@ -67,6 +67,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# A file of CI's reach (.github/scripts/check-ci-images.sh): its oci.pull calls fetch the images a
+# requires-docker test loads, and the CI images checks hold it in their data (families/images.bzl).
+# keep
+exports_files(
+    ["MODULE.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
