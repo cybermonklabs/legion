@@ -769,8 +769,10 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // (requestWithViewerOnDemand): a rank neighbour naming HIDDEN's issue answers as a key nobody
 // holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and the 409 of
 // an approval request for a SEEN spec under HIDDEN's root names neither the root nor HIDDEN.
-// sightControl's token naming SEEN, whose person sees HIDDEN, is told the other project, reaches the
-// store's rule of projects and is named the root, so each answer above could show a leak.
+// sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
+// and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
+// the root, so each answer above could show a leak. (A token naming SEEN alone does not see HIDDEN,
+// whoever its person: a named token's projects are those of its list.)
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
@@ -786,10 +788,10 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 	}
 	handler := f.rig.handler
 	caller := newBrokerCaller(t)
-	tokenOf := func(person string) string {
-		name := person + "'s token naming " + sightSeen
+	tokenOf := func(person, project string) string {
+		name := person + "'s token naming " + project
 		answer := liveNamedToken(caller.jkt)
-		answer.Person, answer.Projects = person, []string{sightSeen}
+		answer.Person, answer.Projects = person, []string{project}
 		f.rig.broker.Says(name, answer)
 		return name
 	}
@@ -800,7 +802,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	restricted, outsider, control := tokenOf(sightRestricted), tokenOf(sightOutsider), tokenOf(sightControl)
+	restricted, outsider, control := tokenOf(sightRestricted, sightSeen), tokenOf(sightOutsider, sightSeen), tokenOf(sightControl, sightHidden)
 
 	t.Run("a restricted member's token writes the projects it lists alone", func(t *testing.T) {
 		rename := func(token, issue string) *httptest.ResponseRecorder {
