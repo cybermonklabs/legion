@@ -137,6 +137,9 @@ const (
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
+	// LeftOutInGroupAhead is a ready pull request that a group in flight ahead of this one holds:
+	// the group is built on that group's staging commit, which already applies it.
+	LeftOutInGroupAhead LeftOutReason = "in_group_ahead"
 )
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
@@ -255,6 +258,8 @@ const (
 	StagingNotReady        StagingVerdict = "not_ready"
 	StagingStalled         StagingVerdict = "stalled"
 	StagingRetryUnproven   StagingVerdict = "retry_unproven"
+	// StagingDiscarded is a follower discarded with its group ahead, ended once its run ended.
+	StagingDiscarded StagingVerdict = "discarded"
 )
 
 // Reasons a member leaves a staging.
@@ -301,6 +306,12 @@ type Staging struct {
 	EndedAt        time.Time      // database time; zero while in flight
 	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
+
+	// Ahead is the staging this one is built on, whose recorded staging commit is BaseSHA;
+	// uuid.Nil for a staging built on main.
+	Ahead uuid.UUID
+	// DiscardedAt is the database time the bot discarded it; zero for none.
+	DiscardedAt time.Time
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.
