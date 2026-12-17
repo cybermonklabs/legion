@@ -181,8 +181,10 @@ func TestTheEvaluationPassesTheTwoBenignCopies(t *testing.T) {
 		t.Fatalf("the verdict reports the shared catalogs' wraparound vacuums %+v, want pg_authid's of 11 minutes", reported)
 	}
 	statements := evaluateDir(t, filepath.Join(into, "catalog-reads-inside-window"))
-	if statements.Reported.StatementsInsideWindow < 6 {
-		t.Errorf("the copy reports %d statements inside the window, want each of the six catalog and statistics reads", statements.Reported.StatementsInsideWindow)
+	passing := evaluateDir(t, recordPass)
+	if got, want := statements.Reported.StatementsInsideWindow, passing.Reported.StatementsInsideWindow+6; got != want {
+		t.Errorf("the copy reports %d statements inside the window, want the passing record's %d and the six catalog and statistics reads",
+			got, passing.Reported.StatementsInsideWindow)
 	}
 }
 
