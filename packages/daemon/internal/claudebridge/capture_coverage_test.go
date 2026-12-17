@@ -148,6 +148,8 @@ func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed
 	}
 }
 
+// A case whose want is nil is a transcript Claude Code cannot resume at all: its loader finds no
+// conversation, so no resumed request exists to compare.
 type coverageResumeCase struct {
 	name string
 	want []string
@@ -162,8 +164,8 @@ func coverageResumeCases() []coverageResumeCase {
 		{"file order tie", []string{"Q", "A", "TIE", "LATER", "SEND"}},
 		{"file order tie, later in the file", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"sidechain candidate", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
-		{"missing child time", []string{"LATER", "SEND"}},
-		{"unreadable child time", []string{"LATER", "SEND"}},
+		{"missing child time", nil},
+		{"unreadable child time", nil},
 		{"missing candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"unreadable candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"already walked parent", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
@@ -186,6 +188,10 @@ func TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks(t *testing.T) {
 	ca := newCoverageCA(t)
 	for _, c := range coverageResumeCases() {
 		t.Run(c.name, func(t *testing.T) {
+			if c.want == nil {
+				coverageUnresumable(t, binary, ca, c.name)
+				return
+			}
 			got := coverageResumedRequest(t, binary, ca, c.name)
 			if !slices.Equal(got, c.want) {
 				t.Fatalf("resumed request markers = %q; want %q once, in order", got, c.want)
@@ -294,14 +300,47 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	return path
 }
 
-func coverageResumedRequest(t *testing.T, binary string, ca *coverageCA, name string) []string {
-	t.Helper()
-	prefix := coverageMarker(t, "RESUME") + "_"
-	c := coverageCase{name: name, resume: true, prepare: func(run *coverageRun) ([]string, []string) {
+// coverageResume is the case that resumes the named transcript, its rows marked with prefix.
+func coverageResume(name, prefix string) coverageCase {
+	return coverageCase{name: name, resume: true, prepare: func(run *coverageRun) ([]string, []string) {
 		path := coverageResumeTranscript(run, name, prefix)
 		return nil, []string{"COVERAGE_PARENT_ONLY_TRANSCRIPT=" + path}
 	}}
-	run := startCoverageRun(t, binary, ca, c)
+}
+
+// coverageUnresumable resumes the named transcript and delivers one Send, which Claude Code must
+// exit before taking, with no request carrying it reaching the provider.
+func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name string) {
+	t.Helper()
+	prefix := coverageMarker(t, "RESUME") + "_"
+	run := startCoverageRun(t, binary, ca, coverageResume(name, prefix))
+	id := coverageMarker(t, "DELIVERY")
+	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: prefix + "SEND"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = run.inbox.SetReadDeadline(time.Now().Add(deadlineWait(t)))
+	line, err := run.answers.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the inbox did not answer the Send: %v", err)
+	}
+	var answer InboxAnswer
+	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || answer.OK || answer.Error != errClaudeExited.Error() {
+		t.Fatalf("the inbox answered %s; want Claude Code's exit before it took the Send", line)
+	}
+	run.end()
+	run.mu.Lock()
+	carried := slices.ContainsFunc(run.requests, func(req *coverageRequest) bool { return strings.Contains(req.text, prefix+"SEND") })
+	run.mu.Unlock()
+	if carried {
+		t.Fatal("the provider received a request carrying the Send of a transcript Claude Code could not resume")
+	}
+	t.Log("Claude Code found no conversation to resume and exited before it took the Send")
+}
+
+func coverageResumedRequest(t *testing.T, binary string, ca *coverageCA, name string) []string {
+	t.Helper()
+	prefix := coverageMarker(t, "RESUME") + "_"
+	run := startCoverageRun(t, binary, ca, coverageResume(name, prefix))
 	run.send(prefix + "SEND")
 	run.end()
 	run.mu.Lock()
