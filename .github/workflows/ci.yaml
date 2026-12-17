@@ -637,6 +637,16 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
+      - &failed-targets
+        name: Keep the failed targets
+        if: failure() && (github.event_name == 'merge_group' || inputs.merge-bot-staging)
+        timeout-minutes: 15
+        uses: ./.github/actions/failed-targets
+        with:
+          job: ${{ github.job }}
+          leg: ${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
       # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
@@ -860,6 +870,7 @@ jobs:
       - *upload
       - *upload-warning
       - *verdict
+      - *failed-targets
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -907,6 +918,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: *upload-with
       - *verdict
+      - *failed-targets
 
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
@@ -944,6 +956,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
+      # why: .github/ci-notes/ci-job-targets.md#a-failure-the-group-did-not-cause
+      - name: Judge the failed test legs against the group's change
+        id: untouched
+        if: always() && (github.event_name == 'merge_group' || inputs.merge-bot-staging) && github.run_attempt == '1' && contains(format('{0}{1}{2}', needs.test-arm64.result, needs.test-x86_64.result, needs.test-browser.result), 'failure')
+        timeout-minutes: 10
+        uses: ./.github/actions/untouched-failures
+        env:
+          STEP_TIMEOUT_MINUTES: 10
+        with:
+          check-run-id: ${{ job.check_run_id }}
+          staging: ${{ inputs.merge-bot-staging }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
         if: always()
@@ -955,20 +982,5 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
-          staging=false
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
-          failed=$(jq -r '.targets.result as $targets | to_entries[] | select(.key != "private-names")
-            | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
-            | .key' <<< "$NEEDS")
-          if [ -n "$failed" ]; then
-            echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
-            exit 1
-          fi
-          scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
-          [ "$staging" = false ] || [ "$scan" = success ] || {
-            echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
-            exit 1
-          }
+          UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
+        run: .github/scripts/ci-ok-judge.sh

@@ -235,7 +235,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 ## The selection and the verdict
 
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
-It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
+It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
@@ -243,6 +243,18 @@ Before it judges, a run whose group the queue no longer holds gets no verdict: c
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
-The final verdict runs under `always()` so a row-accounting failure is reported alongside job failures.
+The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `always()` so a row-accounting failure is reported alongside job failures.
 `ci-ok` is the job's own check in the correct workflow suite; no job of ci.yaml needs `checks: write`.
 `contents: read` permits checkout, and `actions: write` permits artifact downloads and the force-cancel of the withheld verdict; the held check's reads of the queue branch and of the base's history are git's, of the public repository, with no token.
+
+## A failure the group did not cause
+
+On a merge group, a test that fails while no pull request of the group changes any of its inputs does not hold the group: the group did not cause the failure (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy).
+ci-ok's step `Judge the failed test legs against the group's change` (`.github/actions/untouched-failures`) runs on the first attempt of a merge group, and of the merge bot's staging run, when a test job failed.
+Only a merge group lands on its pass: the staging run's `ci-ok (dispatch)` gets the same verdict, but the merge bot still splits a staging group whose run concluded failure (`dispatchFailed` in `packages/envoy/internal/dispatch/mergebot/staging.go`), so a staging group is still held.
+It runs `merge-bot-check untouched` through Bazel, which reads the R2 remote cache the legs fill: the run's attempt-1 jobs and their steps, leaving out ci-ok's own, each failed leg's failed-target file ([the failed targets](ci-job-test-arm64.md#the-failed-targets)), and the group's change, `git diff` from `base.txt`'s commit to the tested commit.
+It reads the jobs as the merge bot reads a red group (`mergebotgithub.RunFailuresOf`, then `mergebot.FindCause`), and says pass only when every failed job is a test leg whose verdict was its one failed step, every file is complete, no job was cancelled beside them, and the change reaches no failed target: not through an input, a file ci.yaml executes, a global file, or a package whose BUILD file a target reads.
+On pass, `ci-ok-judge.sh` accepts the failed test jobs, and only them; on fail or unknown it fails as before.
+The legs stay failed, so the run still concludes failure and counts toward the failed-run bound; the step's summary names each failed target and whether the change reaches it, and its reading is kept as the artifact `ci-ok-untouched`.
+The summary names no owner: INFRA-7800's record joins each failure to the owner of its fix in private (R10, R12).
+A test that a pull request of the group reaches still fails the group, so a new intermittent fault in a changed test blocks, as a test seeded to fail does.

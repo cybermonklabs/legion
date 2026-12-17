@@ -172,6 +172,8 @@
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by
 #             name. The judgment is kept as leg/ordinary/verdict.json.
+#   failed-targets
+#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -186,10 +188,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|evidence <job> <leg>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|failed-targets|evidence <job> <leg>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | evidence:3) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | failed-targets:3 | evidence:3) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -852,6 +854,12 @@ cmd_verdict() {
   echo "ci-leg: $job leg $leg: PASS, every label of its part PASS and complete"
 }
 
+cmd_failed_targets() {
+  local status=0
+  bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
+  exit "$status"
+}
+
 cmd_restores() {
   local empty=false infra=false darwin_vet=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
@@ -881,6 +889,7 @@ case "$command" in
   restores) cmd_restores ;;
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
+  failed-targets) cmd_failed_targets ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"
