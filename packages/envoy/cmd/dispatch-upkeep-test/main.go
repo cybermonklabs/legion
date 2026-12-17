@@ -62,7 +62,9 @@ func run(ctx context.Context, args []string) (code int) {
 	flags.StringVar(&o.pgvectorVersion, "pgvector-version", "", "pgvector version the scratch server must ship; required")
 	flags.DurationVar(&o.window, "window", 10*time.Minute, "the writer's judged window, after its warm-up")
 	flags.IntVar(&o.parts, "parts", 8, "setup.py's load and update sessions")
-	flags.StringVar(&o.setupMemory, "setup-memory", "1GB", "setup.py's maintenance_work_mem for its own builds")
+	// A parallel build's segment is its build memory less 3 MB, so 512MB fits the scratch sidecar's
+	// 1 GiB /dev/shm beside PostgreSQL's own segments.
+	flags.StringVar(&o.setupMemory, "setup-memory", "512MB", "setup.py's maintenance_work_mem for its own builds")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

@@ -24,7 +24,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/lib/index-upkeep.sh 
   --output /work/copy-inputs --live-rows 100000 --pgvector-version 0.8.7
 ```
 
-The driver makes a database of its own, then runs `setup.py` there at `--live-rows`, with eight load sessions and a build memory of 1 GB for the setup's own builds.
+The driver makes a database of its own, then runs `setup.py` there at `--live-rows`, with eight load sessions and a build memory of 512 MB for the setup's own builds, whose parallel segment fits the sidecar's 1 GiB `/dev/shm`.
 It compares the copy's summary statistics, which `summary.py read` takes from the database, with those the generator draws for that many rows, which `summary.py expect` computes from the same draws without a database: rows and vectors by kind, the rows loaded, deleted and re-embedded, the text bytes at p10, p50 and p90 of each kind, the option `vacuum_index_cleanup` off, and exactly the schema's four HNSW and eight btree indexes, all valid.
 A copy that differs fails `copy_summary`.
 The copy's dead line pointers, index sizes and vector geometry are recorded beside the comparison with no bound.
