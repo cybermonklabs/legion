@@ -1837,9 +1837,6 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	for value := range facts.slots {
 		facts.identifiers[value] = true
 	}
-	for _, session := range facts.sessions {
-		facts.identifiers[session] = true
-	}
 	for _, value := range credential {
 		facts.input[value], facts.logins[value] = true, true
 	}
