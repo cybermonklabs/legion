@@ -437,11 +437,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -530,6 +527,7 @@ go_test_part(
         ]),
     ],
     deadline = 60,
+    services = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
@@ -548,6 +546,7 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    services = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
