@@ -461,12 +461,35 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 			}
 		}
 	}
+	timers := func(length time.Duration) []chan time.Time {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		var fires []chan time.Time
+		for _, timer := range clock.waiting {
+			if timer.length == length {
+				fires = append(fires, timer.fires)
+			}
+		}
+		return fires
+	}
+	// The frame's started state armed the read gap for its row (seekRow), a timer of the press
+	// bound's length: the press bound is the timer of that length armed after the stop.
+	gaps := timers(pressBound)
 	stopped := r.requestStop("stop", turn)
 	r.waitFor("a stop bound to be armed", armed(stopBound))
 	// The store holds the first output, so the stop's records of its turn are not durable: it
 	// sends its interrupt at pressBound with them pending.
-	r.waitFor("the stop's press bound to be armed", armed(pressBound))
-	fire(pressBound)
+	var press chan time.Time
+	r.waitFor("the stop's press bound to be armed", func() bool {
+		for _, fires := range timers(pressBound) {
+			if !slices.Contains(gaps, fires) {
+				press = fires
+				return true
+			}
+		}
+		return false
+	})
+	press <- time.Unix(0, 0)
 	r.waitInterrupts(1)
 	// One spool file for the long line and one for each of the three lines Claude Code writes
 	// after it, each read past the cap: all four lines are read before the Stop's bound.

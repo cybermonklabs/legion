@@ -31,9 +31,9 @@ const (
 const answerEvents = eventMessageStart + eventBlockStart + eventBlockDelta + eventBlockStop + eventMessageDelta + eventMessageStop
 
 // stalledProvider is a provider whose answer to the fake Claude Code's model call (modelCall) is an
-// event stream that stops after its first len(head) bytes until the test releases it, as a model
-// answer that stalls does. It answers every other request at once: an auxiliary one, or a model
-// call of the test's own, as a session title's is.
+// event stream that stops after head until the test releases the rest, as a model answer that
+// stalls does. It answers every other request at once: an auxiliary one, or a model call of the
+// test's own, as a session title's is.
 type stalledProvider struct {
 	url     string
 	release func()
