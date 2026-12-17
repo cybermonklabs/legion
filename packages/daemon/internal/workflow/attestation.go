@@ -174,9 +174,11 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
-// none it names can go back (returnable). Each way a failure reaches the engine asks it before it
-// records anything: a completion's report (onMainFailure), and a pull request review that requests
-// changes, joined or not (rejectionReturnsWork).
+// none it names can go back (returnable). Each way a failure of merged work can reach the engine
+// asks it before it records anything: a completion's report (onMainFailure), and a pull request
+// review that requests changes, joined or not (rejectionReturnsWork). A linked pull request's
+// rejection of a task that implements is of other work, not of the task's own, and does not ask it
+// (rejectedAttestation).
 func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
 	if len(failed) == 0 {
 		return false, nil
