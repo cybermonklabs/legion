@@ -1,0 +1,40 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -3882,7 +3882,37 @@
+     const asked = page.waitForRequest(firstReadiness);
+     await selectInboxRow(page, first.row);
+     await asked;
++    console.log(
++      "DIAG order",
++      JSON.stringify(
++        await page
++          .locator("[data-inbox-row]")
++          .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.inboxRow))
++      ),
++      "first",
++      first.row,
++      "next",
++      next.row,
++      "landing",
++      landing
++    );
++    await page.locator("[data-inbox-pane-scroller]").first().evaluate((element) => {
++      Reflect.set(window, "__diagScroller", element);
++    });
+     await keyTo(page, first.row, next.row);
++    console.log(
++      "DIAG after keyTo: scroller kept",
++      await page.evaluate(() => (Reflect.get(window, "__diagScroller") as Element).isConnected),
++      "cancelled",
++      cancelled()
++    );
++    await pause(1_000);
++    console.log(
++      "DIAG after 1s: scroller kept",
++      await page.evaluate(() => (Reflect.get(window, "__diagScroller") as Element).isConnected),
++      "cancelled",
++      cancelled()
++    );
+     const pane = inboxPane(page);
+     await expect(placedDecision(pane, next.blockId, next.askId)).toBeVisible();
+     await expect
