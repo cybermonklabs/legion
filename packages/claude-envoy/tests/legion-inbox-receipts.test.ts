@@ -198,7 +198,7 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
     expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
       kind: "receipts",
       id: expect.any(String),
-      reads: ["transcript_unread", "rehand"],
+      reads: ["transcript_unread", "rehand", "handoff"],
     })
     // The bridge answers in input order on a connection; this stand-in answers at once, so the
     // held frame's own resubmission is answered before the later line is written.
@@ -671,7 +671,9 @@ test("a handoff line is acknowledged only once its handoff is recorded, and one 
   const { host, handoffs } = recordingHost([["evt-saved", "uuid-saved"]], {
     handedOver: () => {
       calls += 1
-      return calls === 1 ? Promise.reject(new Error("Dispatch is not answering")) : recording.promise
+      return calls === 1
+        ? Promise.reject(new Error("Dispatch is not answering"))
+        : recording.promise
     },
   })
   notifier.receipts?.bind(host)
@@ -701,9 +703,25 @@ test("a transcript_unread line hands the host the bridge's report of the take it
   ])
   notifier.receipts?.bind(host)
   const receipts = await until("the receipts connection", () => inbox.receipts[0])
-  const taken = { reason: "turn_incomplete", tool_record: "named", tools: ["Bash"], history_lost: true }
-  send(receipts, { kind: "transcript_unread", id: "evt-taken", uuid: "uuid-taken", error: "no row", taken })
-  send(receipts, { kind: "transcript_unread", id: "evt-unread", uuid: "uuid-unread", error: "no row" })
+  const taken: InboxTakenReport = {
+    reason: "turn_incomplete",
+    tool_record: "named",
+    tools: ["Bash"],
+    history_lost: true,
+  }
+  send(receipts, {
+    kind: "transcript_unread",
+    id: "evt-taken",
+    uuid: "uuid-taken",
+    error: "no row",
+    taken,
+  })
+  send(receipts, {
+    kind: "transcript_unread",
+    id: "evt-unread",
+    uuid: "uuid-unread",
+    error: "no row",
+  })
   await until("both lines taken", () => unreads.length === 2)
   expect(unreads).toEqual([
     [["evt-taken", "uuid-taken"], "no row", taken],

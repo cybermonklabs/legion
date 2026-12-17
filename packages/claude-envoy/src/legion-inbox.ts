@@ -168,26 +168,26 @@ export type InboxHoldCode = ChannelHold["code"]
 /** A held delivery as the session's turn state saves it: its inbox id and its line's row id. */
 export type InboxHold = readonly [id: string, uuid: string]
 
-/** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
- *  answers a promise resolves once what it changes is saved, and rejects where it cannot be: the
- *  notifier acknowledges a receipts line only after what the line changes is saved, since the
- *  bridge sends an acknowledged line no more, so an effect saved after the ack would be lost to a
- *  crash between them. An effect that rejects leaves its line unacknowledged, and the receipts
- *  connection is opened again, where the bridge sends the line once more. */
+const InboxTakenReportSchema = z.object({
+  reason: z.enum(["row_unsaved", "turn_incomplete"]),
+  tools: z.array(z.string()).exactOptional(),
+  tool_record: z.enum(["named", "none", "unknown"]).exactOptional(),
+  turn_ended: z.boolean().exactOptional(),
+  history_lost: z.boolean().exactOptional(),
+})
+
 /** The bridge's report of a take whose transcript record is missing, on a `transcript_unread`
  *  answer or line: Claude Code took the Send, proved by evidence other than its row. The session
  *  posts it to Dispatch as the attempt's taken receipt in place of the cannot-tell reply
  *  (`DeliveryTake` in `@legion/contracts`, whose fields it carries). */
 export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
 
-const InboxTakenReportSchema = z.object({
-  reason: z.enum(["row_unsaved", "turn_incomplete"]),
-  tools: z.array(z.string()).optional(),
-  tool_record: z.enum(["named", "none", "unknown"]).optional(),
-  turn_ended: z.boolean().optional(),
-  history_lost: z.boolean().optional(),
-})
-
+/** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
+ *  answers a promise resolves once what it changes is saved, and rejects where it cannot be: the
+ *  notifier acknowledges a receipts line only after what the line changes is saved, since the
+ *  bridge sends an acknowledged line no more, so an effect saved after the ack would be lost to a
+ *  crash between them. An effect that rejects leaves its line unacknowledged, and the receipts
+ *  connection is opened again, where the bridge sends the line once more. */
 export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]

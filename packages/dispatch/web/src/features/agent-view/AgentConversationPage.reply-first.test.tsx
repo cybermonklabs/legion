@@ -385,7 +385,10 @@ for (const coded of [false, true]) {
 for (const when of ["left", "unlisted"] as const) {
   test(`a Send whose handoff is recorded reads the undecided input's held line in the live row ${WHEN[when]}`, async () => {
     try {
-      await openSend(when, WAITING, { handoff: "recorded", handed_over_at: "2026-09-27T21:16:18Z" });
+      await openSend(when, WAITING, {
+        handoff: "recorded",
+        handed_over_at: "2026-09-27T21:16:18Z",
+      });
       expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
       expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
       expect(

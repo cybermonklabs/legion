@@ -377,7 +377,9 @@ export function takenText(taken: MessageDelivery["taken"]): string {
         ? "It recorded no tool use."
         : "The session may have started tools that Legion could not record.";
   const history =
-    taken?.history_lost === true ? " The restarted session's history does not hold this message." : "";
+    taken?.history_lost === true
+      ? " The restarted session's history does not hold this message."
+      : "";
   return `${opening} ${toolSentence}${history}`;
 }
 

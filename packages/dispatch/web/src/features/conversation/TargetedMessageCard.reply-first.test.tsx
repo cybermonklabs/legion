@@ -563,7 +563,12 @@ for (const [name, taken, words] of [
   ],
   [
     "its turn incomplete with the tools it recorded",
-    { reason: "turn_incomplete", tool_record: "named", tools: ["Bash", "Read"], history_lost: true },
+    {
+      reason: "turn_incomplete",
+      tool_record: "named",
+      tools: ["Bash", "Read"],
+      history_lost: true,
+    },
     "Taken by the session; the session stopped before this turn finished. It may have started these tools: Bash, Read. The restarted session's history does not hold this message.",
   ],
   [

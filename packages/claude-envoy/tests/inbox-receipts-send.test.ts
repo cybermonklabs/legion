@@ -306,7 +306,12 @@ async function pane(
     write_receipt: "required",
   })
   const dispatch = {
-    acceptMessageDelivery: async (id: string, attempt: number, _input: unknown, options?: unknown) => {
+    acceptMessageDelivery: async (
+      id: string,
+      attempt: number,
+      _input: unknown,
+      options?: unknown,
+    ) => {
       dispatchCalls.push(["accept", id, attempt])
       acceptOptions.push(options)
       acceptedAtDispatch.add(directory)
@@ -2627,7 +2632,10 @@ test("the bridge's handoff line of an accepted Send records its handoff in Dispa
     session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
     const sent = await until("the bridge's line of the Send", () => inbox.send())
     expect(sent.handoff_record).toBe(true)
-    expect(session.acceptOptions[0]).toMatchObject({ writeReceipt: "required", handoff: "required" })
+    expect(session.acceptOptions[0]).toMatchObject({
+      writeReceipt: "required",
+      handoff: "required",
+    })
     await until("the receipts connection", () => inbox.receipts[0])
     await inbox.handoff()
     await until("the refused record", () =>
