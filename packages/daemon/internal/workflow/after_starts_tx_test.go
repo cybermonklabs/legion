@@ -56,6 +56,7 @@ func (gateReads) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, erro
 // retro-merged case, INFRA-3570 S2). A check the fact holds no start for reads at once, on its
 // move's transaction, before the release.
 func TestAMovesCheckHeldForTheFactsStartReadsOnTheSettlesTransaction(t *testing.T) {
+	t.Parallel()
 	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0"}
 	for _, tc := range []struct {
 		name string
@@ -65,6 +66,7 @@ func TestAMovesCheckHeldForTheFactsStartReadsOnTheSettlesTransaction(t *testing.
 		{name: "a check held for the fact's start reads at the settle on the settle's transaction", held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var reads []pgx.Tx
 			engine := &Engine{store: gateReads{reads: &reads}}
 			ctx := engine.OpenFact(t.Context())
