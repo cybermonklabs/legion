@@ -485,6 +485,10 @@ commit is written with the release commit's own dates, a fixed author and no sig
 commit for a release is one value, which `release-push.sh pin-commit <tag>` prints with no key, and
 a refused push is an ::error:: naming the head the branch holds instead. The title's type is `ci`,
 which release-bump.sh does not count, so merging that pull request cuts no release of its own.
+Each pin commit sits on its own release commit, so one race leaves a conflict: when a release's
+commit reaches main before the open pin pull request merges, and that release's job pushes the
+branch after the merge, the new pull request moves the pin from the old value against main's newer
+one and conflicts; the next release whose commit comes after the merge writes a clean one.
 
 No ruleset protects release-pin, so anyone with push access can move it between releases. The
 rule for whoever opens or updates the release-pin pull request: do so only when release-pin's head
