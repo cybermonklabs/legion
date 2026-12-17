@@ -18,15 +18,14 @@ import {
 } from "./textarea-list-marker";
 import {
   blanksAfterEmptyItem,
-  itemOpening,
   itemTabEdit,
   joinSublist,
   liftItems,
-  movedColumn,
   moveItem,
   type Sublist,
   sublistOf,
 } from "./textarea-list-move";
+import { itemOpening, movedColumn } from "./textarea-list-opening";
 import {
   afterTaskBox,
   blockLines,
