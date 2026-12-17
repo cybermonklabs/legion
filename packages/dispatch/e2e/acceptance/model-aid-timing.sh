@@ -29,10 +29,11 @@
 #
 # Exit codes: 0 every after window read is ready (a before window may be `none`); 3 one is not, with
 # when to read again; 2 the script cannot measure, printing UNKNOWN and what it could not read (an
-# input unset or malformed, a read that failed, a RUM answer cut short, RUM actions of the aid none
-# of which is in RUM_ENV, records none of which names its build, or a before window BEFORE_BUILD
-# names that holds no record). A window that enumerated nothing because its read failed or a filter
-# dropped all it read is a 2, never a 0 or a 3. Exit 2 comes before exit 3.
+# input unset or malformed, a read that failed, a RUM answer cut short, a read that found no record
+# of the aid at all, RUM actions of the aid none of which is in RUM_ENV, records none of which names
+# its build, or a before window BEFORE_BUILD names that holds no record). A window that enumerated
+# nothing because its read failed, found nothing, or a filter dropped all it read is a 2, never a 0
+# or a 3. Exit 2 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -197,7 +198,14 @@ for file in "${aid_files[@]}"; do
     record_read "$aid" "$shown_outcome"
   fi
   read_count="$(wc -l <"$work/records")"
-  if ((read_count > 0)) && ! jq -se 'any(.[]; (.build // "") != "")' "$work/records" >/dev/null; then
+  # Nothing read at all is no window still to fill: a wrong project or environment reads the same.
+  if ((read_count == 0)); then
+    if [[ "$mode" == visible ]]; then
+      unknown "the RUM actions of $aid: none was read in the last $days days; check RUM_ENV and DAYS"
+    fi
+    unknown "the run records of $aid: none was read in the last $days days; check LOGGING_PROJECT and DAYS"
+  fi
+  if ! jq -se 'any(.[]; (.build // "") != "")' "$work/records" >/dev/null; then
     unknown "the records of $aid: none of the $read_count read names its build; check where the build is read"
   fi
   if [[ "$BEFORE_BUILD" == none ]]; then

@@ -9,7 +9,9 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // and 5 shown Defines, and a before window of 3 shown Rewrites (4 presses) and 2 shown Defines;
 // `failed-fastest` is `ready` with five failed Rewrites faster than any shown one; `no-after` holds
 // the before window alone, and `no-before` the after window alone; `read-fails` holds an error
-// answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build.
+// answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build;
+// `nothing-read` holds a whole RUM answer with no action and no log line, as a project or an
+// environment that holds no Dispatch answers.
 
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
@@ -181,4 +183,23 @@ test(
     });
   },
   rowLimit("short")
+);
+
+test(
+  "MT10: a read that finds no record at all exits 2 and prints UNKNOWN, never a window still to fill",
+  async () => {
+    expect(await timing("visible", "nothing-read", { aid: "rewrite", before: "none" })).toEqual({
+      code: 2,
+      lines: [
+        "UNKNOWN: the RUM actions of rewrite: none was read in the last 30 days; check RUM_ENV and DAYS",
+      ],
+    });
+    expect(await timing("server", "nothing-read", { aid: "rewrite", before: "none" })).toEqual({
+      code: 2,
+      lines: [
+        "UNKNOWN: the run records of rewrite: none was read in the last 30 days; check LOGGING_PROJECT and DAYS",
+      ],
+    });
+  },
+  rowLimit("short", "short")
 );
