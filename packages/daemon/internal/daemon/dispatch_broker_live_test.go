@@ -57,6 +57,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -2002,8 +2003,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	// The project's outage issue, which only P's own proven daemon writes: one join of an item of
-	// this run, then its end, each under the effect's own key.
-	item, effect := since.UnixNano()%1_000_000_000+1, int64(1)
+	// this run, then its end, each under the effect's own key. The item is the run's own (its name
+	// folded into it), so the control's writes carry keys of their own: under P's keys Dispatch
+	// would answer the control from P's stored answers before it read the caller.
+	item, effect := (since.UnixNano()%1_000_000_000)*256+int64(crc32.ChecksumIEEE([]byte(run))%256)+1, int64(1)
 	call("OutageJoin", false, func() error {
 		_, err := client.OutageJoin(ctx, dispatch.OutageJoin{Project: rigP, Item: item, Effect: effect, Kind: "start",
 			Subject: issueKey + "/task", Episode: 1, LastError: "the " + run + " run's outage join through the daemon's client"})
