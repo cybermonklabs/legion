@@ -53,9 +53,10 @@ package daemon
 // which P0 mounted, the store records each pod of that volume at a role's start in it, as a pod's
 // launcher does (launcherStarts), and marks P, so the released implementer is named, and its work
 // is on that volume. Then the same two wakes after a takeover: once the round has opened, the
-// daemon, as a linger, a park, a close or a hand-over does, suspends the released implementer,
-// which takes it over (supervise's suspendedAgain), and then resumes it by its rule; the launch is
-// refused for P, or comes up in P before its agent registers. These rows run on a pod with a
+// daemon, as a linger, a park, a close or a hand-over does, ends the released implementer's
+// session (supervise.RequestEnd), which takes it over, and then starts it again
+// (supervise.RequestSpawn); the launch is refused for P, or comes up in P before its agent
+// registers. These rows run on a pod with a
 // volume of its own, so each is named at no end, as each woken twin is. A rule under which a
 // takeover takes the pod's earlier work off the role, the loss of the tester's round 36
 // (dispatch://INFRA-4425/artifact/tester-round36-at-b7bca9a7-md), fails none of them. The three rows
@@ -1177,17 +1178,17 @@ func (p *parkingPace) park() {
 // before the round opens (keptVolumeReplaced). The round over P opens and asks the tester. Then the
 // implementer's session is forgotten (releasedLostSession), or a woken implementer is woken, before
 // the tester answers: its launch is refused for P (wokenRefused) or comes up in P (wokenIntoPod),
-// and no agent of it registers, or the wake pacing parks it (wokenParked). A member taken over is
-// suspended again first, by the daemon, which takes the released claim over (supervise's
-// suspendedAgain), and is then resumed by its rule (resumeOf), its launch refused for P or coming
-// up in P as its woken twin's is (memberKind.woken); a member the daemon suspended before the
-// release is resumed so too, its launch refused for P.
-// A member taken over whose pod goes first is resumed only once P is recreated, its launch coming
-// up in the pod in P's place or refused for it, and stays suspended where P goes on its own. A
+// and no agent of it registers, or the wake pacing parks it (wokenParked). A member taken over has
+// its session ended first, by the daemon, which takes the released claim over
+// (supervise.RequestEnd), and is then started again (resumedRefused), its launch refused for P or
+// coming up in P as its woken twin's is (memberKind.woken); a member whose session the daemon
+// ended before the release is started so too, its launch refused for P.
+// A member taken over whose pod goes first is started again only once P is recreated, its launch
+// coming up in the pod in P's place or refused for it, and stays queued where P goes on its own. A
 // member taken over on a kept volume (daemonTakeoverKeptHeld) is never
-// resumed. A woken member whose wake is refused for P on a kept volume is then suspended by the
-// daemon (memberKind.suspendsWoken) before its launch reaches any pod. Both stay
-// suspended until P goes or is recreated. The tester answers, and the round goes to end as the
+// started again. A woken member whose wake is refused for P on a kept volume then has its session
+// ended by the daemon (memberKind.suspendsWoken) before its launch reaches any pod. Both stay
+// queued until P goes or is recreated. The tester answers, and the round goes to end as the
 // tester, the one claim whose agent ran in P, and a woken or resumed implementer bring it about; a
 // woken implementer whose own launch replaces P is woken only then (wokenReplacesThePod).
 func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
