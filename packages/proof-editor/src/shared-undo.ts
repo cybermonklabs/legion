@@ -80,23 +80,83 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** Step `index` of the move `tr` as a transaction of its own on `state`. */
-function movePart(
+/** One transaction of an edit made of several, built on the state the parts before it left;
+ * undefined where it has nothing to write there. */
+export type EditPart = (state: EditorState) => Transaction | undefined;
+
+/** `part` on `state`, `prepare`d: the first of its edit closes ProseMirror's history group and
+ * each later one is appended to `first`, so the parts make one history event. */
+function buildPart(
   state: EditorState,
-  tr: Transaction,
-  index: number,
-  localHistory: boolean,
+  part: EditPart,
+  prepare: (tr: Transaction) => void,
   first: Transaction | undefined
-): Transaction {
-  const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
-  if (first) part.setMeta("appendedTransaction", first);
-  else closeHistory(part);
-  if (index === tr.steps.length - 1) {
-    part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
-    // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
-    if (tr.scrolledIntoView) part.scrollIntoView();
+): Transaction | undefined {
+  const tr = part(state);
+  if (tr === undefined) return undefined;
+  prepare(tr);
+  if (first) tr.setMeta("appendedTransaction", first);
+  else closeHistory(tr);
+  return tr;
+}
+
+/** Whether a host's filter, such as the issue page's row hold, lets every one of `parts` through,
+ * each built and applied on a probe state after the ones before it. */
+function partsApply(
+  state: EditorState,
+  parts: readonly EditPart[],
+  prepare: (tr: Transaction) => void
+): boolean {
+  let probe = state;
+  let first: Transaction | undefined;
+  for (const part of parts) {
+    const tr = buildPart(probe, part, prepare, first);
+    if (tr === undefined) continue;
+    const applied = probe.applyTransaction(tr);
+    if (applied.transactions.length === 0) return false;
+    probe = applied.state;
+    first ??= tr;
   }
-  return part;
+  return true;
+}
+
+/** Close the shared typing group, then dispatch each of `parts`, built on the editor's own state:
+ * a plugin view, such as the derived heading IDs, can dispatch between two of them, and an
+ * appended transaction, such as a table repair, can move what follows. The shared history takes
+ * them as one step however long they run. */
+function dispatchParts(
+  view: EditorView,
+  parts: readonly EditPart[],
+  prepare: (tr: Transaction) => void
+): void {
+  closeSharedUndoStep(view);
+  const manager = sharedManagerOf(view);
+  const timeout = manager?.captureTimeout;
+  if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
+  try {
+    let first: Transaction | undefined;
+    for (const part of parts) {
+      const tr = buildPart(view.state, part, prepare, first);
+      if (tr === undefined) continue;
+      view.dispatch(tr);
+      first ??= tr;
+    }
+  } finally {
+    if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
+  }
+}
+
+/** Each step of the move `tr` as a part of its own; the last holds `tr`'s selection. */
+function moveParts(tr: Transaction): EditPart[] {
+  return tr.steps.map((step, index) => (state) => {
+    const part = state.tr.step(step);
+    if (index === tr.steps.length - 1) {
+      part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
+      // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
+      if (tr.scrolledIntoView) part.scrollIntoView();
+    }
+    return part;
+  });
 }
 
 /** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
@@ -112,28 +172,14 @@ function dispatchMove(
   tr: Transaction,
   localHistory: boolean
 ): MoveBack[] | undefined {
-  let probe = view.state;
-  let probeFirst: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(probe, tr, index, localHistory, probeFirst);
-    const applied = probe.applyTransaction(part);
-    if (applied.transactions.length === 0) return undefined;
-    probe = applied.state;
-    probeFirst ??= part;
-  }
+  const parts = moveParts(tr);
+  const prepare = (part: Transaction) => part.setMeta("addToHistory", localHistory);
+  if (!partsApply(view.state, parts, prepare)) return undefined;
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folds = captureFolds(view.state);
   // Only a move that applies closes the shared typing group before its writes.
-  closeSharedUndoStep(view);
-  // Each part is built again on the editor's own state: a plugin view, such as the derived
-  // heading IDs, can dispatch between the cut and the paste.
-  let first: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first);
-    view.dispatch(part);
-    first ??= part;
-  }
+  dispatchParts(view, parts, prepare);
   // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
   return inverse;
@@ -601,43 +647,20 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   separateUndoStep(view);
 }
 
-/** `dispatchAsOwnUndoStep` for an edit whose steps must reach Yjs one at a time: each step of
- * `tr` is a transaction of its own, built again on the editor's state, `prepare`d, the last with
- * `tr`'s selection, and all of them one step of both histories. Where a host's filter refuses
- * any of them, nothing is dispatched. */
-export function dispatchEachStepAsOwnUndoStep(
+/** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
+ * a transaction of its own, `prepare`d, and all of them one step of both histories. Where a host's
+ * filter refuses any of them, nothing is dispatched. */
+export function dispatchPartsAsOwnUndoStep(
   view: EditorView,
-  tr: Transaction,
-  prepare: (part: Transaction) => void
+  parts: readonly EditPart[],
+  prepare: (tr: Transaction) => void
 ): void {
-  if (view.isDestroyed || !view.editable) return;
-  const part = (state: EditorState, index: number, first: Transaction | undefined) => {
-    const each = state.tr.step(tr.steps[index]);
-    prepare(each);
-    if (first) each.setMeta("appendedTransaction", first);
-    else closeHistory(each);
-    if (index === tr.steps.length - 1 && tr.selectionSet) {
-      each.setSelection(Selection.fromJSON(each.doc, tr.selection.toJSON()));
-    }
-    return each;
-  };
-  let probe = view.state;
-  let probeFirst: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const each = part(probe, index, probeFirst);
-    const applied = probe.applyTransaction(each);
-    if (applied.transactions.length === 0) return;
-    probe = applied.state;
-    probeFirst ??= each;
+  if (view.isDestroyed || !view.editable || !partsApply(view.state, parts, prepare)) return;
+  try {
+    dispatchParts(view, parts, prepare);
+  } finally {
+    separateUndoStep(view);
   }
-  closeSharedUndoStep(view);
-  let first: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const each = part(view.state, index, first);
-    view.dispatch(each);
-    first ??= each;
-  }
-  separateUndoStep(view);
 }
 
 /**

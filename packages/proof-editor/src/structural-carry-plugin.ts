@@ -5,17 +5,14 @@
  * what each carries as ProseMirror nodes there, so content the schema refuses fails that
  * transaction's reading alone. Write their carry in one microtask after cleanup: compensating
  * deletes by item id without history, then runs, attributes and blocks through `view.dispatch`,
- * each step in a dispatch of its own, with history, as one Undo step. The progressive writer handles that dispatch until the binding adopts; direct Yjs
- * deletes wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row
- * hold allows the dispatch's STRUCTURAL_CARRY_TR_META because the carried text was the person's
- * own.
+ * with history, one dispatch per step and all of them one Undo step. The progressive writer
+ * handles those dispatches until the binding adopts; direct Yjs deletes wait for adoption because
+ * the progressive writer skips ySyncPluginKey's origin. The row hold allows the dispatches'
+ * STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
- * synchronous dispatch: mark an existing Yjs transaction immediately, or arm a slot for
- * beforeTransaction, which a promotion's first local transaction takes and every local
- * transaction of a carry's write takes, since a carry dispatches each step alone. Clear that slot
- * in finally, even when no write ran. A carry marker names only its deleted item ids; a promotion
- * marker names only its dispatch's client-clock range.
+ * synchronous dispatch, as its comment says. A carry marker names only its deleted item ids; a
+ * promotion marker names only its dispatch's client-clock range.
  * Other edits sharing an outer Yjs transaction keep their own classification.
  *
  * Keep every client id Yjs gives this open page. Restored edits from an earlier page are not
@@ -28,14 +25,14 @@
  */
 
 import type { Attrs, Mark, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import { type EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
-import { dispatchEachStepAsOwnUndoStep } from "./shared-undo";
+import { dispatchPartsAsOwnUndoStep, type EditPart } from "./shared-undo";
 import {
   type AttributeCarry,
   type CarriedNode,
@@ -391,23 +388,28 @@ export class StructuralCarry {
   }
 
   /**
-   * Writes `work` in one ProseMirror transaction: each run at its anchor in the textblock with its
-   * target's block id, each attribute value, and each block at its index in its parent; with the
-   * caret after a run it stood in. Work whose target the editor does not hold waits while the
-   * progressive build draws the document, and is dropped once the binding has it all.
+   * Writes `work` in parts dispatched one at a time, all one Undo step: each run at its anchor in
+   * the textblock with its target's block id, each attribute value, and each block at its index
+   * in its parent; with the caret after a run it stood in. Work whose target the editor does not
+   * hold waits while the progressive build draws the document, and is dropped once the binding
+   * has it all.
    */
   private write(work: CarryWork): void {
     const { view } = this;
-    const tr = view.state.tr;
     const wanted = new Set<string>();
     for (const { targetBlockId } of work.units) wanted.add(targetBlockId);
     for (const { blockId } of work.attributes) wanted.add(blockId);
     for (const { parentBlockId } of work.blocks) wanted.add(parentBlockId);
     if (wanted.size === 0) return;
-    const found = blocksById(tr.doc, wanted);
+    const found = blocksById(view.state.doc, wanted);
     const missing: { units: AnchoredUnit[]; attributes: AttributeCarry[]; blocks: PlacedBlocks[] } =
       { attributes: [], blocks: [], units: [] };
-    let caret: { pos: number; offset: number } | undefined;
+    // Each part finds its block again by id on the state the parts before it left, since a part's
+    // appended transaction, such as a table repair, can move what follows.
+    const parts: EditPart[] = [];
+    const blockIn = (state: EditorState, blockId: string) =>
+      blocksById(state.doc, new Set([blockId])).get(blockId);
+    let caret: { blockId: string; offset: number } | undefined;
     for (const unit of work.units) {
       const at = found.get(unit.targetBlockId);
       if (at === undefined || !at.node.isTextblock) {
@@ -427,8 +429,13 @@ export class StructuralCarry {
       let added = 0;
       for (const { nodes, offset } of placed) {
         const length = nodes.reduce((sum, node) => sum + node.nodeSize, 0);
-        tr.insert(tr.mapping.map(at.pos + 1 + offset), nodes);
-        spans.push([offset + added, offset + added + length]);
+        const place = offset + added;
+        parts.push((state) => {
+          const target = blockIn(state, unit.targetBlockId);
+          if (target === undefined || !target.node.isTextblock) return undefined;
+          return state.tr.insert(target.pos + 1 + place, nodes);
+        });
+        spans.push([place, place + length]);
         added += length;
       }
       if (caret === undefined && work.caret?.blockId === unit.targetBlockId && spans.length > 0) {
@@ -437,8 +444,8 @@ export class StructuralCarry {
         // after it; elsewhere it keeps its offset, the target reading as the unit did.
         const span = spans.find(([start, end]) => start < offset && offset <= end);
         caret = {
+          blockId: unit.targetBlockId,
           offset: Math.min(span === undefined ? offset : span[1], size + added),
-          pos: at.pos,
         };
       }
     }
@@ -448,22 +455,38 @@ export class StructuralCarry {
         missing.attributes.push(attribute);
         continue;
       }
-      if (!(attribute.key in at.node.attrs)) continue;
-      const { key, value } = attribute;
-      tr.setNodeAttribute(tr.mapping.map(at.pos), key, value);
+      const { blockId, key, value } = attribute;
+      if (!(key in at.node.attrs)) continue;
+      parts.push((state) => {
+        const holder = blockIn(state, blockId);
+        return holder === undefined ? undefined : state.tr.setNodeAttribute(holder.pos, key, value);
+      });
     }
+    // The children each parent gains from the blocks written before, by index.
+    const gained = new Map<string, { index: number; count: number }[]>();
     for (const block of work.blocks) {
       const at = found.get(block.parentBlockId);
       if (at === undefined) {
         missing.blocks.push(block);
         continue;
       }
-      const { nodes } = block;
+      const { nodes, parentBlockId } = block;
       if (nodes.length === 0) continue;
-      let pos = at.pos + 1;
-      const index = Math.min(block.index, at.node.childCount);
-      for (let child = 0; child < index; child += 1) pos += at.node.child(child).nodeSize;
-      tr.insert(tr.mapping.map(pos), nodes);
+      const before = gained.get(parentBlockId) ?? [];
+      const index =
+        Math.min(block.index, at.node.childCount) +
+        before
+          .filter((each) => each.index <= block.index)
+          .reduce((sum, { count }) => sum + count, 0);
+      gained.set(parentBlockId, [...before, { count: nodes.length, index: block.index }]);
+      parts.push((state) => {
+        const parent = blockIn(state, parentBlockId);
+        if (parent === undefined) return undefined;
+        let pos = parent.pos + 1;
+        const end = Math.min(index, parent.node.childCount);
+        for (let child = 0; child < end; child += 1) pos += parent.node.child(child).nodeSize;
+        return state.tr.insert(pos, nodes);
+      });
     }
     if (!this.isAdopted) {
       const { attributes, blocks, units } = missing;
@@ -471,15 +494,21 @@ export class StructuralCarry {
         this.waitingWork.push({ attributes, blocks, caret: undefined, units });
       }
     }
-    if (!tr.docChanged) return;
-    if (caret !== undefined) {
-      const textblock = tr.mapping.map(caret.pos);
-      tr.setSelection(TextSelection.create(tr.doc, textblock + 1 + caret.offset));
+    if (parts.length === 0) return;
+    const at = caret;
+    if (at !== undefined) {
+      parts.push((state) => {
+        const textblock = blockIn(state, at.blockId);
+        if (textblock === undefined) return undefined;
+        return state.tr.setSelection(
+          TextSelection.create(state.doc, textblock.pos + 1 + at.offset)
+        );
+      });
     }
     // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
     // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.
     this.marker.mark("carry", () =>
-      dispatchEachStepAsOwnUndoStep(view, tr, (part) =>
+      dispatchPartsAsOwnUndoStep(view, parts, (part) =>
         part.setMeta(STRUCTURAL_CARRY_TR_META, true)
       )
     );
@@ -494,11 +523,11 @@ export class StructuralCarry {
 }
 
 /**
- * Marks the Yjs writes of a carry or a promotion (`mark`), as the module's comment says: in an
- * open transaction at once, with what the write itself did; otherwise through a slot that the
- * first local transaction begun during a promotion's write takes, and every one begun during a
- * carry's, filled in before its observers run, which is before every `afterTransaction` listener
- * reads it.
+ * Marks the Yjs writes of a carry or a promotion (`mark`): in an open transaction at once, with
+ * what the write itself did; otherwise through a slot that the first local transaction begun
+ * during a promotion's write takes, and every one begun during a carry's, since a carry
+ * dispatches each step alone, filled in before its observers run, which is before every
+ * `afterTransaction` listener reads it. `mark` clears the slot in finally, even when no write ran.
  */
 class WriteMarker {
   private slot: "carry" | "promotion" | undefined;

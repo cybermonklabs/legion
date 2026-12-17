@@ -8,7 +8,11 @@ import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "y-prosemi
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
-import { EditorUndoManager, sharedUndoBatchPlugin } from "../src/shared-undo";
+import {
+  dispatchPartsAsOwnUndoStep,
+  EditorUndoManager,
+  sharedUndoBatchPlugin,
+} from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { checkListKeyCarets, type Item, itemsOf, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
@@ -21,7 +25,7 @@ import {
   TABLE_DOCUMENT,
   tableContext,
 } from "./table-actions";
-import { endOfParagraph, type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { endOfParagraph, LOCAL_UNDO, type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const DOCUMENT = "Alpha\n\nBravo";
 
@@ -243,6 +247,50 @@ test("U6: two table actions and immediate typing undo in three separate steps", 
     SHARED_UNDO
   );
 });
+
+/** The position `offset` characters into the first textblock of `doc` whose text starts with `text`. */
+function inTextblock(doc: Node, text: string, offset: number): number {
+  let found: number | undefined;
+  doc.descendants((node, pos) => {
+    if (found !== undefined) return false;
+    if (node.isTextblock && node.textContent.startsWith(text)) found = pos + 1 + offset;
+    return !node.isTextblock;
+  });
+  if (found === undefined) throw new Error(`no textblock starts with ${text}`);
+  return found;
+}
+
+for (const [undo, options] of [
+  ["shared", SHARED_UNDO],
+  ["local", LOCAL_UNDO],
+] as const) {
+  // The table's body row lacks a cell, so the first part's edit, the first local edit of the
+  // table, appends the repair that fills it and moves the text after the table.
+  test(`U21: an edit's parts land where a repair the first appended moved the text after it, and one ${undo} Undo takes them back`, async () => {
+    await withTwoEditors(
+      "| H1 | H2 |\n| --- | --- |\n| a |\n\nafter text",
+      (room) => {
+        const { alice, sync } = room;
+        const texts = () => alice.state.doc.content.content.map((node) => node.textContent);
+        const before = texts();
+        dispatchPartsAsOwnUndoStep(
+          alice,
+          [
+            (state) => state.tr.insertText("X", inTextblock(state.doc, "H1", 2)),
+            (state) => state.tr.insertText("Y", inTextblock(state.doc, "after", 5)),
+          ],
+          () => {}
+        );
+        sync();
+        expect(texts()).toEqual(["H1XH2a", "afterY text"]);
+        expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
+        sync();
+        expect(texts()).toEqual(before);
+      },
+      options
+    );
+  });
+}
 
 test("U7: a second Mod+Z on the emptied shared stack is taken and leaves ProseMirror history alone", async () => {
   await withTwoEditors(
