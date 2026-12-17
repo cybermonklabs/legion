@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -97,12 +96,6 @@ jobs:
       - run: ` + handoverHoldCommand + `
 `
 
-// gitBlobSHA is the object id git gives a file's content.
-func gitBlobSHA(content string) string {
-	sum := sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content))
-	return hex.EncodeToString(sum[:])
-}
-
 // handoverRun drives the scratch repository. c holds GH_TOKEN (App 5341240) for every commit, pull
 // request, check run, entry and removal; rc holds GH_RULESET_TOKEN for the ruleset alone.
 type handoverRun struct {
@@ -195,7 +188,7 @@ func (h *handoverRun) pull(number int) (handoverPull, bool) {
 
 // setRuleset writes the merge-queue ruleset's required checks and its entries to build and to
 // merge, and records them as read back.
-func (h *handoverRun) setRuleset(ctx context.Context, want []requiredCheck, build, merge int) error {
+func (h *handoverRun) setRuleset(ctx context.Context, want []handoverCheck, build, merge int) error {
 	path := fmt.Sprintf("/repos/%s/rulesets/%d", h.repo, h.rulesetID)
 	var raw map[string]any
 	if err := h.rc.get(ctx, path, &raw); err != nil {
@@ -254,7 +247,7 @@ func (h *handoverRun) setRuleset(ctx context.Context, want []requiredCheck, buil
 				if check.IntegrationID != nil {
 					app = *check.IntegrationID
 				}
-				s.Required = append(s.Required, requiredCheck{check.Context, app})
+				s.Required = append(s.Required, handoverCheck{check.Context, app})
 			}
 		case "merge_queue":
 			if rule.Parameters.MaxBuild != nil && rule.Parameters.MaxMerge != nil {

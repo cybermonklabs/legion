@@ -99,8 +99,8 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
 		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times", "5 minutes after its last entry"}},
 		{"handover", []string{"producer", "cutover", "rollback", "queue sizes", "queue reads", "scratch", "wrong-order", "entry-ahead", "drain-from-head", "keep-settings"}},
-		{"required-set", []string{"ruleset", "pr-title", "legion-verdict", "merge-bot", "private-names"}},
-		{"writer", []string{"queue", "journal", "bypass", "timelines"}},
+		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
+		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

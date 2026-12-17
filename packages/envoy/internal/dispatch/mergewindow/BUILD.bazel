@@ -36,6 +36,11 @@ go_library(
     ],
 )
 
+# The test mergewindow_check_states_test runs; mergewindow_test skips it.
+CHECK_STATES_TESTS = [
+    "TestForwardMergeOnly",
+]
+
 go_test(
     name = "mergewindow_test",
     srcs = [
@@ -77,6 +82,12 @@ go_test(
         "window_caller_test.go",
         "window_test.go",
     ],
+    # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
+    # package runs it once.
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -100,14 +111,19 @@ go_test(
     ],
 )
 
-# The check-states job's unit (envoy-go/check-states): the forward-merge test a check names that
-# job for, under one name at every head. mergewindow_test runs it too.
+# The forward-merge test a check names, under one name at every head, and its one run in a CI run:
+# mergewindow_test skips it. Its tests link storetest, so it requires the transaction-id gap
+# judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
+# check.state_changed contract, so a change to the contract selects it. It starts
+# mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
     of = "mergewindow_test",
     args = [
         "-test.run",
-        anchored(["TestForwardMergeOnly"]),
+        anchored(CHECK_STATES_TESTS),
     ],
+    data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
 )

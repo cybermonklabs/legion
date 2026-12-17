@@ -133,7 +133,7 @@ func role(r string) func(handoverStep) bool {
 	return func(s handoverStep) bool { return s.Kind == "role" && s.Role == r }
 }
 
-func rules(required []requiredCheck, build, merge int) func(handoverStep) bool {
+func rules(required []handoverCheck, build, merge int) func(handoverStep) bool {
 	return func(s handoverStep) bool {
 		return s.Kind == "ruleset" && slices.Equal(s.Required, required) && s.Build == build && s.Merge == merge
 	}
@@ -176,14 +176,14 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 			h.insert(h.find(0, 0, act("remove", h.part("foreign", 0))), handoverStep{Kind: "role", Role: "stage"})
 		}},
 		{name: "cutover's required checks", fault: "the cutover's required checks are [extra merge-bot pr-title], want [merge-bot pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, cutoverChange)].Required = []requiredCheck{{"extra", 0}, {"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
+			h.r.Steps[h.find(0, 0, cutoverChange)].Required = []handoverCheck{{"extra", 0}, {"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
 		}},
 		{name: "required checks at the start", fault: "the run started with the required checks [ci-ok], want [ci-ok pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(0, 0, kind("ruleset"))].Required = []requiredCheck{{"ci-ok", githubActionsAppID}}
+			h.r.Steps[h.find(0, 0, kind("ruleset"))].Required = []handoverCheck{{"ci-ok", githubActionsAppID}}
 		}},
 		{name: "another required change", fault: "neither the cutover's nor the rollback's change", plant: func(h handoverSteps) {
 			i := h.find(0, 0, cutoverChange)
-			h.insert(i+1, handoverStep{Kind: "ruleset", Required: []requiredCheck{{"merge-bot", queueWriterAppID}}, Build: buildBefore, Merge: mergeBefore})
+			h.insert(i+1, handoverStep{Kind: "ruleset", Required: []handoverCheck{{"merge-bot", queueWriterAppID}}, Build: buildBefore, Merge: mergeBefore})
 		}},
 		{name: "entry before the required checks", fault: "#2 entered before the run set the required checks", plant: func(h handoverSteps) {
 			h.delete(h.find(0, 0, kind("ruleset")))
@@ -353,7 +353,7 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 			h.r.Steps[read].Queue = []queuedEntry{{Number: h.part("drain", 0)}}
 		}},
 		{name: "required checks at the return of ci-ok", fault: "are [ci-ok], want [ci-ok pr-title]", plant: func(h handoverSteps) {
-			h.r.Steps[h.find(1, 0, ciOkBack)].Required = []requiredCheck{{"ci-ok", githubActionsAppID}}
+			h.r.Steps[h.find(1, 0, ciOkBack)].Required = []handoverCheck{{"ci-ok", githubActionsAppID}}
 		}},
 		{name: "no cutover pull request", fault: "the record names no cutover pull request", plant: func(h handoverSteps) {
 			for i := range h.r.PullRequests {

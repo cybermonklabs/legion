@@ -16,13 +16,11 @@ import (
 // first rollback comes after max_entries_to_build alone went to 50, the second after both did. The
 // check reads the run's record.
 
-const githubActionsAppID int64 = 15368
-
 var (
 	// requiredBeforeCutover is legion's required set before the cutover and after its rollback.
-	requiredBeforeCutover = []requiredCheck{{"ci-ok", githubActionsAppID}, {"pr-title", githubActionsAppID}}
+	requiredBeforeCutover = []handoverCheck{{"ci-ok", githubActionsAppID}, {"pr-title", githubActionsAppID}}
 	// requiredAfterCutover is the cutover's required set (spec, "Required checks and the one writer").
-	requiredAfterCutover = []requiredCheck{{"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
+	requiredAfterCutover = []handoverCheck{{"merge-bot", queueWriterAppID}, {"pr-title", githubActionsAppID}}
 )
 
 // The queue's sizes: ruleset 12331919's before the cutover, and each raised one.
@@ -73,7 +71,7 @@ type handoverPull struct {
 type handoverStep struct {
 	At       time.Time       `json:"at"`
 	Kind     string          `json:"kind"`
-	Required []requiredCheck `json:"required,omitempty"`
+	Required []handoverCheck `json:"required,omitempty"`
 	Build    int             `json:"max_entries_to_build,omitempty"`
 	Merge    int             `json:"max_entries_to_merge,omitempty"`
 	Role     string          `json:"role,omitempty"`
@@ -83,13 +81,14 @@ type handoverStep struct {
 	Queue    []queuedEntry   `json:"queue,omitempty"`
 }
 
-// requiredCheck is one required check of the ruleset and the App it pins, 0 for none.
-type requiredCheck struct {
+// handoverCheck is one required check as a handover step records it: its context and the App it
+// pins, 0 for none.
+type handoverCheck struct {
 	Context string `json:"context"`
 	App     int64  `json:"app,omitempty"`
 }
 
-func (c requiredCheck) String() string { return c.Context }
+func (c handoverCheck) String() string { return c.Context }
 
 // handoverGroup is one merge group the run saw and every check run on it, read after the run.
 type handoverGroup struct {
@@ -98,14 +97,14 @@ type handoverGroup struct {
 	Checks  []checkRun `json:"checks"`
 }
 
-func sortedRequired(checks []requiredCheck) []requiredCheck {
+func sortedRequired(checks []handoverCheck) []handoverCheck {
 	out := slices.Clone(checks)
-	slices.SortFunc(out, func(a, b requiredCheck) int { return strings.Compare(a.Context, b.Context) })
+	slices.SortFunc(out, func(a, b handoverCheck) int { return strings.Compare(a.Context, b.Context) })
 	return out
 }
 
-func requires(checks []requiredCheck, name string) bool {
-	return slices.ContainsFunc(checks, func(c requiredCheck) bool { return c.Context == name })
+func requires(checks []handoverCheck, name string) bool {
+	return slices.ContainsFunc(checks, func(c handoverCheck) bool { return c.Context == name })
 }
 
 func numbers(entries []queuedEntry) []int {
@@ -139,7 +138,7 @@ type handoverJudge struct {
 	seen  map[string]bool
 	pulls map[int]handoverPull
 	// The ruleset as the steps leave it.
-	required     []requiredCheck
+	required     []handoverCheck
 	build, merge int
 	role         string
 	byBot        map[int]bool
@@ -162,7 +161,7 @@ type handoverJudge struct {
 	// returns counts the returns of ci-ok.
 	rollbacks         [][2]int
 	cutovers, returns int
-	needs             map[string]map[requiredCheck]bool
+	needs             map[string]map[handoverCheck]bool
 	groupOrder        []string
 	members           map[string][]int
 	owner             map[string]int // each merge group's own entry: the last entry it holds
@@ -190,7 +189,7 @@ func (j *handoverJudge) unread(format string, args ...any) {
 // need adds the required checks in force to a queued merge group's needs.
 func (j *handoverJudge) need(group string) {
 	if j.needs[group] == nil {
-		j.needs[group] = map[requiredCheck]bool{}
+		j.needs[group] = map[handoverCheck]bool{}
 		j.groupOrder = append(j.groupOrder, group)
 	}
 	for _, check := range j.required {
@@ -290,7 +289,7 @@ func (j *handoverJudge) sizesChange(s handoverStep, at string) {
 	}
 }
 
-func (j *handoverJudge) cutoverChange(next []requiredCheck) {
+func (j *handoverJudge) cutoverChange(next []handoverCheck) {
 	if !slices.Equal(next, requiredAfterCutover) {
 		j.fail("the cutover's required checks are %v, want %v", next, requiredAfterCutover)
 	}
@@ -315,7 +314,7 @@ func (j *handoverJudge) cutoverChange(next []requiredCheck) {
 	j.foreignRemoved, j.drainedWithOthers, j.staged = false, false, false
 }
 
-func (j *handoverJudge) ciOkBack(s handoverStep, next []requiredCheck, at string) {
+func (j *handoverJudge) ciOkBack(s handoverStep, next []handoverCheck, at string) {
 	if !slices.Equal(next, requiredBeforeCutover) {
 		j.fail("the required checks at %s are %v, want %v", at, next, requiredBeforeCutover)
 	}
@@ -503,7 +502,7 @@ func (j *handoverJudge) queueStep(s handoverStep) {
 }
 
 func checkHandover(r *handoverRecord, _ options) result {
-	j := &handoverJudge{seen: map[string]bool{}, pulls: map[int]handoverPull{}, byBot: map[int]bool{}, enteredBy: map[int]string{}, needs: map[string]map[requiredCheck]bool{}, members: map[string][]int{}, owner: map[string]int{}, lastGroup: map[int]string{}, revertEntries: map[int]int{}, revertLeft: map[int]int{}}
+	j := &handoverJudge{seen: map[string]bool{}, pulls: map[int]handoverPull{}, byBot: map[int]bool{}, enteredBy: map[int]string{}, needs: map[string]map[handoverCheck]bool{}, members: map[string][]int{}, owner: map[string]int{}, lastGroup: map[int]string{}, revertEntries: map[int]int{}, revertLeft: map[int]int{}}
 	entries, reads := 0, 0
 	for _, s := range r.Steps {
 		switch s.Kind {
@@ -628,12 +627,12 @@ func (j *handoverJudge) complete(r *handoverRecord, groups map[string]handoverGr
 
 // producedBy is whether run is a producer of check on the merge group: any status counts, since a
 // group the run removed may never finish its checks.
-func producedBy(run checkRun, sha string, check requiredCheck) bool {
+func producedBy(run checkRun, sha string, check handoverCheck) bool {
 	return run.Name == check.Context && run.HeadSHA == sha && (check.App == 0 || run.App.ID == check.App)
 }
 
 // landed fails unless the pull request merged with each of want passed on its own merge group.
-func (j *handoverJudge) landed(what string, p handoverPull, groups map[string]handoverGroup, want []requiredCheck) {
+func (j *handoverJudge) landed(what string, p handoverPull, groups map[string]handoverGroup, want []handoverCheck) {
 	if p.MergedAt == nil {
 		j.fail("the %s #%d did not merge", what, p.Number)
 		return
