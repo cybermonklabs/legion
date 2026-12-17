@@ -101,10 +101,12 @@ type windowApprovalCheckRead struct {
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
 // that branch's head, the names its rulesets require (status-check contexts and code-scanning
-// tools), and when the reconcile's last complete read of it began.
+// tools), what their pull_request rules require of reviews, and when the reconcile's last complete
+// read of it began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
+	Reviews                      mergewindow.ReviewRules
 	ReadAt                       time.Time
 }
 
@@ -128,7 +130,9 @@ type WindowRepository struct {
 // link is its own URL, read only where its head row names no issue, in the statement that reads
 // the head row (windowLinkedFrom): only Attributor.LoadWindowSnapshot's read reads it, which ranks
 // the pull request by that issue where a read decided the row names none and no link's read is
-// owed (windowIssueKey), and ReadWindow's leaves it nil.
+// owed (windowIssueKey), and ReadWindow's leaves it nil. files are its changed files as the
+// reconcile last read them at its head row's head and base, filesRead whether such a read is
+// recorded, and filesUnread why it is no read of them, "" where it is one (readWindowCodeOwners).
 type WindowPullRequest struct {
 	Head          PullRequestHead
 	LinkReadOwed  bool
@@ -138,6 +142,9 @@ type WindowPullRequest struct {
 	cross         *bool
 	closedRead    bool
 	linkedFrom    *string
+	files         []string
+	filesRead     bool
+	filesUnread   string
 }
 
 // WindowRead is ReadWindow's answer: the repository's row (nil before the reconcile's first
@@ -145,7 +152,8 @@ type WindowPullRequest struct {
 // queue as the last read of it found it, front first, with when that read began (QueueReadAt, nil
 // before the first read recorded one). ApprovalCheck is the deployment's approval check the read
 // took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
-// took none, as ReadWindow does.
+// took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
+// owners, nil where none is recorded.
 type WindowRead struct {
 	Repository    *WindowRepository
 	PullRequests  []WindowPullRequest
@@ -153,6 +161,7 @@ type WindowRead struct {
 	Queue         []mergewindow.QueueEntry
 	QueueReadAt   *time.Time
 	ApprovalCheck mergewindow.ApprovalCheck
+	CodeOwners    *WindowCodeOwners
 }
 
 // unreadEdit is the SQL of a facts row's unread array with the names of the text[] parameter add
@@ -617,7 +626,8 @@ func windowReviewer(login string) string {
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
-// the open merge groups and the merge queue the last queue read recorded (merge_window_queues). It
+// the open merge groups, the merge queue the last queue read recorded (merge_window_queues), and
+// the code owners the reconcile last read, with each pull request's files (readWindowCodeOwners). It
 // closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
 // request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
 // every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
@@ -633,9 +643,11 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	read := WindowRead{ApprovalCheck: check}
 	var repository WindowRepository
 	err := q.QueryRow(ctx, `
-		select repo, default_branch, base_sha, required_checks, read_at
+		select repo, default_branch, base_sha, required_checks, read_at,
+			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution
 		from merge_window_repositories where repo = $1`, repo).
-		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt)
+		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
+			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution)
 	switch {
 	case err == nil:
 		read.Repository = &repository
@@ -671,6 +683,9 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 			p.SelectedLayer = found && layer == i
 			read.PullRequests = append(read.PullRequests, p)
 		}
+	}
+	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
+		return read, err
 	}
 	rows, err := q.Query(ctx, `
 		select head_sha from merge_window_merge_groups
