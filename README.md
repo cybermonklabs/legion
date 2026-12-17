@@ -4,17 +4,20 @@ Each patch here is one unit mutant of pull request #8632's R5 (a held stale-plug
 its owner past `worker_background_hours`): the smallest change of production code under
 `packages/daemon/` that gives the defect one Verification v8 control names, marked with a comment
 that opens `// Mutant <id>:`. Each applies alone to the pull request's head
-(`419f1182b09194b21ab6e05ca092d8a4f1b79b7e`, the merge of `main` `0096ac27`) with `git apply`,
+(`dbb0b742fbeec7f730a041d615ce3d818c186d52`) with `git apply`,
 and turns its named test red at its named assertion. The assertion column gives the first failure
 each test prints with the patch applied; a table-driven test prints the same line in each failing
 subtest, which the column names.
 No row is a GAP.
 
-All 36 rows were seen red at `419f1182`, each at every `file:line` its assertion column names,
-after every named test passed unpatched there: remote run `20261217T015808Z-a12279778dbe-037f`,
-of branch `legion/BET-2550.mutant-run` (`a1227977`), whose code is `419f1182`'s with a `mutants/`
-directory added. `l4i-message-refused.patch` is remade for that merge: the patch drops the same
-lines, and only a context line moved, as the merge renamed `finishRefused`'s `noReader` to
+All 36 rows were seen red at `55c42009`, the merge of `main` `6d159545` under that head, each at
+every `file:line` its assertion column names, after every named test passed unpatched there:
+remote run `20261217T025640Z-de77c69e997e-db19`, of branch `legion/BET-2550.mutant-run-55c4`
+(`de77c69e`), whose code is `55c42009`'s with a `mutants/` directory added. The head's one commit
+over `55c42009` changes a document, a contract entry's comment, an `api` test and a comment of an
+`e2e`-tagged file, none of which these `internal/daemon` tests compile.
+`l4i-message-refused.patch` is remade for the merge of `main` `0096ac27`: the patch drops the same
+lines, and only a context line moved, as that merge renamed `finishRefused`'s `noReader` to
 `follow`. The earlier runs below are where each row was first seen red.
 
 Where each row was first seen red, and why it carried to f27333cd:
