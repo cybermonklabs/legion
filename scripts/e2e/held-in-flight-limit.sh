@@ -7,8 +7,8 @@
 #   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows its session
 #      line (sessionHeldLine) exactly for the reason shown, with N the bridge's count as Dispatch stores it
 #      from the bridge's report (the agent's held_count; data-testid session-held);
-#   2. the same after the page is reloaded, and again after the bridge restart, before storage
-#      returns;
+#   2. the same after the page is reloaded, and again after the bridge restart, once the new
+#      bridge's count has stopped changing, before storage returns;
 #   3. the Send's own card shows no Retry control and no "Delivered" at each of those three;
 #   4. the line clears within 30 s once storage returns, and does not show again;
 #   5. the Send arrives once (one transcript user row, one model request whose newest user text
@@ -616,10 +616,16 @@ else
 fi
 
 begin bridge-restart
+restart_at=$(date +%s%3N)
 bridge_restart gen3
 soft_wait 120 "the bridge to log that the journal cannot be opened" journal_refused gen3 || true
 consumer_read after-bridge-restart
-soft_wait $((120 + frames / 4)) "the session line to show again before storage returns" line_is shown || true
+# The new bridge reports its count once for each frame it takes back, faster than the live view's
+# reads, so the screenshot waits for the count to stop changing and then for the line to show it.
+soft_wait $((120 + frames / 4)) "the bridge's count to hold still for 3 s after the restart" \
+  helper settled --live "$live_log" --since "$restart_at" --steady-ms 3000 || true
+soft_wait 30 "the session line to show the bridge's count" \
+  helper settled --live "$live_log" --since "$restart_at" --steady-ms 3000 --line || true
 shoot before-restore
 
 # ---- storage returns ----------------------------------------------------------------------------
