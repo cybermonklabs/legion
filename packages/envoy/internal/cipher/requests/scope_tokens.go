@@ -107,11 +107,28 @@ type scopeTokens struct {
 
 // scopeToken is one scope's token, the minter's whole answer (the slots it fills, by its value,
 // and what the permissions' cut left out), and the names whose releases it was minted for or
-// served, a reread of any of which drops it (drop).
+// served, a reread of any of which drops it (drop). check is the confirm in flight after GitHub
+// refused the token (refused), and liveAt when GitHub last confirmed the token still works.
 type scopeToken struct {
 	minted secrets.Minted
 	names  []string
+	check  *scopeCheck
+	liveAt time.Time
 }
+
+// scopeCheck is one confirm that a scope's token GitHub refused has ended, which every refusal of
+// that token while it runs waits for (refused). names is what it dropped: none unless GitHub
+// confirmed the token ended.
+type scopeCheck struct {
+	done  chan struct{}
+	names []string
+}
+
+// ConfirmAgainAfter is how long a confirm that GitHub still honours a scope's token stands: a
+// refusal of the token within it makes no new confirm. GitHub answers 401 to a call for reasons of
+// the call's own, such as a header a command appended to, and a confirm for each such call would
+// spend the installation's budget on one command's errors.
+const ConfirmAgainAfter = time.Minute
 
 // scopeFill is one mint of a scope's token, which every release of the scope that finds no live
 // token while it runs waits for (serve).
@@ -235,6 +252,69 @@ func withNames(held, names []string) []string {
 		}
 	}
 	return held
+}
+
+// refused handles GitHub's 401 to a call that carried token: when token is a scope's token this
+// broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
+// refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
+// next release of the scope mints. It answers the names the dropped token was minted for or
+// served, whose values the proxy then drops too, and none for a token it does not hold, one GitHub
+// confirmed working within ConfirmAgainAfter, or a confirm that answered 200 or nothing.
+func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
+	c.mu.Lock()
+	var key scopeKey
+	var held *scopeToken
+	for k, h := range c.held {
+		if h.minted.Value == token {
+			key, held = k, h
+			break
+		}
+	}
+	if held == nil || (!held.liveAt.IsZero() && now.Sub(held.liveAt) < ConfirmAgainAfter) {
+		c.mu.Unlock()
+		return nil
+	}
+	if check := held.check; check != nil {
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-check.done:
+			return check.names
+		}
+	}
+	check := &scopeCheck{done: make(chan struct{})}
+	held.check = check
+	c.mu.Unlock()
+
+	alive, err := confirm(ctx, token)
+
+	c.mu.Lock()
+	held.check = nil
+	switch {
+	case err != nil:
+	case alive:
+		held.liveAt = now
+	case c.held[key] == held:
+		delete(c.held, key)
+		check.names = slices.Clone(held.names)
+	}
+	c.mu.Unlock()
+	close(check.done)
+	return check.names
+}
+
+// ScopeTokenRefused is the airlock proxy's report that GitHub answered 401 to a call that carried
+// token (scopeTokens.refused, with ScopeTokenCheck as its confirm). It answers the names whose
+// held values the proxy drops, so the next call of each grant of the scope reads its grant again
+// and is served a token minted anew: what recovers a scope whose App was uninstalled and installed
+// again, which ends every token of the old installation while a fresh mint succeeds. A machine
+// with no ScopeTokenCheck drops nothing.
+func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string {
+	if m.ScopeTokenCheck == nil {
+		return nil
+	}
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), m.ScopeTokenCheck)
 }
 
 // DropScopeTokens drops the tokens this broker holds for scopes a release of name was minted for

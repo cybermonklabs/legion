@@ -303,6 +303,15 @@ func (g *GitHubStand) remember(token, owner string, repositories []string, permi
 	g.scopes[token] = githubScope{owner: owner, repositories: names, permissions: maps.Clone(permissions)}
 }
 
+// EndTokens ends every installation token the stand-in has minted, as GitHub does when an App is
+// uninstalled and installed again: each route answers such a token 401 from here on, and the
+// token route goes on minting tokens that work.
+func (g *GitHubStand) EndTokens() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.scopes)
+}
+
 func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

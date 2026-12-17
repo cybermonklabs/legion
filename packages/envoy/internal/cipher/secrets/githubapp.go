@@ -704,6 +704,35 @@ func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
+// TokenLive asks GitHub whether the installation token token still works, with the cheapest call
+// such a token can make, GET /installation/repositories?per_page=1: true for 200, false for 401
+// (GitHub ended the token: its installation was suspended, removed, or uninstalled and installed
+// again), and an error for any other answer or none, which says nothing either way. One attempt,
+// under ctx's bound: the broker asks it only once GitHub has refused the token a call carried.
+func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
+	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
+	if err != nil {
+		return false, err
+	}
+	client := m.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	answer, err := client.Do(request)
+	if err != nil {
+		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
+	}
+	defer answer.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+	switch answer.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusUnauthorized:
+		return false, nil
+	}
+	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
+}
+
 // githubRequest is a call to GitHub's API with bearer as its credential (the App's JWT, or an
 // installation token revoking itself), carrying body as JSON when it is not nil.
 func githubRequest(ctx context.Context, method, target, bearer string, body []byte) (*http.Request, error) {

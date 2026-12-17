@@ -854,6 +854,40 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		fields = append(fields, "cache", result.cache)
 	}
 	s.log.Info(callMessage, fields...)
+	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
+		s.scopeTokenRefused(r.Context(), value)
+	}
+}
+
+// scopeTokenDroppedMessage is logged, at INFO, when GitHub refused a call that carried a scope's
+// token, confirmed the token ended, and the broker dropped it (requests.Machine.ScopeTokenRefused),
+// followed by names=, the names whose values this pod dropped with it.
+const scopeTokenDroppedMessage = "airlock: GitHub ended a scope's token, which the broker dropped"
+
+// scopeTokenRefuser is a GrantSource that serves each GitHub scope one token, and drops it once
+// GitHub confirms it ended (requests.Machine).
+type scopeTokenRefuser interface {
+	ScopeTokenRefused(ctx context.Context, token string) []string
+}
+
+// scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, and drops the
+// values of every name the broker dropped the token of, so the next call of each grant of that
+// scope reads its grant again and is served a token minted anew. It runs after the call's answer
+// has reached the command, under the bound of a grant's read, whatever the command does next.
+func (s *Server) scopeTokenRefused(ctx context.Context, token string) {
+	refuser, ok := s.grants.(scopeTokenRefuser)
+	if !ok {
+		return
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.grantReadBound)
+	defer cancel()
+	names := refuser.ScopeTokenRefused(check, token)
+	for _, name := range names {
+		s.DropName(name)
+	}
+	if len(names) > 0 {
+		s.log.Info(scopeTokenDroppedMessage, "names", names)
+	}
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.

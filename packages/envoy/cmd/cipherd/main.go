@@ -1647,6 +1647,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		// secret stores, which every other release of it hands over too. Nor has the scope's token
 		// of a value-token profile behind the airlock, which every release of the scope is served.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
+		ScopeTokenCheck: githubApp.TokenLive,
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
 		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a

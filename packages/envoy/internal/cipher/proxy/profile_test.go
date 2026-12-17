@@ -125,6 +125,10 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
+func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
+	return g.machine.Load().ScopeTokenRefused(ctx, token)
+}
+
 // profileRig is the rig with a broker behind its proxy: the store, the stored App key, the GitHub
 // stand-in and the plain service its minter reaches it at, the grant source the proxy reads, and
 // one live session of the world's person, which asks for the profile.

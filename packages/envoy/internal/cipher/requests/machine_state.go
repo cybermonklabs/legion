@@ -437,6 +437,10 @@ type Machine struct {
 	// profile and the outcome: hit for a release served the token this machine held, miss for one
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
 	ScopeTokenReleases *metrics.Counter
+	// ScopeTokenCheck asks GitHub whether a scope's token it refused still works
+	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
+	// the token ended. nil drops none.
+	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
 	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
 	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a
