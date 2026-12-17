@@ -238,6 +238,11 @@ func (startup *startupState) configureRuntime() {
 	startup.met = met
 }
 
+// selectEmbedder builds the server's embedder.
+func selectEmbedder(ctx context.Context, boot bootConfig) (embed.Embedder, error) {
+	return nil, nil
+}
+
 // newDocumentService is the document service main serves the document websocket and the API's
 // documents from: built, what main made from the rest of the configuration, with every setting the
 // service takes from boot filled in and its origins beside serverURL (documentDeps). It answers

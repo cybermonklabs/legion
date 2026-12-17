@@ -92,6 +92,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
 			Description: "Set to `1` so the server builds no embedder whatever `DISPATCH_EMBEDDER` and the AWS SDK's own variables would have built: meaning search answers keyword-only and says so, and the embedding queue does nothing, for an end-to-end test process whose AWS variables address a file store rather than a model service. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_EMBEDDER_FILE", Required: "no",
+			Description: "The path of a JSON file of `{\"<text>\": [<vector>], ...}`: the server's embedder answers each text the file lists with its vector, and every other text with a unit vector derived from the text's SHA-256, in place of the embedder `DISPATCH_EMBEDDER` would build, for an end-to-end test that needs meaning search with no model service. Each vector holds 1536 finite numbers, not all zero; a file the server cannot read, or one of another shape, refuses the start. Refused beside `DISPATCH_TEST_EMBEDDER_OFF=1`. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CREATE_STAGED", Required: "no",
 			Description: "Set to `1` so a test process creates each element its manifest stages for the next version. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",

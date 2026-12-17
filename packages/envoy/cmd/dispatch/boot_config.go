@@ -264,6 +264,11 @@ type bootConfig struct {
 	// would have built: meaning search answers keyword-only and the embedding queue does nothing.
 	// Only DISPATCH_TEST_EMBEDDER_OFF=1, under the test hooks, sets it.
 	EmbedderOff bool
+	// EmbedderFile is the path of a JSON file of texts and their vectors, which the server's
+	// embedder answers from (embed.NewFile) in place of the one DISPATCH_EMBEDDER would build, so
+	// an end-to-end test searches by meaning with no model service. Only
+	// DISPATCH_TEST_EMBEDDER_FILE, under the test hooks and never beside EmbedderOff, sets it.
+	EmbedderFile string
 	// CreateStaged makes this process create each element its manifest stages for the next
 	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, under the test
 	// hooks, sets it.
