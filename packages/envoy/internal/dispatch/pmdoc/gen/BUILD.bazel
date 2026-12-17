@@ -44,6 +44,7 @@ bun_script_test(
     deadline = 600,
     directory = "packages/envoy",
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.
