@@ -1,11 +1,39 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { scriptFunctions } from "./script-functions";
 
 const scratch = temporaryDirectories("daemon-go-job");
 const root = join(import.meta.dir, "../../..");
 const runner = join(import.meta.dir, "daemon-go-job-run.sh");
+const jobScript = join(root, "scripts/e2e/daemon-go-job.sh");
+const jobFunctions = scriptFunctions(jobScript);
+
+/** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
+ *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
+ *  and none of the checkout it runs in. Returns the unpacked runner's path. */
+function stagedRunner(dir: string): string {
+  const tools = join(dir, "tools");
+  mkdirSync(tools, { recursive: true });
+  const packed = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+here=${JSON.stringify(dirname(jobScript))} root=${JSON.stringify(root)}
+${jobFunctions("daemon_go_tools_tar")}
+daemon_go_tools_tar "$1"
+tar -xf "$1" -C "$2"`,
+      "_",
+      join(dir, "tools.tar"),
+      tools,
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  if (packed.exitCode !== 0) throw new Error(`tools.tar: ${packed.stderr.toString()}`);
+  return join(tools, "daemon-go-job-run.sh");
+}
 const postgresCommand = Bun.spawnSync(
   ["bash", join(root, ".github/scripts/postgres-service-settings.sh"), "--command"],
   { stdout: "pipe", stderr: "pipe" }
@@ -34,6 +62,15 @@ function checkout(dir: string): string {
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
+  }
+  // The fetch files daemon_go_tools_tar puts in tools.tar beside the runner.
+  mkdirSync(join(repo, ".github/scripts"), { recursive: true });
+  for (const file of [
+    ".github/ci-tools.yaml",
+    ".github/scripts/ci-tools.sh",
+    ".github/scripts/fetch-ci-tool.sh",
+  ]) {
+    copyFileSync(join(root, file), join(repo, file));
   }
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
@@ -1126,6 +1163,108 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
+/**
+ * Writes a ci-tools manifest beside `dir` whose nats-server rows name release tarballs of `server`,
+ * at the github.com addresses of the real rows, which the CI_TOOLS_GITHUB_BASE seam set to
+ * `file://${release}` serves from `release`. With `wrongDigest`, each row's digest is that of
+ * other bytes. Returns the manifest's path.
+ */
+function natsManifest(dir: string, server: string, release: string, wrongDigest = false): string {
+  const rows = [
+    ["nats-server", "amd64"],
+    ["nats-server-aarch64", "arm64"],
+  ].map(([row, arch]) => {
+    const top = `nats-server-v2.15.3-linux-${arch}`;
+    mkdirSync(join(dir, "tarball", top), { recursive: true });
+    copyFileSync(server, join(dir, "tarball", top, "nats-server"));
+    const path = `nats-io/nats-server/releases/download/v2.15.3/${top}.tar.gz`;
+    mkdirSync(dirname(join(release, path)), { recursive: true });
+    const packed = Bun.spawnSync([
+      "tar",
+      "-czf",
+      join(release, path),
+      "-C",
+      join(dir, "tarball"),
+      top,
+    ]);
+    if (packed.exitCode !== 0) throw new Error(`tar: ${packed.stderr.toString()}`);
+    const bytes = wrongDigest ? Buffer.from("other bytes") : readFileSync(join(release, path));
+    const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    return `  - name: ${row}
+    version: 2.15.3
+    digest: "${digest}"
+    primary_source: github-release
+    primary: https://github.com/${path}
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+`;
+  });
+  const manifest = join(dir, "ci-tools.yaml");
+  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
+  return manifest;
+}
+
+test("the runner refuses a nats-server tarball of another digest and starts no step", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "nats-server"), "#!/bin/sh\necho 'Server is ready'\nexec sleep 30\n", {
+    mode: 0o755,
+  });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const release = join(dir, "release");
+  const manifest = natsManifest(dir, join(bin, "nats-server"), release, true);
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: true,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  const work = join(dir, "work");
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        CI_TOOLS_MANIFEST: manifest,
+        CI_TOOLS_GITHUB_BASE: `file://${release}`,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("could not be fetched");
+  expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
+  expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
+});
+
 test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -1148,9 +1287,14 @@ echo 'Listening for client connections on 127.0.0.1:4222'
 echo 'Server is ready'
 exec sleep 30`
   );
+  // The runner takes the nats-server release .github/ci-tools.yaml pins through ci-tools.sh, which
+  // holds it to that row's digest: here a manifest whose rows name tarballs of the stand-in above,
+  // served from a directory through the CI_TOOLS_GITHUB_BASE seam.
+  const release = join(dir, "release");
+  const manifest = natsManifest(dir, join(bin, "nats-server"), release);
   program(
     "go",
-    `if [ "$1" = install ]; then cp "$FAKE_NATS" "$GOBIN/nats-server"; exit 0; fi
+    `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 test -z "\${OUTPUT+x}\${INPUT+x}\${CONFIG+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
@@ -1185,22 +1329,26 @@ esac`
       ],
     })
   );
-  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
-    cwd: root,
-    env: {
-      ...process.env,
-      LEGION_EXAMPLE: "value with spaces",
-      LEGION_COMPLEX: complexEnv,
-      OUTPUT: "private-output",
-      INPUT: "private-input",
-      CONFIG: "private-config",
-      CGO_ENABLED: "0",
-      FAKE_NATS: join(bin, "nats-server"),
-      PATH: `${bin}:${process.env.PATH}`,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        LEGION_EXAMPLE: "value with spaces",
+        LEGION_COMPLEX: complexEnv,
+        OUTPUT: "private-output",
+        INPUT: "private-input",
+        CONFIG: "private-config",
+        CGO_ENABLED: "0",
+        CI_TOOLS_MANIFEST: manifest,
+        CI_TOOLS_GITHUB_BASE: `file://${release}`,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
   expect(readFileSync(join(remote, "artifacts/env.txt"), "utf8")).toBe(
@@ -1230,6 +1378,81 @@ esac`
     LEGION_EXAMPLE: "value with spaces",
     LEGION_COMPLEX: complexEnv,
   });
+});
+
+// The Job checks out REF and runs the runner from tools.tar: a REF from before the fetch helper
+// holds no .github/scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
+test("the runner fetches nats-server with the files beside it, from a checkout that has none", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const ref = join(dir, "ref");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  mkdirSync(join(ref, "packages/daemon"), { recursive: true });
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "nats-server"),
+    `#!/bin/sh
+echo 'Starting http monitor on 127.0.0.1:8222'
+echo 'Listening for client connections on 127.0.0.1:4222'
+echo 'Server is ready'
+exec sleep 30
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const release = join(dir, "release");
+  const manifest = natsManifest(dir, join(bin, "nats-server"), release);
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: true,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  const work = join(dir, "work");
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
+    {
+      cwd: ref,
+      env: {
+        ...process.env,
+        CI_TOOLS_MANIFEST: manifest,
+        CI_TOOLS_GITHUB_BASE: `file://${release}`,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(existsSync(join(ref, ".github"))).toBe(false);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(result.stdout.toString()).toContain("nats-server 2.15.3, the nats-server");
+  expect(existsSync(join(work, "bin", "nats-server"))).toBe(true);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/intake\n"
+  );
 });
 
 test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {

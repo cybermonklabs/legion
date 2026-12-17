@@ -86,6 +86,12 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"and each delete of what the document leaves is a try that names its row (store.TryWrite, lock_timeout 1 ms), its artifact row among them with its versions, stored updates, snapshots and checkpoint and the cascades and foreign key checks that delete runs (removeArtifactRow): " +
 			"a row another transaction holds, or a table it holds in access exclusive mode, rolls it back, and the removal waits for that row or table outside it (store.Pool.WaitForRefusedTry) and removes again, within artifactRemovalLockWait all told; " +
 			"then its node, its lenses and its event under the owner lock; no statement_timeout"}},
+	"internal/dispatch/api.(*server).writeAnswerAgreement": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "the ask's owner lock is held before BEGIN (beginAnswerAgreement: the owner read on the pool and read again on the held connection, one that moved held again); " +
+			"inside it reads the ask's row and its answer events by the ask's id, and inserts, updates or deletes the caller's one mark by key, a row only a mark of the same ask writes, under the same owner lock; " +
+			"the mark's statement reads the name of its personal token from agent_tokens through a cast of its id, so it reads that table whole: one row per token a person minted (POST /api/v1/me/agent-tokens, no cap, none deleted), " +
+			"about 35 rows a page, so at 0.687 ms a page read cold it reaches 5 s only past about 250,000 tokens; " +
+			"an earlier build's owner row is tried and waited for outside it (the route's held rounds); no network call; no statement_timeout"}},
 	"internal/dispatch/delivery.upsertPullRequestHeadOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms); " +
 			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.TryWrite): " +

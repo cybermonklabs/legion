@@ -239,6 +239,7 @@ func TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("closed-issue-asks", testHeldClosedIssueAskSweep)
 	t.Run("issue-ask-repair", testHeldIssueAskRepair)
 	t.Run("parent-status-fix", testHeldParentStatusFix)
+	t.Run("answer-agreement", testHeldAnswerAgreement)
 }
 
 func testHeldSubscriptionCompletion(t *testing.T) {
@@ -332,6 +333,30 @@ func testHeldWithdrawals(t *testing.T) {
 	}
 	if rows := countRows(t, database, `select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, message.ID); rows != 1 {
 		t.Fatalf("withdrawn attempts = %d, want one", rows)
+	}
+}
+
+func testHeldAnswerAgreement(t *testing.T) {
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "LOCK", "Agree with an answer", "A spec.\n")
+	askID := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, handler, askID, "alice", "Yes", nil)
+	event := answerEventIDsOf(t, database, askID)[0]
+	call, pid := oneConnectionServer(t, deps)
+	type answer struct {
+		agreement answerAgreement
+		err       error
+	}
+	got, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() answer {
+		agreement, err := call.writeAnswerAgreement(context.Background(), "alice", nil, askID, event, true)
+		return answer{agreement, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || !got.agreement.Agreed || got.agreement.AgreedAt == nil {
+		t.Fatalf("agreement = %+v, %v", got.agreement, got.err)
+	}
+	if rows := countRows(t, database, `select count(*) from answer_agreements where login = 'alice' and ask_id = $1`, askID); rows != 1 {
+		t.Fatalf("stored marks = %d, want one", rows)
 	}
 }
 
