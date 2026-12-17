@@ -35,6 +35,7 @@ locale -a > "$out/locales.txt" 2>&1
 ls "$(git --exec-path 2> /dev/null)" > "$out/git-exec-path.txt" 2>&1
 python3 -c 'import yaml; print(yaml.__version__, yaml.__file__)' > "$out/pyyaml.txt" 2>&1
 docker version --format '{{.Server.Version}} {{.Server.APIVersion}} client {{.Client.Version}}' > "$out/docker.txt" 2>&1
+{ docker compose version; docker buildx version; ls -la /usr/libexec/docker/cli-plugins /usr/local/lib/docker/cli-plugins "$HOME/.docker/cli-plugins" 2>&1; } > "$out/docker-plugins.txt" 2>&1
 id > "$out/id.txt"; getent group docker >> "$out/id.txt"; ls -ln /var/run/docker.sock >> "$out/id.txt" 2>&1
 printf '%s %s %s\n' "${ImageOS:-?}" "${ImageVersion:-?}" "$(uname -m)" > "$out/image.txt"
 echo "PATH=$PATH" >> "$out/image.txt"
