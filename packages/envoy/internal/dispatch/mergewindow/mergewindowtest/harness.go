@@ -1120,7 +1120,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, name := range g.requiredChecks {
 			checks = append(checks, map[string]string{"context": name})
 		}
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}})
+		// The merge_queue rule the merge bot reads its group's room from, with settings no
+		// harness group reaches.
+		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}},
+			map[string]any{"type": "merge_queue", "parameters": map[string]any{"max_entries_to_build": 50, "max_entries_to_merge": 50}}})
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string
