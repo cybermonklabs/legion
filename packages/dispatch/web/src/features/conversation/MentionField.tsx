@@ -34,7 +34,13 @@ import {
 } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
+import {
+  applyInsertion,
+  pickerWordsFor,
+  REF_PICKER_DEFAULT_WORDS,
+  type RefPickerInsertion,
+  type RefPickerWords,
+} from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import { replaceInTextareaOrNote } from "./textarea-edit";
@@ -223,7 +229,8 @@ export function MentionField({
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
    *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
-   *  none, the picker's own. */
+   *  none, the picker's own. What a stopped role's row says follows the box's write (`writing`,
+   *  `pickerWordsFor`). */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -251,7 +258,8 @@ export function MentionField({
     readonly nameOf: (target: string) => string;
   };
   /** This box's row of the writing list, for the write it is making now: whether a party picked
-   *  in it is told (`delivers`). */
+   *  in it is told (`delivers`), and what the picker says of a role nobody holds, which a comment
+   *  of the issue keeps its mention for (`pickerWordsFor`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -279,6 +287,9 @@ export function MentionField({
   const listboxId = useId();
   const descriptionId = useId();
   const delivered = writing.delivers;
+  // What a stopped role's row says is what this write does with its mention, read off the box's
+  // own row of the writing list, so no host chooses it apart from the write it makes.
+  const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
   const picker = useRefPicker({
     caret,
     delivers: delivered,
@@ -286,7 +297,7 @@ export function MentionField({
     issueKey,
     project,
     text: body,
-    words: pickerWords,
+    words,
   });
   /** Who this box's write is delivered to, read from the text the reader can see
    *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
@@ -536,7 +547,7 @@ export function MentionField({
           layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
-          words={pickerWords}
+          words={words}
         />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
@@ -544,7 +555,7 @@ export function MentionField({
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
       ) : null}
       {description === undefined ? null : (
