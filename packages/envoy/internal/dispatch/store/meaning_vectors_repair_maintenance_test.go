@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // TestVacuumsAndConcurrentIndexBuildsHoldNoRepair holds the owner repair's wait for older
@@ -122,7 +124,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			hold: `lock table public.repair_gate_lock in access exclusive mode`,
 			run:  `create index concurrently repair_gate_parallel_wait on public.repair_gate_parallel (public.repair_gate_wait(id))`,
 			waits: `exists (select from pg_stat_progress_create_index where pid = $1 and command = 'CREATE INDEX CONCURRENTLY')
-				and exists (select from pg_stat_activity where leader_pid = $1 and wait_event_type = 'Lock')`,
+				and exists (select from pg_stat_activity where leader_pid = $1 and ` + lockwaittest.Waiting + `)`,
 		},
 		{
 			name: "control: a CREATE INDEX in a transaction that wrote a row",
@@ -130,7 +132,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run: `begin; insert into public.repair_gate_written values (1);
 				create index repair_gate_plain_wait on public.repair_gate_plain (public.repair_gate_wait(id))`,
 			waits: `exists (select from pg_stat_progress_create_index where pid = $1 and command = 'CREATE INDEX')
-				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'Lock')`,
+				and exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
 			holds: true,
 		},
 		{
@@ -139,7 +141,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run: `begin; insert into public.repair_gate_written values (2);
 				reindex index public.repair_gate_plain_kept`,
 			waits: `exists (select from pg_stat_progress_create_index where pid = $1 and command = 'REINDEX')
-				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'Lock')`,
+				and exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
 			holds: true,
 		},
 	} {
