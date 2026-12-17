@@ -341,8 +341,10 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
 			// A short bound can end while the Cloud KMS client is still being made, before any call
 			// has a gRPC code to name; that is the same bound, read as the context's deadline.
-			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), kmsVersion(1)) ||
-				!strings.Contains(err.Error(), row.code) && !(row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)) {
+			namesWhy := func(err error) bool {
+				return strings.Contains(err.Error(), row.code) || row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)
+			}
+			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), kmsVersion(1)) || !namesWhy(err) {
 				t.Fatalf("MintKMS = %q, %v; want no token and an upstream error wrapping kmssign.ErrSign that names %s and %q", minted.Value, err, kmsVersion(1), row.code)
 			}
 			if calls, _ := r.github.take(); len(calls) != 0 {
