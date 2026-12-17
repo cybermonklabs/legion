@@ -84,6 +84,13 @@ head-check list and requires strict success, so neutral and skipped runs do not 
 print modes leave the window's policy unchanged. Both exclude the window's `merge-window` check
 and the bot's `merge-bot` check.
 
+In every mode but off, the window judges each open pull request that is not a draft, approved or
+not, and a pull request holds others by its rank only while the bot would take it at its current
+head: every fact of this section holds there, and the bot did not exclude that head. A member of
+a group the bot tests or merges holds a conflicting pull request at any rank, since it merges
+first. A fact of the bot's that the window cannot read leaves each verdict it could change not
+judged.
+
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
 each such step's newest matching run in that plan's generation must have passed and recorded
