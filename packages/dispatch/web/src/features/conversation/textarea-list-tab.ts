@@ -12,12 +12,14 @@ import {
   contentIndent,
   continuesParagraph,
   type ListMarker,
+  markerAt,
   markerLine,
   numberedMarker,
   selectionMarker,
 } from "./textarea-list-marker";
 import {
   blanksAfterEmptyItem,
+  checkedTabEdits,
   itemTabEdit,
   joinSublist,
   liftItems,
@@ -25,10 +27,11 @@ import {
   type Sublist,
   sublistOf,
 } from "./textarea-list-move";
-import { itemOpening, movedColumn } from "./textarea-list-opening";
+import { itemOpening } from "./textarea-list-opening";
 import {
   afterTaskBox,
   blockLines,
+  boxBelowMarker,
   boxOpensBelow,
   caretLineItem,
   continuedLine,
@@ -37,10 +40,9 @@ import {
   needsSpaceAt,
   ownLineItem,
   placeMarker,
-  wordsAfterBoxBelow,
   wordsPlace,
 } from "./textarea-list-place";
-import { type MovedBlock, readsBack } from "./textarea-list-readback";
+import type { MovedBlock } from "./textarea-list-readback";
 import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
 import { endingParagraph, fits, holdsBlocks, itemAt, itemLines } from "./textarea-list-tree";
 
@@ -97,17 +99,17 @@ export function listTabEdit(
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, blocks);
     if (own === undefined) return undefined;
-    const edit = itemTabEdit(text, own.start, own.found, outdent);
+    const edit = itemTabEdit(text, own.start, own.found, outdent, blocks);
     if (edit === undefined || changesNothing(edit)) return edit;
     const spaced = spaceRewrittenLines(text, edit, blocks);
-    const words = caretPastBox(text, own.found.item, own.found.quotes);
+    const words = pastBoxBelow(text, own.found.item);
     if (words === undefined || caret >= words) return spaced;
     return { ...spaced, map: (position) => spaced.map(position === caret ? words : position) };
   }
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, blocks);
   if (item === undefined) return undefined;
-  const itemEdit = itemTabEdit(text, start, item.found, outdent);
+  const itemEdit = itemTabEdit(text, start, item.found, outdent, blocks);
   if (itemEdit === undefined || changesNothing(itemEdit)) return itemEdit;
   const moved = spaceRewrittenLines(text, itemEdit, blocks);
   const words = wordsPlace(text, item.head, caret, item.found.item);
@@ -117,16 +119,17 @@ export function listTabEdit(
   return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
 }
 
-/** Where the Proof editor's caret stands at the start of the words of `item`, read inside
- *  `quotes` quotes: past the task's box that opens them on the line after a marker that nothing
- *  follows (`wordsAfterBoxBelow`) and the opening delimiters of the marks they open with
- *  (`afterOpeners`). A caret on that line before them, in its indent or in the box, goes there, as
- *  one on the marker line does. Undefined for any other item. */
-function caretPastBox(text: string, item: Item, quotes: number): number | undefined {
-  const head = selectionMarker(text, item, quotes);
+/** Where the Proof editor's caret stands at the start of the words of `item`: past the task's box
+ *  that opens them on the line after a marker that nothing follows (`boxBelowMarker`) and the
+ *  opening delimiters of the marks they open with (`afterOpeners`). A caret, or an end of a
+ *  selection, on that line before them, in its indent or in the box, goes there, as one on the
+ *  marker line does. Undefined for any other item. */
+function pastBoxBelow(text: string, item: Item): number | undefined {
+  const at = item.position?.start.offset;
+  const head = at === undefined ? undefined : markerAt(text, at);
   const first = item.children[0];
   if (head === undefined || first?.type !== "paragraph") return undefined;
-  const words = wordsAfterBoxBelow(text, item, head);
+  const words = boxBelowMarker(text, item, head)?.words;
   return words === undefined ? undefined : afterOpeners(text, first.children, words);
 }
 
@@ -207,10 +210,12 @@ function itemLineHead(
 }
 
 /** Maps a selection end before an item's words on its marker line to their start, on the next line
- *  where the marker line holds none of them (`itemWordsPlace`, of the item in `tree`), and an end
- *  in the quotes and indent before the first line of an item's later paragraph (`laterParagraph`)
- *  to that paragraph's start, as the Proof editor, which has no place in them, reads it. An end on
- *  any other line stays where it is. */
+ *  where the marker line holds none of them (`itemWordsPlace`, of the item in `tree`), an end in
+ *  the quotes and indent before the first line of an item's later paragraph (`laterParagraph`) to
+ *  that paragraph's start, and an end on the line of a task's box that opens an item's words below
+ *  a marker that nothing follows, before those words, past the box, where a caret there goes
+ *  (`pastBoxBelow`), as the Proof editor, which has no place in them, reads it. An end on any other
+ *  line stays where it is. */
 function toItemWords(
   text: string,
   offset: number,
@@ -219,7 +224,10 @@ function toItemWords(
 ): number {
   const head = itemLineHead(text, offset, items);
   if (head !== undefined) return itemWordsPlace(text, head, offset, tree);
-  const words = laterParagraph(text, lineStart(text, offset), tree)?.words.position?.start.offset;
+  const start = lineStart(text, offset);
+  const later = laterParagraph(text, start, tree)?.words.position?.start.offset;
+  const continued = later === undefined ? continuedLine(text, start, tree, true) : undefined;
+  const words = continued === undefined ? later : pastBoxBelow(text, continued.item);
   return words !== undefined && offset < words ? words : offset;
 }
 
@@ -346,8 +354,7 @@ function sinkItem(
     target.sublist = sublistOf(text, other, quotes);
   }
   const { sublist, token } = joinSublist(text, edits, target.sublist, head);
-  const column = movedColumn(head, by, token);
-  const opening = itemOpening(text, item, head, target.paragraphEnd, quotes, column);
+  const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
   const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
   if (blanks !== undefined) edits.push(blanks);
@@ -392,25 +399,27 @@ export function listSelectionTabEdit(
   );
 }
 
-/** Maps selection ends in marker lines, and in the quotes and indent before an item's later
- *  paragraph, to item words (`toItemWords`), then plans selected sibling runs from one tree and
- *  re-indents each moved subtree once. A selection of a marker alone, or of such quotes and indent
- *  alone, becomes a caret at the words and moves that item. Descendants of moved items are never
- *  revisited. Lifts adopt following siblings, and the blocks after their list in its parent item,
- *  under the last lifted item. No other line changes: where the text the key writes would read a
- *  block outside the items and blocks it moves otherwise, or would not read those at their new
- *  place with their words (`readsBack`), the key changes nothing, and the text and the selection
- *  stay as they were. The disjoint source edits share one replacement and position map, so the
- *  browser owns a single insertText and Undo. Where the key moves an item, `map` puts an end that
- *  stood before its item's words on their line where the Proof editor's caret stands, which has no
- *  place there: at their start, past the opening delimiters of the marks they open with
- *  (`afterOpeners`), so typing over the selection keeps the marker; any other end it keeps. An end
- *  at the one place of an empty item whose marker or task's box ends its line with nothing after
- *  it gets a space there and goes past it, as a caret there does, where the key moves that item
- *  (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a
- *  table or code inside an item, makes no item touched (`touchesItem`, `blockLines`), so a
- *  selection that holds only such lines is the browser's own. `tree` is the whole of `text` as the
- *  box reads it (`boxBlocks`), as for a caret (`listTabEdit`). */
+/** Maps selection ends in marker lines, in the quotes and indent before an item's later
+ *  paragraph, and before a task's box below a bare marker, to item words (`toItemWords`), then
+ *  plans selected sibling runs from one tree and re-indents each moved subtree once. A selection
+ *  of a marker alone, or of such quotes and indent alone, becomes a caret at the words and moves
+ *  that item. Descendants of moved items are never revisited. Lifts adopt following siblings, and
+ *  the blocks after their list in its parent item, under the last lifted item. Words the moves put
+ *  where GFM reads a task's box take a backslash (`checkedTabEdits`). No other line changes: where
+ *  the text the key writes would read a block outside the items and blocks it moves otherwise, or
+ *  would not read those at their new place with their words (`readsBack`), the key changes
+ *  nothing, and the text and the selection stay as they were. The disjoint source edits share one
+ *  replacement and position map, so the browser owns a single insertText and Undo. Where the key
+ *  moves an item, `map` puts an end that stood before its item's words on their line where the
+ *  Proof editor's caret stands, which has no place there: at their start, past the opening
+ *  delimiters of the marks they open with (`afterOpeners`), so typing over the selection keeps the
+ *  marker; any other end it keeps. An end at the one place of an empty item whose marker or task's
+ *  box ends its line with nothing after it gets a space there and goes past it, as a caret there
+ *  does, where the key moves that item (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list
+ *  item line, of a heading, a quote, a table or code inside an item, makes no item touched
+ *  (`touchesItem`, `blockLines`), so a selection that holds only such lines is the browser's own.
+ *  `tree` is the whole of `text` as the box reads it (`boxBlocks`), as for a caret
+ *  (`listTabEdit`). */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -532,9 +541,8 @@ function selectionTabEdit(
     replacement: "",
     start: givenFrom,
   };
-  // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
-  edits.sort((a, b) => a.start - b.start);
-  if (edits.length === 0 || !readsBack(text, edits, moved)) return still;
-  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  const checked = checkedTabEdits(text, tree, edits, moved);
+  if (checked === undefined) return still;
+  const joined = joinEdits(text, checked[0].start, checked[checked.length - 1].end, checked);
   return placed(spaceRewrittenLines(text, joined, tree));
 }

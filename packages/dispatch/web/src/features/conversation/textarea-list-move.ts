@@ -13,9 +13,11 @@ import {
   nextMarker,
   numberedMarker,
   selectionMarker,
+  TASK_BOX_WIDTH,
+  taskBoxAt,
 } from "./textarea-list-marker";
 import { itemOpening, movedColumn, type Opening } from "./textarea-list-opening";
-import { boxOpensBelow } from "./textarea-list-place";
+import { boxOpensBelow, opensItemContent } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
@@ -36,6 +38,7 @@ import {
   fits,
   holdsBlocks,
   inParagraph,
+  itemsInItems,
   type Located,
 } from "./textarea-list-tree";
 
@@ -158,9 +161,9 @@ function lineIsBlank(text: string, line: SourceLine, depth: number): boolean {
   );
 }
 
-/** Moves whole lines in [start, end) by `shift` columns at container ordinal `depth`. A partial
- *  first line belongs to the caller; blank lines move only when code or HTML holds them. A bare
- *  marker that starts at one of `bare` takes no space after it (`bareAboveBoxes`). */
+/** Moves whole lines in [start, end), the lines of `nodes`, by `shift` columns at container ordinal
+ *  `depth` (`moveLine`). A partial first line belongs to the caller; blank lines move only when
+ *  code or HTML holds them. */
 export function shiftLines(
   text: string,
   start: number,
@@ -168,7 +171,7 @@ export function shiftLines(
   shift: number,
   depth: number,
   edits: SourceEdit[],
-  bare: ReadonlySet<number> = new Set()
+  nodes: readonly Block[]
 ): void {
   if (shift === 0) return;
   let at = lineStart(text, start);
@@ -177,6 +180,7 @@ export function shiftLines(
     if (next === -1) return;
     at = next + 1;
   }
+  const bare = bareAboveBoxes(text, nodes);
   while (at < end) {
     const line = sourceLine(text, at);
     const blank = lineIsBlank(text, line, depth);
@@ -186,9 +190,7 @@ export function shiftLines(
       (!blank || line.verbatim) &&
       (!blank || line.end > (line.pieces[lastQuote]?.end ?? line.start))
     ) {
-      const last = line.pieces.at(-1);
-      const to = last?.kind === "list" && bare.has(last.start) ? last.start : line.end;
-      writeLine(line, shift, lineTarget(line, depth), edits, line.start, to);
+      moveLine(line, shift, depth, edits, bare);
     }
     const next = text.indexOf("\n", at);
     if (next === -1) break;
@@ -198,26 +200,39 @@ export function shiftLines(
 
 /** Where the markers of the items among `nodes`, at any depth, start, of each item that opens its
  *  words on the line after its marker line with the task's box GFM reads there only while nothing
- *  follows the marker (`boxOpensBelow`): a key that moves their lines keeps those markers bare,
- *  as it does the marker of the item it moves (`moveItem`). */
+ *  follows the marker (`boxOpensBelow`): a key that moves their lines keeps those markers bare
+ *  (`moveLine`), as it does the marker of the item it moves (`markerLineEnd`). */
 function bareAboveBoxes(text: string, nodes: readonly Block[]): Set<number> {
   const bare = new Set<number>();
-  const visit = (blocks: readonly Block[]) => {
-    for (const node of blocks) {
-      if (node.type === "list") {
-        for (const item of node.children) {
-          const at = item.position?.start.offset;
-          const head = at === undefined ? undefined : markerAt(text, at);
-          if (head !== undefined && boxOpensBelow(text, item, head)) bare.add(head.at);
-          visit(item.children);
-        }
-      } else if (holdsBlocks(node)) {
-        visit(node.children);
-      }
-    }
-  };
-  visit(nodes);
+  for (const { item } of itemsInItems(nodes)) {
+    const at = item.position?.start.offset;
+    const head = at === undefined ? undefined : markerAt(text, at);
+    if (head !== undefined && boxOpensBelow(text, item, head)) bare.add(head.at);
+  }
   return bare;
+}
+
+/** Writes `line`, a whole line a key moves, `shift` columns at container ordinal `depth`
+ *  (`writeLine`), where a bare marker that ends it and starts at one of `bare`, the markers of the
+ *  moved items over a task's box below (`bareAboveBoxes`), takes no space after it. */
+function moveLine(
+  line: SourceLine,
+  shift: number,
+  depth: number,
+  edits: SourceEdit[],
+  bare: ReadonlySet<number>
+): void {
+  const last = line.pieces.at(-1);
+  const to = last?.kind === "list" && bare.has(last.start) ? last.start : line.end;
+  writeLine(line, shift, lineTarget(line, depth), edits, line.start, to);
+}
+
+/** Where a key that writes the marker line of `item`, whose marker `head` reads, stops: right
+ *  before a bare marker whose item opens its words on the next line with the task's box GFM reads
+ *  there only while nothing follows the marker (`boxOpensBelow`), so it takes no space after it,
+ *  and at the line's end otherwise. */
+export function markerLineEnd(text: string, item: Item, head: ListMarker): number {
+  return boxOpensBelow(text, item, head) ? head.at : head.end;
 }
 
 /** A new marker with no words cannot keep lazy paragraph lines without their missing containers.
@@ -242,6 +257,7 @@ export function shiftLaterLines(
 ): void {
   const depth = itemDepth(text, head);
   const content = contentIndent(head);
+  const bare = bareAboveBoxes(text, item.children);
   let lazy = blankMarker;
   for (let at = text.indexOf("\n", after) + 1; at > 0 && at < end; ) {
     const line = sourceLine(text, at);
@@ -250,7 +266,7 @@ export function shiftLaterLines(
     const holders = view.quotes === quotes && view.definitions === head.definitions;
     if (!blank && lazy && (!holders || view.indent < content)) {
       if (holders) {
-        writeLine(line, content + shift - view.indent, lineTarget(line, depth), edits);
+        moveLine(line, content + shift - view.indent, depth, edits, bare);
       } else {
         const marker = sourceLine(text, head.at);
         const own = marker.start + lineView(marker, view.quotes, view.definitions).prefixEnd;
@@ -262,7 +278,7 @@ export function shiftLaterLines(
         const containers = sourceLead(marker, to, own);
         const indent = " ".repeat(content + shift + (head.needsQuoteSpace ? 1 : 0));
         const quoteSpace = view.needsQuoteSpace && nextPiece?.kind !== "quote" ? " " : "";
-        writeLine(line, -view.indent, lineTarget(line, depth), edits);
+        moveLine(line, -view.indent, depth, edits, bare);
         edits.push({
           end: line.contentStart,
           start: line.contentStart,
@@ -272,7 +288,7 @@ export function shiftLaterLines(
     } else {
       lazy = false;
       if (shift !== 0 && view.indent >= content && (!blank || line.verbatim)) {
-        writeLine(line, shift, lineTarget(line, depth), edits);
+        moveLine(line, shift, depth, edits, bare);
       }
     }
     const next = text.indexOf("\n", at);
@@ -286,7 +302,7 @@ export function shiftLaterLines(
     lineIsBlank(text, line, depth) &&
     lineView(line, quotes, head.definitions).indent >= content
   ) {
-    writeLine(line, shift, lineTarget(line, depth), edits);
+    moveLine(line, shift, depth, edits, bare);
   }
 }
 
@@ -316,15 +332,8 @@ export function moveItem(
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
   // The opening rewrites the marker line from where it starts on, so the line's own writing stops
-  // before it and puts no space after a bare marker there. Nor does a bare marker take one where
-  // its item's words open on the next line with the task's box GFM reads only while nothing
-  // follows the marker (`boxOpensBelow`).
-  const limit =
-    opening !== undefined
-      ? opening.start - 1
-      : boxOpensBelow(text, item, head)
-        ? head.at
-        : head.end;
+  // before it and puts no space after a bare marker there.
+  const limit = opening !== undefined ? opening.start - 1 : markerLineEnd(text, item, head);
   if (head.split !== undefined) {
     edits.push({
       end: head.at,
@@ -348,7 +357,7 @@ export function moveItem(
     rest = lineEndAt(text, inner);
     writeLine(sourceLine(text, inner), 0, inner, edits, inner);
   }
-  shiftLines(text, rest, end, delta, depth, edits, bareAboveBoxes(text, item.children));
+  shiftLines(text, rest, end, delta, depth, edits, item.children);
   return { column: movedColumn(head, by, token), content, end };
 }
 
@@ -603,7 +612,7 @@ function liftStep(
   // editor writes it there (`itemOpening`).
   const firstAdopted = !lifts && last !== undefined && index === last.index + 1;
   const paragraphEnd = firstAdopted ? endingParagraph(list.children[last.index]) : undefined;
-  const opening = itemOpening(text, item, head, paragraphEnd, quotes, movedColumn(head, by, token));
+  const opening = itemOpening(text, item, head, paragraphEnd, quotes);
   // A lifted item that holds nothing keeps the first item it takes in only with no blank line
   // between them.
   if (firstAdopted && list.children[last.index].children.length === 0) {
@@ -731,15 +740,7 @@ function liftBlocksAfter(
   if (takenIn !== undefined && !ended && firstIndent + shift >= takenIn.content) {
     shift = last.content - firstIndent;
   }
-  shiftLines(
-    text,
-    blocksStart,
-    blocksEnd,
-    shift,
-    itemDepth(text, parent),
-    edits,
-    bareAboveBoxes(text, after)
-  );
+  shiftLines(text, blocksStart, blocksEnd, shift, itemDepth(text, parent), edits, after);
   // The lifted item ends with the list its taken-in items stand in, or else with its own.
   const ending = takenIn?.token ?? sublistOf(text, list.children[last.index], quotes)?.last;
   const apart = apartEdits(text, after, ending, quotes);
@@ -845,14 +846,74 @@ function itemSinkPlan(
   if (!fits(found.item, found.depth + 2)) return "unchanged";
   const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
   const { token } = joinSublist(text, edits, sublistOf(text, previous, quotes), current);
-  const column = movedColumn(current, by, token);
-  const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes, column);
+  const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes);
   const placed = moveItem(text, found.item, current, by, token, edits, opening);
   if (placed === undefined) return undefined;
   const moved: MovedBlock[] = [
     { at: current.at, marker: token, to: { item: other.at, kind: "into" } },
   ];
   return { edits, end: placed.end, moved };
+}
+
+/** Whether GFM reads the bytes at `at`, where the first paragraph of the item whose marker starts
+ *  at `itemAt` opens, as a task's box at its column (`taskBoxAt`) and in its place
+ *  (`opensItemContent`), words after it or not, as the Proof editor reads a box alone there too. */
+function boxOpensItem(text: string, itemAt: number, at: number): boolean {
+  return taskBoxAt(text, at, "gfm") && opensItemContent(text, itemAt, at);
+}
+
+/** The backslashes that keep words the words GFM reads them as where `edits` of `text`, a Tab or
+ *  Shift+Tab plan's in order of `start` and apart, put them where GFM reads a task's box
+ *  (`boxOpensItem`), as the Proof editor escapes them there: one before the `[` of each box that
+ *  opens the first paragraph of an item of `tree`, at any depth, as words, where the edits take it
+ *  to a column where its tab is one column wide, as a `[\t]` box is a task's only there, or join it
+ *  onto a marker line that a blank after the marker kept it off (`itemOpening`). The box keeps its
+ *  bytes. A task's box a move makes words keeps them too, and the read-back refuses it
+ *  (`readsBack`). None where an edit rewrites the box, nor where its line holds columns of a tab its
+ *  indent cuts, which a key writes as spaces before it. */
+function boxWordsEscapes(
+  text: string,
+  tree: readonly Block[],
+  edits: readonly SourceEdit[]
+): SourceEdit[] {
+  const placed = placeAfter(edits);
+  let written: string | undefined;
+  const escapes: SourceEdit[] = [];
+  for (const { item } of itemsInItems(tree)) {
+    const first = item.children[0];
+    const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+    const itemAt = item.position?.start.offset;
+    if (at === undefined || itemAt === undefined || text[at] !== "[" || text[at + 2] !== "]") {
+      continue;
+    }
+    if (boxOpensItem(text, itemAt, at) || sourceLine(text, at).remainder > 0) continue;
+    if (edits.some((edit) => edit.start < at + TASK_BOX_WIDTH && at < edit.end)) continue;
+    written ??= editedText(text, edits);
+    // The backslash takes the `[`'s place, so a caret at the words' start stays before it, where
+    // the editor's stands.
+    if (boxOpensItem(written, placed(itemAt), placed(at))) {
+      escapes.push({ end: at + 1, start: at, text: "\\[" });
+    }
+  }
+  return escapes;
+}
+
+/** `edits`, a Tab or Shift+Tab plan of `text` that moves the blocks `moved`, in order of where
+ *  they start, with the backslashes that keep words words (`boxWordsEscapes`), for the items of
+ *  `tree`, the box's reading of `text`; undefined where they change nothing, or where the text
+ *  they write reads otherwise than the plan means it to (`readsBack`). */
+export function checkedTabEdits(
+  text: string,
+  tree: readonly Block[],
+  edits: readonly SourceEdit[],
+  moved: readonly MovedBlock[]
+): readonly SourceEdit[] | undefined {
+  // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
+  const sorted = [...edits].sort((a, b) => a.start - b.start);
+  const checked = [...sorted, ...boxWordsEscapes(text, tree, sorted)].sort(
+    (a, b) => a.start - b.start
+  );
+  return checked.length > 0 && readsBack(text, checked, moved) ? checked : undefined;
 }
 
 /** The edit Tab, or Shift+Tab where `outdent`, makes for the item `found` whose own line starts at
@@ -865,25 +926,25 @@ function itemSinkPlan(
  *  it ends with as the Proof editor writes it there (`itemOpening`). Where Tab puts the item into
  *  an empty item that holds nothing, after blank lines that end that item in CommonMark, those
  *  blank lines go, as the editor stores the item there (`blanksAfterEmptyItem`), also where the
- *  item already stands at that item's content column. No other line changes: where the text the
- *  key writes would read a block outside the items and blocks it moves otherwise, or would not
- *  read those at their new place with their words (`readsBack`), the key changes nothing, as on
- *  the first item of a list. The changes are made in order of where they start, as a key can
- *  take out blank lines before the line it moves. */
+ *  item already stands at that item's content column. Words the move puts where GFM reads a
+ *  task's box take a backslash (`boxWordsEscapes`), in `tree`, the box's reading of `text`. No
+ *  other line changes: where the text the key writes would read a block outside the items and
+ *  blocks it moves otherwise, or would not read those at their new place with their words
+ *  (`readsBack`), the key changes nothing, as on the first item of a list. The changes are made in
+ *  order of where they start, as a key can take out blank lines before the line it moves. */
 export function itemTabEdit(
   text: string,
   start: number,
   found: Located,
-  outdent: boolean
+  outdent: boolean,
+  tree: readonly Block[]
 ): ListTabEdit | undefined {
   const unchanged = { end: start, map: (position: number) => position, replacement: "", start };
   const plan = outdent ? itemLiftPlan(text, found) : itemSinkPlan(text, start, found);
   if (plan === "unchanged") return unchanged;
   if (plan === undefined) return undefined;
-  const { edits, end, moved } = plan;
-  // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
-  edits.sort((a, b) => a.start - b.start);
-  if (edits.length === 0 || !readsBack(text, edits, moved)) return unchanged;
+  const edits = checkedTabEdits(text, tree, plan.edits, plan.moved);
+  if (edits === undefined) return unchanged;
   // Blank lines taken out before the item's line start the edit there.
-  return joinEdits(text, Math.min(start, edits[0].start), end, edits);
+  return joinEdits(text, Math.min(start, edits[0].start), plan.end, edits);
 }

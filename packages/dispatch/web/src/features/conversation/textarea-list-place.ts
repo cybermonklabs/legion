@@ -281,20 +281,6 @@ export function boxBelowMarker(
   return { at, box, opening: at + box.length < lineEnd ? undefined : words, words };
 }
 
-/** Where the words of `item`, whose marker `head` reads, start past the task's box that opens
- *  them on the line after its marker line (`boxOpensBelow`), as GFM reads them (`afterTaskBox`):
- *  the Proof editor holds that box aside, and its caret has no place before those words.
- *  Undefined for any other item. */
-export function wordsAfterBoxBelow(text: string, item: Item, head: ListMarker): number | undefined {
-  const first = item.children[0];
-  const start = first?.position?.start.offset;
-  const end = first?.position?.end.offset;
-  if (start === undefined || end === undefined || !boxOpensBelow(text, item, head)) {
-    return undefined;
-  }
-  return afterTaskBox(text, start, end);
-}
-
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
  *  a task's box aside (`holdsBoxOrNothing`), and its first paragraph goes on past that line: at
  *  that paragraph's start on the next line, or, after a box alone on the marker line, `[X]`

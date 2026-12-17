@@ -6,13 +6,14 @@ import {
   holdsWords,
   interruptsParagraph,
   type ListMarker,
+  labelBeforeMarker,
   lineColumn,
   marker,
   markerLine,
   newMarkerColumns,
   quotedBlankLine,
 } from "./textarea-list-marker";
-import { itemDepth, moveItem, shiftLines, writeLine } from "./textarea-list-move";
+import { itemDepth, markerLineEnd, moveItem, shiftLines, writeLine } from "./textarea-list-move";
 import { rowsOutsideTables } from "./textarea-list-newline-escapes";
 import {
   type SplitContext,
@@ -74,9 +75,7 @@ export function splitAboveWords(text: string, context: SplitContext): SplitOutco
   const { tokenEnd } = head;
   // A footnote's label stays on its own line, with the new empty item: the split item's line under
   // it takes the definition's indent (`lead`), so no second definition starts there.
-  const labeled = sourceLine(text, start).pieces.some(
-    (piece) => piece.kind === "label" && piece.end <= head.at
-  );
+  const labeled = labelBeforeMarker(text, start, head);
   const prefix = ownLine && !labeled ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
   // A task's box on the line after a bare marker comes up onto the new marker line, as the editor
@@ -519,10 +518,12 @@ function joinedForm(
       // as its content does. The new marker took the place of the whole indent before that
       // marker, the columns a tab holds past the split item's content column included, a piece
       // with no byte at the marker's start, so only the pieces after the marker are written.
-      writeLine(sourceLine(text, itemHead.at), 0, itemHead.at, joined, itemHead.tokenEnd);
+      const end = markerLineEnd(text, item, itemHead);
+      writeLine(sourceLine(text, itemHead.at), 0, itemHead.at, joined, itemHead.tokenEnd, end);
       const moved = content + itemHead.width;
       const shift = moved - itemHead.contentColumn;
-      shiftLines(text, itemHead.end, itemEnd, shift, itemDepth(text, itemHead), joined);
+      const depth = itemDepth(text, itemHead);
+      shiftLines(text, itemHead.end, itemEnd, shift, depth, joined, item.children);
     } else {
       const indent = content - itemHead.baseColumn - (itemHead.needsQuoteSpace ? 1 : 0);
       const by = indent - itemHead.indent;
