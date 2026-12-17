@@ -566,3 +566,29 @@ for (const [before, after, runs, typed] of [
     expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }
+
+// A hard break right after a link whose words end with a hard break is a run of its own, as the
+// link's closing delimiter stands between the two: at the end of its line, or at the start of the
+// next, the key splits after it alone, as after any break that ends a line before more words, and
+// the split item keeps both breaks.
+for (const [before, after] of [
+  ["- [a  \n  ](u)  |\n  b", "- [a  \n  ](u)  \n  []()\n- |b"],
+  ["- [a  \n  ](u)  \n|  b", "- [a  \n  ](u)  \n  []()\n- |b"],
+  ["- [a\\\n  ](u)  |\n  b", "- [a\\\n  ](u)  \n  []()\n- |b"],
+  ["1. **[a b  \n   ](u)**  |\n   b", "1. **[a b  \n   ](u)**  \n   []()\n2. |b"],
+] as const) {
+  test(`the newline key after a hard break that follows a link ending with one: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    const words = itemRuns(before.replace("|", ""))[0][1];
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual([
+      [null, words.slice(0, -1)],
+      [null, [["b", ""]]],
+    ]);
+    expect(itemRuns(typeZed(text, caret))).toEqual([
+      [null, words.slice(0, -1)],
+      [null, [["Zedb", ""]]],
+    ]);
+  });
+}

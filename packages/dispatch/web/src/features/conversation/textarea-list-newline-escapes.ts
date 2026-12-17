@@ -463,8 +463,11 @@ function tabBoxEscapes(
   edits: SourceEdit[],
   caret: number
 ): number {
-  const placed = placeAfter(edits);
+  // `written` holds the edits as they stand before the loop puts a backslash among them, so a
+  // box's place there comes from those edits alone; the caret counts each backslash put so far.
   const written = editedText(text, edits);
+  const inWritten = placeAfter([...edits]);
+  const placed = placeAfter(edits);
   let lineCaret = caret;
   const items = [found.item, ...Array.from(itemsInItems(found.item.children), (each) => each.item)];
   for (const item of items) {
@@ -475,7 +478,7 @@ function tabBoxEscapes(
     if (at === undefined || end === undefined || itemAt === undefined) continue;
     if (!text.startsWith("[\t]", at) || !opensTaskWords(text, itemAt, at, end)) continue;
     if (covered(edits, at, at + 1) || taskBoxAt(text, at, "gfm")) continue;
-    if (!taskBoxAt(written, placed(at), "gfm")) continue;
+    if (!taskBoxAt(written, inWritten(at), "gfm")) continue;
     if (placed(at) < lineCaret + leftLine.shift) lineCaret++;
     putEdit(edits, { end: at, start: at, text: "\\" });
   }

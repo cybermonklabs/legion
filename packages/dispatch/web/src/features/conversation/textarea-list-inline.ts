@@ -542,9 +542,11 @@ export interface BreakRun {
  *  which stands after that break, its later edge where both are as near. The split item keeps the
  *  run, one break or more, and breaks need content after them to stay breaks rather than a
  *  backslash of the words or nothing. A caret before a break's source is not after that break,
- *  even when the line's container prefix maps it there. Undefined where no break stands right
- *  before `at`, and where a mark's closing delimiter stands between them, as where a link closes
- *  right after the run. */
+ *  even when the line's container prefix maps it there. A mark's closing delimiter before `at`
+ *  ends a run: breaks on its two sides are two runs, so a break right after a link is a run of
+ *  its own though the link's words end with one. Undefined where no break stands right before
+ *  `at`, and where a mark's closing delimiter stands between them, as where a link closes right
+ *  after the run. */
 export function completedBreakRun(
   text: string,
   nodes: readonly Inline[],
@@ -560,6 +562,7 @@ export function completedBreakRun(
       if (from === undefined || to === undefined || from >= at) continue;
       if ("children" in node) {
         visit(node.children);
+        if (spellings.length > 0 && end < to && to <= at) spellings.length = 0;
       } else if (
         node.type === "break" &&
         (to <= at || (at === lineEndAt(text, from) && to === text.indexOf("\n", at) + 1))
