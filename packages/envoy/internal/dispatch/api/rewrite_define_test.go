@@ -124,17 +124,26 @@ func pollUntil(t *testing.T, within time.Duration, what string, condition func()
 }
 
 // rewriteListener is the Envoy listener of the Rewrite and Define tests: the writer session is
-// live with the capabilities a test gives it, any other is unknown, every send is kept, and every
-// other call goes to the fake listener behind it (newFakeListener).
+// live, or in the state a test sets (setState), with the capabilities a test gives it, any other is
+// unknown, every send is kept, and every other call goes to the fake listener behind it
+// (newFakeListener).
 type rewriteListener struct {
 	mu           sync.Mutex
 	capabilities []string
+	state        string
 	sends        []map[string]any
+}
+
+// setState is the state the listener reads the writer session in from now on.
+func (l *rewriteListener) setState(state string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.state = state
 }
 
 func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteListener) {
 	t.Helper()
-	listener := &rewriteListener{capabilities: capabilities}
+	listener := &rewriteListener{capabilities: capabilities, state: "live"}
 	upstream, _ := newFakeListener(t, nil, nil)
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -148,8 +157,11 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			listener.mu.Lock()
+			state := listener.state
+			listener.mu.Unlock()
 			WriteJSON(w, http.StatusOK, map[string]any{
-				"session_id": askWriter, "state": "live", "machine_id": "m1", "host": "m1",
+				"session_id": askWriter, "state": state, "machine_id": "m1", "host": "m1",
 				"capabilities": listener.capabilities, "roles": []string{},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -454,16 +466,117 @@ func rewriteOf(t *testing.T, handler http.Handler, target, login, id string) *mo
 	return found
 }
 
-// A person's Rewrite answers at once and rewrites in the background: the writer session, whose
-// host advertises btw, gets one side question from Dispatch as a message on its own conversation,
-// linked to the ask by its address; a second press while it runs starts nothing and gets the
-// first's result; the rewrite reads the agent's answer and is applied as a quiet ask.edited from
-// Dispatch that holds the old wording, who asked and that the answer was read; each request is a
-// rewrite_requested row; the four ask reads carry the rewrite; and an answer to the old wording is
-// refused ASK_EDITED.
-func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
+// refinedBody is the stand-in's rewrite of rewriteQuestion once it has read the writer's answer.
+const refinedBody = "Ship the reviewer?\nThe node is the test runner, and its first call fails until the store answers; ship it today or wait for a fix."
+
+// refineRule answers each rewrite that read the writer's answer with the rewrite of refinedBody,
+// which keeps what a rewrite keeps.
+func refineRule(t *testing.T) modeltest.Rule {
+	return modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: rewriteJSON(t, refinedBody, false,
+		option("Ship it", "Release it today; the test fails until the store answers."),
+		option("Do not file", "Wait until the store answers and the test passes."))}}
+}
+
+// edits are the payloads of the ask id's ask.edited events, oldest first.
+func (rig *rewriteRig) edits(id string) []model.AskEditEventPayload {
+	rig.t.Helper()
+	rows, err := rig.database.Pool.Query(context.Background(), `
+		select payload from events where type = 'ask.edited' and payload->>'id' = $1 order by id`, id)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	defer rows.Close()
+	var edits []model.AskEditEventPayload
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			rig.t.Fatal(err)
+		}
+		var edited model.AskEditEventPayload
+		if err := json.Unmarshal(payload, &edited); err != nil {
+			rig.t.Fatal(err)
+		}
+		edits = append(edits, edited)
+	}
+	if err := rows.Err(); err != nil {
+		rig.t.Fatal(err)
+	}
+	return edits
+}
+
+// editedAt is the ask id's edited_at as alice reads it, the revision an answer names.
+func (rig *rewriteRig) editedAt(id string) *string {
+	rig.t.Helper()
+	response := dispatchRequest(rig.t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
+	if response.Code != http.StatusOK {
+		rig.t.Fatalf("alice's read of ask %s: %d %s", id, response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](rig.t, response).Ask.EditedAt
+}
+
+// answerAs is alice's answer "Ship it" to the ask id at the revision editedAt names.
+func (rig *rewriteRig) answerAs(id string, editedAt *string) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
+		"selected": []string{"Ship it"}, "expected_edited_at": editedAt,
+	}, "alice")
+}
+
+// rewriteRun is the ask's ask_rewrites row, each column a run writes.
+type rewriteRun struct {
+	run, state, calls                  string
+	reason, questionMessage            *string
+	startedAt                          time.Time
+	finishedAt, firstTextAt, refinedAt *time.Time
+	appliedEditedAt, refinedEditedAt   *string
+}
+
+func (rig *rewriteRig) runRow(id string) rewriteRun {
+	rig.t.Helper()
+	var row rewriteRun
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select run::text, state, calls::text, reason, question_message::text, started_at, finished_at, first_text_at,
+			refined_at, applied_edited_at, refined_edited_at
+		from ask_rewrites where ask_id = $1::uuid`, id).Scan(&row.run, &row.state, &row.calls, &row.reason,
+		&row.questionMessage, &row.startedAt, &row.finishedAt, &row.firstTextAt, &row.refinedAt, &row.appliedEditedAt,
+		&row.refinedEditedAt); err != nil {
+		rig.t.Fatalf("read ask %s's run: %v", id, err)
+	}
+	return row
+}
+
+// awaitRunRecord waits for the run record (modelrun.Log) of the Rewrite run run among the lines
+// logged holds, which a run writes once, when it ends, and answers it.
+func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
+	t.Helper()
+	var found map[string]string
+	pollUntil(t, 30*time.Second, "the run record of rewrite run "+run, func() bool {
+		for _, record := range runRecords(t, logged, "rewrite") {
+			if record["run"] == run {
+				found = record
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// A person's Rewrite answers at once and calls the model at once from Dispatch's record: a second
+// press while it runs starts nothing and gets the first's result, and the rewrite is applied as a
+// quiet ask.edited from Dispatch that holds the old wording and who asked, before the writer
+// session answers. That session, live with a host that advertises btw, gets one side question
+// from Dispatch as a message on its own conversation, linked to the ask by its address; its answer
+// refines the applied rewrite with a second quiet ask.edited, which read the answer and names the
+// agent's own wording as the original that every ask read carries. Each request is a
+// rewrite_requested row, and an answer to the agent's wording is refused ASK_EDITED.
+func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, []string{"btw", "aside", "steer"})
+	// The first rewrite answers after 2 s, so the second press finds it running.
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, refineRule(t),
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second}})
 	id := rig.ask(rewriteQuestion)
 	first := rig.rewrite(id)
 	if !first.Started || first.Rewrite.State != model.RewriteRewriting || first.Rewrite.By != model.RewriteByPerson ||
@@ -476,6 +589,21 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 	}
 	if running := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); running == nil || running.State != model.RewriteRewriting {
 		t.Fatalf("the ask's read while the rewrite runs carries %+v, want rewriting", running)
+	}
+
+	// The rewrite is applied with no answer of the writer's.
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if got := rig.question(id); got != rewriteBody {
+		t.Fatalf("the rewritten ask asks %q, want %q", got, rewriteBody)
+	}
+	edits := rig.edits(id)
+	if len(edits) != 1 || edits[0].Rewrite == nil || edits[0].Rewrite.By != model.RewriteByPerson ||
+		edits[0].Rewrite.AskedBy.ID != "alice" || edits[0].Rewrite.AgentAnswer || edits[0].Rewrite.Original != nil ||
+		!edits[0].Quiet || edits[0].Previous.Question != rewriteQuestion || edits[0].EditedBy != reviewerActor {
+		t.Fatalf("the ask's edits once the rewrite applied = %+v, want one quiet rewrite of alice's that read no answer", edits)
+	}
+	if requests := rig.rewriteRequests(); len(requests) != 1 || strings.Contains(requests[0].Text, "<writer_answer>") {
+		t.Fatalf("the stand-in got %d rewrite requests before the writer answered, want one that holds no writer's answer", len(requests))
 	}
 
 	// The side question: one message from Dispatch to the writer session, on no issue, naming the
@@ -494,31 +622,31 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 	}
 	rig.answerSideQuestion(question, agentAnswer)
 
-	rig.waitRewrite(id, model.RewriteRewritten)
-	if got := rig.question(id); got != rewriteBody {
-		t.Fatalf("the rewritten ask asks %q, want %q", got, rewriteBody)
+	// The answer refines the applied rewrite.
+	pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
+	if got := rig.question(id); got != refinedBody {
+		t.Fatalf("the refined ask asks %q, want %q", got, refinedBody)
 	}
-	var read bool
-	for _, request := range rig.rewriteRequests() {
-		read = read || (strings.Contains(request.Text, "<writer_answer>\n"+agentAnswer) && strings.Contains(request.Text, "<question_to_writer>"))
+	requests := rig.rewriteRequests()
+	if len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>\n"+agentAnswer) ||
+		!strings.Contains(requests[1].Text, "<question_to_writer>") {
+		t.Fatalf("the stand-in got %d rewrite requests, want a second that read the writer's answer", len(requests))
 	}
-	if !read {
-		t.Fatal("the rewrite's model call did not read the writer's answer")
+	refined := rig.edits(id)[1]
+	if refined.Rewrite == nil || !refined.Rewrite.AgentAnswer || refined.Rewrite.QuestionMessage != question ||
+		refined.Rewrite.AskedBy.ID != "alice" || refined.Rewrite.Original == nil ||
+		refined.Rewrite.Original.Body != rewriteQuestion || len(refined.Rewrite.Original.Options) != 2 ||
+		!refined.Quiet || refined.Previous.Question != rewriteBody || refined.EditedBy != reviewerActor {
+		t.Fatalf("the refine's ask.edited = rewrite %+v quiet %v previous %q edited by %+v", refined.Rewrite, refined.Quiet, refined.Previous.Question, refined.EditedBy)
 	}
 	var actor []byte
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		select actor from events where type = 'ask.edited' and payload->>'id' = $1 order by id desc limit 1`, id).Scan(&actor); err != nil {
 		t.Fatal(err)
 	}
-	edited := rig.rewriteEdit(id)
-	if edited.Rewrite == nil || edited.Rewrite.By != model.RewriteByPerson || edited.Rewrite.AskedBy.ID != "alice" ||
-		!edited.Rewrite.AgentAnswer || edited.Rewrite.QuestionMessage != question || !edited.Quiet ||
-		edited.Previous.Question != rewriteQuestion || edited.EditedBy != reviewerActor {
-		t.Fatalf("the rewrite's ask.edited = rewrite %+v quiet %v previous %q edited by %+v", edited.Rewrite, edited.Quiet, edited.Previous.Question, edited.EditedBy)
-	}
 	var from model.Actor
 	if err := json.Unmarshal(actor, &from); err != nil || from != reviewerActor {
-		t.Fatalf("the rewrite's ask.edited is from %s, want Dispatch", actor)
+		t.Fatalf("the refine's ask.edited is from %s, want Dispatch", actor)
 	}
 	if loud := countRows(t, rig.database, `
 		select count(*) from events where type in ('ask.rewriting', 'ask.edited', 'ask.rewrite_failed') and payload->>'id' = $1 and notify`, id); loud != 0 {
@@ -543,15 +671,12 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 		rewrite := rewriteOf(t, rig.handler, target, "alice", id)
 		if rewrite == nil || rewrite.State != model.RewriteRewritten || rewrite.By != model.RewriteByPerson ||
 			rewrite.Original.Body != rewriteQuestion || len(rewrite.Original.Options) != 2 {
-			t.Errorf("%s carries the ask's rewrite %+v, want the person's rewrite with the original", target, rewrite)
+			t.Errorf("%s carries the ask's rewrite %+v, want the person's rewrite with the agent's wording as the original", target, rewrite)
 		}
 	}
 
 	// An answer to the wording alice was shown before the rewrite is refused.
-	answer := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
-		"selected": []string{"Ship it"}, "expected_edited_at": nil,
-	}, "alice")
-	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+	if answer := rig.answerAs(id, nil); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
 		t.Fatalf("an answer to the old wording: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
 	}
 }
@@ -562,7 +687,9 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 // starts nothing, appends no event and answers a known empty audience.
 func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, []string{"btw", "aside", "steer"})
+	// The rewrite answers after 2 s, so the second press finds it running.
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second}})
 	// Every event resolves, and to no destination, so an answer is unknown only where the events
 	// its request observed are not all its write reaches its audience through.
 	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
@@ -615,18 +742,19 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	}
 }
 
-// The side question's answer is read only within its wait: an answer that comes
-// before sideQuestionWait ends is in the rewrite's model call, and one that comes after it is not,
-// and the rewrite goes on without it. The test shortens the wait and lets every run it started end
-// before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in
-// parallel with another test of the package.
+// The side question's answer is read only within its wait: an answer that comes before
+// sideQuestionWait ends refines the applied rewrite, and one that comes after it refines nothing,
+// since the run has ended on its first rewrite. The test shortens the wait and lets every run it
+// started end before it puts the wait back, since each run's goroutine reads it; so it runs alone,
+// never in parallel with another test of the package.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
 	testcleanup.Add(t, func() { sideQuestionWait = kept })
 	sideQuestionWait = 5 * time.Second
-	rig := newRewriteRig(t, []string{"btw", "steer"})
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{refineRule(t)}})
 	const (
 		inTime = "The node is the test runner, answered in time."
 		late   = "The node is the test runner, answered too late."
@@ -634,31 +762,348 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 
 	early := rig.ask(rewriteQuestion)
 	rig.rewrite(early)
-	rig.answerSideQuestion(rig.sideQuestionOf(early), inTime)
 	rig.waitRewrite(early, model.RewriteRewritten)
-	if requests := rig.rewriteRequests(); len(requests) != 1 || !strings.Contains(requests[0].Text, "<writer_answer>\n"+inTime) {
-		t.Fatalf("the rewrite's model call did not read the answer that came within the wait (%d calls)", len(requests))
+	rig.answerSideQuestion(rig.sideQuestionOf(early), inTime)
+	if record := awaitRunRecord(t, logged, rig.runRow(early).run); record["outcome"] != "rewritten" || record["refined_ms"] == "0" {
+		t.Fatalf("the first run's record is %v, want a rewrite that the answer within the wait refined", record)
 	}
-	if edited := rig.rewriteEdit(early); edited.Rewrite == nil || !edited.Rewrite.AgentAnswer {
-		t.Fatalf("the first rewrite's record is %+v, want one that read the agent's answer", edited.Rewrite)
+	if requests := rig.rewriteRequests(); len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>\n"+inTime) {
+		t.Fatalf("the refine's model call did not read the answer that came within the wait (%d calls)", len(requests))
+	}
+	if edits := rig.edits(early); len(edits) != 2 || edits[1].Rewrite == nil || !edits[1].Rewrite.AgentAnswer {
+		t.Fatalf("the first ask's edits are %+v, want its rewrite and a refine that read the agent's answer", edits)
 	}
 
 	after := rig.ask(rewriteQuestion)
 	rig.rewrite(after)
 	question := rig.sideQuestionOf(after)
-	// The run calls the model once the wait has ended with no answer; the answer comes after.
-	pollUntil(t, 20*time.Second, "the second rewrite's model call, once the wait ended", func() bool {
-		return len(rig.rewriteRequests()) == 2
-	})
+	// The run ends once the wait has ended with no answer; the answer comes after.
+	if record := awaitRunRecord(t, logged, rig.runRow(after).run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
+		t.Fatalf("the second run's record is %v, want a rewrite with no refine", record)
+	}
 	rig.answerSideQuestion(question, late)
-	rig.waitRewrite(after, model.RewriteRewritten)
 	for _, request := range rig.rewriteRequests() {
 		if strings.Contains(request.Text, late) {
 			t.Fatal("a rewrite's model call read the answer that came after the wait")
 		}
 	}
-	if edited := rig.rewriteEdit(after); edited.Rewrite == nil || edited.Rewrite.AgentAnswer || edited.Rewrite.QuestionMessage != question {
-		t.Fatalf("the second rewrite's record is %+v, want the side question it sent and no answer read", edited.Rewrite)
+	if edits := rig.edits(after); len(edits) != 1 || edits[0].Rewrite == nil || edits[0].Rewrite.AgentAnswer {
+		t.Fatalf("the second ask's edits are %+v, want its one rewrite, which read no answer", edits)
+	}
+	if row := rig.runRow(after); row.questionMessage == nil || *row.questionMessage != question {
+		t.Fatalf("the second run names the side question %v, want %s", row.questionMessage, question)
+	}
+}
+
+// A writer session the listener reads unresponsive gets no side question, though its host
+// advertises btw: the run calls the model once and finishes at the model's speed, with no wait for
+// an answer.
+func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
+	t.Parallel()
+	const delay = 2 * time.Second
+	rig := newRewriteRig(t, []string{"btw", "steer"},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: delay}})
+	rig.listener.setState("unresponsive")
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if frames := rig.listener.frames(); len(frames) != 0 {
+		t.Fatalf("the listener was sent %+v, want no side question", frames)
+	}
+	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
+		t.Fatalf("%d side question messages, want none", asked)
+	}
+	if requests := len(rig.rewriteRequests()); requests != 1 {
+		t.Fatalf("the stand-in got %d rewrite requests, want one", requests)
+	}
+	row := rig.runRow(id)
+	if row.finishedAt == nil || row.finishedAt.Sub(row.startedAt) < delay || row.finishedAt.Sub(row.startedAt) >= delay+time.Second {
+		t.Fatalf("the run started at %s and finished at %v, want within 1 s past the stand-in's %s", row.startedAt, row.finishedAt, delay)
+	}
+}
+
+// A refine belongs to its run: a person who presses Rewrite again after the first rewrite applied
+// starts a new run, the first run's refine then writes nothing over it, and the new run goes on to
+// its own rewrite and refine.
+func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		answerA = "The node is the test runner, says the first run's answer."
+		answerB = "The node is the test runner, says the second run's answer."
+		bodyA   = "Ship the reviewer?\nThe first run's refine: the node's first call fails; ship it today or wait."
+		bodyB   = "Ship the reviewer?\nThe second run's refine: the node's first call fails; ship it today or wait."
+	)
+	refine := func(answer, body string) modeltest.Rule {
+		return modeltest.Rule{Contains: "<writer_answer>\n" + answer, Reply: modeltest.Reply{Text: rewriteJSON(t, body, false,
+			option("Ship it", "Release it today."), option("Do not file", "Wait."))}}
+	}
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{
+		refine(answerA, bodyA), refine(answerB, bodyB),
+	}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	firstRun, firstQuestion := rig.runRow(id).run, rig.sideQuestionOf(id)
+
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", again)
+	}
+	var secondQuestion string
+	pollUntil(t, 20*time.Second, "the second run's side question", func() bool {
+		row := rig.runRow(id)
+		if row.run == firstRun || row.questionMessage == nil || *row.questionMessage == firstQuestion {
+			return false
+		}
+		secondQuestion = *row.questionMessage
+		return true
+	})
+	secondRun := rig.runRow(id).run
+
+	rig.answerSideQuestion(firstQuestion, answerA)
+	if record := awaitRunRecord(t, logged, firstRun); record["refined_ms"] != "0" {
+		t.Fatalf("the replaced run's record is %v, want no refine", record)
+	}
+	if requests := rig.rewriteRequests(); !slices.ContainsFunc(requests, func(r modeltest.Request) bool {
+		return strings.Contains(r.Text, "<writer_answer>\n"+answerA)
+	}) {
+		t.Fatal("the replaced run made no refine call, so the test shows nothing of its write")
+	}
+	if got := rig.question(id); got == bodyA {
+		t.Fatal("the replaced run's refine was written over the new run")
+	}
+
+	rig.answerSideQuestion(secondQuestion, answerB)
+	if record := awaitRunRecord(t, logged, secondRun); record["outcome"] != "rewritten" || record["refined_ms"] == "0" {
+		t.Fatalf("the new run's record is %v, want its rewrite refined", record)
+	}
+	if got := rig.question(id); got != bodyB {
+		t.Fatalf("the ask asks %q, want the new run's refine", got)
+	}
+	refines := 0
+	for _, edit := range rig.edits(id) {
+		if edit.Previous.Question == bodyA {
+			t.Fatal("the replaced run's refine was written, since an edit holds it as the wording it replaced")
+		}
+		if edit.Rewrite != nil && edit.Rewrite.AgentAnswer {
+			refines++
+		}
+	}
+	if refines != 1 {
+		t.Fatalf("the ask holds %d refines, want the new run's alone", refines)
+	}
+}
+
+// A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
+// the person answered the ask, declined it, or its agent edited it. The run's row stays rewritten
+// with no reason, no ask.rewrite_failed is appended, and the ask is as the change left it.
+func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
+	t.Parallel()
+	const agentsEdit = "Ship the reviewer?\nThe node is the test runner, and its first call fails."
+	for _, change := range []struct {
+		name     string
+		change   func(t *testing.T, rig *rewriteRig, id string)
+		question string
+		rewrite  string
+	}{
+		{name: "answered", question: rewriteBody, rewrite: model.RewriteRewritten, change: func(t *testing.T, rig *rewriteRig, id string) {
+			if answer := rig.answerAs(id, rig.editedAt(id)); answer.Code != http.StatusOK {
+				t.Fatalf("alice's answer to the rewrite: %d %s", answer.Code, answer.Body.String())
+			}
+		}},
+		{name: "declined", question: rewriteBody, rewrite: model.RewriteRewritten, change: func(t *testing.T, rig *rewriteRig, id string) {
+			if declined := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/decline",
+				map[string]any{"note": "Not mine to answer."}, "alice"); declined.Code != http.StatusOK {
+				t.Fatalf("alice's decline: %d %s", declined.Code, declined.Body.String())
+			}
+		}},
+		{name: "edited by the agent", question: agentsEdit, change: func(t *testing.T, rig *rewriteRig, id string) {
+			if edit := agentRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+id, map[string]any{
+				"question": agentsEdit, "actor": map[string]any{"kind": "session", "id": askWriter},
+			}, "agent-token"); edit.Code != http.StatusOK {
+				t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
+			}
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{refineRule(t)}})
+			id := rig.ask(rewriteQuestion)
+			rig.rewrite(id)
+			rig.waitRewrite(id, model.RewriteRewritten)
+			question, run := rig.sideQuestionOf(id), rig.runRow(id).run
+			change.change(t, rig, id)
+			rig.answerSideQuestion(question, agentAnswer)
+			if record := awaitRunRecord(t, logged, run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
+				t.Fatalf("the run's record is %v, want its rewrite and no refine", record)
+			}
+			if len(rig.rewriteRequests()) != 2 {
+				t.Fatal("the run made no refine call, so the test shows nothing of its write")
+			}
+			if row := rig.runRow(id); row.state != model.RewriteRewritten || row.reason != nil || row.refinedAt != nil {
+				t.Fatalf("the run's row is %s with reason %v and refined at %v, want rewritten with none", row.state, row.reason, row.refinedAt)
+			}
+			if failed := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
+				t.Fatalf("%d ask.rewrite_failed events, want none", failed)
+			}
+			if got := rig.question(id); got != change.question {
+				t.Fatalf("the ask asks %q, want %q", got, change.question)
+			}
+			rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id)
+			if (change.rewrite == "") != (rewrite == nil) || (rewrite != nil && rewrite.State != change.rewrite) {
+				t.Fatalf("the ask's read carries the rewrite %+v, want %q", rewrite, change.rewrite)
+			}
+		})
+	}
+}
+
+// A person who answers the first rewrite while its refine is on the way is not refused: the
+// refine, the run's own edit, keeps each option's label, their number and their order, so an
+// answer naming the first rewrite's revision is taken once the refine has landed.
+func TestAnAnswerToTheFirstRewriteIsTakenAfterItsRefine(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	read := rig.editedAt(id)
+	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+	pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
+	if refined := rig.editedAt(id); refined == nil || read == nil || *refined == *read {
+		t.Fatalf("the ask's revision is %v after the refine and was %v after the rewrite, want a new one", refined, read)
+	}
+	if answer := rig.answerAs(id, read); answer.Code != http.StatusOK {
+		t.Fatalf("an answer to the first rewrite after its refine: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+}
+
+// The control of the answer the refine lets through: an edit of the asking agent's after the
+// rewrite still refuses an answer to the revision the person read, 409 ASK_EDITED, whether or not
+// a refine came before it.
+func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
+	t.Parallel()
+	agentEdits := func(t *testing.T, rig *rewriteRig, id string) {
+		t.Helper()
+		if edit := agentRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+id, map[string]any{
+			"question": "Ship the reviewer?\nThe node is the test runner.", "actor": map[string]any{"kind": "session", "id": askWriter},
+		}, "agent-token"); edit.Code != http.StatusOK {
+			t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
+		}
+	}
+	t.Run("with no refine", func(t *testing.T) {
+		t.Parallel()
+		rig := newRewriteRig(t, []string{"steer"})
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteRewritten)
+		read := rig.editedAt(id)
+		agentEdits(t, rig, id)
+		if answer := rig.answerAs(id, read); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+			t.Fatalf("an answer to the rewrite after the agent's edit: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
+		}
+	})
+	t.Run("after a refine", func(t *testing.T) {
+		t.Parallel()
+		rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteRewritten)
+		read := rig.editedAt(id)
+		rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+		pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
+		refined := rig.editedAt(id)
+		agentEdits(t, rig, id)
+		for name, revision := range map[string]*string{"the rewrite": read, "the refine": refined} {
+			if answer := rig.answerAs(id, revision); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+				t.Fatalf("an answer to %s after the agent's edit: %d %s, want 409 ASK_EDITED", name, answer.Code, answer.Body.String())
+			}
+		}
+	})
+}
+
+// A second run of an ask starts with none of the first run's values: the press that starts it
+// clears every column a run writes, so neither the card nor a record mixes the two. The second
+// run's model call answers after 3 s, so the test reads its row before it writes anything.
+func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t),
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t)}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 3 * time.Second}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	question := rig.sideQuestionOf(id)
+	rig.answerSideQuestion(question, agentAnswer)
+	pollUntil(t, 20*time.Second, "the first run's refine", func() bool { return rig.runRow(id).refinedAt != nil })
+	first := rig.runRow(id)
+	if first.finishedAt == nil || first.firstTextAt == nil || first.appliedEditedAt == nil || first.refinedEditedAt == nil ||
+		first.questionMessage == nil || first.calls == "[]" {
+		t.Fatalf("the first run's row is %+v, want each of its values written", first)
+	}
+
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("the second press answered %+v, want a new run", again)
+	}
+	second := rig.runRow(id)
+	if second.run == first.run || second.state != model.RewriteRewriting || !second.startedAt.After(first.startedAt) ||
+		second.finishedAt != nil || second.firstTextAt != nil || second.refinedAt != nil || second.appliedEditedAt != nil ||
+		second.refinedEditedAt != nil || second.reason != nil || second.calls != "[]" ||
+		(second.questionMessage != nil && *second.questionMessage == question) {
+		t.Fatalf("the second run's row is %+v, want a new run holding none of the first's values", second)
+	}
+	rig.waitRewrite(id, model.RewriteRewritten)
+}
+
+// Each run logs one record when it ends, and only then: a rewrite that was refined names when its
+// words and its refine were stored, as its row holds them; a rewrite Dispatch does not apply ends
+// not_applied, and one whose model call fails ends failed, neither with any words' time.
+func TestARewriteLogsOneRecordPerRun(t *testing.T) {
+	t.Parallel()
+	const (
+		refused = "Finding to refuse\nThe chart shows the wait."
+		broken  = "Finding to break\nThe chart shows the wait."
+	)
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, buildCommit: "3482759d", rules: []modeltest.Rule{
+		refineRule(t),
+		{Contains: "Finding to refuse", Reply: modeltest.Reply{Text: rewriteJSON(t, refused, false, option("Ship it", "Release it today."))}},
+		{Contains: "Finding to break", Reply: modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}},
+	}})
+
+	refinedAsk := rig.ask(rewriteQuestion)
+	rig.rewrite(refinedAsk)
+	rig.waitRewrite(refinedAsk, model.RewriteRewritten)
+	rig.answerSideQuestion(rig.sideQuestionOf(refinedAsk), agentAnswer)
+	row := rig.runRow(refinedAsk)
+	record := awaitRunRecord(t, logged, row.run)
+	row = rig.runRow(refinedAsk)
+	ms := func(at *time.Time) string { return strconv.FormatInt(at.Sub(row.startedAt).Milliseconds(), 10) }
+	if row.firstTextAt == nil || row.refinedAt == nil || record["outcome"] != "rewritten" || record["build"] != "3482759d" ||
+		record["started"] != row.startedAt.UTC().Format(time.RFC3339Nano) || record["first_text_ms"] != ms(row.firstTextAt) ||
+		record["whole_ms"] != ms(row.firstTextAt) || record["refined_ms"] != ms(row.refinedAt) || record["input_tokens"] == "0" {
+		t.Fatalf("the refined run's record is %v and its row %+v, want the row's times and the calls' tokens", record, row)
+	}
+
+	runs := []string{row.run}
+	for _, run := range []struct{ question, outcome string }{{refused, "not_applied"}, {broken, "failed"}} {
+		id := rig.ask(run.question)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteFailed)
+		runs = append(runs, rig.runRow(id).run)
+		if record := awaitRunRecord(t, logged, runs[len(runs)-1]); record["outcome"] != run.outcome ||
+			record["first_text_ms"] != "0" || record["whole_ms"] != "0" || record["refined_ms"] != "0" {
+			t.Fatalf("the run of %q logged %v, want %s with no words' time", run.question, record, run.outcome)
+		}
+	}
+	var named []string
+	for _, record := range runRecords(t, logged, "rewrite") {
+		named = append(named, record["run"])
+	}
+	slices.Sort(named)
+	slices.Sort(runs)
+	if !slices.Equal(named, runs) {
+		t.Fatalf("the rewrite records name the runs %v, want each of %v once", named, runs)
 	}
 }
 
@@ -1410,43 +1855,28 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	}
 }
 
-// A run that ends before its model call keeps none of the calls of the run before it: the row a
-// new run takes reads calls [] from the run's start. The first run calls the model and keeps that
-// call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
-// between the two runs; the second sends its side question and waits for the answer, and is
-// stopped there, before it calls the model, as a process that stopped leaves it (dated back past
-// askRewriteBound), which a read gives as failed.
+// A run that ends before its model call answers keeps none of the calls of the run before it: the
+// row a new run takes reads calls [] from the run's start. The first run calls the model and keeps
+// that call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
+// between the two runs; the second's model call never answers, and the run is stopped there, as a
+// process that stopped leaves it (dated back past askRewriteBound), which a read gives as failed.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, []string{"btw", "steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))},
-	})
+	rig := newRewriteRig(t, []string{"steer"},
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
-	first := rig.sideQuestionOf(id)
-	rig.answerSideQuestion(first, agentAnswer)
 	rig.waitRewrite(id, model.RewriteFailed)
-	calls := func() string {
-		t.Helper()
-		var kept string
-		if err := rig.database.Pool.QueryRow(context.Background(), `select calls::text from ask_rewrites where ask_id = $1::uuid`, id).Scan(&kept); err != nil {
-			t.Fatalf("read the run's calls: %v", err)
-		}
-		return kept
-	}
-	if kept := calls(); kept == "[]" {
+	if kept := rig.runRow(id).calls; kept == "[]" {
 		t.Fatal("the first run kept no model call")
 	}
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("the second press answered %+v, want a new run started", again)
 	}
-	pollUntil(t, 20*time.Second, "the second run's side question", func() bool {
-		return countRows(t, rig.database, `
-			select count(*) from ask_rewrites where ask_id = $1::uuid and question_message is not null and question_message <> $2::uuid`,
-			id, first) == 1
-	})
-	if kept := calls(); kept != "[]" {
-		t.Fatalf("the second run, waiting for its side question's answer, reads calls %s, want [] and not the first run's", kept)
+	pollUntil(t, 20*time.Second, "the second run's model call", func() bool { return len(rig.rewriteRequests()) == 2 })
+	if kept := rig.runRow(id).calls; kept != "[]" {
+		t.Fatalf("the second run, waiting for its model call, reads calls %s, want [] and not the first run's", kept)
 	}
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
@@ -1457,11 +1887,8 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, askRewriteStopped)
 	}
-	if kept := calls(); kept != "[]" {
+	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the stopped run reads calls %s, want []", kept)
-	}
-	if requests := len(rig.rewriteRequests()); requests != 1 {
-		t.Fatalf("the stand-in got %d rewrite requests, want the first run's alone", requests)
 	}
 }
 

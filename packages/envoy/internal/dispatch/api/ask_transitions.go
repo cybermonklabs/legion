@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -71,11 +72,12 @@ type answerOptions struct {
 // answerTransition records a human answer. Approval asks have their review options and always name
 // the document's latest settled version, since every version write moves the open request to it
 // (docs.MoveApprovalAsk) and stamps edited_at, so the revision, which the answer route requires,
-// refuses an answer to a version the human was not shown (ASK_EDITED). Questions accept their
-// configured options. text comes with line feeds alone, as each caller reads it (recordAnswer,
-// recordReview): a block ask's answer is written into its document, where text reaches the parser
-// with line feeds alone (pmdoc.LineFeeds), and the ask's row takes the same text, so settlement,
-// which writes the row's answer onto the block, agrees with it.
+// refuses an answer to a version the human was not shown (ASK_EDITED). A question's revision is
+// taken where its one later edit is the refine of the Rewrite the human read (refinedSince).
+// Questions accept their configured options. text comes with line feeds alone, as each caller
+// reads it (recordAnswer, recordReview): a block ask's answer is written into its document, where
+// text reaches the parser with line feeds alone (pmdoc.LineFeeds), and the ask's row takes the
+// same text, so settlement, which writes the row's answer onto the block, agrees with it.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
 	var previousAnswer *model.AskAnswer
 	return askTransition{
@@ -83,10 +85,16 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
-				return model.Ask{}, errorf(
-					apicode.AskEdited,
-					"the question changed after you reviewed it; review the latest version and confirm your answer",
-				)
+				refined, err := refinedSince(ctx, tx, ask, options.Revision.EditedAt)
+				if err != nil {
+					return model.Ask{}, err
+				}
+				if !refined {
+					return model.Ask{}, errorf(
+						apicode.AskEdited,
+						"the question changed after you reviewed it; review the latest version and confirm your answer",
+					)
+				}
 			}
 			if ask.State == "answered" {
 				switch {
@@ -164,6 +172,25 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 		},
 	}
+}
+
+// refinedSince reports whether the one edit of ask since the revision read is the refine of the
+// person's Rewrite whose first rewrite read is: the ask's ask_rewrites row names read as the
+// ask's edited_at after that first rewrite, and the ask's edited_at now as the one after its
+// refine. A refine keeps each option's label, their number and their order (reviewer.Preserve), so
+// an answer to the first rewrite still answers the question the person read.
+func refinedSince(ctx context.Context, tx pgx.Tx, ask model.Ask, read *string) (bool, error) {
+	if read == nil || ask.EditedAt == nil {
+		return false, nil
+	}
+	var refined bool
+	err := tx.QueryRow(ctx, `
+		select coalesce(applied_edited_at = $2 and refined_edited_at = $3, false) from ask_rewrites where ask_id = $1`,
+		ask.ID, *read, *ask.EditedAt).Scan(&refined)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return refined, err
 }
 
 // parseAnswerPrecondition decodes one of an answer's tri-state precondition fields, named field.

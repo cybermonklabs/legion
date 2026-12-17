@@ -266,7 +266,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	lineFeedDefinitions(definitions)
 	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
+	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
