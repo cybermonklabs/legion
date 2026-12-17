@@ -1540,8 +1540,9 @@ cmd/dispatch's test binary, which the target also built then, took 9 s at `--job
 builds-linux Job on 2026-12-14 (run 20261214T231713Z-8daef8607738-70cb), and the remote cache
 serves them to a run of a tree an earlier run built.
 
-The browser step's estimate: (55 x 10 + 33 + 10) s = 593 s, x 1.15 = 682 s -> 12 min.
-55 rows: UI's 19, ACCOUNT's 15, CACHE's 21, each marked SLOW (2 s or more).
+The browser step's estimate: (60 x 10 + 33 + 10) s = 643 s, x 1.15 = 739 s -> 13 min.
+60 rows: UI's 19, ACCOUNT's 20 (a run on 2026-12-17 printed "Running 20 tests"), CACHE's 21,
+each marked SLOW (2 s or more).
 10 s a row is three to five times the 2.0 to 3.6 s that one-process rows of the same harness
 took in a two-CPU build pod on 2026-12-08, since each of these signs a person in through the
 issuer, links through the fake GitHub and reads through two processes; the runner has four CPUs.
