@@ -1827,16 +1827,16 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C is the task that merges, its issue links the pull request L, and C's own pull request merged,
-// approved first by C's reviewer at its head or not decided at all. A maintainer requests changes on
-// L, through the review round that works the issue's links.
+// C is the task that merges, its issue links the pull request L, and C's own pull request merged. A
+// maintainer requests changes on L, through the review round that works the issue's links.
 //
-//   - C implements: L is work that is not C's own, so C's merge says nothing of it. The rejection is
-//     applied, C goes back to its implementer to work L, and nobody is told of main, with or without
-//     a decision on C's own pull request.
-//   - C implements nothing and reviews A, whose own pull request merged: C fails its inputs, never
-//     itself, and every input it fails is merged, so the failure is main's. A is not sent back, C
-//     does not wait for an attestation, and C's reviewer is told once, of L.
+//   - C implements, its own pull request approved first by C's reviewer at its head or not decided
+//     at all: L is work that is not C's own, so C's merge says nothing of it. The rejection is
+//     applied, C goes back to its implementer to work L, and nobody is told of main.
+//   - C implements nothing, its own pull request approved, and reviews A, whose own pull request
+//     merged: C fails its inputs, never itself, and every input it fails is merged, so the failure
+//     is main's. A is not sent back, C does not wait for an attestation, and C's reviewer is told
+//     once, of L.
 //
 // The faults it catches are a linked rejection judged by C's own merged pull request, under which
 // unmerged L is called the failure of main, a linked rejection that skips the failure-of-main check
