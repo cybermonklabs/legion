@@ -316,21 +316,21 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     source.nodes(checked.body).filter((node) => source.ts.isTemplateExpression(node) && node.head.text === OWN_LINE),
     "checkedNewline: the own-line blank-line form names"
   );
-  source.markReturn(
-    source.seam(
-      checked,
-      `if (
-        head?.empty === true &&
-        names.item.end <= head.end &&
-        keepsOtherLines(text, plan.edits, names, before.box) === undefined &&
-        plan.caret === emptiedLineEnd(plain, placeAfter(plan.edits), intent.item)
-      ) {
-        return { caret, end: caret, start: caret, text: "" };
-      }`,
-      "empty item after an open HTML block"
-    ),
-    'note("X1")'
+  const afterOpenHtml = source.seam(
+    checked,
+    `if (opening !== undefined) {
+      judgedAsClosed(text, plan, caret, opening);
+      return { caret, end: caret, start: caret, text: "" };
+    }`,
+    "empty item after an open HTML block"
   );
+  // The key judges such a plan by calling itself on a copy of the text with the block closed, so
+  // that call's paths are the closed control's: they are kept out of this press's trace.
+  source.replace(
+    source.seam(checked, "judgedAsClosed(text, plan, caret, opening);", "the judgment with the block closed"),
+    `${OBSERVER}.quiet(() => judgedAsClosed(text, plan, caret, opening));`
+  );
+  source.markReturn(afterOpenHtml, 'note("X1")');
   source.markReturn(
     source.seam(
       checked,
@@ -391,6 +391,17 @@ export function guard(name: string, guarded: unknown) { pending = { guard: name,
 export function note(path: string, details?: unknown) {
   trace.events.push({ path, details: pending === undefined ? details : { ...(details as object), ...pending } });
   pending = undefined;
+}
+export function quiet<T>(run: () => T): T {
+  const saved = trace;
+  const held = pending;
+  trace = { events: [] };
+  try {
+    return run();
+  } finally {
+    trace = saved;
+    pending = held;
+  }
 }
 export function form(name: string, failed: unknown) {
   const paths: Record<string, string> = ${JSON.stringify(FORM_PATHS)};
