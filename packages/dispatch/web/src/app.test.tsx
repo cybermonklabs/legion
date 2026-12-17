@@ -47,8 +47,8 @@ beforeAll(async () => {
 });
 
 // The shell draws the page inside it, so an answer that draws the shell again draws the whole page
-// again - the Inbox's long thread with it, for most of a second. The Inbox number's reads answer
-// on every event that moves a count: the number they make is drawn again, and the shell is not.
+// again, a long thread with it. The Inbox number's reads answer on every event that moves a count:
+// the number they make is drawn again, and the shell is not.
 test("an answer of the Inbox number's reads draws the number again and not the shell around the page", async () => {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",

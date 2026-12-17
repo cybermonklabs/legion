@@ -1044,8 +1044,8 @@ test.each(["new", "states", "full"] as const)(
 
 // A page draws an agent's name wherever the agent wrote - two hundred of them under one long
 // thread - and each name is a reader of its own session. A states read that moves one session's
-// state draws that session's names again and no other name: drawing every name at each answer
-// cost the Inbox hundreds of milliseconds a poll.
+// state draws that session's names again and no other name, since drawing every name at each
+// answer holds the page at every poll.
 test("a states read that changes one session's state draws that session's readers again and no other", async () => {
   let listed = [session("s-1"), session("s-2")];
   const view = page(() => listed);
@@ -1108,7 +1108,7 @@ test("a titles reader is drawn again when a title changes, never when only a sta
 
 // Every body on a page reads agent titles, each for the agents it cites. Renaming one agent, or the
 // first states answer for an agent the page names now, draws again the bodies that cite that agent
-// and no other: drawn all at once, they cost the Inbox's long thread a quarter of a second.
+// and no other, since every body drawn at once holds a long page while it draws.
 test("a title change of one session draws again only the titles readers that look that session up", async () => {
   let listed = [session("s-1"), session("s-2")];
   const view = page(() => listed);
