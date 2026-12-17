@@ -68,8 +68,17 @@ export function StatusGlyph({
   );
 }
 
-export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const page = usePageWords();
+/** A status as a pill: its rings icon and the words beside it, which say the status, so the icon
+ *  is decorative and takes the pill's own colour (`StatusGlyph`). `status` is the status the
+ *  words name; `children` the words a caller draws, in its own vocabulary and cut as its row
+ *  needs. */
+export function StatusPill({
+  children,
+  status,
+}: {
+  children: ReactNode;
+  status: string;
+}): ReactNode {
   return (
     <Pill
       className="gap-1.5 font-semibold tracking-wide uppercase"
@@ -77,12 +86,7 @@ export function StatusPill({ children }: { children: ReactNode }): ReactNode {
       data-list-form="pill"
       tone="status"
     >
-      {/* Inside `NoTooltips` the dot is the page's quiet grey, as neutral there as `main`'s
-          slate is here: it names no state, the word beside it does. */}
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
-      />
+      <StatusGlyph decorative status={status} />
       {children}
     </Pill>
   );
@@ -127,10 +131,7 @@ export function StatusSelectPill({
     >
       {children(
         <span className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-          />
+          <StatusGlyph decorative status={status} />
           {statusText(status)}
         </span>
       )}
@@ -176,16 +177,16 @@ export function StatusWord({
   );
 }
 
-/** A collapsed board column's vertical status words. */
+/** A collapsed board column's vertical status words, with its rings icon above them. */
 export function StatusRail({ status }: { status: IssueStatus }): ReactNode {
   return (
     <span
-      className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
+      className={`flex flex-col items-center gap-1 text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
       data-list-part="status"
       data-list-form="rail"
-      style={{ writingMode: "vertical-rl" }}
     >
-      {statusLabel(status)}
+      <StatusGlyph decorative status={status} />
+      <span style={{ writingMode: "vertical-rl" }}>{statusLabel(status)}</span>
     </span>
   );
 }

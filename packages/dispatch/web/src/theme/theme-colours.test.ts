@@ -154,8 +154,6 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
  *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
-  ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
-  ASK_BLOCK_PILL_MED_BG: "badge-info-raised",
   BADGE_BLOCKING_BG: "badge-danger",
   BADGE_BLOCKING_TEXT: "badge-danger-ink",
   BADGE_HIGH_BG: "badge-warning",
@@ -728,8 +726,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "askUrgencyAccent",
   "askBlockTint",
   "ASK_BLOCK_PILL_BLOCKING_BG",
-  "ASK_BLOCK_PILL_HIGH_BG",
-  "ASK_BLOCK_PILL_MED_BG",
   "askBlockPill",
   "STATUS_PILL_BG",
   "STATUS_PILL_TEXT",
@@ -950,16 +946,16 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
   "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
-  "classes.ts › askBlockPill.high.bg": ["bg=amber-100/amber-900"],
-  "classes.ts › askBlockPill.high.text": ["text=amber-800/amber-300"],
+  "classes.ts › askBlockPill.high.bg": ["bg=slate-100/slate-800"],
+  "classes.ts › askBlockPill.high.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockPill.low.bg": ["bg=slate-100/slate-800"],
   "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
-  "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
-  "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
+  "classes.ts › askBlockPill.med.bg": ["bg=slate-100/slate-800"],
+  "classes.ts › askBlockPill.med.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
-  "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
+  "classes.ts › askBlockTint.high": ["bg=white/slate-950"],
   "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
-  "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
+  "classes.ts › askBlockTint.med": ["bg=white/slate-950"],
   "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
   "classes.ts › askUrgencyAccent.high": ["border-l=slate-400/slate-600"],
   "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
@@ -1774,7 +1770,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(81);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(79);
     expect(problems).toEqual([]);
   });
 

@@ -632,29 +632,27 @@ export const askUrgencyAccent = {
   med: askUrgencyMedBorder,
 } as const;
 /** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
- * plus a faint tint of the same hue on the card body so the block reads as a decision before its
- * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low
- * urgency has no hue of its own and sits on the recessed surface. Its muted text uses the
- * stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade because plain `TEXT_MUTED` measures under AA on
- * the amber tint; its malformed notice is `dangerText`. */
+ * plus a tint on the card body so the block reads as a decision before its pill is read. Blocking
+ * takes the danger callout, what is wrong now; every other urgency sits on the recessed surface,
+ * since how urgent a decision is reads by its word, never by a colour (the design's Part 5,
+ * rule 7). Its muted text uses the stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade, and its
+ * malformed notice is `dangerText`. */
 export const askBlockTint = {
   blocking: calloutDangerBg,
-  high: calloutWarningBg,
+  high: surfaceRecessedBg,
   low: surfaceRecessedBg,
-  med: calloutInfoBg,
+  med: surfaceRecessedBg,
 } as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** The urgency pill on that tinted card, also the composer's urgency picker. Blocking's badge
+ * tone has the same `*-950` dark background as its tint, so a pill built from `badge*` would
+ * vanish in dark mode; it lifts one step to `*-900` on dark and keeps the badge text. Every other
+ * urgency sits on the recessed surface and keeps the plain grey badge. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
-export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
 export const askBlockPill = {
   blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
-  high: { bg: "bg-badge-warning-raised", text: badgeHigh.text },
+  high: badgeLow,
   low: badgeLow,
-  med: { bg: "bg-badge-info-raised", text: badgeMed.text },
+  med: badgeLow,
 } as const;
 
 registerText("primary text on danger callout", TEXT_PRIMARY, CALLOUT_DANGER_BG);
@@ -666,18 +664,11 @@ registerText(
   CALLOUT_DANGER_BG
 );
 registerText(
-  "muted text (surface-muted shade) on warning callout",
-  TEXT_MUTED_ON_SURFACE_MUTED,
-  CALLOUT_WARNING_BG
-);
-registerText(
   "muted text (surface-muted shade) on surface-recessed",
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
 registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
-registerText("decision pill: high", BADGE_HIGH_TEXT, ASK_BLOCK_PILL_HIGH_BG);
-registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);

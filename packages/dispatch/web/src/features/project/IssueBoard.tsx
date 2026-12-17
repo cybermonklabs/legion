@@ -131,7 +131,7 @@ const BoardColumnView = memo(function BoardColumnView({
         <div
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
-          <StatusPill>{statusLabel(column.status)}</StatusPill>
+          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.issues.length}</Pill>
         </div>
       </header>

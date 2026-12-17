@@ -96,8 +96,12 @@ test("the keys' active choice looks unlike a hovered one, with tooltips and insi
   const own = render(pair);
   const page = render(<NoTooltips>{pair}</NoTooltips>);
   try {
-    const classes = (view: typeof own, name: string) =>
-      view.getByRole("button", { name }).className.split(/\s+/u);
+    const classes = (view: typeof own, words: string) =>
+      (
+        Array.from(view.container.querySelectorAll("button")).find(
+          (button) => button.textContent === words
+        )?.className ?? ""
+      ).split(/\s+/u);
     expect(classes(own, "api")).toContain("bg-callout-info");
     expect(classes(own, "docs")).not.toContain("bg-callout-info");
     expect(classes(own, "docs")).toContain("hover:bg-surface-muted");
