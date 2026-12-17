@@ -1137,7 +1137,7 @@ unlisted_message() {
 # failed (the directory to render in, a read at HEAD, the copy of the notes),
 # so changie's verdict was never had and no fragment may be named refused.
 render_notes() {
-  local package_dir=$1 out=$2 fragment render status=0
+  local package_dir=$1 out=$2 render status=0
   shift 2
   # An empty render would run changie in the current directory, over the
   # checkout's own fragments.
@@ -1147,9 +1147,11 @@ render_notes() {
   }
   mkdir -p "$render/.changes/unreleased" || status=2
   git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=2
-  for fragment in "$@"; do
-    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=2
-  done
+  # The fragments in one archive of their directory's tree: a git show each took one process a
+  # fragment, about 4,000 over the packages fold-check reads, and pathspecs over HEAD's whole tree
+  # took five times as long as this.
+  git --literal-pathspecs archive "HEAD:$package_dir/.changes/unreleased" -- "${@##*/}" |
+    tar -x -C "$render/.changes/unreleased" -f - || status=2
   if [ "$status" != 0 ]; then
     changie_output="putting $package_dir's .changie.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run"
   elif changie_output=$(cd "$render" && changie batch 0.0.0 2>&1 </dev/null); then

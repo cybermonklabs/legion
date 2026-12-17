@@ -193,7 +193,8 @@ def release_targets():
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
     # .github/changelog-packages lists). Not a harness: the check, over the fragments each listed
-    # package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
+    # package's HEAD holds (it lists them with git), so it runs in the checkout: it refuses a symlink
+    # or a submodule where a fragment belongs, an entry's mode no runfiles tree holds. It renders them
     # with the changie on PATH (.github/actions/install-changie).
     harness_test(
         name = "release_push_fold_check",

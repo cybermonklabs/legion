@@ -3092,9 +3092,11 @@ fail_run() {
   err=$(<"$work/fail-run.err")
 }
 ran_changie() { contains "$err" 'the stub changie was run'; }
-fail_run "$rt" 'show *' '' fold-check packages/plain
-check "fold-check, git show failing in the render: refused as what failed, naming no fragment refused, changie not run" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: putting packages/plain.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run$')|$(contains "$err" 'refuses')|$(ran_changie)" "1|true|false|false")"
+for failing in 'show|show *' 'archive|--literal-pathspecs archive *'; do
+  fail_run "$rt" "${failing#*|}" '' fold-check packages/plain
+  check "fold-check, git ${failing%%|*} failing in the render: refused as what failed, naming no fragment refused, changie not run" \
+    "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: putting packages/plain.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run$')|$(contains "$err" 'refuses')|$(ran_changie)" "1|true|false|false")"
+done
 fail_run "$rt" '' mktemp fold-check packages/plain
 check "fold-check, mktemp failing in the render: refused as what failed, changie not run" \
   "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: making a directory to render in failed, so changie did not run$')|$(ran_changie)" "1|true|false")"
@@ -3152,7 +3154,8 @@ for failing in 'ls-tree|ls-tree *|listing the fragments of packages/rel at HEAD 
   'rev-list|rev-list *|listing the commits HEAD holds that no lower rel-v tag holds failed' \
   'log|--literal-pathspecs log *|reading the commit that added packages/rel/\.changes/unreleased/INFRA-1-another\.yaml failed' \
   'diff-tree|diff-tree *|reading what commit [0-9a-f]* changed failed' \
-  'show|show *|putting packages/rel.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed'; do
+  'show|show *|putting packages/rel.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed' \
+  'archive|--literal-pathspecs archive *|putting packages/rel.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed'; do
   label=${failing%%|*} rest=${failing#*|}
   git_fail_run "$c3" "${rest%%|*}" fold-notes 1.11.0 "$git_fail_notes" packages/rel rel-v
   check "fold-notes, git $label failing: refused by name, writing no file" \
