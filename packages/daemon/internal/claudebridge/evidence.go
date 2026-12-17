@@ -36,10 +36,11 @@ import (
 // that step was still open (readStepUndecided).
 // While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
 // final state, no later frame is written: Claude Code would put it into the same model request.
-// An undecided frame holds them so for unreadBound at most (passUndecided): one Claude Code may
-// never decide would otherwise hold every later frame of the session until the next start, past
-// any Stop. Later frames then go past it; it stays owned, is never written to this Claude Code
-// again, and a person's Send of it is told that whether it arrived cannot be told (tellUntold).
+// An undecided frame holds them so until unreadBound from its hand-over, or from an offer of it
+// the bridge held (awaitRead), at most (passUndecided): one Claude Code may never decide would
+// otherwise hold every later frame of the session until the next start, past any Stop. Later
+// frames then go past it; it stays owned, is never written to this Claude Code again, and a
+// person's Send of it is told that whether it arrived cannot be told (tellUntold).
 
 const (
 	// codeUndecided answers a marked line whose frame Claude Code neither took nor refused by
