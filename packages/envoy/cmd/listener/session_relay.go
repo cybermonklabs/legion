@@ -362,9 +362,9 @@ type sessionRelays struct {
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	listRefusedLogged bool
-	// sweep receives each binding gain and loss and the list made at a gain. Fixed-mode cleanup
-	// reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
-	// It must be set before the first binding gain and stay read-only afterwards; nil on an edge
+	// sweep receives each receive term's start and end and the list made at a start. Fixed-mode
+	// cleanup reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
+	// It must be set before the first term starts and stay read-only afterwards; nil on an edge
 	// listener, which runs no sweep pass.
 	sweep *sessionConsumerSweep
 
@@ -875,9 +875,9 @@ func (m *sessionRelays) setOwned(owned bool) {
 		return
 	}
 	if owned {
-		m.sweep.bindingGained()
+		m.sweep.termGained()
 	} else {
-		m.sweep.bindingLost()
+		m.sweep.termLost()
 	}
 	m.logger.Info("session relays follow the receive-term election", slog.Bool("relaying", owned))
 	m.eventsMu.Lock()
@@ -1014,7 +1014,7 @@ func (m *sessionRelays) loop() {
 			m.listedAt = m.delivery.mark()
 			var complete bool
 			m.listed, complete = m.listConsumers()
-			m.sweep.bindingListed(m.listed, complete)
+			m.sweep.termListed(m.listed, complete)
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)

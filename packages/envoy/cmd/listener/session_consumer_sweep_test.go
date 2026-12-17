@@ -277,12 +277,12 @@ func (rig *sweepRig) startRelays(t *testing.T, machineID string) *sessionRelays 
 	return relays
 }
 
-// awaitBindingList waits until the relays have handed the rig's sweep the list they made when the
-// task gained the durable binding (sessionConsumerSweep.bindingListed), so the pass the row runs
-// next is the first after that gain.
-func (rig *sweepRig) awaitBindingList(t *testing.T) {
+// awaitTermList waits until the relays have handed the rig's sweep the list they made when the
+// task's receive term started (sessionConsumerSweep.termListed), so the pass the row runs next is
+// the first after that start.
+func (rig *sweepRig) awaitTermList(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the relays to hand the sweep the list of the binding they gained", func() bool {
+	testwait.Eventually(t, "the relays to hand the sweep the list of the term that started", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
 		return !rig.sweep.owed && rig.sweep.bound != nil
@@ -501,7 +501,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
 		relays.setOwned(true)
-		rig.awaitBindingList(t)
+		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
 	start := newSweepLoopClock().Now()
@@ -550,7 +550,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
 	relays.setOwned(true)
-	rig.awaitBindingList(t)
+	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
 	if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.lists != 1 || sent.pages != 1 {

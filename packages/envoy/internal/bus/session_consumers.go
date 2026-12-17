@@ -487,7 +487,7 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
 		return err
 	}
-	if after := conn.LastError(); !sameError(after, before) {
+	if after := conn.LastError(); !SameError(after, before) {
 		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject {
 			return fmt.Errorf("bus: NATS refused the reply subscription %q: %w", subject, after)
 		}

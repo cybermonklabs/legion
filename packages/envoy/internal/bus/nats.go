@@ -2425,7 +2425,9 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 
 // SubOK reports whether the client's JetStream subscription, the registration Subscribe makes, is
 // active on a live connection: the client holds a valid handle for it, on a connection that is not
-// closed. No listener makes that registration, so a listener's client reports false.
+// closed. No listener makes that registration, so a listener's client reports false. No deployed
+// program reads it: the tests of this package and of Dispatch's intakes, which make that
+// registration, read it to see the subscription the client holds, which no other call shows.
 func (c *Client) SubOK() bool {
 	return c.subscriptionOK(jetStreamSubscription)
 }
@@ -2592,7 +2594,7 @@ var errSendSuperseded = errors.New("bus: the connection reconnected during the c
 // every line the client sent before it, and nats.go records a refusal as the connection's last
 // error as it reads the -ERR (processTransientError), before the PONG that ends the flush. So the
 // server accepted the subscription when that error is still the one the connection held before
-// the bind (sameError); any other error, a refusal among them, counts as not accepted. A flush
+// the bind (SameError); any other error, a refusal among them, counts as not accepted. A flush
 // that fails leaves the answer unknown: the subscription is released (releaseAttempt) and the
 // failure returned.
 //
@@ -2636,7 +2638,7 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 		c.releaseAttempt(conn, sub)
 		return nil, false, errSendSuperseded
 	}
-	return sub, sameError(after, before), nil
+	return sub, SameError(after, before), nil
 }
 
 // releaseAttempt ends a subscription sendCore made and gives no verdict on, which a server may have
@@ -2690,8 +2692,9 @@ func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
 // connOpen reports whether the client holds a connection nats.go has not closed. It reads the
 // connection under the client's lock and its status with that lock released: the status read
 // waits for nats.go's connection lock, which a reconnect's handshake holds, and no lock of the
-// client's is held across it. SubOK and CoreSubOK read it for a /healthz answer, and a recovery
-// reads it each pass (subscriptionsHealthy).
+// client's is held across it. CoreSubOK reads it for the listener's /healthz answer, SubOK for the
+// tests that read the JetStream subscription, and a recovery reads it each pass
+// (subscriptionsHealthy).
 func (c *Client) connOpen() bool {
 	conn := c.Connection()
 	return conn != nil && conn.Status() != nats.CLOSED
@@ -2803,6 +2806,8 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 // returns carries the consumer's configured DeliverSubject — measured against
 // a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind push subscription.
 // The empty string is the honest answer while the client is replacing the subscription it holds.
+// No deployed program reads it: a test of Dispatch's Legion intake reads it, as SubOK, to see the
+// subscription its client holds.
 func (c *Client) SubSubject() string {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()

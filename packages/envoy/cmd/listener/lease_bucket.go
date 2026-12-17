@@ -117,15 +117,3 @@ func listenerStateRefusal(err, before, after error) error {
 	_, violation := bucketRefusal([]string{bus.ListenerStateBucket}, err, before, after)
 	return violation
 }
-
-// sameLastError reports whether a and b are the same error value. nats.go records each
-// violation as a new error, so a new refusal never equals the one it replaced. A value that
-// cannot be compared counts as different rather than panicking.
-func sameLastError(a, b error) (same bool) {
-	defer func() {
-		if recover() != nil {
-			same = false
-		}
-	}()
-	return a == b
-}

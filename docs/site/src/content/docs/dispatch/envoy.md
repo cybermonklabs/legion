@@ -1335,7 +1335,10 @@ the `ENVOY_NOTIFICATIONS` stream's reconcile after the connect got in, an answer
 cluster's state (such as `ENVOY_NATS_REPLICAS` above `1` on a single server), a nats-server release
 below the listener's floor, a refused role lane subscription and a server that refuses a later
 connection itself are each named at `ERROR` and tried again after 1 second, doubling up to 30
-seconds. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream, in place of the reconcile:
+seconds. The cluster's two "temporarily unavailable" answers, which a routine JetStream leader
+change gives until its election ends (no meta leader, 10008, and insufficient resources, 10023),
+are named at `WARN` until the first of them came 30 seconds before, and at `ERROR` at each try
+after. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream, in place of the reconcile:
 its start waits out a refused credential at the connect the same way, and tries the read again,
 live and not ready, while the server holds no stream, refuses the read under the grant past that
 wait, or does not answer it. While the stream is missing, each try logs `notification stream not

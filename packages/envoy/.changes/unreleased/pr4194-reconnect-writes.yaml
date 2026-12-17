@@ -26,8 +26,8 @@ body: |-
   deadline when that comes first, `bus: the window's deadline has passed`; either answer can come
   up to 100 ms late (`ConnLockWait`). `/healthz` answers `nats unavailable` at its budget when its
   flush meets a handshake that holds nats.go's connection lock, where it answered when the attempt
-  ended. The reads after the flush (`SubOK`, `Connected`, `CoreSubOK` and the durable's
-  `ConsumerInfo`) can still wait out a handshake that begins after the flush.
+  ended. The reads after the flush (`Connected`, `CoreSubOK` and the durable's `ConsumerInfo`) can
+  still wait out a handshake that begins after the flush.
   An unsubscribe of named topics from a
   session the bucket holds no record for answers 200 with an empty `removed` list, not 500
   `nats: key not found`; so does the retry of an unsubscribe that took the last topic of the

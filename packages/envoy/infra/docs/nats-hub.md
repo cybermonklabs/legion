@@ -535,7 +535,7 @@ A listener elsewhere started with `ENVOY_MACHINE_ID=<h>` would share the hub lis
 
 The listener's user also holds a grant on the `envoy_last_seen` bucket,
 which is for every session's last-seen record, `seen.*`.
-No listener opens this bucket yet either; the same later listener will.
+No listener opens this bucket yet; the listener of dispatch://INFRA-6344 will, as it will the hand-back marks and the ledger.
 Each user may write and read every session's record there (`natsgrant.LastSeen`),
 because a role claim names its holder session and no machine,
 so that listener will read a record across machines.

@@ -63,8 +63,9 @@ const roleKeepWakeMargin = 20 * time.Minute
 // phase phase in it (startSweep, sweepPhase), this walks the kept copies from where the last
 // completed pass of this loop left off and hands over every lane among them with copies left
 // (sweepKeptRoleLanes), at most roleKeepSweepHandovers at a time across the passes of this one
-// loop. The loop's state (keptRoleSweep) is its own, made here, so a process's first pass walks
-// every kept copy the stream holds. The loop reads the time and waits for each pass on the clock
+// loop. The loop's state (keptRoleSweep) is its own, made here, and each receive term starts a loop
+// of its own (holderLoops), so the first pass of each term walks every kept copy the stream holds.
+// The loop reads the time and waits for each pass on the clock
 // cfg's bounds and pauses run on (cfg.clk), not on the clock a copy's age is measured by (cfg.now).
 //
 // An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
@@ -82,9 +83,9 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 
 // keptRoleSweep is one sweep loop's own state, kept across its passes and read by nothing else
 // (startKeptRoleSweep): the pool of its handovers and where its next walk of the kept copies
-// starts. A process starts with none of it, so the first pass of its loop walks every kept copy the
-// stream holds; tests run listeners side by side in one binary, so it lives in the loop and not in
-// the package.
+// starts. Each loop starts with none of it, and each receive term starts a loop of its own, so the
+// first pass of each term walks every kept copy the stream holds; tests run listeners side by side
+// in one binary, so it lives in the loop and not in the package.
 type keptRoleSweep struct {
 	// slots is the pool of roleKeepSweepHandovers the loop's handovers share across its passes
 	// (sweepKeptRoleLanes).

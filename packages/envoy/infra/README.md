@@ -6037,8 +6037,8 @@ It publishes to:
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
-  No listener of this release opens this bucket yet either; the same listener of
-  dispatch://INFRA-557 and dispatch://INFRA-6344 will:
+  No listener of this release opens this bucket yet, unlike `envoy_listener`, which this
+  release's listener opens for its delivery lease; the listener of dispatch://INFRA-6344 will:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;

@@ -1955,7 +1955,7 @@ func bucketRefusal(buckets []string, err, before, after error) (string, error) {
 		if refusesBucket(err, bucket) {
 			return bucket, err
 		}
-		if !sameLastError(before, after) && refusesBucket(after, bucket) {
+		if !bus.SameError(before, after) && refusesBucket(after, bucket) {
 			return bucket, after
 		}
 	}
@@ -3432,9 +3432,9 @@ func main() {
 			// runs no pass of its own; whichever pod a claim, a keep or a registration reaches
 			// still starts that role's handover itself. Each pass walks the kept copies from
 			// where its last completed pass left off, about the last hour for default keeps, and
-			// reads the head of each lane it finds there; the first pass of the process walks
-			// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its
-			// cadence is the interval the repeated wake report is named by (roleWakeInterval). It
+			// reads the head of each lane it finds there; the first pass of each receive term's
+			// loop walks every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go).
+			// Its cadence is the interval the repeated wake report is named by (roleWakeInterval). It
 			// also runs the passes of every takeover record that is not finished
 			// (handOverSweptRole, runTakeoverPasses), on a listener whose NATS user holds the
 			// session consumers' calls (passRecords). An edge listener runs none, since its grant

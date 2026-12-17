@@ -239,10 +239,11 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // claim's tries end (roleSetHandler counts them and says how slow a link they fit). The row counts
 // those requests through the standby's relay (countedRoleSet) and requires at most eight, a bound
 // no server's speed moves; the link alone would not tell a ninth, which at 150 ms lands at 1.35 s,
-// well before that claim's own tries' end at (7 s + 4 x 0.15 s)/3 = 2.53 s.
+// well before that claim's own tries' end at 2.5 s: the three trips before the store take 0.45 s
+// at 150 ms, which leaves the request's 1 s reserve in force (roleSetHandler).
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
-	// claim's tries end, 2.53 s after it begins.
+	// claim's tries end, 2.5 s after it begins.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

@@ -62,12 +62,12 @@ const (
 	// (cmd/listener/main.go).
 	clusteredHubListenerHealthWindow = 2 * time.Minute
 
-	// clusteredHubListenerBindDeadline is this test's own bound on the hand-over below. A
+	// clusteredHubListenerHandoverDeadline is this test's own bound on the hand-over below. A
 	// standby waits for the delivery lease for as long as it runs and takes it within seconds of
 	// its holder's stop (cmd/listener/lease.go), so no listener gives up its start; the
 	// bound is the 135 s of cmd/listener's durableTakeoverAlarmAfter, past which a pod that took
 	// the lease and still cannot receive the durable answers /healthz 503 (receive.go).
-	clusteredHubListenerBindDeadline = 135 * time.Second
+	clusteredHubListenerHandoverDeadline = 135 * time.Second
 
 	// clusteredHubListenerHandoverWindow is the window the hand-over is measured in. It is longer
 	// than the deadline on purpose, so a hand-over that took too long is read from the assertion
@@ -452,7 +452,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 // lease over within seconds of the first pod's stop. The pod's readiness probe reads the status
 // alone, so a standby is Ready, which is what lets the rolling update finish. A standby waits for
 // the lease for as long as it runs (cmd/listener/lease.go), and the hand-over has to land well
-// inside clusteredHubListenerBindDeadline, the 135 s past which a pod that took the lease and
+// inside clusteredHubListenerHandoverDeadline, the 135 s past which a pod that took the lease and
 // still cannot receive the durable answers /healthz 503.
 func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	t.Parallel()
@@ -498,9 +498,9 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the hand-over")
 	t.Logf("the hand-over took %.1fs: %s", handover.Seconds(), strings.TrimSpace(body))
-	require.Less(t, handover, clusteredHubListenerBindDeadline,
+	require.Less(t, handover, clusteredHubListenerHandoverDeadline,
 		"the hand-over took %.1fs, at or past the %s this test allows it, at which a pod that took the lease and still cannot receive the durable answers /healthz 503:\n%s",
-		handover.Seconds(), clusteredHubListenerBindDeadline, second.Output.String())
+		handover.Seconds(), clusteredHubListenerHandoverDeadline, second.Output.String())
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }
