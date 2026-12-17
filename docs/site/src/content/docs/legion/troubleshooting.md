@@ -921,12 +921,14 @@ nothing is sent again for it, the reminders keep their pace, and a notice whose 
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error, at a compaction of its session that ran
 (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
-nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
-`legion claims retry --fresh-session`, the controller's `fresh_session` or
-`legion claims forget-session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+nothing, since the session is as it was), and when the claim's recorded session is left behind, by
+`legion claims retry --fresh-session` or the controller's `fresh_session`.
+Only after one of those can another notice go. The architect's notice is the claim's own, so two
+claims of one issue each tell their architect. The controller is told once for each outage: a run
+that reaches six while another claim of the project stands at six or more is the same outage, so
+it tells the architect alone, and in a provider outage the controller gets one notice, not one per
+agent. Once no claim of the project stands at six, the next run that reaches six is a new outage,
+and the controller is told again.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

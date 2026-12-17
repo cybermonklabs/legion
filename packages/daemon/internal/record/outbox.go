@@ -1366,11 +1366,12 @@ type ArchitectStall struct {
 // rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
-// provider error, and in an outage every claim of the project has a notice of its own to send.
-// It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
-// ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
-// claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its workers can fail in the same outage. Each stored run's claim has its own key.
+// provider error. It is told at exactly the sixth turn in a row and once for each run
+// (supervise.Claim's ProviderErrorRun says what ends a run), and the daemon tells the controller
+// once for each outage, not once for each claim the outage reaches (internal/daemon's
+// outageTold). A notice told for a new outage while an earlier outage's notice of another claim
+// still waits unsent is a notice of its own, so the claim is part of the key; two claims of one
+// issue — an issue's architect and its worker — are two such claims.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an

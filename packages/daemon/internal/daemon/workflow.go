@@ -4038,9 +4038,12 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // supervise records nothing of internal/record. An architect is told in a notice row, which the
 // notice executor delivers (deliverNotice): narrowing the work the provider keeps refusing is the
 // architect's. The controller is told in a row of its own, since compacting the agent's session
-// or starting that
-// agent in a fresh session is the controller's; admission's own check stops a second controller
-// notice while one still waits in the outbox (TellController). The two rows are one transaction.
+// or starting that agent in a fresh session is the controller's, once for each outage: a run that
+// reaches the count while another claim of the project stands at it is the same outage, which the
+// controller has been told of (outageTold), so it tells the architect alone (design row 32 of
+// dispatch://INFRA-3570: a shared outage is one controller notice, not one per agent); and
+// admission's own check stops a second controller notice of the same claim while one still waits
+// in the outbox (TellController). The rows are one transaction.
 // The machine calls it inside its own decision, so the notices are queued on a goroutine of their
 // own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
 // run goes on and the task is sent again either way.
@@ -4060,6 +4063,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// The controller's notice is keyed by this claim, not by another agent of its role.
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
+	tellsController := !w.outageTold(c.Token)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
@@ -4077,11 +4081,33 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
+			if !tellsController {
+				return nil
+			}
 			return w.admission.TellController(ctx, tx, told, c.Issue)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect,
+				"tellsController", tellsController, "error", err)
 		}
 	}()
+}
+
+// outageTold is whether another claim the daemon supervises stands in a run of provider-error
+// turns that has reached the count at which the daemon tells of it (supervise.Claim's
+// ProviderErrorsTold): the controller has then been told of the outage that run is part of, and
+// a second claim's run is that same outage. Each claim's published view is read
+// (supervise.Machine.Published), which waits on no machine. A daemon whose outbox has no
+// supervisor yet supervises no other claim.
+func (w *workflowRuntime) outageTold(token claim.Token) bool {
+	if w.outbox == nil || w.outbox.supervisor == nil {
+		return false
+	}
+	for _, m := range w.outbox.supervisor.supervised() {
+		if c := m.Published(); c.Token != token && c.ProviderErrorsTold() {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady
