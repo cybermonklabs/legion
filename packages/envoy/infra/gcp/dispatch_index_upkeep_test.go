@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -167,4 +168,24 @@ func TestDispatchRefusesIndexUpkeepTablesDispatchWouldRefuse(t *testing.T) {
 			require.NotContains(t, m.Types(), deploymentType, "nothing of Dispatch's registers")
 		})
 	}
+}
+
+// The two inputs reach the pod over the wire a consumer's SDK sends them on, through the plugin's
+// own Construct, in a preview, which is how a deployment's stack first meets them: a plain boolean
+// and a plain list of strings, decoded and rendered as the direct path renders them.
+//
+// Control: render neither variable (dispatch_kube.go as the inputs' first commit has it), and this
+// test fails on the missing gauge.
+func TestConstructRendersTheIndexUpkeepInputsInAPreview(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["databaseGauge"] = property.New(true)
+	inputs["indexUpkeepTables"] = stringArray("public.meaning_vectors_p_*", "public.embeddings")
+	m, _, err := constructDispatch(t, inputs, true)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, ownConnectionName, env["DISPATCH_DATABASE_GAUGE"])
+	require.Equal(t, "public.meaning_vectors_p_*,public.embeddings", env["DISPATCH_INDEX_UPKEEP_TABLES"])
+	requireRightAfter(t, m, "DISPATCH_DATABASE_GAUGE", "DISPATCH_INDEX_UPKEEP_TABLES")
+	requireRightAfter(t, m, "DISPATCH_INDEX_UPKEEP_TABLES", "DISPATCH_LISTEN_HOST")
 }
