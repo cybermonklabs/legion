@@ -14,7 +14,10 @@
 # Inputs: ISSUE, PROJECT and READS_DIR (required). DISPATCH_PROXY_SOCKET, which `dispatch proxy
 # --socket <path> -- <this script>` sets, or DISPATCH_URL with DISPATCH_TOKEN_FILE (the bearer is
 # read from the file and never printed). `--shape` also prints each read's item count and the
-# UTF-8 bytes of its text fields. Answers stay in a temporary directory deleted on exit.
+# UTF-8 bytes of its text fields. `--har <file>` also writes every answer it read, as it was
+# answered, into a HAR at <file>, which the production render serves: name a file under the run's
+# own TMPDIR, and delete it when the run ends. The other answers stay in a temporary directory
+# deleted on exit.
 #
 # A view is FAIL once the answers it read pass 2,000,000 bytes, else UNKNOWN when its list is
 # empty or not a JSON array, a request was refused, or an answer was not 200, else PASS.
@@ -25,7 +28,21 @@ set -euo pipefail
 : "${PROJECT:?set PROJECT to the project key}"
 : "${READS_DIR:?set READS_DIR to the directory of the request lists}"
 shape=false
-[[ "${1:-}" == "--shape" ]] && shape=true
+har=""
+while (($# > 0)); do
+  case "$1" in
+    --shape) shape=true ;;
+    --har)
+      har=${2:?--har names the file to write}
+      shift
+      ;;
+    *)
+      echo "page-reads-replay: unknown option $1" >&2
+      exit 64
+      ;;
+  esac
+  shift
+done
 BOUND=2000000
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -115,6 +132,16 @@ for list in "$READS_DIR"/*.json; do
       line+=" items=$items text_bytes=$text"
     fi
     echo "$line"
+    if [[ -n "$har" ]]; then
+      jq -n -c --arg path "$path" --rawfile body "$out" --argjson bytes "$bytes" '{
+        startedDateTime: (now | todate), time: 0, cache: {}, timings: {send: 0, wait: 0, receive: 0},
+        request: {method: "GET", url: ("http://dispatch" + $path), httpVersion: "HTTP/1.1",
+          headers: [], queryString: [], cookies: [], headersSize: -1, bodySize: 0},
+        response: {status: 200, statusText: "OK", httpVersion: "HTTP/1.1",
+          headers: [{name: "Content-Type", value: "application/json"}], cookies: [],
+          content: {size: $bytes, mimeType: "application/json", text: $body},
+          redirectURL: "", headersSize: -1, bodySize: $bytes}}' >>"$work/har.jsonl"
+    fi
   done
   # What a view read already over the bound fails it, whatever it could not read.
   verdict=PASS
@@ -127,6 +154,10 @@ for list in "$READS_DIR"/*.json; do
   fi
   echo "page-reads-replay view=$view total=$total verdict=$verdict"
 done
+if [[ -n "$har" && -s "$work/har.jsonl" ]]; then
+  jq -s '{log: {version: "1.2", creator: {name: "page-reads-replay", version: "1"}, entries: .}}' \
+    "$work/har.jsonl" >"$har"
+fi
 if ((read_total == 0)); then
   echo "page-reads-replay UNKNOWN: nothing was read (no request list in $READS_DIR, or no answer)"
   exit 2

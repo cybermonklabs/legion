@@ -360,17 +360,18 @@ const LINKING_PARAGRAPH = 700;
  *  write indexes in its own request (`deferBlockIndexBlocks`); four of them hold 4,612. */
 const CITING_BLOCKS = 1_153;
 
-/** The lengths the first seed run (2026-12-17, 14:19Z) showed each read needs to reach
+/** The lengths the seed runs of 2026-12-17 (14:19Z and 14:29Z) showed each read needs to reach
  *  production's bytes: a requirement's text, which coverage reads with its tree; an older
  *  version's summary, which the issue read and the artifact list carry for every version; a
  *  comment's body against production's lengths, the newest 200 longer still; an answer, which
- *  the decisions read quotes; a result's observed words. */
+ *  the decisions read quotes; a result's observed words, which the results read and the newest
+ *  page of the events read carry (`result.recorded`; the events read leaves comments out). */
 const REQUIREMENT_LENGTH = 2_800;
 const VERSION_SUMMARY_LENGTH = 420;
 const COMMENT_SCALE = 1.25;
 const NEWEST_COMMENT_SCALE = 2.3;
-const ANSWER_LENGTH = 1_000;
-const OBSERVED_LENGTH = 1_450;
+const ANSWER_LENGTH = 1_400;
+const OBSERVED_LENGTH = 2_800;
 
 const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
 
@@ -673,8 +674,16 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
       read,
     }))
   );
+  const references = (await (
+    await fetch(new URL(paths.references, baseUrlOf()), { headers: await userHeaders(SEED_READER) })
+  ).json()) as { links?: unknown[]; linked_from?: unknown[]; members?: unknown[] };
+  const graph = await sql(
+    "select from_kind || '>' || to_kind || '=' || count(*) from refs group by from_kind, to_kind order by 1"
+  );
   console.log(
-    `page-reads seed ${key}: ${measured.map(({ bytes, production, read }) => `${read}=${bytes}/${production}`).join(" ")}`
+    `page-reads seed ${key}: ${measured.map(({ bytes, production, read }) => `${read}=${bytes}/${production}`).join(" ")}` +
+      ` links=${references.links?.length ?? "none"} linked_from=${references.linked_from?.length ?? "none"}` +
+      ` members=${references.members?.length ?? "none"} refs=${graph.split("\n").filter(Boolean).join(",")}`
   );
   const short = measured.filter(({ bytes, production }) => bytes < production);
   if (short.length > 0) {
