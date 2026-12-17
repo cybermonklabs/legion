@@ -11,6 +11,10 @@ go_library(
 go_test(
     name = "testlimits_test",
     srcs = ["ci_settings_test.go"],
-    data = ["//.github/scripts:postgres-service-settings.sh"],  # keep
+    data = [
+        "//.github/scripts:postgres-service-settings.sh",
+        "//bazel/postgres:pg_server.sh",
+        "//scripts/e2e/lib:daemon-go-job-run.sh",
+    ],  # keep
     embed = [":testlimits"],
 )

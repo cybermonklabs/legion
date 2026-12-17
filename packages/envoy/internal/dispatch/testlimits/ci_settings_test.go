@@ -73,6 +73,85 @@ func TestEveryCIPostgresServiceAllowsAFullSizeServer(t *testing.T) {
 	}
 }
 
+// The servers outside CI's job services that Dispatch tests meet, each started with its own -c
+// options: a target's services (//bazel/postgres:server, dispatch_test's among them) and the daemon
+// Go job's.
+var localServerScripts = []string{
+	"../../../../../bazel/postgres/pg_server.sh",
+	"../../../../../scripts/e2e/lib/daemon-go-job-run.sh",
+}
+
+var (
+	commentLine    = regexp.MustCompile(`^\s*#`)
+	commandSetting = regexp.MustCompile(`-c (max_connections|superuser_reserved_connections)=([^\s"\\]+)`)
+)
+
+// commandSettings reads a script's -c max_connections and -c superuser_reserved_connections options
+// outside its comments, and refuses one it sets twice.
+func commandSettings(script string) (map[string]string, error) {
+	text, err := os.ReadFile(script)
+	if err != nil {
+		return nil, err
+	}
+	settings := map[string]string{}
+	for _, line := range strings.Split(string(text), "\n") {
+		if commentLine.MatchString(line) {
+			continue
+		}
+		for _, match := range commandSetting.FindAllStringSubmatch(line, -1) {
+			if _, twice := settings[match[1]]; twice {
+				return nil, fmt.Errorf("sets %s twice", match[1])
+			}
+			settings[match[1]] = match[2]
+		}
+	}
+	return settings, nil
+}
+
+// A Dispatch test that meets one of these servers needs as many connections as one that meets a
+// CI job service; TestEveryCIPostgresServiceAllowsAFullSizeServer holds only the services.
+func TestEveryLocalDispatchPostgresAllowsAFullSizeServer(t *testing.T) {
+	for _, script := range localServerScripts {
+		t.Run(script, func(t *testing.T) {
+			settings, err := commandSettings(script)
+			if err != nil {
+				t.Fatalf("%s: %v", script, err)
+			}
+			shortfall, maxConnections, reserved, err := serverShortfall(settings)
+			if err != nil {
+				t.Fatalf("%s: %v", script, err)
+			}
+			if shortfall > 0 {
+				t.Errorf("%s starts its server with max_connections=%d, which with the superuser reserve of %d "+
+					"allows %d fewer than FullSizeServerConnections (%d). Raise its max_connections to at least %d.",
+					script, maxConnections, reserved, shortfall, FullSizeServerConnections, FullSizeServerConnections+reserved)
+			}
+		})
+	}
+}
+
+func TestTheLocalServerReadSkipsCommentsAndRefusesASettingSetTwice(t *testing.T) {
+	write := func(t *testing.T, text string) string {
+		script := t.TempDir() + "/server.sh"
+		if err := os.WriteFile(script, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return script
+	}
+	enough := strconv.Itoa(FullSizeServerConnections + 3)
+	settings, err := commandSettings(write(t, "# a later -c max_connections=200 wins\n"+
+		"exec postgres -c max_connections="+enough+" -c superuser_reserved_connections=3 \\\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings["max_connections"] != enough || settings["superuser_reserved_connections"] != "3" {
+		t.Errorf("read %v, want max_connections=%s and superuser_reserved_connections=3", settings, enough)
+	}
+	if _, err := commandSettings(write(t, "postgres -c max_connections=1 -c max_connections=2\n")); err == nil {
+		t.Error("a script that sets max_connections twice was read")
+	}
+}
+
 func TestTheCISettingsCheckFailsAServerOneConnectionShortOrOneWithNoReserve(t *testing.T) {
 	const reserve = 3
 	enough := strconv.Itoa(FullSizeServerConnections + reserve)
