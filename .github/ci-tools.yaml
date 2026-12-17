@@ -14,6 +14,7 @@
 # Their installers, and for the rows a test reads as a declared input the Bazel repository rule
 # that fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row
 # to), read the row and hold no version of their own.
+# The pyyaml row is its own pin as well; ci_tools_archive is its one reader.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -110,6 +111,8 @@
 # installs that read them, for the tests that run those tools as declared inputs; for a jj row it
 # holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
+# PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
+# its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # Each of those rows has two sources that serve different archives of the same program: a GitHub
@@ -1070,6 +1073,27 @@ tools:
     mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
     mirror_member: ""
 
+  # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
+  # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
+  # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
+  # tool). It is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads
+  # this row for the repository pyyaml and keeps the distribution's lib/ directory, the yaml
+  # package without the optional libyaml binding, which no script here asks for. Its own pin. The
+  # digest is the one PyPI records for this file.
+  - name: pyyaml
+    version: 6.0.3
+    digest: d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
+    digest_of: the source distribution pyyaml-6.0.3.tar.gz, whole
+    primary_source: pypi
+    primary: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    mirror_member: ""
+
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
@@ -1091,10 +1115,12 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the jobs
-  # whose tests run it. The URL is built from the pin (`github:<owner>/<repo>@<version>`, the tag
-  # being `v` and the version), and the digest is `ARG OMP_SHA256` of the worker image's
-  # Dockerfile, which its tools stage checks the same archive against. `pinned_as` names that ARG,
+  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the e2e jobs
+  # whose scripts run it; a ci.yaml test leg takes the same archive from MODULE.bazel's
+  # @omp_linux_amd64, through the repository cache. The URL is built from the pin
+  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version), and the digest is
+  # `ARG OMP_SHA256` of the worker image's Dockerfile, which its tools stage checks the same
+  # archive against. `pinned_as` names that ARG,
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz

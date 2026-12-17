@@ -592,6 +592,7 @@ go_test(
         "session_relay_lapsed_record_test.go",
         "session_relay_passed_test.go",
         "session_relay_reconnect_test.go",
+        "session_relay_refusal_measure_test.go",
         "session_relay_refusal_states_test.go",
         "session_relay_reply_session_test.go",
         "session_relay_restart_test.go",

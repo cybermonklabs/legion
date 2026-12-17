@@ -62,16 +62,19 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
-     install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
-     the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
+     install through its data (a filegroup's srcs counting as its data); playwright, true where
+     one reaches //packages/dispatch:e2e_data the same way, the data of every Dispatch
+     Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit. The leg's preparation (.github/scripts/ci-leg.sh,
-     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
-     by declaring it.
+     DISPATCH_BUILD_CACHE in env_inherit; and env_inherit, every variable its public tests, or a
+     rule their data reaches (a wrapper's inner, a timed service test's service), declare in
+     env_inherit, sorted, from which ci-leg.sh restores decides which tools the leg installs. The
+     leg's preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts,
+     never the labels, so a target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
      its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
      leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
@@ -175,7 +178,8 @@ LEG_BUILD_MINUTES = 15
 # other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
 # slowest legs, so its bound adds about a minute: 5.
 LEG_TAIL_MINUTES = 5
-# How many wrappers deep a test's data is followed for bun_checkout and playwright.
+# How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
+# srcs count as its data: query_xml).
 DATA_DEPTH = 4
 
 
@@ -279,6 +283,9 @@ def query_failure(result, expression, what="bazel query"):
 
 def query_xml(expression):
     """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
+    //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
+    srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
     A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
@@ -290,6 +297,8 @@ def query_xml(expression):
         lists = {item.get("name"): item for item in element.findall("list")}
         tags = [value.get("value") for value in lists["tags"].findall("string")] if "tags" in lists else []
         data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
+        if element.get("class") == "filegroup" and "srcs" in lists:
+            data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
@@ -507,10 +516,13 @@ def pack(times, legs):
 
 def data_reach(labels, rules):
     """For each label, every data label it reaches through the data of this repository's rules,
-    up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
-    repository is fetched to answer it. Where a load fails, the refusal names each rule whose data
-    lists a label Bazel named missing, or a label in a package Bazel named missing: Bazel names no
-    rule there, since the query names the data labels themselves."""
+    up to DATA_DEPTH wrappers deep, and every variable that label or a rule it reaches declares in
+    env_inherit: a wrapper takes its inner's environment (a timed_service_test its service's,
+    bazel/sh/defs.bzl), so the variables a test reads are not all on its own rule. It loads only
+    labels of this repository, so no external repository is fetched to answer it. Where a load
+    fails, the refusal names each rule whose data lists a label Bazel named missing, or a label in
+    a package Bazel named missing: Bazel names no rule there, since the query names the data labels
+    themselves."""
     known = dict(rules)
     frontier = {data for label in labels for data in known[label]["data"]}
     for _ in range(DATA_DEPTH):
@@ -526,15 +538,17 @@ def data_reach(labels, rules):
                               and (inner in named or inner[2:].split(":", 1)[0] in failure.packages)})
             if not listers:
                 raise
-            raise QueryFailed(str(failure) + "".join(f"; {rule} lists {label} in its data" for rule, label in listers),
+            where = {rule: "data or srcs" if known[rule]["kind"] == "filegroup" else "data" for rule, _ in listers}
+            raise QueryFailed(str(failure) + "".join(f"; {rule} lists {label} in its {where[rule]}" for rule, label in listers),
                               failure.targets, failure.packages) from None
         known.update(loaded)
         for label in load - set(loaded):
             known[label] = {"kind": "file", "tags": [], "data": []}
         frontier = {data for label in loaded for data in loaded[label]["data"]}
-    reach = {}
+    reach, inherited = {}, {}
     for label in labels:
         seen, stack = set(), list(known[label]["data"])
+        variables = set(known[label].get("env_inherit", []))
         while stack:
             item = stack.pop()
             if item in seen:
@@ -543,8 +557,10 @@ def data_reach(labels, rules):
             inner = main_repository_label(item)
             if inner in known:
                 stack.extend(known[inner]["data"])
+                variables.update(known[inner].get("env_inherit", []))
         reach[label] = seen
-    return reach
+        inherited[label] = variables
+    return reach, inherited
 
 
 def limit_minutes(table, job):
@@ -639,7 +655,7 @@ def select(args):
             expected.append(browser_identity(label, tags))
 
     selected = [label for labels in chosen.values() for label in labels]
-    reach = data_reach(selected, tests)
+    reach, inherited = data_reach(selected, tests)
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
@@ -670,6 +686,7 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+                "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
             # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
