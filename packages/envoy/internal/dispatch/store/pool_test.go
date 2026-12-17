@@ -711,7 +711,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	both := func(ctx context.Context, fence, mark error) context.Context {
 		return WithBeforeCommit(WithFenceStep(ctx, step("fence", fence)), step("mark", mark))
 	}
-	tracked := WithTransactionTracking(context.Background())
+	tracked := poolguard.WithTransactionTracking(context.Background())
 	for n, row := range []struct {
 		name string
 		ctx  context.Context

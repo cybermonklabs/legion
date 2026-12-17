@@ -1045,7 +1045,7 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // refused.
 func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared, daemon := rig.credential(t, legionSharedToken), rig.credential(t, legionDaemonToken)
 	first := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}}
 	second := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-2"}, {Role: "tester", Session: "ses-tester-1"}}
@@ -1147,11 +1147,11 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
-				// The daemon's own token marks each pair it keeps, and changes no pair.
+				// The daemon's own token republishes the stored pairs and changes no pair.
 				if marked := stores(t, daemon, issue, first); marked != revision {
 					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", marked, revision)
 				}
-				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first, true)
+				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
 				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set daemon_proven = false where issue_key = $1`)
 				requireRevision(t, issue, revision, "an update of daemon_proven alone")
 			})
@@ -1218,7 +1218,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					t.Fatalf("the PUT naming the stored revision 1 answered revision %d, want 2", revision)
 				}
 				before := readStoredRoleHolders(t, rig.database, issue)
-				sequence := readLegionIssue(t, rig.database, issue).lastSeq
+				sequence := issueLastSeq(t, rig.database, issue)
 				for _, attempt := range []struct {
 					name     string
 					holders  []issueRoleHolder
@@ -1238,7 +1238,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					t.Errorf("the refused PUTs left %+v, want the set as it was: %+v", after, before)
 				}
 				requireRevision(t, issue, revision, "the refused PUTs")
-				if after := readLegionIssue(t, rig.database, issue).lastSeq; after != sequence {
+				if after := issueLastSeq(t, rig.database, issue); after != sequence {
 					t.Errorf("the refused PUTs moved %s's sequence from %d to %d, want no event", issue, sequence, after)
 				}
 			})

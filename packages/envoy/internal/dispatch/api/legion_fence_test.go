@@ -205,7 +205,7 @@ func newFenceRigOn(t *testing.T, serving testServerOptions) *fenceRig {
 		caller: newBrokerCaller(t), registry: metrics.New(),
 		check: &fenceBarrier{}, step: &fenceBarrier{}, raise: &fenceBarrier{}, issues: map[string]string{},
 	}
-	serving.legionStatusScope, serving.metrics = true, rig.registry
+	serving.metrics = rig.registry
 	serving.afterFenceCheck, serving.afterFenceGate, serving.afterRaiseGate = rig.check.pass, rig.step.pass, rig.raise.pass
 	rig.brokerTokenRig = newBrokerTokenRigOn(t, serving)
 	for _, project := range []string{fenceTestProject, fenceOtherProject} {

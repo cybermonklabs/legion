@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // fenceTestProject is the project whose Legion daemon the fence's tests write as, and
@@ -57,13 +58,13 @@ var fenceRaiseRoutes = []string{
 // fenceOuterRefusal is the code a layer outside the wrapper answers the FENCEA daemon's write to
 // route with, read from the row's own declaration, and "" for a row whose outer layers let that
 // write through to the wrapper. The scope gate (gateRouteScopes) runs outside the write block and
-// refuses the first scope the credential lacks, and a daemon's token holds legionStatusScopes
+// refuses the first scope the credential lacks, and a daemon's token holds model.ScopeLegionStatus
 // alone: a row whose OAuth scopes name any other scope, person or approve among them, is
 // OAUTH_SCOPE_REQUIRED. Of the rest, a write that belongs to the deployment (scopeDeployment) is
 // the project check's PROJECT_SCOPE_DEPLOYMENT: a daemon's token names its one project.
 func fenceOuterRefusal(route apiRoute) string {
 	switch {
-	case slices.ContainsFunc(route.OAuthScopes, func(s string) bool { return !slices.Contains(legionStatusScopes, s) }):
+	case slices.ContainsFunc(route.OAuthScopes, func(s string) bool { return s != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
 	case route.Scope == scopeDeployment:
 		return apicode.ProjectScopeDeployment.Name()
