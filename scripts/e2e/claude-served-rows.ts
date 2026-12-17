@@ -19,7 +19,13 @@ import {
   answerResumeOverlapOpen,
   answerResumePlain,
 } from "./lib/served-rows-answer";
-import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-durability";
+import {
+  clock,
+  holds,
+  idleControls,
+  idleUndecided,
+  sendToHandoff,
+} from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { loadStream } from "./lib/served-rows-load";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
@@ -70,6 +76,13 @@ const ROWS: Row[] = [
     procedure: "Idle controls",
     hooks: "no: every claim is judged after the turn's end, which the bridge's turns watch reports",
     run: idleControls,
+  },
+  {
+    name: "idle-undecided",
+    check: "c-output-durability",
+    procedure: "Idle controls: Sends held behind an undecided input, from its 30 s bound",
+    hooks: "no: Claude Code is frozen through every claim",
+    run: idleUndecided,
   },
   {
     name: "clock",
@@ -189,8 +202,8 @@ const CONTROLS: Record<string, string[]> = {
   "idless-rejected": ["answer-idless"],
   "idless-new-identity": ["answer-idless"],
   "recovery-active-leaf": ["answer-idless"],
-  "idle-stop-offered": ["idle-controls"],
-  "ended-turn-press-stops": ["idle-controls"],
+  "idle-stop-offered": ["idle-controls", "idle-undecided"],
+  "ended-turn-press-stops": ["idle-controls", "idle-undecided"],
   "capture-delay": ["clock"],
   "capture-never-holds": ["holds"],
   "capture-holds-later": ["holds"],
