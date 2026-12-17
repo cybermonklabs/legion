@@ -143,6 +143,11 @@ type outbox struct {
 	// at at, the moment the outbox saw it delivered (now), which is the event's source time
 	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
 	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
+	// corePoint applies the point a core_point row carries in the workflow core's runner, which
+	// takes it once its time has come on the runner's clock (workflowRuntime.deliverCorePoint,
+	// corerun.Runner.DeliverPoint); nil, an outbox a test builds by hand, refuses the row, which
+	// retries on its backoff.
+	corePoint func(ctx context.Context, issue string, point record.CorePoint) error
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -1350,6 +1355,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
+	case record.CorePoint:
+		if r.corePoint == nil {
+			return fmt.Errorf("outbox row %d: no workflow core takes the point it carries", row.ID)
+		}
+		return r.corePoint(ctx, row.Issue, value)
 	case record.SuperviseRequest:
 		if err := r.supervise(ctx, row, value); err != nil {
 			return err
@@ -3377,10 +3387,10 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 
 // capPrompt publishes a kept prompt to one agent of a task (record.CapPrompt) to the Envoy topic of
 // the claim the row names, the worker on that agent's step, and to nothing else. The workflow writes
-// one for the review round cap to each agent of the task (workflow's capAgents), for the head of an
-// input task to an implementation task that reads it (workflow's tellInputHead), and for a rejected
-// review to its reviewer or to the implementation tasks it failed (workflow's
-// clarifyAttestationFailure, and the workflow core's late review report). Each asks that agent for work or
+// one for the head of an input task to an implementation task that reads it (workflow's
+// tellInputHead), and for a rejected review to its reviewer or to the implementation tasks it
+// failed (workflow's clarifyAttestationFailure, and the workflow core's late review report). Each
+// asks that agent for work or
 // tells it what its work reads, so it must reach the agent: it publishes with keep and names no
 // source session, through the flow every kept role message takes (publishKeptToRole, which says
 // what each answer does to the row). A role whose pod an idle release took is woken, and the
@@ -3393,8 +3403,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
 // (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
 // no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
-// nothing on the issue. For the review round cap, the cap's message on the issue names each agent
-// the prompt was for, which the issue's architect reads with its pr-blocked notice.
+// nothing on the issue.
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
 	if r.notices == nil {
 		return errors.New("cap prompt executor has no Envoy publisher")
@@ -3605,9 +3614,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
 // SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
 // recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
-// tellClosedCheckFailed), which the controller routes as it routes any defect; an issue whose
-// next changes reached the count the owning architect is told of (`next-change-count`, workflow's
-// tellChangeCount), which that architect is told as well; a closed issue whose request for new
+// tellClosedCheckFailed), which the controller routes as it routes any defect; a closed issue
+// whose request for new
 // work waits because the merge read found no merge (`merge-unread`, workflow's tellMergeUnread),
 // sent once when the read ends with no answer and then once each UTC day while the request waits
 // (workflow's tellEachMergeUnread); one of

@@ -498,8 +498,8 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, "supervise", 0)
 			assertOutboxCount(t, pool, "dispatch_status", 0)
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 0 || rounds != 0 {
-				t.Fatalf("pass = %d, rounds = %d; want neither counted: nothing went back", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 0 {
+				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
 		})
 	}
@@ -671,13 +671,6 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return returnCountsOf(t, pool, "LEGION-208").Pass
-}
-
-// implementerRounds is the implementer's count of the review rounds, which review_round_cap
-// bounds (recordRound).
-func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	return returnCountsOf(t, pool, "LEGION-208").Rounds
 }
 
 // returnCountsOf is the counts of returns of key's one task at its generation, where the workflow

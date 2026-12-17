@@ -330,8 +330,10 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
       break
   return st
 
-/-- Go's `returnInputs`: each input of `ids` that passed and has an implementing place returns there
-(`returnInput`), its owed start carrying `base` with its id and passed head. -/
+/-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
+work is not on main by its own pull request) and has an implementing place returns there (`returnInput`), its owed
+start carrying `base` with its id and passed head. It becomes done again only as any task does, through
+`finishAttested`. -/
 def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
@@ -339,16 +341,19 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
     let place := lastImplementation input
-    if input.state != TaskPassed || place == 0 then
+    if !revocable input || place == 0 then
       continue
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
 
-/-- Go's `returnAttested`. A failure every one of whose failed inputs is done claims nothing (`false`,
-the stepping unchanged): no return takes a done input's work back, so the failure falls to
-`returnPlace` in `returnWork`. This is LEGION's decision of 2026-12-16 07:45Z, made on the owner's
-no-stopped-tasks comment dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585, which
-LEGION reads as: no run may reach a step where it can neither move on nor return. -/
+/-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
+(`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
+first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
+attestation and each revocable failed input goes back to its last implementation step (`returnInputs`): the status
+change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
+decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
+dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
+by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -359,8 +364,6 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let (entry, _) := entryRun st.s.runs t.id t.«at» role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
-    return (true, st)
-  if allDone st.s.tasks failed then
     return (false, st)
   st := waitAttestation st ti
   for id in failed do
@@ -858,10 +861,39 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
+linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge (it would
+stand as on main, `standsOnMain`), and `t` passed, or `t` merges and waits for attestation at the merge's gate, which
+has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+def returnsLacking (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+
+/-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
+task `u` the stepping holds of its id. -/
+def lackingWhy (t u : Task) : FailedInput :=
+  { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
+
+/-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
+returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
+it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
+failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
+read of its new head. A task whose own pull request merged stays: it stands as on main and holds no task. -/
+def returnLacking (st : Stepping) : Stepping := Id.run do
+  if !st.s.attests || st.s.lingers then
+    return st
+  let s0 := st.s
+  let mut st := st
+  for t in s0.tasks do
+    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+    if returnsLacking s0 t && lastImplementation u != 0 then
+      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+  return st
+
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

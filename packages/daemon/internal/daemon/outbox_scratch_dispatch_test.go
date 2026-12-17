@@ -564,7 +564,7 @@ type scratchDispatchOptions struct {
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
 	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
 	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
-	// server is not served at, the secrets broker its broker tokens are read back at
+	// server is not served at, a secrets broker of the caller's own in place of the package's
 	// (DISPATCH_AGENT_SECRETS_URL and its account token, DISPATCH_PROOF_ORIGINS), a listener
 	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
 	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
@@ -621,7 +621,9 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
 // binary. With no options.binary, it takes a file copy of the database this process's build first
 // migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
-// empty database (testdb.PlainDatabase) and migrates it at its first start.
+// empty database (testdb.PlainDatabase) and migrates it at its first start. The server reads
+// broker tokens back at the package's broker (sharedScratchBroker), where a daemon on
+// dispatch_token_broker trades for its own, unless options.env names a broker of the caller's.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
@@ -650,6 +652,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
 		}, options.env...)
 	}
+	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}

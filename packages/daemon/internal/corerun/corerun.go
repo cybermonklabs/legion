@@ -2,6 +2,7 @@ package corerun
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,8 +26,6 @@ type Effect struct {
 	Carry bool
 	// Keep: the runner stores the effect until an event naming its id is applied.
 	Keep bool
-	// Due is the runner time a kept deadline is delivered at; 0 for an effect that is no deadline.
-	Due core.Time
 	// Ends is the kept effect this effect settles, whose row the apply deletes; 0 for none.
 	Ends core.EffectID
 }
@@ -59,10 +58,8 @@ type Core[S, E, F any] interface {
 	Spent(e E, was, next S) bool
 	// Effect is what the runner reads of f.
 	Effect(f F) Effect
-	// Names is the id of the kept effect e reports on (a result, a deadline's delivery), or 0.
+	// Names is the id of the kept effect e reports on (a result), or 0.
 	Names(e E) core.EffectID
-	// Deliver is the event that delivers kept deadline f, carrying its due time.
-	Deliver(f F) E
 	// Carry hands f to its durable queue in tx, the apply's own transaction, at the apply's time.
 	Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f F) error
 }
@@ -78,11 +75,32 @@ type TimedSaver[S any] interface {
 	SaveAt(context.Context, pgx.Tx, string, core.Time, S, S) error
 }
 
-// PointSource turns a locked, still-due project point into an event for the
-// composed step. A point that was removed or is no longer due returns false.
+// PointSource turns a point a composed core asked for into an event for its composed step, once the
+// runner holds the point's project and issue locks. A point whose obligation has ended answers
+// false: nothing is due.
 type PointSource[E any] interface {
-	PointEvent(context.Context, pgx.Tx, string, string, core.EffectID, core.Time) (E, bool, error)
+	PointEvent(ctx context.Context, tx pgx.Tx, p Point) (E, bool, error)
 }
+
+// Point is one point of an obligation a composed core that is a PointSource asked for, as the
+// outbox row that carries it holds it whole (record.CorePoint, which the outbox's core-point lane
+// runs at the point's time): the Dispatch project whose obligation table holds the obligation, the
+// issue the point is of, the id of the effect that asked it, the point's identity in its project,
+// its runner time, the obligation (Kind, Subject, Episode), and which of its points it is.
+type Point struct {
+	Project string
+	Issue   string
+	ID      core.EffectID
+	Due     core.Time
+	Kind    string
+	Subject string
+	Episode int64
+	Point   string
+}
+
+// ErrPointNotYetDue is DeliverPoint's refusal of a point whose runner time the runner's time has
+// not reached: the outbox runs it again on its backoff, and it is never finished undelivered.
+var ErrPointNotYetDue = errors.New("the point is not yet due at the runner's time")
 
 // ComposedStepper is a Core whose step needs the apply's transaction: it reads and writes
 // project-wide state (the obligation table) the per-subject state does not hold. The runner calls
@@ -125,10 +143,6 @@ type Runner[S, E, F any] struct {
 	core     Core[S, E, F]
 	composed ComposedStepper[S, E, F]
 	clock    Clock
-	// owns is the subjects the runner holds (Owning); nil holds every subject.
-	owns func(subject string) bool
-	// applied is called after each apply of the runner commits (OnApplied); nil calls nothing.
-	applied func()
 }
 
 // New is a runner of step through c on pool, reading time from clock.Real.
@@ -145,29 +159,5 @@ func NewComposed[S, E, F any](pool store.TxPool, c Core[S, E, F], step ComposedS
 // WithClock is r reading time from c.
 func (r *Runner[S, E, F]) WithClock(c Clock) *Runner[S, E, F] {
 	r.clock = c
-	return r
-}
-
-// Owning is r holding only the subjects owns holds: Subjects answers only those, and Sweep delivers
-// only what is due of them. Every project's daemon on a database shares the runner's tables, and
-// each restarts and sweeps only its own project's subjects. Apply names its subject, and is not
-// held to owns.
-func (r *Runner[S, E, F]) Owning(owns func(subject string) bool) *Runner[S, E, F] {
-	r.owns = owns
-	return r
-}
-
-// owned says whether r holds subject (Owning).
-func (r *Runner[S, E, F]) owned(subject string) bool {
-	return r.owns == nil || r.owns(subject)
-}
-
-// OnApplied is r calling applied after each of its applies commits, the delivery of a deadline or
-// of a point included, since an apply can keep a deadline or schedule a point earlier than any
-// before it: the daemon re-arms its timer at the next due time then (NextDue, internal/daemon's
-// workflowRuntime.wakeAtCorePoints). applied runs once the transaction has committed, so what it
-// reads includes the apply, and it must not block.
-func (r *Runner[S, E, F]) OnApplied(applied func()) *Runner[S, E, F] {
-	r.applied = applied
 	return r
 }

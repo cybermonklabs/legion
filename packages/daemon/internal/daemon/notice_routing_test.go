@@ -415,7 +415,7 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
 	first := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	second := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now())
+	second := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now())
 	third := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now())
 	for _, row := range []record.OutboxRow{first, second, third} {
 		enqueueOutbox(t, pool, records, row)
@@ -463,7 +463,7 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 		clock = clock.Add(2 * time.Minute)
 	}
 	_, delivered = publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 pr-blocked to LEGION-1 design-approved to LEGION-1]" || outboxRows(t, pool) != 0 {
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 pull-request-missing to LEGION-1 design-approved to LEGION-1]" || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the architect returned: delivered %v with %d rows left, want the three notices in the order written and none left", got, outboxRows(t, pool))
 	}
 }
@@ -479,7 +479,7 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
 	architectClaim(t, sup, "LEGION-2", supervise.StateWorking)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
@@ -488,8 +488,8 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 		t.Fatalf("run the notices: %v", err)
 	}
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pr-blocked to LEGION-2]" || outboxRows(t, pool) != 1 {
-		t.Fatalf("delivered %v with %d rows left, want the sub-architect's pr-blocked delivered and the root's design-approved still held", got, outboxRows(t, pool))
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-2]" || outboxRows(t, pool) != 1 {
+		t.Fatalf("delivered %v with %d rows left, want the sub-architect's pull-request-missing delivered and the root's design-approved still held", got, outboxRows(t, pool))
 	}
 }
 
@@ -648,7 +648,7 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	var logged bytes.Buffer
 	clock := time.Now()
 	publisher := &holderPublisher{}
@@ -669,8 +669,8 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run after the root holds its role again: %v", err)
 	}
-	if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pr-blocked to LEGION-1]" || outboxRows(t, pool) != 0 {
-		t.Fatalf("after the root holds its role again: delivered %v, %d rows left; want the held pr-blocked delivered", deliveredKinds(t, delivered), outboxRows(t, pool))
+	if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 0 {
+		t.Fatalf("after the root holds its role again: delivered %v, %d rows left; want the held pull-request-missing delivered", deliveredKinds(t, delivered), outboxRows(t, pool))
 	}
 }
 

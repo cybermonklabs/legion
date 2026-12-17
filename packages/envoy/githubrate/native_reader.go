@@ -551,7 +551,7 @@ func chargesInstallation(credential string) bool {
 // is refused (errReceiptStreamClosed). Its webhook redelivery sweep calls with the App's JWT
 // alone, which GitHub charges to no installation, and is on no counter.
 // The daemon closes it last in its workflow's stop
-// (packages/daemon/internal/daemon/workflow.go), after it takes the counter off its REST
+// (packages/daemon/internal/daemon/workflow_lifecycle.go), after it takes the counter off its REST
 // transport. The exception: a daemon API handler that outlives the API drain's deadline (8 s of
 // the 10 s stop budget, stopBudget in packages/daemon/internal/daemon/daemon.go) can reach GitHub
 // through the default client after the stop, until the process exits, with no receipt. After

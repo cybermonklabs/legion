@@ -832,12 +832,6 @@ func (w Walk) table() []Row {
 	return joinedTable(w.Line, w.Steps)
 }
 
-// reviewFails reads the run's recorded type, so changing the plan cannot recast a completed review.
-func (w Walk) reviewFails(run record.Run) bool {
-	return w.Stored && run.Ref.Task().String() == w.Task && run.Ref.Kind() == record.PlaceStep &&
-		plan.Type(run.Kept.Type) == plan.TypeReview && run.Role != claim.RoleArchitect
-}
-
 // backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
 // reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
 // below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan

@@ -504,11 +504,14 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs) and
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs),
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
-//     proves it). Else the evidence is one attestation of each input at r's entry and T's join
-//     attempt, from the input's passed head to r.Commit: fail where failed names it, read where
-//     r.Role is the reviewer and does not fail, else pass.
+//     proves it) and FAILED_INPUTS_ON_MAIN (every input the failure of a task that implements
+//     nothing fails, once its evidence is kept, is on main by its own pull request: PullState
+//     merged, whoever merged it, so no return can take that work back and the failure is main's).
+//     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
+//     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
+//     reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
@@ -564,12 +567,16 @@
 // is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
-// The merge's gate opens where each task of the issue but T is done, T's own head is current (its
-// pull request stands at its JoinedHead and a read or its merge proves that head), its needs are
-// done, its join is current, every attester of T and of each input they co-read covered its inputs,
-// and T's join holds the head at which each input was attested by an attester that does not read T;
-// before it is read, each task whose attestation is complete is made done, and the ancestry read
-// T's attestation waits for is asked (read_attestations), once in a step.
+// The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
+// passed and its own pull request merged, whoever merged it: such a task holds no task, and its
+// needs read it as done too), T's own head is current (its pull request stands at its JoinedHead,
+// and an ancestry read of that head stands: JoinedInputs names it under "head:" and T's id; neither
+// the inputs a pass carried nor a merge of the pull request proves it), its needs are done, its join
+// is current, every attester of T and of each input they co-read covered its inputs, and T's join
+// holds the head at which each input was attested by an attester that does not read T; before it
+// is read, each task whose attestation is complete is made done, and the ancestry read T's
+// attestation waits for is asked (read_attestations), once in a step, where no read of T's own
+// current head stands: a head is read once.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
@@ -581,13 +588,17 @@
 // decision of 2026-12-16).
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
-// "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
-// implementing place, running, its Pass raised, and that place entered moved back, with no
-// phase-finished notice and its owe_task carrying why it
-// failed. A failure that failed no input returns nothing. A failure every one of whose failed
-// inputs is done returns the inputs not at all and waits for nothing: no return takes a done
-// input's work back, so it goes back as any failed step does (To return), which runs T's own step
-// again, since no step of a task that attests its inputs implements (Main's ruling of 2026-12-16).
+// "attestation-input-told" so it is told once), and an input whose steps passed (passed,
+// verifying or done) and whose own pull request did not merge is moved to its last implementing
+// place, running, its Pass raised, and that place entered moved back, with no phase-finished
+// notice and its owe_task carrying why it failed: a failed attestation is revoked on the
+// implementation task it attested (the owner's rule, INFRA-3570), and a done input is done again
+// only once its attestation is complete again. An input on main by its own pull request stays
+// where it is; a failure every one of whose failed inputs is such an input is refused before it is
+// taken (14c). A failure that failed no input
+// returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
+// return), which enters the place ReturnTo names or runs T's own step again, since no step of a
+// task that attests its inputs implements (Main's ruling of 2026-12-16).
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
@@ -695,6 +706,15 @@
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
+//   - Where Attests and Lingers is false, each task of the state this pass begins with whose own
+//     head's read stands and lacks an input (a read of its JoinedHead stands, its needs are done
+//     and its join is ready, and its join is not current or does not hold an input's attestation
+//     head), whose own pull request did not merge, and that passed, or merges and waits for
+//     attestation at the merge's gate, returns as To return the inputs returns an input: at its
+//     last implementation step, running, its Pass raised, entered moved back, its start owed or
+//     held carrying its own head as the one that failed (Task and Place its own, Input its id,
+//     Head its PassedHead). A task whose own pull request merged stays: it stands as on main
+//     (below), and the checks at verifying raise the defect.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

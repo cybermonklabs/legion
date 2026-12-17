@@ -132,8 +132,9 @@ type fleetRig struct {
 type fleetWiring func(sup *supervisor)
 
 // adoptingAsTheDaemonDoes wires the App identity per role the daemon gives its supervisor
-// (daemon.go), under which a phase task's send adopts the working copy an issue's roles share
-// (supervise's adopts). It stands in for the one adoptIdentity mints, named for the role's App.
+// (daemon_supervision.go), under which a phase task's send adopts the working copy an issue's roles
+// share (supervise's adopts). It stands in for the one adoptIdentity mints, named for the role's
+// App.
 func adoptingAsTheDaemonDoes(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
@@ -199,9 +200,9 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). A restart copies these Deps
-		// onto a supervisor built on the rig's own mark (restart), where a machine without it would
-		// share that mark (Machine.worker) and collide with the rig's own reads.
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
+		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
+		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
 		Worker: store.ForConcurrentWorker,
 	}
 	if wire != nil {

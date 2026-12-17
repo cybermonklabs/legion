@@ -18,6 +18,10 @@ const legacyReviewerRunsMigration = 20261210084214
 // step_sign_offs (20261215135105_step_sign_off_time), a table the step runs make.
 const signOffTimeMigration = 20261215135105
 
+// noRoundCountMigration is the version of the migration that drops the counts of review rounds
+// (20261216115619_no_round_count), the newest of the four this test rolls back.
+const noRoundCountMigration = 20261216115619
+
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
 // run begun during the rollback window gets the legacy rule when the roll forward converts it.
@@ -25,8 +29,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	ctx, records := context.Background(), NewStore()
 	st := releaseBeforeTheStepRuns(t)
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"
-	counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
-		BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+	counts := ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			($1, $1, 'LEGION', 'root', 'admitted', 2, 'todo', 'A', 1),
@@ -53,10 +56,10 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the sign-off moment's, which drops its column of
-	// the step runs' step_sign_offs, and the legacy reviewer runs', which deletes its version row
-	// alone, before the step runs'.
-	for _, version := range []int{signOffTimeMigration, legacyReviewerRunsMigration} {
+	// A rollback runs the ways back newest first: the round counts', the sign-off moment's, which
+	// drops its column of the step runs' step_sign_offs, and the legacy reviewer runs', which
+	// deletes its version row alone, before the step runs'.
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

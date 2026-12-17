@@ -16,13 +16,13 @@ import (
 )
 
 // TestRunnerStoresAPointsDueAsItsSourceTime: a point event is the runner's own input, and the time
-// its source saw it is the time the point fell due. The sweep r after the work point applies the
+// its source saw it is the time the point fell due. The lane's run r after the work point applies the
 // point's event at its runner time, and the stored row of the point's key holds that runner time
 // in at and the point's due time in source_at.
 func TestRunnerStoresAPointsDueAsItsSourceTime(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	runner := r.runner()
+	runner := r.daemon()
 	id, _ := openedBy(r, runner, report)
 	work := r.holding(id).point(t, composed.PointWork)
 	applied := work.Due + limits.Runner

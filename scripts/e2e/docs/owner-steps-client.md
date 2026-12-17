@@ -64,9 +64,7 @@ The order names the entries committed at `HEAD`, and the daemon refuses an order
 | `<host>-declared-wait-gives-slot` | the tester's `declare_wait` through the host's tool on the pull request's checks, with a wake time two hours out | the declaration; `admission.active` names the issue no more, and the state's record of it names that wait | `control-<host>-slot-held-without-wait`: before the wait `admission.active` names the issue |
 | `<host>-ci-settles-the-wait` | the fake GitHub's settlement of the pull request's checks on the run's broker; the host's reminder told of that delivery (`news` with its key) | the daemon tells the tester's role topic of that pull request; the host's report of the news on its wait is answered `{"ended":true}`; the issue takes its admission slot back, with no wait standing, before the wake time | `control-<host>-ci-unsettled-keeps-the-wait`: for three seconds before the settlement the tester is told nothing, its wait stands, the issue holds no slot, and its wake time is ahead |
 
-Three things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
-
-- the package's test config leaves `review_round_cap` at 0, which the plugin's client refuses in the state's settings, so the driver sets 3, the default the config loader gives every deployment;
+Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
 - no daemon of the release before registers the older pane: this daemon refuses a registration at any contract but its own and relaunches a pane of another contract once its turn ends, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it;
 

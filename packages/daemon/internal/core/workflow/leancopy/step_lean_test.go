@@ -202,8 +202,8 @@ func genDefaultLine(typed bool) []workflow.LineStep {
 	return line
 }
 
-// genSteps are the steps another line draws from: a role may work two of its steps, a step typed
-// step may implement, and a step of the type review counts review rounds.
+// genSteps are the steps another line draws from: a role may work two of its steps, and a step
+// typed step may implement.
 var genSteps = []workflow.LineStep{
 	{Phase: workflow.Planning, Role: workflow.Planner, Type: workflow.TypePlanning},
 	{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true, Type: workflow.TypeImplementation},
@@ -1089,9 +1089,8 @@ func (g *stepGen) decision(head string) workflow.ReviewDecision {
 	return d
 }
 
-// reviewRound draws the pull request a round is judged on with every fact the round reads, a cap on
-// the rounds and, at times, an open ask to merge its head forward, which makes a round a conflict
-// round.
+// reviewRound draws the pull request a round is judged on with every fact the round reads and, at
+// times, an open ask to merge its head forward.
 func (g *stepGen) reviewRound() {
 	r := g.r
 	pr := &g.s.PullRequest
@@ -3138,6 +3137,102 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// cybermonklabs/legion#9982, the copy's Witnesses/OwnHeadRead.lean merged_head_is_read: c passed at
+			// head-c, its pass carrying its join's input a@head-a, its pull request merged at head-c, and no read
+			// of head-c. A merge proves no head: the settle keeps c passed and asks the read.
+			name:   "merged_head_is_read",
+			start:  mergedUnreadHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged head no read covered", effects[0], workflow.EffectReadInputs)
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || effects[0][0].Inputs.Task != "c" {
+					t.Fatalf("the settle left c %s and asked the read of %q; want c passed and its read asked", c.State,
+						effects[0][0].Inputs.Task)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-16 22:36Z, the copy's read_lacking_input_returns: the read of c's head lacks a and c's
+			// pull request is open: the settle returns c to its implementation step, its start owed.
+			name:   "read_lacking_input_returns",
+			start:  lackingReadHead(workflow.PullRequestOpen),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a head whose read lacks an input", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.Pass != 1 {
+					t.Fatalf("the settle left c %s at Pass %d; want it returned, running at Pass 1", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 22:42Z, the copy's read_lacking_input_keeps_passed: the same, c's pull request merged: c
+			// stands as on main, neither done nor returned, and no read is asked again.
+			name:   "merged_outside_stands",
+			start:  lackingReadHead(workflow.PullRequestMerged),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged head whose read lacks an input", effects[0])
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
+					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 22:53Z, the copy's merge_gate_lacking_returns: m merges and waits at the merge's gate, the read
+			// of its head lacking a: the gate stays shut and the settle returns m to its implementation step.
+			name:   "merge_gate_lacking_returns",
+			start:  gateLackingHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate whose read lacks an input", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 || m.Wait != "" {
+					t.Fatalf("the settle left m %s at %d, Pass %d, wait %q; want it returned to 1 at Pass 1", m.State, m.At,
+						m.Pass, m.Wait)
+				}
+			},
+		},
+	}
+}
+
+// mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
+// the input its pass carried, its pull request merged at head-c; c's implementer ran at place 1.
+func mergedUnreadHead() workflow.State {
+	line := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}
+	return workflow.State{Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: line, At: 1, State: workflow.TaskDone, PassedHead: "head-a"},
+			{ID: "c", Line: line, At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "head-c",
+				JoinedHead: "head-c", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}},
+				PullState: workflow.PullRequestMerged, PullHead: "head-c"},
+		},
+		Runs: []workflow.Run{{Task: "c", Place: 1, Role: workflow.Implementer, Claim: "impl-c", Entry: 1, Given: true}},
+	}
+}
+
+// lackingReadHead: a is done at head-a; c needs a, passed at head-c, and the read of head-c lacks a; c's
+// pull request is in state pull at head-c; c's implementer ran at place 1.
+func lackingReadHead(pull string) workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1].JoinedInputs = []workflow.Input{{Key: "head:c", Head: "head-c"}}
+	s.Tasks[1].PullState = pull
+	return s
+}
+
+// gateLackingHead: a is done at head-a; m merges, needs a, and waits for attestation at the merge's
+// gate, its implementer's row completed, the read of its head h lacking a; its pull request is open at h.
+func gateLackingHead() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
+	return workflow.State{Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "head-a"},
+			{ID: "m", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"},
+				PassedHead: "h", JoinedHead: "h", JoinedInputs: []workflow.Input{{Key: "head:m", Head: "h"}},
+				PullState: workflow.PullRequestOpen, PullHead: "h",
+				Line: []workflow.LineStep{impl, {Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}}},
+		},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Completed: 1}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "impl-m", Entry: 1, Given: true}},
 	}
 }
 

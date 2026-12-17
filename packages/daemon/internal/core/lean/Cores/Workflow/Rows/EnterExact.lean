@@ -2466,7 +2466,7 @@ theorem toInt_next (L : Int64) (n : Nat) (h0 : 0 ≤ L.toInt) (h1 : L.toInt + n 
 
 /-- `returnInputs`' loop, one input at a time. -/
 def returnStep (base : FailedInput) (carried : Handoff) (b : Stepping) (id : String) : Stepping :=
-  if ((b.s.tasks.getD (taskIndex b.s.tasks id).1 default).state != TaskPassed ||
+  if ((!revocable (b.s.tasks.getD (taskIndex b.s.tasks id).1 default)) ||
       lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) == 0) = true then b
   else returnInput b id (lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default))
     { base with input := id, head := (b.s.tasks.getD (taskIndex b.s.tasks id).1 default).passedHead } carried
@@ -2675,7 +2675,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         have : y ≠ a := fun h => hnot (h ▸ hy)
         simpa using this)]
       simp
-    have hG : G x a = if (X0.state != TaskPassed || lastImplementation X0 == 0) = true then x
+    have hG : G x a = if ((!revocable X0) || lastImplementation X0 == 0) = true then x
         else returnInput x a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried := by
       show returnStep base carried x a = _
       unfold returnStep
@@ -2695,7 +2695,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         obtain ⟨m1, m2, m3, e, he, m4⟩ := l2 hg'
         exact ⟨(hsi _ hja).trans m1, fun h => (hot j hne).trans (m2 h), fun h => (hot j hne).trans (m3 h), e,
           hef e he, m4⟩
-    by_cases hc : (X0.state != TaskPassed || lastImplementation X0 == 0) = true
+    by_cases hc : ((!revocable X0) || lastImplementation X0 == 0) = true
     · rw [ite_eq_left hc] at hG
       have hng : ¬ Goes (done ++ [a]) X0 := by
         rintro ⟨-, h2, h3⟩
@@ -2727,9 +2727,8 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         · simp only [List.length_append, List.length_singleton]
           omega
     · rw [ite_eq_right hc] at hG
-      have hc' : X0.state = TaskPassed ∧ lastImplementation X0 ≠ 0 := by
-        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_or, Decidable.not_not] at hc
-        exact hc
+      have hc' : revocable X0 = true ∧ lastImplementation X0 ≠ 0 := by
+        simpa using hc
       have hX0mem : X0 ∈ st.s.tasks := hX0eq ▸ getD_mem hj0
       obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
       obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp

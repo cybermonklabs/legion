@@ -155,6 +155,54 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	}
 }
 
+// An attester's failure that names only inputs whose work is already on main, each one's own pull
+// request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
+// unspent: the failure is main's, and the tester's pass of the same read then applies.
+func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			const key = "LEGION-211"
+			h, _, attester, req := attestationHandoffFixture(t, role, nil)
+			mergeTaskPullRequests(t, h, key, "a", "b")
+			req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
+			refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
+				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
+					"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
+					"Nothing was recorded.")
+			if keys := completionKeys(t, h, key); len(keys) != 0 {
+				t.Fatalf("a refused report spent the completion identities %v", keys)
+			}
+			if role != claim.RoleTester {
+				return
+			}
+			req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, attester.grant(t)
+			completion(t, h.complete(req))
+		})
+	}
+}
+
+// mergeTaskPullRequests records the own pull request of each task of tasks of key, generation 1,
+// merged at the task's passed head, source-<task>.
+func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for i, id := range tasks {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
+			if err != nil {
+				return err
+			}
+			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 40 + i, Branch: branch,
+				HeadSHA: "source-" + id, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A later joined member attests its own run's step, not the join's leading standing.
 func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
 	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)

@@ -367,8 +367,9 @@ const legionClaimView = z.object({
   /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
    * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
    * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
-   * whom), so this key is the only surface that shows the count before or after that notice. */
+   * notice once (`providerErrorRunReached` in
+   * `packages/daemon/internal/daemon/workflow_supervision.go` says to whom), so this key is the
+   * only surface that shows the count before or after that notice. */
   providerErrorRun: z.number().int().positive().optional(),
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens
@@ -445,11 +446,11 @@ const legionHandoffRecordView = z.object({
 });
 
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
- * completion reported, the Dispatch handoff record it named), and the three counts the phase
+ * completion reported, the Dispatch handoff record it named), and the two counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
- * backward move counts one of, `rounds`, the review rounds, which a review that requested
- * changes counts, and so does the fail of a step of the type review whose agent is not the
- * owner, and `backwardMoves`, the counts of the moves back that made those passes. */
+ * backward move counts one of, and `backwardMoves`, the counts of the moves back that made those
+ * passes. A caller below entry no-round-count is also served `rounds`, always 0, which no plugin
+ * reads: the daemon counts no review rounds. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
   handoffCommit: nonEmptyString.optional(),
@@ -460,11 +461,10 @@ const legionPhaseView = z.object({
    * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
    * a worker whose issue has had no move back, and absent from the whole state for a caller in a
    * pod whose plugin declares a contract below 62 (the daemon's `withoutBackwardMoves`), so every
-   * reader takes it as optional. `rounds` beside it counts review rounds alone, a conflict round
-   * included. `pass` counts every move back, so these counts add up to no more than `pass`. They
-   * can add up to less, for example where a move was made at a conflicting head, which raises
-   * `pass` and no pair, since nobody sent the work back, or where the issue was already in flight
-   * when the daemon began to count the pairs. */
+   * reader takes it as optional. `pass` counts every move back, so these counts add up to no more
+   * than `pass`. They can add up to less, for example where a move was made at a conflicting head,
+   * which raises `pass` and no pair, since nobody sent the work back, or where the issue was
+   * already in flight when the daemon began to count the pairs. */
   backwardMoves: z.record(z.string(), z.number().int().positive()).optional(),
 });
 
@@ -620,6 +620,7 @@ const legionTaskView = z.object({
   counts: z
     .object({
       pass: z.number().int().nonnegative().optional(),
+      /** Served, always 0, to a caller below entry no-round-count alone; no plugin reads it. */
       rounds: z.number().int().nonnegative().optional(),
     })
     .optional(),
@@ -1910,18 +1911,12 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Its keys are legion.yaml's own; the two the spec
- * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
- * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
- * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
- * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
- * and prompts each agent of the task's planning, implementation, testing and review steps on its
- * role topic to revise the plan with the architect's choice of remedy and finish it together on
- * Envoy in place of another review round, once for each value the cap holds, and sends the
- * architect a `pr-blocked` notice at that round and at each counted round after it; the work goes
- * on, and the architect decides what to do. */
+ * credential file path left out (contract 35). Its keys are legion.yaml's own; the one the spec
+ * names is typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
+ * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
+ * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
+ * and holds no cap on them. */
 const legionSettings = z.looseObject({
-  review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
 });
 
@@ -2300,9 +2295,10 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
- * its tree, its admission slot, what it waits on from a person, one role's claim, and the role of
- * its running step at `step` or held from it (`stepRole`, a role the deployment defines). */
+ * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
+ * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
+ * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
+ * defines). */
 const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
@@ -2568,8 +2564,8 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * answers each report with and which decides nothing. `failed` is whether this report failed the
  * claim: a run of refused turns fails none (dispatch://INFRA-4508), and the one kind of report
  * that does is that of an `unprompted` turn the provider refused with a status that cannot clear
- * and that carries no `code: "cyber_policy"`, which holds the issue for its architect as such a
- * prompt's result does. This and `claim.TurnOutcomeResponse` are where that
+ * and that carries no `code: "cyber_policy"`, as such a prompt's result does; the workflow
+ * decides how to handle the failure. This and `claim.TurnOutcomeResponse` are where that
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({

@@ -661,7 +661,7 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 func newEntryHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
+		Steps: config.DesignGateRootIssues.Steps()})
 }
 
 // applyEntryFact applies fact to the workflow under id, as the route that carries it would, and
@@ -812,7 +812,7 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	return stored
 }
 
-// wireStepStands wires the supervisor to the record the way daemon.go wires
+// wireStepStands wires the supervisor to the record the way daemon_supervision.go wires
 // workflowRuntime.stepStands in production, with the check that function answers with
 // (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
 // step no longer stands — its claim runs no open run of that phase at that run whose task is not

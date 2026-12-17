@@ -842,6 +842,25 @@ theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   · exact h
   · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
 
+/-- The settle's return of a task: its entry, the rewrite of its owe's failed input, then the search for its start. -/
+theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsStarts a p) :
+    KeepsStarts a (returnMoved p id why) := by
+  unfold Workflow.returnMoved
+  dsimp only
+  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+
+/-- The settle's last pass. -/
+theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (returnLacking x) := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · refine forIn_inv (KeepsStarts a) h fun t _ p hp => ?_
+    show KeepsStarts a (lackingStep x.s t p)
+    unfold lackingStep
+    split
+    · exact KeepsStarts.returnMoved hp
+    · exact hp
+
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
 own entry holds. -/
@@ -859,9 +878,6 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
-  by_cases hd : allDone x.s.tasks (failedFor x ti) = true
-  · rw [returnAttested_of_allDone c hd]
-    exact h
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
@@ -869,7 +885,7 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf' (Bool.of_not_eq_true hd), returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KeepsStarts a) ?_ fun _ _ p hp => KeepsStarts.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
@@ -1050,8 +1066,8 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _))))) rfl
+    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
+      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

@@ -167,8 +167,8 @@ type childrenHold struct {
 // anything of it is written, as a move of a scope that names no stored task does. A move of the
 // owner that finds its own wait standing writes it again as it stands, its start, task, reason,
 // moment and the moment the parent began to wait among it, with each child the move names added. It
-// writes no count: a move back counted before the call counts what it counts today (recordPass,
-// recordRound), and the move itself counts nothing more (R10).
+// writes no count: a move back counted before the call counts what it counts today (recordPass),
+// and the move itself counts nothing more (R10).
 //
 // s is the scope of the task whose start the wait holds, its walk where the task stands for the
 // wait (the place of the held start), and from the phase the task stood in before the move that

@@ -118,14 +118,14 @@ def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String
   let source := Case.task s r
   let entry := (entryRun s.runs source.id source.«at» (stepAt source source.«at»).1.role).1.entry
   task ∈ failedInputs { s with evidence := reportEvidence s r } source source.«at» entry ∧
-    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+    ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
   let source := Case.task s r
   let inputs := attestedInputs s source source.«at»
   s.attests = true ∧ implements source = false ∧ inputs.length = 1 ∧ task = inputs.headD "" ∧
     decisionHeld (Case.row s r).decision = true ∧
-    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+    ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
@@ -147,9 +147,11 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
   task = source.id ∧
     (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
 
-/-- A failed attestation can return an input to its last implementation: any task of the input there, where the plan
-attests. It reads no failed attestation, so it is exact only together with the report statement
-`ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns. -/
+/-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
+head's read lacks an input (`returnLacking`, LEGION's decision of 2026-12-16 22:36Z): any task of the input there,
+where the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
+statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
+`Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
 
@@ -177,7 +179,8 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation and its releases of held tasks. -/
+`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
+whose own head's read lacks an input. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -185,7 +188,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place)
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
+      InputReturnEntry s task place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

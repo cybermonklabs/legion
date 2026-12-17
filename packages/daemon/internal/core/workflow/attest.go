@@ -171,6 +171,54 @@ func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
 
+// onMainByOwnPullRequest says whether t's work is already on main, read only from its own pull
+// request having merged (PullState), whoever merged it.
+func onMainByOwnPullRequest(t Task) bool {
+	return t.PullState == PullRequestMerged
+}
+
+// revocable says whether a failure sends input t back to its last implementation step: its steps
+// passed and its work is not on main by its own pull request.
+func revocable(t Task) bool {
+	return stepsPassed(t) && !onMainByOwnPullRequest(t)
+}
+
+// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
+// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
+// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
+// verifying, whose checks raise a defect of main's. It is done only as any task is, through
+// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+func standsOnMain(t Task) bool {
+	return stepsPassed(t) && onMainByOwnPullRequest(t)
+}
+
+// inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
+// verifying, or stands as on main (standsOnMain).
+func inputDone(need Task) bool {
+	return isDone(need) || standsOnMain(need)
+}
+
+// failedOnceKept is the inputs a failure at t's place fails once kept is kept: its evidence of the
+// run's entry and t's join attempt with verdict fail, as returnAttested reads it after the report.
+func failedOnceKept(s State, t Task, entry int64, kept []Attestation) []string {
+	s.Evidence = slices.Clone(s.Evidence)
+	for _, a := range kept {
+		s.Evidence = putAttestation(s.Evidence, a)
+	}
+	return failedInputs(s, t, t.At, entry)
+}
+
+// onMainFailure says whether t implements nothing and its failure fails at least one input, every
+// one of them on main by its own pull request: the failure is main's, and no return can take that
+// work back.
+func onMainFailure(s State, t Task, entry int64, kept []Attestation) bool {
+	failed := failedOnceKept(s, t, entry, kept)
+	return !implements(t) && len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return !onMainByOwnPullRequest(input)
+	})
+}
+
 // implementationInputs is each task that implements whose work t reads: t's needs, through each
 // need that implements nothing to its own needs, in the plan's order.
 func implementationInputs(tasks []Task, t Task) []string {
@@ -527,6 +575,9 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
+	if onMainFailure(s, t, entry.Entry, kept) {
+		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failedOnceKept(s, t, entry.Entry, kept))
+	}
 	return kept, "", ""
 }
 
@@ -671,7 +722,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	st.queueAttestationRead(st.s, t)
 	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !isDone(u) {
+		if u.ID != t.ID && !inputDone(u) {
 			return false
 		}
 	}
@@ -697,16 +748,19 @@ func (st *stepping) waitAttestation(ti int) {
 }
 
 // returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed to that input's last implementation step, telling the tasks
-// that need the input, and holds the task in its attestation wait until the inputs pass again; false
-// where the task returns as any step does.
+// work of each input its failure failed whose steps passed, done or not, to that input's last
+// implementation step, telling the tasks that need the input, and holds the task in its attestation
+// wait until the inputs pass again; false where the task returns as any step does.
 //
-// A failure every one of whose failed inputs is done claims nothing (false): no return takes a done
-// input's work back, so a wait that returns nothing would wait for a pass that never comes. The
-// failure falls to returnPlace instead, which runs the attester's own step again (Main's ruling of
-// 2026-12-16, INFRA-3570, under the owner's rule that no run reaches a dead end). A failure that
-// names an input that passed returns it as before, and one that names an input still at work holds
-// the wait, which that input's own pass releases.
+// A failed attestation is revoked on the implementation task it attested, which goes back to its
+// implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
+// returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
+// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
+// since no return can take that work back; a failure every one of whose failed inputs is such an
+// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). A failure that holds
+// no failed input of its run's entry and join attempt claims nothing (false): it falls to
+// returnPlace, which enters the step the report names or runs the attester's own step again. A
+// failed input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -717,9 +771,6 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
 	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
-		return true
-	}
-	if allDone(st.s.Tasks, failed) {
 		return false
 	}
 	st.waitAttestation(ti)
@@ -731,36 +782,34 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		place := lastImplementation(input)
-		if input.State != TaskPassed || place == 0 {
+		if !revocable(input) || place == 0 {
 			continue
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-		input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
-		st.s.Tasks = putTask(st.s.Tasks, ii, input)
-		owed := len(st.effects)
-		st.enter(input, true, carried, "", Notice{})
-		for i := len(st.effects) - 1; i >= owed; i-- {
-			if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == id {
-				st.effects[i].Owe.Failed = why
-				if st.effects[i].Kind == EffectAwaitAgent {
-					st.setAgentWaitFailure(st.effects[i].ID, why)
-				}
-				break
-			}
-		}
+		st.returnInput(ii, place, why, carried)
 	}
 	return true
 }
 
-// allDone says whether ids names at least one task and every task of ids the state holds is done:
-// a failure of such inputs alone can send nothing back (returnAttested).
-func allDone(tasks []Task, ids []string) bool {
-	for _, id := range ids {
-		if t, ok := taskOf(tasks, id); !ok || !isDone(t) {
-			return false
+// returnInput sends the task at index ii back to place, its last implementation step: running, its
+// Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
+// each task whose own head's read lacks an input.
+func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
+	input := st.s.Tasks[ii]
+	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	st.s.Tasks = putTask(st.s.Tasks, ii, input)
+	owed := len(st.effects)
+	st.enter(input, true, carried, "", Notice{})
+	for i := len(st.effects) - 1; i >= owed; i-- {
+		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == input.ID {
+			st.effects[i].Owe.Failed = why
+			if st.effects[i].Kind == EffectAwaitAgent {
+				st.setAgentWaitFailure(st.effects[i].ID, why)
+			}
+			break
 		}
 	}
-	return len(ids) > 0
 }
 
 // tellInputHead tells the worker of each task that implements and needs input, directly or through
@@ -940,10 +989,11 @@ func doneTasks(tasks []Task) int {
 }
 
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
-// and no read already proves t's own head joined with them, unless this step asked it already.
+// and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
+// head is read once: a read that stands answers for it, whether it found every input or lacks one
+// (readLacksInput).
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) ||
-		t.JoinedHead != "" && joinedCurrent(s.Tasks, t) && containsAttestationHeads(s, t) && ownHeadCovered(t, true) {
+	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
 		return
 	}
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
@@ -986,7 +1036,7 @@ func firstAttesting(t Task) int64 {
 
 func inputsDone(tasks []Task, t Task) bool {
 	for _, id := range t.Needs {
-		if need, ok := taskOf(tasks, id); !ok || !isDone(need) {
+		if need, ok := taskOf(tasks, id); !ok || !inputDone(need) {
 			return false
 		}
 	}
@@ -1007,17 +1057,18 @@ func joinedCurrent(tasks []Task, t Task) bool {
 	return true
 }
 
-// ownHeadCovered says whether a read proved t's joined head, or, with its pull request read, the
-// pull request merged at that head, which still proves it once GitHub deletes the branch.
-func ownHeadCovered(t Task, withPull bool) bool {
-	return t.JoinedHead != "" && (headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead ||
-		withPull && t.PullState == PullRequestMerged && t.PullHead == t.JoinedHead)
+// ownHeadCovered says whether an ancestry read of t's joined head, the head of its last own pass,
+// stands. Only that read says which inputs the head holds: a pass carries its join's inputs to its
+// new head unread (passAttested), and a pull request merged at that head proves where the branch
+// stood, not what it holds (cybermonklabs/legion#9982).
+func ownHeadCovered(t Task) bool {
+	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
 // passedHeadCurrent says whether t's final head, the head of its last own pass, is where its pull
-// request stands and is proved.
+// request stands and a read of it stands.
 func passedHeadCurrent(t Task) bool {
-	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t, true)
+	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t)
 }
 
 // attesterCovered says whether every input every attesting step of t reads passed at its input's
@@ -1087,6 +1138,18 @@ func containsAttestationHeads(s State, t Task) bool {
 		}
 	}
 	return true
+}
+
+// readLacksInput says whether t implements, its needs are done and its join is ready, a read of its
+// own current head stands (ownHeadCovered), and that read lacks an input t's attesters need: one its
+// join takes now (joinedCurrent), or the head at which an input was attested by an attester that
+// does not read t (containsAttestationHeads). The head cannot change, so no read of it says
+// otherwise: the settle returns t to its last implementation step (returnLacking), unless it stands
+// as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570).
+func readLacksInput(s State, t Task) bool {
+	_, ready := joinInputs(s.Tasks, t)
+	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
+		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

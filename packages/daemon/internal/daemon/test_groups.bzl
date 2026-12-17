@@ -1210,7 +1210,6 @@ GROUPS = [
         "TestTheRoundReadsThePodAClaimsLaunchWaitsOn",
         "TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod",
         "TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt",
-        "TestTheSecondGroupTakesAChangeOfTheTextOfDefault",
         "TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid",
         "TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations",
         "TestTheSharedCloneKindProofBuildsItsRuntimeFromItsConfiguration",

@@ -273,8 +273,6 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
   let (entry, _) := entryRun st.s.runs t.id t.«at» role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
-    return (true, st)
-  if allDone st.s.tasks failed then
     return (false, st)
   st := waitAttestation st ti
   for id in failed do
@@ -284,7 +282,7 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
     let (ii, _) := taskIndex st.s.tasks id
     let mut input := st.s.tasks.getD ii default
     let place := lastImplementation input
-    if input.state != TaskPassed || place == 0 then
+    if !revocable input || place == 0 then
       continue
     let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                                reviewHead := row.decision.head, reviewBody := row.decision.body }

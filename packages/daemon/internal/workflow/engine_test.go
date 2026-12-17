@@ -51,11 +51,10 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	seedTreeLifecycle(t, pool, "LEGION-208")
 
 	engine := New(store, Config{
-		Project:        "LEGION",
-		Steps:          config.DesignGateOff.Steps(),
-		ReviewRoundCap: 3,
-		Linger:         time.Hour,
-		Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
+		Project: "LEGION",
+		Steps:   config.DesignGateOff.Steps(),
+		Linger:  time.Hour,
+		Clock:   func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, nil)
 	if _, err := intake.ApplyFact(ctx, pool, "api", "gate-registration", intake.GateRegistered{
 		Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 4,
@@ -257,7 +256,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil)
+	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil)
 	if _, err := intake.ApplyFact(ctx, pool, "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register gate: %v", err)
 	}
@@ -319,79 +318,6 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
 		t.Fatalf("the consumer asked GitHub about %v, want %v", asked, want)
-	}
-}
-
-// The third counted review round posts one Dispatch message and sends one pr-blocked notice to
-// the architect. It prompts the planner, implementer, tester and reviewer once each.
-// The fourth round posts no message and prompts nobody, but tells the architect again. The
-// implementer's start is the last row: the engine hands it to the workflow core, which decides it
-// at the fact's settle, after the move's own rows (INFRA-3570 S2).
-func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rounds int
-	}{
-		{name: "the second round stays below the cap", rounds: 2},
-		{name: "the third round reaches the cap", rounds: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			ctx := context.Background()
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
-			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: tc.rounds - 1})
-			engine := testEngine(config.DesignGateRootIssues, nil)
-
-			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact review: %v", err)
-			}
-			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
-				t.Fatalf("implementer rounds = %d, want %d", rounds, tc.rounds)
-			}
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
-			}
-			messages, blocked := capPosts(t, pool)
-			if tc.rounds < 3 {
-				assertOutboxKinds(t, pool, []string{"dispatch_status", "notice", "supervise"})
-				if len(messages) != 0 || blocked != 0 {
-					t.Fatalf("below the cap the issue posted %q and %d pr-blocked notices, want neither", messages, blocked)
-				}
-				return
-			}
-			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "notice", "supervise"})
-			counts := capCounts(3, 3, 0)
-			if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
-				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
-			}
-			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-				t.Fatalf("the pr-blocked notices = %+v, want one to the architect", notices)
-			}
-			prompts := queuedOn[record.CapPrompt](queuedRows(t, pool))
-			roles := defaultCapAgents
-			if len(prompts) != len(roles) {
-				t.Fatalf("cap prompts = %+v, want one to each of %v", prompts, roles)
-			}
-			for i, role := range roles {
-				prompt := prompts[i]
-				if prompt.Role != role || prompt.Claim != claim.Token(treeRoleToken(t, "LEGION-208", role)) || prompt.Body == "" || prompt.Body != prompts[0].Body {
-					t.Fatalf("cap prompt %d = %+v, want the %s's claim with the same nonempty body as the other recipients", i, prompt, role)
-				}
-			}
-			reviewerRequestsChanges(t, pool, engine, "4", headOne)
-			posted := messages
-			messages, blocked = capPosts(t, pool)
-			notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-			if !slices.Equal(messages, posted) || blocked != 2 || len(notices) != 2 {
-				t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice", messages, notices, posted)
-			}
-			assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapAgents...))
-		})
 	}
 }
 
@@ -716,8 +642,8 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				if _, err := intake.ApplyFact(context.Background(), pool, "api", string(from)+"-"+string(to), move, engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact backward: %v", err)
 				}
-				if got, pass, rounds := issuePhase(t, pool), implementerPass(t, pool), implementerRounds(t, pool); got != to || pass != 1 || rounds != 0 {
-					t.Fatalf("phase = %q, pass %d, rounds %d; want %q, one pass and no review round", got, pass, rounds, to)
+				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != to || pass != 1 {
+					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, to)
 				}
 				if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
@@ -871,7 +797,7 @@ const testReviewApp = "legion-reviewer[bot]"
 // logging to log (the default logger when nil).
 func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: policy.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		Project: "LEGION", Steps: policy.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log)
 }
@@ -1134,22 +1060,6 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			assertOutboxKinds(t, pool, []string{})
 		})
 	}
-}
-
-// capPosts is what review_round_cap has told so far: every Dispatch message naming the cap, and
-// how many pr-blocked notices the architect was sent.
-func capPosts(t *testing.T, pool *pgxpool.Pool) (messages []string, blocked int) {
-	t.Helper()
-	for _, body := range messageBodies(t, pool) {
-		if strings.HasPrefix(body, "Issue reached review_round_cap=") {
-			messages = append(messages, body)
-		}
-	}
-	if err := pool.QueryRow(context.Background(),
-		"select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'pr-blocked'").Scan(&blocked); err != nil {
-		t.Fatalf("count the architect's pr-blocked notices: %v", err)
-	}
-	return messages, blocked
 }
 
 // A worker's own backward move (request_backward_move) tells the architect under the same

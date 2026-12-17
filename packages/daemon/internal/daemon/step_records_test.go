@@ -220,7 +220,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
+	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)
@@ -233,18 +233,11 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
-	// The reviewer starts with the tester on the same head, takes its task while the tester works,
-	// and its pane too outlives the daemon and connects to the new one.
-	reviewer := r.worker(claim.RoleReviewer)
-	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Testing)
-	reviewer.ownTurn()
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Accepting)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -366,7 +359,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// tester's entry, so the new entry reads as not completed; the claim and the rounds stand.
 	if got := r.phaseOf(claim.RoleTester); got.HandoffCommit != "" || got.HandoffRecord != "" || got.HandoffVersion != 0 ||
 		got.Verdict != "" || got.Summary != "" || got.Decision != nil || !got.CompletedAt.IsZero() ||
-		got.Claim != testerRow.Claim || got.Rounds != testerRow.Rounds || got.Pass != testerRow.Pass ||
+		got.Claim != testerRow.Claim || got.Pass != testerRow.Pass ||
 		got.Entry != testerRow.Entry+1 || !got.EntryRaisedAt.Equal(earlierStart) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)

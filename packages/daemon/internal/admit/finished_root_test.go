@@ -466,7 +466,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 					t.Fatal(err)
 				}
 				alias := record.PhaseRow{Issue: child, Role: role, Claim: ownerB, ReviewedHead: head,
-					Pass: 7, Rounds: 9, HandoffCommit: "current-b", HandoffRecord: "record-b", HandoffVersion: 1, Summary: "task b only"}
+					Pass: 7, HandoffCommit: "current-b", HandoffRecord: "record-b", HandoffVersion: 1, Summary: "task b only"}
 				if err := records.PutPhase(ctx, tx, alias); err != nil {
 					t.Fatal(err)
 				}
@@ -487,13 +487,13 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 						continue
 					}
 					if row.StepTask == "" {
-						aliasKept = row.Claim == alias.Claim && row.Pass == alias.Pass && row.Rounds == alias.Rounds &&
+						aliasKept = row.Claim == alias.Claim && row.Pass == alias.Pass &&
 							row.HandoffCommit == alias.HandoffCommit && row.HandoffRecord == alias.HandoffRecord &&
 							row.HandoffVersion == alias.HandoffVersion && row.Summary == alias.Summary && len(row.Reviews) == 0
 					} else if len(row.Reviews) != 0 {
 						credited = row.StepTask == "a" && row.StepPlace == 2 && len(row.Reviews) == 1 &&
 							row.Reviews[ownerA] == (record.ReviewRead{Head: head, Entry: 1})
-						if row.Claim != "" || row.Pass != 0 || row.Rounds != 0 || row.HandoffRecord != "" || row.Summary != "" {
+						if row.Claim != "" || row.Pass != 0 || row.HandoffRecord != "" || row.Summary != "" {
 							t.Errorf("filing the historical review moved current alias metadata onto task a: %+v", row)
 						}
 					}
@@ -1009,7 +1009,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil)
 	seedSlotted(t, pool, finishedRoot, "A")
 	parent := finishedRoot
 	child := func(key string, at phase.Phase, status string) record.Issue {

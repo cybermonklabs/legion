@@ -688,11 +688,11 @@ func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBui
 	if resolved != target.Commit {
 		t.Fatalf("documented rollback: target %s resolves to %s, want %s", target.Ref, resolved, target.Commit)
 	}
-	guide, err := os.ReadFile(filepath.Join(root, "docs/kubernetes.md"))
+	guide, err := os.ReadFile(filepath.Join(root, "docs/kubernetes/the-ways-back-a-rollback-runs.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(guide), "### The ways back a rollback runs\n")
+	_, section, ok := strings.Cut(string(guide), "# The ways back a rollback runs\n")
 	if !ok {
 		t.Fatal("documented rollback: ways-back section is missing")
 	}

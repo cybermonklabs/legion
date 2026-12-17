@@ -241,7 +241,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	}
 	failed := make(map[string]failedReport)
 	var failedOrder []string
-	countsRound := trigger == TriggerReviewRejected
 	for _, report := range reports {
 		position := task.Place.Position
 		if report.StepTask == task.Task && report.StepPlace > 0 {
@@ -250,9 +249,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, report.Role)
 		if err != nil {
 			return err
-		}
-		if trigger == TriggerStepFailed && s.walk.reviewFails(run) {
-			countsRound = true
 		}
 		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
 			if _, exists := failed[id]; exists {
@@ -314,11 +310,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
-		}
-		if countsRound {
-			if err := e.recordRound(ctx, tx, back.issue, back.walk, pr, open); err != nil {
-				return err
-			}
 		}
 		reportText := joinedText
 		if reportText == "" {

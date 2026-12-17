@@ -80,8 +80,8 @@ insert into step_starts (issue, generation, task, kind, place, starts, claim, st
 	from (values ('LEGION-7', 'a', 2, 'tester', 'open'), ('LEGION-7', 'b', 1, 'implementer', 'open'),
 		('LEGION-8', 'a', 3, 'reviewer', 'ended'), ('LEGION-8', 'b', 1, 'implementer', 'open'),
 		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
-insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at, step_task, step_place) values
-	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
+insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place) values
+	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)

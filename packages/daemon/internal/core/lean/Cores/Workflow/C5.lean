@@ -2412,14 +2412,18 @@ returns them. -/
 def InputsReturn (s : State) (e : Event) (st : Stepping) : Prop :=
   C5Frames.DistinctTasks s → e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests
 
-/-- An input `returnAttested` enters stands where the rule returns it. -/
-theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.report)
+/-- An input `returnAttested` enters, or a task a `Settle` returns (`returnLacking`), stands where the rule returns it.
+-/
+theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle)
     (ha : s.attests = true) (hl : C5Frames.Linked s input) (h0 : lastImplementation input ≠ 0) :
     C5Frames.EnteredByEvent s e input.id (lastImplementation input) := by
   rcases hl with ⟨hl, -⟩ | ⟨original, ho, hid, hline⟩
   · exact absurd (by unfold lastImplementation; simp [hl]) h0
-  · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl ⟨ha, original, ho, hid,
-      (lastImplementation_line hline).symm⟩)⟩
+  · have hE : C5Frames.InputReturnEntry s input.id (lastImplementation input) :=
+      ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
+    rcases hrep with hrep | hs
+    · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr hE)⟩)))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -2441,9 +2445,10 @@ theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : Faile
 
 /-- One failed input's return, its guard known: the input enters at its last implementation. -/
 theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
-    (h : Ok s e A p) (hrep : C5Frames.DistinctTasks s → (e.kind = EventReport ∧ Taken s e.report) ∧ s.attests = true) :
+    (h : Ok s e A p) (hrep : C5Frames.DistinctTasks s →
+      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true) :
     Ok s e A (returnInputStep p t row carried id) := by
-  by_cases hc : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
+  by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row carried id hc]
     exact h
@@ -2471,6 +2476,52 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
+/-- The settle's return of a task to its last implementation, which it has: the task enters there. -/
+theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok s e A p)
+    (h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0)
+    (hrep : C5Frames.DistinctTasks s →
+      (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true) :
+    Ok s e A (returnMoved p id why) := by
+  have hl : (taskIndex p.s.tasks id).1 < p.s.tasks.length := by
+    by_cases hn : (taskIndex p.s.tasks id).1 < p.s.tasks.length
+    · exact hn
+    · exfalso
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none] at h0
+      exact h0 (by first | rfl | decide)
+  unfold Workflow.returnMoved
+  simp only [returnedInput]
+  repeat' ok_step2
+  all_goals first
+    | (unfold MergeEntered
+       intro hd
+       obtain ⟨hr, ha⟩ := hrep hd
+       exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
+    | (unfold StandsIn
+       intro _
+       exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
+    | (exfalso; simp_all)
+
+/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`). -/
+theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
+    Ok s e A (returnLacking st) := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · rename_i hc
+    have hst : st.s.attests = true := by
+      revert hc; cases st.s.attests <;> simp
+    have hat : s.attests = true := h.settings.1.symm.trans hst
+    refine forIn_inv (Ok s e A) h fun t _ p hp => ?_
+    show Ok s e A (lackingStep st.s t p)
+    unfold lackingStep
+    split
+    · rename_i hcond
+      have h0 : lastImplementation (lackingTask p t) ≠ 0 := by
+        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
+        exact hcond.2
+      exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
+    · exact hp
+
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
     (hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
@@ -2486,18 +2537,15 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
-  by_cases hd : allDone st.s.tasks (failedFor st ti) = true
-  · rw [returnAttested_of_allDone c hd]
-    exact h
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf' (Bool.of_not_eq_true hd)]
+  rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
-    Ok.returnInputStep hp fun hd => ⟨⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
+    Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
   unfold failedTells
   exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
 
@@ -2517,10 +2565,8 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
   split
   · intro _; rfl
   · split
+    · intro _; rfl
     · intro h; simp at h
-    · split
-      · intro _; rfl
-      · intro h; simp at h
 
 theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hrt : ReturnsTo s e st ti rt) :
@@ -3469,7 +3515,7 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
     -- The released task: `b`'s at `ti`, running again; its id and line are the input's (`hlink`).
     have hentry : MergeEntered s e (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at» := by
       intro _
-      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr ?_⟩)))
+      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inl ?_)⟩)))
       rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline⟩
       · rw [stepAt_nil hl] at hstep
         exact absurd hstep (by decide)
@@ -3526,8 +3572,8 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released and the joins
-made again (`doc.go`, "A Settle at time t"). -/
+/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
+made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
@@ -3536,7 +3582,7 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.joinCarried h3).good
+  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
 
 /-! ### A run's end, on the pass -/
 

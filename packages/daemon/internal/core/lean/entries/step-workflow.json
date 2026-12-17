@@ -558,19 +558,224 @@
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.w1_runs_its_step_again",
+      "name": "Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_w1_runs_its_step_again"
+      "test": "TestLean_Witnesses_DoneInputs_w1_revokes_its_done_input"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.w2_runs_its_step_again",
+      "name": "Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_w2_runs_its_step_again"
+      "test": "TestLean_Witnesses_DoneInputs_w2_revokes_both_done_inputs"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.passed_input_still_waits",
+      "name": "Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_passed_input_still_waits"
+      "test": "TestLean_Witnesses_DoneInputs_passed_and_done_inputs_return"
+    },
+    {
+      "name": "Workflow.RevokeRules.revocable_iff",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revocable_iff"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnAttested_claims",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnAttested_claims"
+    },
+    {
+      "name": "Workflow.RevokeRules.no_rerun_at_failing_head",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_no_rerun_at_failing_head"
+    },
+    {
+      "name": "Workflow.RevokeRules.onMain_refused",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_onMain_refused"
+    },
+    {
+      "name": "Workflow.RevokeRules.doneState_passed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_doneState_passed"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnedInput_running",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnedInput_running"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_keeps",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_keeps"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_others",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_others"
+    },
+    {
+      "name": "Workflow.RevokeRules.settle_keeps_pass",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_settle_keeps_pass"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.done_input_revoked",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_revoked"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_on_main_input_skipped"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.all_on_main_refused",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_all_on_main_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested"
+    },
+    {
+      "name": "Workflow.DoneOnly.attested_of_taskAttested",
+      "module": "Cores.Workflow.DoneOnly",
+      "test": "TestLean_DoneOnly_attested_of_taskAttested"
+    },
+    {
+      "name": "Workflow.DoneOnly.attested_congr",
+      "module": "Cores.Workflow.DoneOnly",
+      "test": "TestLean_DoneOnly_attested_congr"
+    },
+    {
+      "name": "Workflow.KeepsDone.finishPass",
+      "module": "Cores.Workflow.DoneOnlyWalk",
+      "test": "TestLean_DoneOnlyWalk_KeepsDone_finishPass"
+    },
+    {
+      "name": "Workflow.KeepsDone.settleAttestations",
+      "module": "Cores.Workflow.DoneOnlyWalk",
+      "test": "TestLean_DoneOnlyWalk_KeepsDone_settleAttestations"
+    },
+    {
+      "name": "Workflow.done_only_through_attestation",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnlyStep_done_only_through_attestation"
+    },
+    {
+      "name": "Workflow.done_only_through_attestation_coverage",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnlyStep_done_only_through_attestation_coverage"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.readFound_of_complete",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_readFound_of_complete"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.gate_opens_on_own_head_read",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_gate_opens_on_own_head_read"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head_coverage"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merged_head_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merged_head_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_lacking_input_keeps_passed"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_holding_input_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_open_head_unread_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merge_gate_waits_for_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_lacking_input_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merged_outside_holds_no_dependent"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merge_gate_lacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_spec",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_spec"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_returns",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.gate_shut_on_lacking",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_gate_shut_on_lacking"
+    },
+    {
+      "name": "Workflow.LackingRules.inputsDone_holds_no_dependent",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_inputsDone_holds_no_dependent"
+    },
+    {
+      "name": "Workflow.LackingRules.merged_outside_stands",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_merged_outside_stands"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.named_step_entered",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_named_step_entered"
+    },
+    {
+      "name": "Workflow.Witnesses.NoFailedInputs.no_implementation_before",
+      "module": "Cores.Workflow.Witnesses.NoFailedInputs",
+      "test": "TestLean_Witnesses_NoFailedInputs_no_implementation_before"
     },
     {
       "name": "Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text",
@@ -4233,6 +4438,16 @@
       "test": "TestLean_Faults_ReviewReturnSol_duplicate_keeps"
     },
     {
+      "name": "Workflow.Faults.ReviewModelSol.copy_returns",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "test": "TestLean_Faults_ReviewModelSol_copy_returns"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReportRefused.entry_task_kept",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "test": "TestLean_Faults_ReviewReportRefused_entry_task_kept"
+    },
+    {
       "name": "Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present",
       "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
       "test": "TestLean_Faults_ReviewReturnWholeSol_corrupt_open_payload_present"
@@ -5732,6 +5947,26 @@
       "valid_test": "TestLean_Faults_FailReturns_return_facts"
     },
     {
+      "id": "fail-returns-no-inputs-defect",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule",
+      "test": "TestLean_Faults_FailReturns_no_inputs_defect_refuted_rule",
+      "valid": "Workflow.Faults.FailReturns.no_inputs_facts",
+      "valid_test": "TestLean_Faults_FailReturns_no_inputs_facts"
+    },
+    {
+      "id": "fail-returns-no-inputs-defect-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FailReturns",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.FailReturns.no_inputs_defect_refuted",
+      "test": "TestLean_Faults_FailReturns_no_inputs_defect_refuted",
+      "valid": "Workflow.Faults.FailReturns.no_inputs_facts",
+      "valid_test": "TestLean_Faults_FailReturns_no_inputs_facts"
+    },
+    {
       "id": "done-inputs-wait",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.DoneInputsWait",
@@ -5750,6 +5985,156 @@
       "test": "TestLean_Faults_DoneInputsWait_refutes",
       "valid": "Workflow.Faults.DoneInputsWait.waits_differs",
       "valid_test": "TestLean_Faults_DoneInputsWait_waits_differs"
+    },
+    {
+      "id": "empty-failed-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes_rule",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes_rule",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "empty-failed-stays-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyFailedStays",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.EmptyFailedStays.refutes",
+      "test": "TestLean_Faults_EmptyFailedStays_refutes",
+      "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
+      "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "revoke-loop",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeLoop",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeLoop.refutes_rule",
+      "test": "TestLean_Faults_RevokeLoop_refutes_rule",
+      "valid": "Workflow.Faults.RevokeLoop.loop_differs",
+      "valid_test": "TestLean_Faults_RevokeLoop_loop_differs"
+    },
+    {
+      "id": "revoke-loop-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeLoop",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeLoop.refutes",
+      "test": "TestLean_Faults_RevokeLoop_refutes",
+      "valid": "Workflow.Faults.RevokeLoop.loop_differs",
+      "valid_test": "TestLean_Faults_RevokeLoop_loop_differs"
+    },
+    {
+      "id": "revoke-on-main",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeOnMain",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeOnMain.refutes_rule",
+      "test": "TestLean_Faults_RevokeOnMain_refutes_rule",
+      "valid": "Workflow.Faults.RevokeOnMain.skip_differs",
+      "valid_test": "TestLean_Faults_RevokeOnMain_skip_differs"
+    },
+    {
+      "id": "revoke-on-main-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeOnMain",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeOnMain.refutes",
+      "test": "TestLean_Faults_RevokeOnMain_refutes",
+      "valid": "Workflow.Faults.RevokeOnMain.skip_differs",
+      "valid_test": "TestLean_Faults_RevokeOnMain_skip_differs"
+    },
+    {
+      "id": "on-main-refusal-spends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainRefusalSpends",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.OnMainRefusalSpends.refutes_rule",
+      "test": "TestLean_Faults_OnMainRefusalSpends_refutes_rule",
+      "valid": "Workflow.Faults.OnMainRefusalSpends.spend_differs",
+      "valid_test": "TestLean_Faults_OnMainRefusalSpends_spend_differs"
+    },
+    {
+      "id": "on-main-refusal-spends-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainRefusalSpends",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.OnMainRefusalSpends.refutes",
+      "test": "TestLean_Faults_OnMainRefusalSpends_refutes",
+      "valid": "Workflow.Faults.OnMainRefusalSpends.spend_differs",
+      "valid_test": "TestLean_Faults_OnMainRefusalSpends_spend_differs"
+    },
+    {
+      "id": "done-by-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DoneByPass",
+      "refutes": "Workflow.done_only_through_attestation",
+      "witness": "Workflow.Faults.DoneByPass.refutes",
+      "test": "TestLean_Faults_DoneByPass_refutes",
+      "valid": "Workflow.Faults.DoneByPass.marks_differs",
+      "valid_test": "TestLean_Faults_DoneByPass_marks_differs"
+    },
+    {
+      "id": "merged-head-proves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeadProves",
+      "refutes": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "witness": "Workflow.Faults.MergedHeadProves.refutes",
+      "test": "TestLean_Faults_MergedHeadProves_refutes",
+      "valid": "Workflow.Faults.MergedHeadProves.control",
+      "valid_test": "TestLean_Faults_MergedHeadProves_control"
+    },
+    {
+      "id": "lacking-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LackingWaits",
+      "refutes": "Workflow.LackingRules.returnLacking_returns",
+      "witness": "Workflow.Faults.LackingWaits.refutes",
+      "test": "TestLean_Faults_LackingWaits_refutes",
+      "valid": "Workflow.Faults.LackingWaits.control",
+      "valid_test": "TestLean_Faults_LackingWaits_control"
+    },
+    {
+      "id": "gate-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateWaits",
+      "refutes": "Workflow.LackingRules.returnLacking_returns",
+      "witness": "Workflow.Faults.GateWaits.refutes",
+      "test": "TestLean_Faults_GateWaits_refutes",
+      "valid": "Workflow.Faults.GateWaits.control",
+      "valid_test": "TestLean_Faults_GateWaits_control"
+    },
+    {
+      "id": "on-main-holds",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHolds",
+      "refutes": "Workflow.LackingRules.inputsDone_holds_no_dependent",
+      "witness": "Workflow.Faults.OnMainHolds.refutes",
+      "test": "TestLean_Faults_OnMainHolds_refutes",
+      "valid": "Workflow.Faults.OnMainHolds.control",
+      "valid_test": "TestLean_Faults_OnMainHolds_control"
+    },
+    {
+      "id": "mr-review-report-bad-input",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.ReviewReportRefused.badInput_refuted_rule",
+      "test": "TestLean_Faults_ReviewReportRefused_badInput_refuted_rule",
+      "valid": "Workflow.Faults.ReviewReportRefused.bad_input_facts",
+      "valid_test": "TestLean_Faults_ReviewReportRefused_bad_input_facts"
+    },
+    {
+      "id": "mr-review-report-bad-input-advances",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReportRefused",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.ReviewReportRefused.badInput_refuted",
+      "test": "TestLean_Faults_ReviewReportRefused_badInput_refuted",
+      "valid": "Workflow.Faults.ReviewReportRefused.bad_input_facts",
+      "valid_test": "TestLean_Faults_ReviewReportRefused_bad_input_facts"
     },
     {
       "id": "acc-pull-request-silent",
@@ -5990,6 +6375,36 @@
       "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes",
       "valid": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control",
       "valid_test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_control"
+    },
+    {
+      "id": "mr-review-model-end-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.endOnly_refused",
+      "test": "TestLean_Faults_ReviewModelSol_endOnly_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "mr-review-model-no-op",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.noOp_refused",
+      "test": "TestLean_Faults_ReviewModelSol_noOp_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "mr-review-model-ignore-non-fix",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewModelSol",
+      "refutes": "Workflow.Rows.ReturnRule.return_rule",
+      "witness": "Workflow.Faults.ReviewModelSol.ignoreNonFix_refused",
+      "test": "TestLean_Faults_ReviewModelSol_ignoreNonFix_refused",
+      "valid": "Workflow.Rows.ReturnRule.return_rule",
+      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
     }
   ]
 }

@@ -20,23 +20,13 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_corerun_test", m.Run)) }
 
 // The tally core is the smallest core that has every kind of effect the runner handles: an answer
-// it neither carries nor keeps, an ask it carries into a queue and keeps until its result names it
-// or a withdrawal settles it, and a timer it keeps until its due time. Its state is its own table,
-// as a core's is.
+// it neither carries nor keeps, and an ask it carries into a queue and keeps until its result names
+// it or a withdrawal settles it. Its state is its own table, as a core's is.
 
 type tallyState struct {
 	Total  int64
 	Minted core.EffectID
 	Asked  []core.EffectID
-	Fired  []fired
-}
-
-// fired is a deadline the step was delivered: the timer it named, its due time and the runner time
-// of the delivery.
-type fired struct {
-	ID  core.EffectID
-	Due core.Time
-	At  core.Time
 }
 
 type tallyEvent struct {
@@ -44,24 +34,20 @@ type tallyEvent struct {
 	At     core.Time
 	N      int64
 	Ask    bool
-	Timer  core.Time
 	Fail   bool
 	Effect core.EffectID
-	Due    core.Time
 }
 
 type tallyEffect struct {
 	ID    core.EffectID
 	Kind  string
 	Total int64
-	Due   core.Time
 	Fail  bool
 	Ends  core.EffectID
 }
 
 func tallyStep(s tallyState, e tallyEvent) (tallyState, []tallyEffect) {
 	s.Asked = slices.Clone(s.Asked)
-	s.Fired = nil
 	var out []tallyEffect
 	emit := func(f tallyEffect) {
 		s.Minted++
@@ -80,9 +66,6 @@ func tallyStep(s tallyState, e tallyEvent) (tallyState, []tallyEffect) {
 			emit(tallyEffect{Kind: "ask", Fail: true})
 			s.Asked = append(s.Asked, s.Minted)
 		}
-		if e.Timer != 0 {
-			emit(tallyEffect{Kind: "timer", Due: e.Timer})
-		}
 	case "refuse":
 		emit(tallyEffect{Kind: "answer", Total: -1})
 	case "result":
@@ -90,8 +73,6 @@ func tallyStep(s tallyState, e tallyEvent) (tallyState, []tallyEffect) {
 	case "withdraw":
 		s.Asked = slices.DeleteFunc(s.Asked, func(id core.EffectID) bool { return id == e.Effect })
 		emit(tallyEffect{Kind: "withdrawn", Ends: e.Effect})
-	case "deadline":
-		s.Fired = append(s.Fired, fired{ID: e.Effect, Due: e.Due, At: e.At})
 	}
 	return s, out
 }
@@ -129,12 +110,6 @@ func (tally) Save(ctx context.Context, tx pgx.Tx, subject string, was, next tall
 			return err
 		}
 	}
-	for _, f := range next.Fired {
-		if _, err := tx.Exec(ctx, `insert into corerun_fired (subject, id, due, at) values ($1, $2, $3, $4)`,
-			subject, f.ID, f.Due, f.At); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -147,21 +122,15 @@ func (tally) Effect(f tallyEffect) corerun.Effect {
 	switch f.Kind {
 	case "ask":
 		view.Carry, view.Keep = true, true
-	case "timer":
-		view.Keep, view.Due = true, f.Due
 	}
 	return view
 }
 
 func (tally) Names(e tallyEvent) core.EffectID {
-	if e.Kind == "result" || e.Kind == "deadline" {
+	if e.Kind == "result" {
 		return e.Effect
 	}
 	return 0
-}
-
-func (tally) Deliver(f tallyEffect) tallyEvent {
-	return tallyEvent{Kind: "deadline", Effect: f.ID, Due: f.Due}
 }
 
 // errCarry is the failing write a fail ask plants after the step: its queue row is written first.
@@ -183,8 +152,7 @@ func tallyPool(t *testing.T) *pgxpool.Pool {
 	pool := testpg.ClonePool(t, "legion_corerun_test")
 	if _, err := pool.Exec(t.Context(), `
 		create table corerun_tallies (subject text primary key, total bigint not null);
-		create table corerun_queue (subject text not null, id bigint not null, at bigint not null, primary key (subject, id));
-		create table corerun_fired (subject text not null, id bigint not null, due bigint not null, at bigint not null)`); err != nil {
+		create table corerun_queue (subject text not null, id bigint not null, at bigint not null, primary key (subject, id))`); err != nil {
 		t.Fatalf("create the tally core's tables: %v", err)
 	}
 	return pool

@@ -64,9 +64,10 @@ the step gives the core (`workflow.go:44-45`, `:60-62`).
    counter plus the work point it acted on (`nextIds`).
 2. Over a run from the empty table that mints at most the largest `Int64` identities (`wfMinted`),
    each identity the run answers is above every one before it, so no two share one, and above 0.
-   The runner stores each point request under its identity in `core_obligation_points`, whose `id`
-   is `check (id > 0)` and in its `primary key (core, project, id)`
-   (`store/migrations/20261216082504_core_obligations.up.sql:59-71`).
+   The runner queues each point request under its identity as a `core_point` outbox row, whose
+   check refuses an `id` that is not above 0 (`record/outbox_core_point.go`, `CorePoint.validate`),
+   and applies its event under the key `point:<project>:<id>`, which two points of one identity
+   would spend once for both (`corerun/apply.go`, `DeliverPoint`).
 
 Hypotheses of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s (Go's zero `Table` is
 empty); and the bound `wfMinted ≤ Int64.maxValue`: past it Go's `LastEffect+1`, an `int64`, wraps
