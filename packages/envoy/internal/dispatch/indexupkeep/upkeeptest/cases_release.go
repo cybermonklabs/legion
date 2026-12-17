@@ -68,12 +68,16 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	defer stopped(&err, p)
-	// releaseArm holds the rebuild at its old-snapshot wait, runs waiter, and judges that the rebuild
-	// ended cancelled within one watch interval, that waiter finished, that the canceller recorded
-	// the give-way, and that the next pass leaves no leftover. The held rebuild is whichever graph
-	// the cycle runs then, read from its start line by its backend: after an earlier arm the cycle
-	// may have rebuilt one graph and gone on to the next.
-	releaseArm := func(label string, interval time.Duration, waiter func() (time.Duration, error)) error {
+	// releaseArm holds the rebuild, runs waiter, and judges that the rebuild ended cancelled within
+	// one watch interval, that waiter finished, that the canceller recorded the give-way, and that the
+	// next pass leaves no leftover. Where phase is set, waiter starts once the rebuild reports it: the
+	// retired drop's, at its wait for old snapshots, which the held snapshot keeps, so the drop is no
+	// transaction that wait outlasts (deadlockArm drives that case). The migration's starts at once,
+	// with the rebuild held at its wait for the writer's open transaction: a migration's watch reads
+	// every 200 ms, before any deadlock check. The held rebuild is whichever graph the cycle runs
+	// then, read from its start line by its backend: after an earlier arm the cycle may have rebuilt
+	// one graph and gone on to the next.
+	releaseArm := func(label string, interval time.Duration, phase string, waiter func() (time.Duration, error)) error {
 		release, err := h.holdSnapshot(ctx)
 		if err != nil {
 			return err
@@ -88,8 +92,13 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err = h.atPhase(ctx, pid, phaseOldSnapshots); err != nil {
-			return err
+		if phase != "" {
+			phaseCtx, cancelPhase := bounded(ctx, 2*time.Minute)
+			err = h.atPhase(phaseCtx, pid, phase)
+			cancelPhase()
+			if err != nil {
+				return err
+			}
 		}
 		waited, waiterErr := waiter()
 		endCtx, cancel := bounded(ctx, interval+2*time.Minute)
@@ -130,7 +139,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	var commitErr error
-	if err = releaseArm("migration", migrationWatch, func() (time.Duration, error) {
+	if err = releaseArm("migration", migrationWatch, "", func() (time.Duration, error) {
 		migrated := make(chan error, 1)
 		var took time.Duration
 		go func() {
@@ -153,7 +162,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	// The drop of a retired index, through the store's watched drop.
-	if err = releaseArm("retired_drop", buildWatch, func() (time.Duration, error) { return h.dropRetired(ctx, retired) }); err != nil {
+	if err = releaseArm("retired_drop", buildWatch, phaseOldSnapshots, func() (time.Duration, error) { return h.dropRetired(ctx, retired) }); err != nil {
 		return err
 	}
 	mark := from(p)
