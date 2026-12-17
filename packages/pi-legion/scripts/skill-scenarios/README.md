@@ -407,10 +407,10 @@ An explicitly named output directory that does not exist fails the test rather t
 Elsewhere, or for a commit the target does not name, a test keeps its own build: only a missing kept build needs a checkout of that commit, and it keeps one beside the builds, `$TMPDIR/skill-scenarios-parsers/<commit>-checkout`, one per commit for each digest's build of it, checked out under the calling test file's module-scope `temporaryDirectory` and renamed into place under the build's lock, so the suite checks out each served commit once; a copy that another worker's rename beat stays under that fixture, which removes it after the file; the fixture's `afterAll` waits for that removal, under no hook limit of Bun's.
 `checkoutServed` (`served-checkout.ts`) checks `git cat-file -e <commit>^{commit}` in this repository and checks the commit out from here; a repository that does not hold it (a depth-1 checkout) is refused, naming `:served_parsers`, since no test reaches the network.
 The captured-ask tests take that parser and the checkout beside it (`servedCheckout`, which makes one where a kept build stands without it) and the oracle built from it (`servedAskOracle`, which builds one in their module-scope `temporaryDirectory` where none is given, removed after the file).
-Rows and hooks that fetch or build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
-A kept-build wait and any fetch, checkout and cold Go build after a holder dies share that allowance.
-The captured-ask rows share the allowance between their parser and independent oracle builds.
-The handler-refusal row uses the same allowance for its one parser build.
+Rows and hooks that build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
+A kept-build wait and any checkout of this repository and cold Go build after a holder dies share that allowance; no row fetches.
+The captured-ask rows share the allowance between their parser and independent oracle builds, where no prebuilt build is named.
+The handler-refusal row uses the same allowance for its one parser build, where no prebuilt build is named.
 `rowWithLimit` adds 65,000 ms, giving a 965,000 ms guard below CI's 1,295,000 ms room for one hang.
 The guard exceeds twice the slowest measured cold whole-file run, 423 s, both builds included.
 Readings belong in the package's `package.json` guard note.

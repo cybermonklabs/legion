@@ -192,8 +192,10 @@ _RIG_ENV = dict(
 # controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
 # scripts/skill-scenarios/rebuild.test.ts's credentials rows, and daemon-pane.go and its test
 # binary in this checkout's daemon module (:daemon_pane_programs, read by
-# scripts/skill-scenarios/daemon-pane.ts goInDaemonModule). Linked at test time, each compiled from
-# the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE). Each
+# scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
+# (rig-test-fixtures.ts PREBUILT_PROGRAMS). Linked at test time, each compiled from the test's own
+# empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the Dispatch server passed the rows'
+# 300 s guard, and the tester pane's daemon-pane.go its 240 s bound on a loaded machine. Each
 # BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree, as _RIG_ENV's do. The
 # rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh runs them only under
 # SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets, so bun_test's rig rows
@@ -429,7 +431,6 @@ bun_test(
     git_index = True,
     script = None,
     tags = [
-        "cpu:4",
         "no-sandbox",
         "requires-network",
         "x86_64",
