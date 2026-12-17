@@ -126,12 +126,14 @@ func pollUntil(t *testing.T, within time.Duration, what string, condition func()
 // rewriteListener is the Envoy listener of the Rewrite and Define tests: the writer session is
 // live, or in the state a test sets (setState), with the capabilities a test gives it, any other is
 // unknown, every send is kept, and every other call goes to the fake listener behind it
-// (newFakeListener).
+// (newFakeListener). A test can hold its answers to the writer session's lookup (holdLookups).
 type rewriteListener struct {
 	mu           sync.Mutex
 	capabilities []string
 	state        string
 	sends        []map[string]any
+	lookupHold   <-chan struct{}
+	lookupsHeld  int
 }
 
 // setState is the state the listener reads the writer session in from now on.
@@ -139,6 +141,32 @@ func (l *rewriteListener) setState(state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.state = state
+}
+
+// holdLookups holds each lookup of the writer session from now on until release, or until its
+// caller gives up on it, and answers how many are held now. The test's end releases them too.
+func (l *rewriteListener) holdLookups(t *testing.T) (held func() int, release func()) {
+	t.Helper()
+	hold, release := heldReply(t)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lookupHold = hold
+	return func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.lookupsHeld
+	}, release
+}
+
+// heldReply is a hold for an answer a test fake gives (modeltest.Reply.Hold) and the release that
+// ends it, which the test's end calls too.
+func heldReply(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	return hold, release
 }
 
 func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteListener) {
@@ -158,8 +186,20 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				return
 			}
 			listener.mu.Lock()
-			state := listener.state
+			state, hold := listener.state, listener.lookupHold
+			if hold != nil {
+				listener.lookupsHeld++
+			}
 			listener.mu.Unlock()
+			if hold != nil {
+				select {
+				case <-hold:
+				case <-r.Context().Done():
+				}
+				listener.mu.Lock()
+				listener.lookupsHeld--
+				listener.mu.Unlock()
+			}
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"session_id": askWriter, "state": state, "machine_id": "m1", "host": "m1",
 				"capabilities": listener.capabilities, "roles": []string{},
@@ -530,18 +570,15 @@ type rewriteRun struct {
 	reason, questionMessage            *string
 	startedAt                          time.Time
 	finishedAt, firstTextAt, refinedAt *time.Time
-	appliedEditedAt, refinedEditedAt   *string
 }
 
 func (rig *rewriteRig) runRow(id string) rewriteRun {
 	rig.t.Helper()
 	var row rewriteRun
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select run::text, state, calls::text, reason, question_message::text, started_at, finished_at, first_text_at,
-			refined_at, applied_edited_at, refined_edited_at
+		select run::text, state, calls::text, reason, question_message::text, started_at, finished_at, first_text_at, refined_at
 		from ask_rewrites where ask_id = $1::uuid`, id).Scan(&row.run, &row.state, &row.calls, &row.reason,
-		&row.questionMessage, &row.startedAt, &row.finishedAt, &row.firstTextAt, &row.refinedAt, &row.appliedEditedAt,
-		&row.refinedEditedAt); err != nil {
+		&row.questionMessage, &row.startedAt, &row.finishedAt, &row.firstTextAt, &row.refinedAt); err != nil {
 		rig.t.Fatalf("read ask %s's run: %v", id, err)
 	}
 	return row
@@ -574,9 +611,10 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 // rewrite_requested row, and an answer to the agent's wording is refused ASK_EDITED.
 func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	t.Parallel()
-	// The first rewrite answers after 2 s, so the second press finds it running.
+	// The first rewrite's reply is held until the second press has found its run going.
+	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, refineRule(t),
-		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second}})
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
 	id := rig.ask(rewriteQuestion)
 	first := rig.rewrite(id)
 	if !first.Started || first.Rewrite.State != model.RewriteRewriting || first.Rewrite.By != model.RewriteByPerson ||
@@ -592,6 +630,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	}
 
 	// The rewrite is applied with no answer of the writer's.
+	release()
 	rig.waitRewrite(id, model.RewriteRewritten)
 	if got := rig.question(id); got != rewriteBody {
 		t.Fatalf("the rewritten ask asks %q, want %q", got, rewriteBody)
@@ -687,9 +726,10 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 // starts nothing, appends no event and answers a known empty audience.
 func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
-	// The rewrite answers after 2 s, so the second press finds it running.
+	// The rewrite's reply is held until the second press has found its run going.
+	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second}})
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
 	// Every event resolves, and to no destination, so an answer is unknown only where the events
 	// its request observed are not all its write reaches its audience through.
 	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
@@ -719,6 +759,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 		t.Errorf("the press that found the run going answered the recipients %+v, want a known empty audience", recipients)
 	}
 	// The run the first press started reaches the writer session once that press was answered.
+	release()
 	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
@@ -895,12 +936,15 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 }
 
 // A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
-// the person answered the ask, declined it, or its agent edited it. The run's row stays rewritten
-// with no reason, no ask.rewrite_failed is appended, and the ask is as the change left it.
+// the person answered the ask, declined it, or its agent edited it. A change before the session's
+// answer reaches the run costs no refine call (refineTakes); a change while the refine call is out
+// is caught as the refine is written (applyAskRewriteRefine). Either way the run's row stays
+// rewritten with no reason, no ask.rewrite_failed is appended, and the ask is as the change left
+// it.
 func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 	t.Parallel()
 	const agentsEdit = "Ship the reviewer?\nThe node is the test runner, and its first call fails."
-	for _, change := range []struct {
+	changes := []struct {
 		name     string
 		change   func(t *testing.T, rig *rewriteRig, id string)
 		question string
@@ -924,44 +968,62 @@ func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 				t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
 			}
 		}},
-	} {
-		t.Run(change.name, func(t *testing.T) {
-			t.Parallel()
-			logged, logger := serverLog()
-			rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{refineRule(t)}})
-			id := rig.ask(rewriteQuestion)
-			rig.rewrite(id)
-			rig.waitRewrite(id, model.RewriteRewritten)
-			question, run := rig.sideQuestionOf(id), rig.runRow(id).run
-			change.change(t, rig, id)
-			rig.answerSideQuestion(question, agentAnswer)
-			if record := awaitRunRecord(t, logged, run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
-				t.Fatalf("the run's record is %v, want its rewrite and no refine", record)
+	}
+	for _, duringCall := range []bool{false, true} {
+		for _, change := range changes {
+			moment, calls := "before its refine call", 1
+			if duringCall {
+				moment, calls = "while its refine call is out", 2
 			}
-			if len(rig.rewriteRequests()) != 2 {
-				t.Fatal("the run made no refine call, so the test shows nothing of its write")
-			}
-			if row := rig.runRow(id); row.state != model.RewriteRewritten || row.reason != nil || row.refinedAt != nil {
-				t.Fatalf("the run's row is %s with reason %v and refined at %v, want rewritten with none", row.state, row.reason, row.refinedAt)
-			}
-			if failed := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
-				t.Fatalf("%d ask.rewrite_failed events, want none", failed)
-			}
-			if got := rig.question(id); got != change.question {
-				t.Fatalf("the ask asks %q, want %q", got, change.question)
-			}
-			rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id)
-			if (change.rewrite == "") != (rewrite == nil) || (rewrite != nil && rewrite.State != change.rewrite) {
-				t.Fatalf("the ask's read carries the rewrite %+v, want %q", rewrite, change.rewrite)
-			}
-		})
+			t.Run(change.name+" "+moment, func(t *testing.T) {
+				t.Parallel()
+				logged, logger := serverLog()
+				refine, release := refineRule(t), func() {}
+				if duringCall {
+					refine.Reply.Hold, release = heldReply(t)
+				}
+				rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{refine}})
+				id := rig.ask(rewriteQuestion)
+				rig.rewrite(id)
+				rig.waitRewrite(id, model.RewriteRewritten)
+				question, run := rig.sideQuestionOf(id), rig.runRow(id).run
+				if duringCall {
+					rig.answerSideQuestion(question, agentAnswer)
+					pollUntil(t, 20*time.Second, "the refine's model call", func() bool { return len(rig.rewriteRequests()) == 2 })
+					change.change(t, rig, id)
+					release()
+				} else {
+					change.change(t, rig, id)
+					rig.answerSideQuestion(question, agentAnswer)
+				}
+				if record := awaitRunRecord(t, logged, run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
+					t.Fatalf("the run's record is %v, want its rewrite and no refine", record)
+				}
+				if got := len(rig.rewriteRequests()); got != calls {
+					t.Fatalf("the stand-in got %d rewrite calls, want %d", got, calls)
+				}
+				if row := rig.runRow(id); row.state != model.RewriteRewritten || row.reason != nil || row.refinedAt != nil {
+					t.Fatalf("the run's row is %s with reason %v and refined at %v, want rewritten with none", row.state, row.reason, row.refinedAt)
+				}
+				if failed := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
+					t.Fatalf("%d ask.rewrite_failed events, want none", failed)
+				}
+				if got := rig.question(id); got != change.question {
+					t.Fatalf("the ask asks %q, want %q", got, change.question)
+				}
+				rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id)
+				if (change.rewrite == "") != (rewrite == nil) || (rewrite != nil && rewrite.State != change.rewrite) {
+					t.Fatalf("the ask's read carries the rewrite %+v, want %q", rewrite, change.rewrite)
+				}
+			})
+		}
 	}
 }
 
-// A person who answers the first rewrite while its refine is on the way is not refused: the
-// refine, the run's own edit, keeps each option's label, their number and their order, so an
-// answer naming the first rewrite's revision is taken once the refine has landed.
-func TestAnAnswerToTheFirstRewriteIsTakenAfterItsRefine(t *testing.T) {
+// A person's answer is stored only against wording they read: an answer to the first rewrite
+// once its refine has landed is refused 409 ASK_EDITED and stores nothing, and the same answer to
+// the refined wording is taken.
+func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
 	id := rig.ask(rewriteQuestion)
@@ -970,17 +1032,23 @@ func TestAnAnswerToTheFirstRewriteIsTakenAfterItsRefine(t *testing.T) {
 	read := rig.editedAt(id)
 	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
 	pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
-	if refined := rig.editedAt(id); refined == nil || read == nil || *refined == *read {
+	refined := rig.editedAt(id)
+	if refined == nil || read == nil || *refined == *read {
 		t.Fatalf("the ask's revision is %v after the refine and was %v after the rewrite, want a new one", refined, read)
 	}
-	if answer := rig.answerAs(id, read); answer.Code != http.StatusOK {
-		t.Fatalf("an answer to the first rewrite after its refine: %d %s, want 200", answer.Code, answer.Body.String())
+	if answer := rig.answerAs(id, read); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+		t.Fatalf("an answer to the first rewrite after its refine: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
+	}
+	if stored := countRows(t, rig.database, `select count(*) from asks where id = $1::uuid and (state <> 'open' or answer is not null)`, id); stored != 0 {
+		t.Fatal("the refused answer was stored")
+	}
+	if answer := rig.answerAs(id, refined); answer.Code != http.StatusOK {
+		t.Fatalf("an answer to the refined wording: %d %s, want 200", answer.Code, answer.Body.String())
 	}
 }
 
-// The control of the answer the refine lets through: an edit of the asking agent's after the
-// rewrite still refuses an answer to the revision the person read, 409 ASK_EDITED, whether or not
-// a refine came before it.
+// An edit of the asking agent's after the rewrite refuses an answer to the revision the person
+// read, 409 ASK_EDITED, whether or not a refine came before it.
 func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
 	t.Parallel()
 	agentEdits := func(t *testing.T, rig *rewriteRig, id string) {
@@ -1024,12 +1092,13 @@ func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
 
 // A second run of an ask starts with none of the first run's values: the press that starts it
 // clears every column a run writes, so neither the card nor a record mixes the two. The second
-// run's model call answers after 3 s, so the test reads its row before it writes anything.
+// run's model reply is held until the test has read its row.
 func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	t.Parallel()
+	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t),
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t)}},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 3 * time.Second}})
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteRewritten)
@@ -1037,8 +1106,7 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	rig.answerSideQuestion(question, agentAnswer)
 	pollUntil(t, 20*time.Second, "the first run's refine", func() bool { return rig.runRow(id).refinedAt != nil })
 	first := rig.runRow(id)
-	if first.finishedAt == nil || first.firstTextAt == nil || first.appliedEditedAt == nil || first.refinedEditedAt == nil ||
-		first.questionMessage == nil || first.calls == "[]" {
+	if first.finishedAt == nil || first.firstTextAt == nil || first.questionMessage == nil || first.calls == "[]" {
 		t.Fatalf("the first run's row is %+v, want each of its values written", first)
 	}
 
@@ -1047,11 +1115,51 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	}
 	second := rig.runRow(id)
 	if second.run == first.run || second.state != model.RewriteRewriting || !second.startedAt.After(first.startedAt) ||
-		second.finishedAt != nil || second.firstTextAt != nil || second.refinedAt != nil || second.appliedEditedAt != nil ||
-		second.refinedEditedAt != nil || second.reason != nil || second.calls != "[]" ||
-		(second.questionMessage != nil && *second.questionMessage == question) {
+		second.finishedAt != nil || second.firstTextAt != nil || second.refinedAt != nil || second.reason != nil ||
+		second.calls != "[]" || (second.questionMessage != nil && *second.questionMessage == question) {
 		t.Fatalf("the second run's row is %+v, want a new run holding none of the first's values", second)
 	}
+	release()
+	rig.waitRewrite(id, model.RewriteRewritten)
+}
+
+// A press while the run before still waits for the asking session's answer sends the session no
+// second side question: the new run keeps the question already out on its row and waits for its
+// answer, which refines the new run's rewrite.
+func TestASecondPressWhileTheSideQuestionWaitsSendsNoSecondQuestion(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	question, first := rig.sideQuestionOf(id), rig.runRow(id).run
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("the second press answered %+v, want a new run", again)
+	}
+	pollUntil(t, 20*time.Second, "the second run keeping the side question already out", func() bool {
+		row := rig.runRow(id)
+		return row.run != first && row.state == model.RewriteRewritten && row.questionMessage != nil && *row.questionMessage == question
+	})
+	rig.answerSideQuestion(question, agentAnswer)
+	pollUntil(t, 20*time.Second, "the second run's refine", func() bool { return rig.runRow(id).refinedAt != nil })
+	if frames := rig.listener.frames(); len(frames) != 1 {
+		t.Fatalf("the writer session got %d frames, want the one side question", len(frames))
+	}
+}
+
+// The asking session's lookup on the listener goes beside the model call, not before it: with the
+// listener's answer to the lookup held, the stand-in gets the rewrite's call while the lookup is
+// still out.
+func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	id := rig.ask(rewriteQuestion)
+	held, release := rig.listener.holdLookups(t)
+	rig.rewrite(id)
+	pollUntil(t, 20*time.Second, "the rewrite's model call while the lookup is held", func() bool {
+		return held() > 0 && len(rig.rewriteRequests()) == 1
+	})
+	release()
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
@@ -1403,6 +1511,27 @@ func TestARewriteOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	}
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewritten || rewrite.Original.Body != original {
 		t.Fatalf("the block's read carries %+v, want the rewrite with the original", rewrite)
+	}
+}
+
+// A refine of a decision block writes through the decision-block path its first rewrite took: the
+// document's next version holds the refine, and the block's ask asks it.
+func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
+	id := rig.uploadBlock(rewriteDocument("Wait."))
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+	pollUntil(t, 20*time.Second, "a new version of the document holding the refine", func() bool {
+		var markdown string
+		err := rig.database.Pool.QueryRow(context.Background(), `
+			select coalesce(v.markdown, '') from artifact_versions v join artifacts a on a.id = v.artifact_id
+			where a.name = 'rollout.md' order by v.number desc limit 1`).Scan(&markdown)
+		return err == nil && strings.Contains(markdown, "the test fails until the store answers")
+	})
+	if got := rig.question(id); got != refinedBody {
+		t.Fatalf("the refined block asks %q, want %q", got, refinedBody)
 	}
 }
 
@@ -2929,6 +3058,54 @@ func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
 	if got := records[0]; got["run"] != defined.ID || got["outcome"] != "defined" || got["build"] != "3482759d" ||
 		got["started"] != "2026-12-17T09:00:00Z" || got["whole_ms"] != "2000" || got["first_text_ms"] != "2000" {
 		t.Fatalf("the Define's run record is %v, want run %s defined on build 3482759d, started at 09:00:00Z, its words at 2000 ms", got, defined.ID)
+	}
+}
+
+// A Define that fails after its model call logs its one run record too, failed and with no
+// words' time: one whose model refused it, whose definition holds the failure, and one whose
+// definition the database refused after the model answered, which answers 500.
+func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		status int
+		refuse bool
+		code   int
+	}{
+		{name: "a model refusal", status: http.StatusInternalServerError, code: http.StatusCreated},
+		{name: "a refused insert after the model answered", refuse: true, code: http.StatusInternalServerError},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{{
+				Contains: defineMarker,
+				Reply: modeltest.Reply{Status: test.status,
+					Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`},
+			}}})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			if test.refuse {
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					create function refuse_definition() returns trigger language plpgsql as $$
+					begin raise exception 'the test refuses the definition'; end $$;
+					create trigger refuse_definition before insert on definitions
+						for each row execute function refuse_definition()`); err != nil {
+					t.Fatalf("refuse each definition's insert: %v", err)
+				}
+			}
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
+				map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			if response.Code != test.code {
+				t.Fatalf("the Define: %d %s, want %d", response.Code, response.Body.String(), test.code)
+			}
+			records := runRecords(t, logged, "define")
+			if len(records) != 1 {
+				t.Fatalf("the Define logged %d run records, want one: %v", len(records), records)
+			}
+			if got := records[0]; got["outcome"] != "failed" || got["whole_ms"] != "0" || got["first_text_ms"] != "0" {
+				t.Fatalf("the Define's run record is %v, want failed with no words' time", got)
+			}
+		})
 	}
 }
 

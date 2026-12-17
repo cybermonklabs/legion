@@ -1,15 +1,15 @@
 /** What a latency row of a model aid measures and how it judges it, shared by every such file
  *  (`e2e/model-aid-latency.e2e.ts`): the page's own stamps of one press, from the key that pressed
- *  to the first render of the answer's words and of the whole answer; the p50 and p90 of the
- *  presses that showed words; the bars a row holds them to; and the control that delays every read
+ *  to the first frame that shows the answer's words and the whole answer; the p50 and p90 of the
+ *  presses that showed words; the bars a row missed; and the control that delays every read
  *  that can carry the words, which a bar that can fail must fail. */
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { expect, type Locator, type Page, type Route, type TestInfo } from "./test";
+import type { Locator, Page, Route, TestInfo } from "./test";
 
 /** Where a press's answer is drawn. Each selector is read inside the watched root, or the whole
- *  page where there is none, at every change of the page. */
+ *  page where there is none, at every animation frame from before the press. */
 export interface AnswerWatch {
   /** The element whose text is the answer's words: its first change from the text it held as the
    *  press was armed, to a text that is not empty, is the first word. */
@@ -48,12 +48,14 @@ declare global {
 }
 
 /**
- * Arms the page's measure of the next press: a MutationObserver over the page, installed before
- * the press, that stamps the press's keydown, the first render whose words differ from those
- * drawn now, the render that draws the whole answer, and a failure's render. Each selector is
- * read inside `root`, or inside the page's body where there is none. Each stamp is
- * `performance.timeOrigin + performance.now()` at the change, so it is the render's own time and
- * reads on the wall clock the stand-in model stamps its replies with.
+ * Arms the page's measure of the next press, installed before the press: it stamps the press's
+ * keydown, then reads the page at each animation frame, the step that comes right before the frame
+ * is painted, and stamps the first frame that shows words that differ from those drawn now, the
+ * frame that shows the whole answer, and a frame that shows a failure. Text drawn into a hidden
+ * element, or one of no size, is not shown, so it counts only from the frame that shows it. Each
+ * selector is read inside `root`, or inside the page's body where there is none. Each stamp is
+ * `performance.timeOrigin + performance.now()` in that frame, on the wall clock the stand-in model
+ * stamps its replies with.
  */
 export async function armPress(
   page: Page,
@@ -61,11 +63,18 @@ export async function armPress(
   watch: AnswerWatch
 ): Promise<void> {
   await (root ?? page.locator("body")).evaluate((scope, spec) => {
-    const words = () => scope.querySelector(spec.words)?.textContent ?? "";
-    const baseline = words();
+    const shows = (element: Element | null): element is Element => {
+      if (element === null) return false;
+      const box = element.getBoundingClientRect();
+      return (
+        box.width > 0 &&
+        box.height > 0 &&
+        element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      );
+    };
+    const baseline = scope.querySelector(spec.words)?.textContent ?? "";
     const stamps: Stamps = {};
     window.__modelAidPress = stamps;
-    const now = () => performance.timeOrigin + performance.now();
     window.addEventListener(
       "keydown",
       (event) => {
@@ -76,32 +85,30 @@ export async function armPress(
     const failed = () => {
       const element = scope.querySelector(spec.failed.selector);
       return (
-        element !== null &&
+        shows(element) &&
         (spec.failed.text === undefined || (element.textContent ?? "").includes(spec.failed.text))
       );
     };
-    const observer = new MutationObserver(() => {
-      if (stamps.pressAt === undefined) return;
-      if (failed()) {
-        stamps.failedAt = now();
-        observer.disconnect();
-        return;
+    const frame = () => {
+      if (stamps.pressAt !== undefined) {
+        const now = performance.timeOrigin + performance.now();
+        if (failed()) {
+          stamps.failedAt = now;
+          return;
+        }
+        const words = scope.querySelector(spec.words);
+        const text = words?.textContent ?? "";
+        if (stamps.firstWordAt === undefined && text !== "" && text !== baseline && shows(words)) {
+          stamps.firstWordAt = now;
+        }
+        if (stamps.firstWordAt !== undefined && shows(scope.querySelector(spec.whole))) {
+          stamps.wholeAt = now;
+          return;
+        }
       }
-      const text = words();
-      if (stamps.firstWordAt === undefined && text !== "" && text !== baseline) {
-        stamps.firstWordAt = now();
-      }
-      if (stamps.firstWordAt !== undefined && scope.querySelector(spec.whole) !== null) {
-        stamps.wholeAt = now();
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.body, {
-      attributes: true,
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   }, watch);
 }
 
@@ -190,11 +197,19 @@ export interface Bars {
   readonly wholeMs: number;
 }
 
-/** Holds a row to its bars: no press failed, and each p90 at most its bar. */
-export function expectBars(figures: Figures, bars: Bars): void {
-  expect(figures.failed, "a press failed").toBe(0);
-  expect(figures.firstWord.p90, "first-word p90").toBeLessThanOrEqual(bars.firstWordMs);
-  expect(figures.whole.p90, "whole-answer p90").toBeLessThanOrEqual(bars.wholeMs);
+/** One bar a row missed: what it measures, the value read, undefined where none was, and the bar. */
+export interface Miss {
+  readonly check: string;
+  readonly ms: number | undefined;
+  readonly bar: number;
+}
+
+/** The bars of `bars` that `figures` miss: a p90 over its bar, or none read at all. */
+export function barsMissed(figures: Figures, bars: Bars): Miss[] {
+  return [
+    { bar: bars.firstWordMs, check: "first-word p90", ms: figures.firstWord.p90 },
+    { bar: bars.wholeMs, check: "whole-answer p90", ms: figures.whole.p90 },
+  ].filter((miss) => miss.ms === undefined || miss.ms > miss.bar);
 }
 
 /**

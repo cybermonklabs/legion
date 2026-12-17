@@ -9,7 +9,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // and 5 shown Defines, and a before window of 3 shown Rewrites (4 presses) and 2 shown Defines;
 // `failed-fastest` is `ready` with five failed Rewrites faster than any shown one; `no-after` holds
 // the before window alone, and `no-before` the after window alone; `read-fails` holds an error
-// answer of the RUM read and no log lines.
+// answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build.
 
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
@@ -17,12 +17,13 @@ const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture",
 const WEB = { after: "/assets/index-AFTER111.js", before: "/assets/index-BEFORE00.js" };
 const SERVER = { after: "a".repeat(40), before: "b".repeat(40) };
 
-/** The script in `mode` over the fixture `name`, before window `before`, and the aid AID where
- *  given: its exit status and the lines it printed. It prints nothing on stderr. */
+/** The script in `mode` over the fixture `name`, before window `before`, RUM environment `rumEnv`
+ *  (prod unless given), and the aid AID where given: its exit status and the lines it printed. It
+ *  prints nothing on stderr. */
 async function timing(
   mode: "server" | "visible",
   name: string,
-  { aid, before }: { aid?: string; before?: string } = {}
+  { aid, before, rumEnv = "prod" }: { aid?: string; before?: string; rumEnv?: string } = {}
 ): Promise<{ code: number; lines: string[] }> {
   const builds = mode === "visible" ? WEB : SERVER;
   const { code, stderr, stdout } = await runBounded({
@@ -35,7 +36,7 @@ async function timing(
       FIXTURE: `${fixtures}/${name}`,
       LOGGING_PROJECT: "example-project",
       PATH: process.env.PATH,
-      RUM_ENV: "prod",
+      RUM_ENV: rumEnv,
     },
     from: import.meta.url,
   });
@@ -132,4 +133,52 @@ test(
     });
   },
   rowLimit("short", "short")
+);
+
+test(
+  "MT7: a before window BEFORE_BUILD names that holds no record exits 2 and prints UNKNOWN, never ready",
+  async () => {
+    const typo = { server: "c".repeat(40), visible: "/assets/index-TYPO.js" };
+    expect(await timing("visible", "ready", { aid: "rewrite", before: typo.visible })).toEqual({
+      code: 2,
+      lines: [
+        `rewrite before ${typo.visible}: no record; failed share none; first_word_ms none; whole_ms none`,
+        `UNKNOWN: the before window of rewrite holds no record of ${typo.visible} among the 16 read; check BEFORE_BUILD`,
+      ],
+    });
+    expect(await timing("server", "ready", { aid: "rewrite", before: typo.server })).toEqual({
+      code: 2,
+      lines: [
+        `rewrite before ${typo.server}: no record; failed share none; first_text_ms none; whole_ms none; refined_ms none`,
+        `UNKNOWN: the before window of rewrite holds no record of ${typo.server} among the 16 read; check BEFORE_BUILD`,
+      ],
+    });
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "MT8: RUM actions none of which is in RUM_ENV exit 2 and print UNKNOWN, never a window still to fill",
+  async () => {
+    expect(await timing("visible", "ready", { aid: "rewrite", rumEnv: "dev" })).toEqual({
+      code: 2,
+      lines: [
+        "UNKNOWN: the RUM actions of rewrite: none of the 17 read is tagged env:dev; check RUM_ENV",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "MT9: records none of which names its build exit 2 and print UNKNOWN, never a window still to fill",
+  async () => {
+    expect(await timing("visible", "no-build", { aid: "rewrite", before: "none" })).toEqual({
+      code: 2,
+      lines: [
+        "UNKNOWN: the records of rewrite: none of the 2 read names its build; check where the build is read",
+      ],
+    });
+  },
+  rowLimit("short")
 );

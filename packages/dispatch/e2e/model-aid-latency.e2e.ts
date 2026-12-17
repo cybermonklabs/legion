@@ -27,9 +27,10 @@ import {
   type AnswerWatch,
   armPress,
   type Bars,
+  barsMissed,
   delayWordReads,
-  expectBars,
   figuresOf,
+  type Miss,
   type Press,
   pressEnded,
   reportFigures,
@@ -43,11 +44,12 @@ import { expect, type Page, type TestInfo, test } from "./test";
  * first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that
  * showed words. With the stand-in model the stand-in must get each press's call within 1,000 ms of
  * the press, and the page draw its words within 1,000 ms of the stand-in's reply; with a model
- * group of the caller's own each row must meet its aid's bars. A
- * failed press fails its row.
+ * group of the caller's own each row must meet its aid's bars. A failed press fails its row.
  *
- * One row is the control: it holds every read that can carry the words back by the bar and 5 s
- * more, and is marked to fail, so the file passes only where the bar can fail.
+ * Two rows are controls. One holds every read that can carry the words back by the bar and 5 s
+ * more, and passes only when the press shows its words and misses that bar, so the file passes
+ * only where the bar can fail. The other draws words into a hidden element and shows them later,
+ * and passes only when the measure counts them from the frame that shows them.
  */
 
 // No row is tried again: a slow press measured again until it is fast is not what a person saw.
@@ -173,12 +175,18 @@ async function measureRewrite(
   return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, REWRITE_PROMPT) };
 }
 
+/** A row's presses as the page drew them, and the bars they missed. */
+interface Judged {
+  readonly failed: number;
+  readonly misses: readonly Miss[];
+}
+
 /**
- * Presses one row's `count` presses one after another, prints its table, and judges it: no press
- * failed, and with the stand-in each press's call reached the stand-in, and its words were drawn
- * after the reply, each within `STAND_IN_GAP_MS`, or with the caller's own model each p90 met its
- * aid's bar. Every press is printed before any is judged, so a row that fails still shows its
- * times.
+ * Presses one row's `count` presses one after another, prints its table, and answers how many
+ * failed and which bars they missed: with the stand-in, each press's call must reach the stand-in,
+ * and its words be drawn after the reply, each within `STAND_IN_GAP_MS`; with the caller's own
+ * model, each p90 must meet its aid's bar. Every press is printed before any is judged, so a row
+ * that fails still shows its times.
  */
 async function measureRow(
   testInfo: TestInfo,
@@ -186,45 +194,80 @@ async function measureRow(
   aid: keyof typeof BARS,
   count: number,
   once: () => Promise<Measured>
-): Promise<void> {
+): Promise<Judged> {
   test.setTimeout(count * (PRESS_LIMIT_MS + 30_000) + 60_000);
   const measured: Measured[] = [];
   for (let index = 0; index < count; index++) measured.push(await once());
   const figures = figuresOf(measured.map((entry) => entry.press));
   await reportFigures(testInfo, label, figures);
-  if (OWN_MODEL) {
-    expectBars(figures, BARS[aid]);
-    return;
-  }
+  if (OWN_MODEL) return { failed: figures.failed, misses: barsMissed(figures, BARS[aid]) };
   const gaps = measured.map((entry) => entry.standIn);
   console.log(
     `${label}: the stand-in's call after the press, and the words after its reply, ms: ${gaps
       .map((gap) => (gap === undefined ? "-" : `${gap.calledMs}/${gap.drawnMs}`))
       .join(", ")}`
   );
-  expect(figures.failed, "a press failed").toBe(0);
-  for (const gap of gaps) {
-    expect(gap?.calledMs, "the stand-in's call after the press").toBeLessThanOrEqual(
-      STAND_IN_GAP_MS
-    );
-    expect(gap?.drawnMs, "the words after the stand-in's reply").toBeLessThanOrEqual(
-      STAND_IN_GAP_MS
-    );
-  }
+  const misses = gaps.flatMap((gap) =>
+    [
+      { bar: STAND_IN_GAP_MS, check: CALLED, ms: gap?.calledMs },
+      { bar: STAND_IN_GAP_MS, check: DRAWN, ms: gap?.drawnMs },
+    ].filter((miss) => miss.ms === undefined || miss.ms > miss.bar)
+  );
+  return { failed: figures.failed, misses };
+}
+
+const CALLED = "the stand-in's call after the press";
+const DRAWN = "the words after the stand-in's reply";
+
+/** Holds a row to its bars: no press failed, and none missed. */
+function expectMet(judged: Judged): void {
+  expect(judged.failed, "a press failed").toBe(0);
+  expect(judged.misses).toEqual([]);
 }
 
 // SLOW(>=2s): one Rewrite whose words reach the page 5 s past the bar.
 test("the control: words held back past the bar fail it", async ({ page }, testInfo) => {
-  test.fail();
   await seedProject();
   const held = await delayWordReads(
     page,
     (OWN_MODEL ? BARS.rewrite.firstWordMs : STAND_IN_GAP_MS) + 5_000,
     (path) => /^\/api\/v[12]\/(asks\/|inbox)/.test(path)
   );
-  await measureRow(testInfo, "control", "rewrite", 1, async () =>
+  const judged = await measureRow(testInfo, "control", "rewrite", 1, async () =>
     measureRewrite(page, await seedRecord(), held.start)
   );
+  // The press showed its words, and missed the bar that the held reads must make it miss.
+  expect(judged.failed, "a press failed").toBe(0);
+  expect(judged.misses.map((miss) => miss.check)).toContain(OWN_MODEL ? "first-word p90" : DRAWN);
+  if (!OWN_MODEL) expect(judged.misses.map((miss) => miss.check)).not.toContain(CALLED);
+});
+
+test("the control: words drawn hidden count from the frame that shows them", async ({ page }) => {
+  await page.setContent(
+    "<main><p data-words>Before</p><p data-whole hidden>Whole</p><p data-failed hidden></p></main>"
+  );
+  await armPress(page, undefined, {
+    failed: { selector: "[data-failed]" },
+    whole: "[data-whole]",
+    words: "[data-words]",
+  });
+  await page.keyboard.press("r");
+  await page.evaluate(() => {
+    const words = document.querySelector<HTMLElement>("[data-words]");
+    if (words === null) throw new Error("no words element");
+    words.hidden = true;
+    words.textContent = "After";
+    // The fault the measure must see through: words drawn 400 ms before anything shows them.
+    setTimeout(() => {
+      words.hidden = false;
+      document.querySelector<HTMLElement>("[data-whole]")?.removeAttribute("hidden");
+    }, 400);
+  });
+  const press = await pressEnded(page, 10_000);
+  expect(press.outcome).toBe("shown");
+  if (press.outcome !== "shown") return;
+  expect(press.firstWordMs).toBeGreaterThanOrEqual(400);
+  expect(press.wholeMs).toBeGreaterThanOrEqual(400);
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites, each of a fresh ask whose asking session answers its side
@@ -235,34 +278,41 @@ test("Rewrite with a live asking session shows its rewrite at the model's speed"
   await seedProject();
   await setLiveSessions([TESTER]);
   const answered = new Set<string>();
-  await measureRow(testInfo, "rewrite, live session", "rewrite", PRESSES, async () => {
-    const measured = await measureRewrite(page, await seedRecord());
-    // The asking session answers late, once the card shows the rewrite.
-    let question: string | undefined;
-    await expect
-      .poll(async () => {
-        question = (await framesTo(TESTER.session_id)).find(
-          (frame) => frame.actor.kind === "system" && !answered.has(frame.id)
-        )?.id;
-        return question;
-      })
-      .toBeDefined();
-    if (question === undefined) throw new Error("the asking session got no side question");
-    answered.add(question);
-    await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
-    if (!OWN_MODEL) {
-      // The answer's refine calls the stand-in too; the next press counts its calls from its own.
+  const judged = await measureRow(
+    testInfo,
+    "rewrite, live session",
+    "rewrite",
+    PRESSES,
+    async () => {
+      const measured = await measureRewrite(page, await seedRecord());
+      // The asking session answers late, once the card shows the rewrite.
+      let question: string | undefined;
       await expect
-        .poll(
-          async () =>
-            (await modelRequests()).filter(
-              (request) => request.text.includes(SIDE_ANSWER) && request.answeredAt !== undefined
-            ).length
-        )
-        .toBe(1);
+        .poll(async () => {
+          question = (await framesTo(TESTER.session_id)).find(
+            (frame) => frame.actor.kind === "system" && !answered.has(frame.id)
+          )?.id;
+          return question;
+        })
+        .toBeDefined();
+      if (question === undefined) throw new Error("the asking session got no side question");
+      answered.add(question);
+      await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
+      if (!OWN_MODEL) {
+        // The answer's refine calls the stand-in too; the next press counts its calls from its own.
+        await expect
+          .poll(
+            async () =>
+              (await modelRequests()).filter(
+                (request) => request.text.includes(SIDE_ANSWER) && request.answeredAt !== undefined
+              ).length
+          )
+          .toBe(1);
+      }
+      return measured;
     }
-    return measured;
-  });
+  );
+  expectMet(judged);
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites, each of a fresh ask whose asking session Envoy reads as
@@ -273,15 +323,17 @@ test("Rewrite with an unresponsive asking session shows its rewrite at the model
   await seedProject();
   await setLiveSessions([TESTER]);
   await setSessionState(TESTER.session_id, "unresponsive");
-  await measureRow(testInfo, "rewrite, unresponsive session", "rewrite", PRESSES, async () =>
-    measureRewrite(page, await seedRecord())
+  expectMet(
+    await measureRow(testInfo, "rewrite, unresponsive session", "rewrite", PRESSES, async () =>
+      measureRewrite(page, await seedRecord())
+    )
   );
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Defines, each of words of a fresh ask.
 test("Define shows its meaning at the model's speed", async ({ page }, testInfo) => {
   await seedProject();
-  await measureRow(testInfo, "define", "define", PRESSES, async () => {
+  const judged = await measureRow(testInfo, "define", "define", PRESSES, async () => {
     const seeded = await seedRecord();
     if (!OWN_MODEL) {
       const rule = defineRule(WORDS, MEANING, [(await definingBlockLink(seeded)).link]);
@@ -297,4 +349,5 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await page.keyboard.press("Escape");
     return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, DEFINE_PROMPT) };
   });
+  expectMet(judged);
 });

@@ -34,7 +34,20 @@ import {
 } from "../refs/routes";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
-import { runningDefine } from "./define-write";
+import { type RunningDefine, runningDefine } from "./define-write";
+
+/** The page's measure of each Define a popover shows (`useModelAidMark`): one press for each
+ *  Define, which a popover opened again on words still being defined shows, and does not press. */
+const definePresses = new WeakMap<RunningDefine, ModelAidPress>();
+
+function pressOf(running: RunningDefine): ModelAidPress {
+  let press = definePresses.get(running);
+  if (press === undefined) {
+    press = { at: performance.now() };
+    definePresses.set(running, press);
+  }
+  return press;
+}
 
 /**
  * Each colour the popover draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -250,12 +263,8 @@ export function DefinePopover({
   // When the Define shown was pressed, and what it came to: nothing while it is out.
   const [pressedAt, setPressedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<Answered | undefined>(undefined);
-  // The page's measure of this press (`useModelAidMark`), stamped as the press draws its box.
-  const [press, setPress] = useState<ModelAidPress & { readonly rect: DOMRect }>(() => ({
-    at: performance.now(),
-    rect,
-  }));
-  if (press.rect !== rect) setPress({ at: performance.now(), rect });
+  // The page's measure of the Define shown, set as the press finds or makes it.
+  const [press, setPress] = useState<ModelAidPress | undefined>(undefined);
   // One Define for each press: the press is what draws a new box. A press of words a Define of
   // which is still out shows that one, and so does a render of the same press - React's second
   // run of an effect in development among them - and the popover opened again on them.
@@ -264,6 +273,7 @@ export function DefinePopover({
     const running = runningDefine(client, where, defined);
     let shown = true;
     setPressedAt(running.pressedAt);
+    setPress(pressOf(running));
     running.definition.then(
       (definition) => {
         if (shown) setAnswered({ definition, press: rect });
@@ -369,7 +379,7 @@ export function DefinePopover({
         : undefined;
   useModelAidMark(
     "define",
-    press.rect === rect ? press : undefined,
+    press,
     definition === undefined
       ? failure === undefined
         ? "running"

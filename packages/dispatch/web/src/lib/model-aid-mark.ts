@@ -8,10 +8,14 @@ import { type ModelAid, TIMING_MARK } from "./timing-contract";
 export type ModelAidShowing = "running" | "words" | "failure" | "idle";
 
 /** One press of a model aid, stamped with `performance.now()` as the person pressed: a new object
- *  is a new press. */
+ *  is a new press, and every component that draws the same press draws the same object. */
 export interface ModelAidPress {
   readonly at: number;
 }
+
+/** The presses whose one action was sent, by any component: a popover opened again on a press
+ *  still out draws the press its first opening ended, and must not measure it again. */
+const endedPresses = new WeakSet<ModelAidPress>();
 
 interface OpenPress {
   readonly press: ModelAidPress;
@@ -24,7 +28,7 @@ interface OpenPress {
  * component draws (`showing`): `shown` at the first layout render that draws its words after a
  * render drew it still out, timed from the press; `failed` at the first such render that draws its
  * failure; `abandoned` when another press, no press, or the component's unmount comes first. A
- * press that ended is never measured again, should the component draw it once more.
+ * press that ended is never measured again, by this component or another.
  */
 export function useModelAidMark(
   aid: ModelAid,
@@ -32,18 +36,17 @@ export function useModelAidMark(
   showing: ModelAidShowing
 ): void {
   const open = useRef<OpenPress | undefined>(undefined);
-  const ended = useRef(new WeakSet<ModelAidPress>());
   const mounted = useRef(false);
   useLayoutEffect(() => {
     const end = (current: OpenPress) => {
-      ended.current.add(current.press);
+      endedPresses.add(current.press);
       open.current = undefined;
     };
     if (open.current !== undefined && open.current.press !== press) {
       end(open.current);
       rumMark(TIMING_MARK.modelAid, { aid, outcome: "abandoned" });
     }
-    if (open.current === undefined && press !== undefined && !ended.current.has(press)) {
+    if (open.current === undefined && press !== undefined && !endedPresses.has(press)) {
       open.current = { press, running: false };
     }
     const current = open.current;
@@ -72,7 +75,7 @@ export function useModelAidMark(
       queueMicrotask(() => {
         const left = open.current;
         if (mounted.current || left === undefined) return;
-        ended.current.add(left.press);
+        endedPresses.add(left.press);
         open.current = undefined;
         rumMark(TIMING_MARK.modelAid, { aid, outcome: "abandoned" });
       });

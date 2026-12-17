@@ -13,7 +13,7 @@
 #   logs in the project LOGGING_PROJECT, read with `gcloud logging read` and split by their `build`,
 #   the server's commit. Its outcomes are the record's own; its times `first_text_ms` and
 #   `whole_ms` of each run whose outcome is SHOWN_OUTCOME, and `refined_ms` of each that refined.
-#   The record's `queued_ms` is not read: nothing measures a queue's wait yet, and it is 0.
+#   The record carries no queue time until something measures a call's wait for the pacer.
 #
 # AFTER_BUILD names the after window's builds and BEFORE_BUILD the before window's, each a build or
 # several split by commas; BEFORE_BUILD may be `none`, where no build before records the measure.
@@ -29,8 +29,10 @@
 #
 # Exit codes: 0 every after window read is ready (a before window may be `none`); 3 one is not, with
 # when to read again; 2 the script cannot measure, printing UNKNOWN and what it could not read (an
-# input unset or malformed, a read that failed, a RUM answer cut short). A window that enumerated
-# nothing because its read failed is a 2, never a 0. Exit 2 comes before exit 3.
+# input unset or malformed, a read that failed, a RUM answer cut short, RUM actions of the aid none
+# of which is in RUM_ENV, records none of which names its build, or a before window BEFORE_BUILD
+# names that holds no record). A window that enumerated nothing because its read failed or a filter
+# dropped all it read is a 2, never a 0 or a 3. Exit 2 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -93,9 +95,10 @@ fi
 work_dir
 trap 'rm -rf "$work"' EXIT
 
-# rum_read AID: the RUM actions of AID's presses into $work/records, one JSON object a line
-# ({build, at, outcome, first_word_ms, whole_ms}). A read that fails, an answer that is not done,
-# or one with a page after it, cannot measure.
+# rum_read AID: the RUM actions of AID's presses in RUM_ENV into $work/records, one JSON object a
+# line ({build, at, outcome, first_word_ms, whole_ms}). A read that fails, an answer that is not
+# done, one with a page after it, or one whose actions of AID are all outside RUM_ENV, cannot
+# measure.
 rum_read() {
   local answer="$work/rum.json"
   if [[ -n "${FIXTURE:-}" ]]; then
@@ -109,6 +112,9 @@ rum_read() {
   jq -e '.meta.status == "done" and .meta.page.after == null and (.data | type) == "array"' \
     "$answer" >/dev/null ||
     unknown "the RUM actions of $1: the answer is not one whole page of events"
+  local actions
+  actions="$(jq --arg aid "$1" '[.data[].attributes.attributes
+    | select(.action.target.name == "dispatch.model-aid" and .context.aid == $aid)] | length' "$answer")"
   jq -c --arg env "env:$RUM_ENV" --arg aid "$1" '
     .data[] | .attributes as $outer | $outer.attributes as $event
     | select(($outer.tags | index($env)) and $event.action.target.name == "dispatch.model-aid"
@@ -118,6 +124,9 @@ rum_read() {
        first_word_ms: (if $event.context.outcome == "shown" then $event.context.first_word_ms else null end),
        whole_ms: (if $event.context.outcome == "shown" then $event.context.whole_ms else null end)}
   ' "$answer" >"$work/records"
+  if ((actions > 0)) && [[ ! -s "$work/records" ]]; then
+    unknown "the RUM actions of $1: none of the $actions read is tagged env:$RUM_ENV; check RUM_ENV"
+  fi
 }
 
 # record_read AID SHOWN: the run records of AID into $work/records ({build, at, outcome,
@@ -143,10 +152,10 @@ record_read() {
   ' "$work/log" >"$work/records" || unknown "the run records of $1: a line is not one the server writes"
 }
 
-# window AID LABEL BUILDS TIMES SHOWN: prints the window's line, and sets `shown` and `first_at`,
-# the count of shown presses and the epoch second of the window's first record. A press failed
-# where the page drew its failure; a run failed where its outcome is not SHOWN, since a run whose
-# rewrite was not applied left the person a failure too.
+# window AID LABEL BUILDS TIMES SHOWN: prints the window's line, and sets `shown`, `first_at` and
+# `rows`: the count of shown presses, the epoch second of the window's first record, and the count
+# of its records. A press failed where the page drew its failure; a run failed where its outcome is
+# not SHOWN, since a run whose rewrite was not applied left the person a failure too.
 window() {
   local line
   line="$(jq -rs --arg mode "$mode" --arg aid "$1" --arg label "$2" --arg builds "$3" --arg times "$4" --arg shown "$5" '
@@ -166,12 +175,10 @@ window() {
     | "\($aid) \($label) \($builds): \(if $all == 0 then "no record" else $counts end); "
       + "failed share \(if $all == 0 then "none" else "\(($failed * 1000 / $all | round) / 10)%" end); "
       + ([$times | split(" ")[] | figure(.)] | join("; "))
-      + "\t\($shownCount)\t\([$rows[].at] | min // 0)"
+      + "\t\($shownCount)\t\([$rows[].at] | min // 0)\t\($all)"
   ' "$work/records")"
   printf '%s\n' "${line%%$'\t'*}"
-  line="${line#*$'\t'}"
-  shown="${line%%$'\t'*}"
-  first_at="${line#*$'\t'}"
+  IFS=$'\t' read -r shown first_at rows <<<"${line#*$'\t'}"
 }
 
 status=0
@@ -189,10 +196,17 @@ for file in "${aid_files[@]}"; do
     aid="$RECORD_AID" shown_outcome="$SHOWN_OUTCOME" times='first_text_ms whole_ms refined_ms'
     record_read "$aid" "$shown_outcome"
   fi
+  read_count="$(wc -l <"$work/records")"
+  if ((read_count > 0)) && ! jq -se 'any(.[]; (.build // "") != "")' "$work/records" >/dev/null; then
+    unknown "the records of $aid: none of the $read_count read names its build; check where the build is read"
+  fi
   if [[ "$BEFORE_BUILD" == none ]]; then
     printf '%s before: none (BEFORE_BUILD is none: no build before the after window records this measure)\n' "$aid"
   else
     window "$aid" before "$BEFORE_BUILD" "$times" "$shown_outcome"
+    if ((rows == 0)); then
+      unknown "the before window of $aid holds no record of $BEFORE_BUILD among the $read_count read; check BEFORE_BUILD"
+    fi
   fi
   window "$aid" after "$AFTER_BUILD" "$times" "$shown_outcome"
   if ((shown >= READY)); then

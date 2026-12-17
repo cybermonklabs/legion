@@ -431,3 +431,24 @@ test("a Define whose popover closes before its meaning is drawn sends one model-
   });
   expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
 });
+
+test("a popover opened again on words still being defined sends nothing more for that press", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  const define = spyOn(api, "defineWords").mockReturnValue(held.promise);
+  restores.push(define);
+  const client = newClient();
+  const first = renderPopover({ client });
+  screen.getByRole("status", { name: "Defining “lease”…" });
+  first.unmount();
+  await act(async () => {});
+  renderPopover({ client });
+  watch.clock.now = 1_640;
+  await act(async () => {
+    held.resolve(definitionOf("lease", "A timed claim on a shard."));
+  });
+  expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
+  // One press: the popover opened again shows its Define and measures none of its own.
+  expect(define).toHaveBeenCalledTimes(1);
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
+});

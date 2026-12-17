@@ -250,6 +250,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
+	// Every way the Define ends from here logs its one run record: failed, with no words' time,
+	// unless its definition commits.
+	id := uuid.NewString()
+	run := s.modelAidRecord("define", id, defined.Calls)
+	run.Outcome, run.Started = "failed", started
+	defer func() { modelrun.Log(s.log(), run) }()
 	failure := ""
 	var failed *reviewer.ModelError
 	switch {
@@ -264,7 +270,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		definitions = []reviewer.Definition{}
 	}
 	lineFeedDefinitions(definitions)
-	id := uuid.NewString()
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
@@ -333,14 +338,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	run := s.modelAidRecord("define", id, defined.Calls)
-	run.Outcome, run.Started, run.Whole = "defined", started, finished.Sub(started)
-	if failure != "" {
-		run.Outcome = "failed"
-	} else {
+	if failure == "" {
+		// The meaning shows whole, so its first words and the whole answer are one write.
+		run.Outcome, run.Whole = "defined", finished.Sub(started)
 		run.FirstText = run.Whole
 	}
-	modelrun.Log(s.log(), run)
 	if writer != "" {
 		// The side question reaches the writer session as a frame with no event, which no write's
 		// recipients are read from, so the answer cannot name who the write reaches. A send that

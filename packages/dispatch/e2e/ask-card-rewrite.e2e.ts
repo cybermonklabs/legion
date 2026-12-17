@@ -569,8 +569,9 @@ test("rewrite shows the record's rewrite before the agent answers, then the refi
   }
 });
 
-// SLOW(>=2s): the answer is held in the network until the refine the tester's answer brings lands.
-test("an answer typed to the first rewrite is taken after the refine lands", async ({
+// SLOW(>=2s): the first answer is held in the network until the refine the tester's answer brings
+// lands.
+test("an answer typed to the first rewrite is refused once the refine lands, and the person answers the refined wording", async ({
   browser,
 }) => {
   await seedProject();
@@ -580,16 +581,24 @@ test("an answer typed to the first rewrite is taken after the refine lands", asy
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The answer leaves while the card shows the first rewrite, and reaches Dispatch only once
-    // the refine has replaced that wording: a slow network meeting a late agent.
-    const sent = Promise.withResolvers<unknown>();
+    // The first answer leaves while the card shows the first rewrite, and reaches Dispatch only
+    // once the refine has replaced that wording: a slow network meeting a late agent.
+    const sent: unknown[] = [];
+    const firstSent = Promise.withResolvers<void>();
     await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
-      sent.resolve(route.request().postDataJSON());
-      await expect
-        .poll(async () => (await askNow(seeded.askId)).question, { timeout: 20_000 })
-        .toContain(REFINED);
+      sent.push(route.request().postDataJSON());
+      if (sent.length === 1) {
+        firstSent.resolve();
+        await expect
+          .poll(async () => (await askNow(seeded.askId)).question, { timeout: 20_000 })
+          .toContain(REFINED);
+      }
       await route.continue();
     });
+    const answerResponse = () =>
+      page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      );
     const hand = await openSurface(page, "reading pane", seeded);
     await pressRewrite(page, hand, seeded.askId);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
@@ -597,19 +606,34 @@ test("an answer typed to the first rewrite is taken after the refine lands", asy
     const firstRewrite = await askNow(seeded.askId);
     await expect.poll(sideQuestions).toHaveLength(1);
     const [question] = await sideQuestions();
-    const answered = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
-    );
+    const refused = answerResponse();
     await hand.card.locator("[data-ask-option]").first().check();
     await hand.card.locator("[data-ask-action]").click();
-    expect(await sent.promise).toMatchObject({ expected_edited_at: firstRewrite.edited_at });
+    await firstSent.promise;
+    expect(sent[0]).toMatchObject({ expected_edited_at: firstRewrite.edited_at });
     await replyToMessageDelivery(question ?? "", { attempt: 1, body: SIDE_ANSWER }, tester);
-    const response = await answered;
-    expect(response.status(), await response.text()).toBe(200);
+    const first = await refused;
+    const refusal = await first.text();
+    expect(first.status(), refusal).toBe(409);
+    expect(refusal).toContain("ASK_EDITED");
+    // Nothing was stored: the person never read the refined wording.
+    const refined = await askNow(seeded.askId);
+    expect(refined.state).toBe("open");
+    expect(refined.answer ?? null).toBeNull();
+    expect(refined.question).toContain(REFINED);
+    // The card reads the ask again, says the question changed, and shows the refined wording.
+    await expect(hand.card).toContainText("This question changed while you were answering");
+    await expect(hand.question).toContainText(REFINED);
+
+    const taken = answerResponse();
+    await hand.card.locator("[data-ask-option]").first().check();
+    await hand.card.locator("[data-ask-action]").click();
+    const second = await taken;
+    expect(second.status(), await second.text()).toBe(200);
+    expect(sent[1]).toMatchObject({ expected_edited_at: refined.edited_at });
     const after = await askNow(seeded.askId);
     expect(after.state).toBe("answered");
-    expect(after.question).toContain(REFINED);
-    expect(after.edited_at).not.toBe(firstRewrite.edited_at);
+    expect(after.edited_at).toBe(refined.edited_at);
   } finally {
     await alice.close();
   }
