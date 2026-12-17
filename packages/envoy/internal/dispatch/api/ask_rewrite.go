@@ -363,7 +363,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	defer stopWaiting()
 	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
-	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{})
+	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, nil)
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
 	if reason, ended := rewriteTrouble(run.askID, rewritten, err); reason != "" {
@@ -398,7 +398,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Info("dispatch: a rewrite's refine was not made", "ask", run.askID, "reason", reason, "error", err)
 		return
 	}
-	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer)
+	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer, nil)
 	calls = append(calls, refine.Calls...)
 	s.recordAskRewriteCalls(ctx, run, calls)
 	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
@@ -474,7 +474,8 @@ func (s *server) recordAskRewriteCalls(ctx context.Context, run askRewriteRun, c
 // was for, the deployment its request named, the tries it made where it asked again after a
 // malformed reply (absent for one), the model id the provider served, the tokens the provider
 // reported over its tries (the prompt, the reply, and the prompt tokens written to and read from
-// its cache), and the fault it ended on, "" for none.
+// its cache), how long its tries waited for the pacer and how long their model runs took, in
+// milliseconds, and the fault it ended on, "" for none.
 type reviewerCall struct {
 	Purpose          string `json:"purpose"`
 	Deployment       string `json:"deployment"`
@@ -484,6 +485,8 @@ type reviewerCall struct {
 	OutputTokens     int    `json:"output_tokens"`
 	CacheWriteTokens int    `json:"cache_write_tokens"`
 	CacheReadTokens  int    `json:"cache_read_tokens"`
+	QueuedMS         int64  `json:"queued_ms"`
+	ElapsedMS        int64  `json:"elapsed_ms"`
 	Fault            string `json:"fault,omitempty"`
 }
 
@@ -497,6 +500,7 @@ func callsOf(calls []reviewer.Call) []reviewerCall {
 			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
+			QueuedMS: call.Queued.Milliseconds(), ElapsedMS: call.Elapsed.Milliseconds(),
 			Fault: string(call.Fault),
 		}
 		if call.Attempts > 1 {

@@ -14,13 +14,12 @@ import (
 // definition's id); Outcome rewritten, failed or not_applied for a Rewrite and defined or failed
 // for a Define; Build the commit the server was built from. Started is when the run began, and
 // FirstText, Whole and Refined how long after it the first words, the whole answer and a refine
-// were stored for the page, zero where none was. The token counts are the provider's, summed over
-// the run's model calls. A record holds no queue time: nothing measures a call's wait for the
-// pacer, and a zero would read as a measured one.
+// were stored for the page, zero where none was. Queued is how long the run's model calls waited
+// for the pacer, summed. The token counts are the provider's, summed over the run's model calls.
 type Record struct {
 	Aid, Run, Outcome, Build                                     string
 	Started                                                      time.Time
-	FirstText, Whole, Refined                                    time.Duration
+	FirstText, Whole, Refined, Queued                            time.Duration
 	InputTokens, OutputTokens, CacheWriteTokens, CacheReadTokens int
 }
 
@@ -31,7 +30,7 @@ func Log(logger *slog.Logger, r Record) {
 		slog.String("aid", r.Aid), slog.String("run", r.Run), slog.String("outcome", r.Outcome), slog.String("build", r.Build),
 		slog.String("started", r.Started.UTC().Format(time.RFC3339Nano)),
 		slog.Int64("first_text_ms", r.FirstText.Milliseconds()), slog.Int64("whole_ms", r.Whole.Milliseconds()),
-		slog.Int64("refined_ms", r.Refined.Milliseconds()),
+		slog.Int64("refined_ms", r.Refined.Milliseconds()), slog.Int64("queued_ms", r.Queued.Milliseconds()),
 		slog.Int("input_tokens", r.InputTokens), slog.Int("output_tokens", r.OutputTokens),
 		slog.Int("cache_write_tokens", r.CacheWriteTokens), slog.Int("cache_read_tokens", r.CacheReadTokens))
 }

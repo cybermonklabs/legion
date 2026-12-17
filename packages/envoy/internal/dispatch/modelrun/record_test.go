@@ -51,11 +51,12 @@ func TestARecordIsOneLineOfItsFieldsAlone(t *testing.T) {
 		Aid: "rewrite", Run: "0b8c6f70-3f0e-4c1a-9a43-5d1e7a2b9c10", Outcome: "rewritten", Build: "3482759d",
 		Started:   time.Date(2026, time.December, 17, 8, 30, 1, 250_000_000, time.UTC),
 		FirstText: 1_501 * time.Millisecond, Whole: 2_502 * time.Millisecond, Refined: 9_503 * time.Millisecond,
+		Queued:      1_504 * time.Millisecond,
 		InputTokens: 11, OutputTokens: 12, CacheWriteTokens: 13, CacheReadTokens: 14,
 	}
 	want := map[string]string{
 		"aid": "rewrite", "run": record.Run, "outcome": "rewritten", "build": "3482759d",
-		"started": "2026-12-17T08:30:01.25Z", "first_text_ms": "1501", "whole_ms": "2502", "refined_ms": "9503",
+		"started": "2026-12-17T08:30:01.25Z", "first_text_ms": "1501", "whole_ms": "2502", "refined_ms": "9503", "queued_ms": "1504",
 		"input_tokens": "11", "output_tokens": "12", "cache_write_tokens": "13", "cache_read_tokens": "14",
 	}
 	fields := reflect.ValueOf(record)

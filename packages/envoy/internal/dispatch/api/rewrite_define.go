@@ -58,10 +58,12 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 }
 
 // modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
-// process serves and the tokens its model calls used; the caller sets its outcome and its times.
+// process serves and the queue time and tokens its model calls took; the caller sets its outcome
+// and its times.
 func (s *server) modelAidRecord(aid, run string, calls []reviewer.Call) modelrun.Record {
 	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}
 	for _, call := range calls {
+		record.Queued += call.Queued
 		record.InputTokens += call.Usage.Input
 		record.OutputTokens += call.Usage.Output
 		record.CacheWriteTokens += call.Usage.CacheWrite

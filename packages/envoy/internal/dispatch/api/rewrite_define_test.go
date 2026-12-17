@@ -2087,6 +2087,35 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}
 }
 
+// A call's record keeps how long its tries waited for the pacer and how long their model runs took,
+// in whole milliseconds, and the run's record sums the queue time of every call the run made.
+func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
+	t.Parallel()
+	calls := []reviewer.Call{
+		{Purpose: reviewer.PurposeRewrite, Queued: 1_500*time.Millisecond + 400*time.Microsecond, Elapsed: 2_000 * time.Millisecond},
+		{Purpose: reviewer.PurposeRewrite, Queued: 250 * time.Millisecond, Elapsed: 3_100 * time.Millisecond},
+	}
+	encoded, err := json.Marshal(callsOf(calls))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []struct {
+		Queued  *int64 `json:"queued_ms"`
+		Elapsed *int64 `json:"elapsed_ms"`
+	}
+	if err := json.Unmarshal(encoded, &read); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range [][2]int64{{1_500, 2_000}, {250, 3_100}} {
+		if read[i].Queued == nil || read[i].Elapsed == nil || *read[i].Queued != want[0] || *read[i].Elapsed != want[1] {
+			t.Errorf("call %d's record %s, want queued_ms %d and elapsed_ms %d", i+1, encoded, want[0], want[1])
+		}
+	}
+	if record := (&server{}).modelAidRecord("rewrite", "run-1", calls); record.Queued != calls[0].Queued+calls[1].Queued {
+		t.Errorf("the run record's queue time is %s, want the calls' %s", record.Queued, calls[0].Queued+calls[1].Queued)
+	}
+}
+
 // Two Defines by one person on two words of one ask send the same cached part: the second Define's
 // reader words hold the first's use, after the cut, and the two requests' bodies are the same up
 // to their first cache mark, with the same system prompt, so the second reads from the prompt

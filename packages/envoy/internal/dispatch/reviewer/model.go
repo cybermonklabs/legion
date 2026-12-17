@@ -121,8 +121,9 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // start inside it is not made, and the call ends on the fault of the try before it. So a retry
 // never makes a call last longer. The bound runs on the model's clock, and each try is given it as
 // a moment as well as through ctx, since a deadline context on a fake clock reports no deadline.
-// Every failure is a *ModelError, and the Call holds every try made.
-func call[T any](ctx context.Context, m Model, purpose string, p prepared, schema json.RawMessage, usable func(T) string) (T, Call, error) {
+// s hands the reply on as the model writes it (drafting). Every failure is a *ModelError, and the
+// Call holds every try made.
+func call[T any](ctx context.Context, m Model, purpose string, p prepared, schema json.RawMessage, usable func(T) string, s streaming) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
 	clk := m.clock()
@@ -134,7 +135,7 @@ func call[T any](ctx context.Context, m Model, purpose string, p prepared, schem
 		if last != nil && ctx.Err() != nil {
 			break
 		}
-		value, made, err := m.try(ctx, deadline, &c, p, schema)
+		value, made, err := m.try(ctx, deadline, &c, p, schema, s)
 		switch {
 		case !made && last != nil:
 			return none, c, last
@@ -163,14 +164,49 @@ func call[T any](ctx context.Context, m Model, purpose string, p prepared, schem
 	return none, c, last
 }
 
+// streaming is how a try hands its reply on as the model writes it: begin as the try's model run
+// starts, then snapshot with each snapshot of the reply (agentloop's OnPartial). The zero
+// streaming hands nothing on.
+type streaming struct {
+	begin    func()
+	snapshot func(call int, snapshot json.RawMessage) error
+}
+
+// drafting is draft as a call's streaming: each try first gives draft the zero D, so the words of
+// a try that failed never stay, then each snapshot of its reply that read takes, read leniently as
+// a T: a snapshot that is not yet a T, or one read says holds nothing to show, gives nothing. A nil
+// draft streams nothing.
+func drafting[T, D any](draft func(D), read func(T) (D, bool)) streaming {
+	if draft == nil {
+		return streaming{}
+	}
+	return streaming{
+		begin: func() {
+			var zero D
+			draft(zero)
+		},
+		snapshot: func(_ int, snapshot json.RawMessage) error {
+			var reply T
+			if json.Unmarshal(snapshot, &reply) != nil {
+				return nil
+			}
+			if shown, ok := read(reply); ok {
+				draft(shown)
+			}
+			return nil
+		},
+	}
+}
+
 // try makes one try of c, which must end by deadline: it waits for the pacer, runs the model and
-// reads the object its reply must be, and adds to c what the try used, its wait and its run's
-// time, its served model and its fault. It settles the try's reservation to the usage the provider
-// reported, and keeps the whole charge where the provider reported none, as after a stream that
-// broke, since what the try used is then unknown. made is false where no try was made, because
-// the pacer could not serve it inside the call's bound or the bound was spent; the error then says
-// so, and a reservation the pacer served for a try never sent is settled to nothing.
-func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
+// reads the object its reply must be, handing the reply on as it streams (s), and adds to c what
+// the try used, its wait and its run's time, its served model and its fault. It settles the try's
+// reservation to the usage the provider reported, and keeps the whole charge where the provider
+// reported none, as after a stream that broke, since what the try used is then unknown. made is
+// false where no try was made, because the pacer could not serve it inside the call's bound or
+// the bound was spent; the error then says so, and a reservation the pacer served for a try never
+// sent is settled to nothing.
+func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage, s streaming) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
@@ -196,14 +232,18 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	c.Attempts++
 	started := clk.Now()
 	history, input := p.messages()
+	if s.begin != nil {
+		s.begin()
+	}
 	result, err := agentloop.Run(ctx, agentloop.Request{
-		Model:   m.Model,
-		System:  p.system,
-		History: history,
-		Input:   input,
-		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:   schema,
-		Clock:   clk,
+		Model:     m.Model,
+		System:    p.system,
+		History:   history,
+		Input:     input,
+		Bounds:    agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
+		Final:     schema,
+		OnPartial: s.snapshot,
+		Clock:     clk,
 	})
 	c.Elapsed += clk.Now().Sub(started)
 	if reservation != nil && result.Usage.Metered {

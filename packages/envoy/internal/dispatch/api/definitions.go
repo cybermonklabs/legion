@@ -249,7 +249,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// From here the run calls the model, which no commit records and a repeat must not make
 	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
-	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
+	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{}, nil)
 	// Every way the Define ends from here logs its one run record: failed, with no words' time,
 	// unless its definition commits.
 	id := uuid.NewString()
