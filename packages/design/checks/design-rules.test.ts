@@ -6,7 +6,7 @@ import { type DesignViolation, designRuleNames, designViolations, themeTokens } 
 
 // The design rules over small files written here, compiled against a stylesheet that imports
 // Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
-// row names a file, its text and the rules its findings break, in order.
+// row names a file, its text and the rules its findings break.
 
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
@@ -55,7 +55,7 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ["focus.tsx", '<a className="outline-focus focus-visible:ring-focus" />;', []],
   ["focus-ring.tsx", '<a className="focus-visible:ring-surface" />;', ["focus"]],
   ["focus-outline.css", ".a:focus-visible { outline: 2px solid var(--color-surface); }", ["focus"]],
-  ["control.tsx", '<button className="h-7 md:h-9 min-h-11" />;', []],
+  ["control.tsx", '<button className="h-9 md:h-7 min-h-11" />;', []],
   ["control-height.tsx", '<button className="h-8" />;', ["height"]],
   ["check.tsx", '<input type="checkbox" className="size-4" />;', []],
   ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height"]],
@@ -70,7 +70,82 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   [
     "definitions.css",
     "@theme {\n  --color-paper: #fff;\n}\n:root {\n  --color-ink: #000;\n}\n.a { --edge: #ccc; }",
-    ["raw"],
+    ["token", "raw", "token", "raw", "raw"],
+  ],
+  ["theme-source.css", ":root {\n  --color-ink: #000;\n}\n.a { padding: 13px; }", ["spacing"]],
+  [
+    "spacing.css",
+    ".a { padding: 13px; margin: 0 auto; gap: 8px; }\n.b { padding: 6px 12px; top: 50%; }",
+    ["spacing", "spacing"],
+  ],
+  [
+    "type.css",
+    ".a { font-size: 15px; line-height: 19px; text-transform: uppercase; font-weight: 600; }",
+    ["type", "type", "type"],
+  ],
+  ["font-face.css", "@font-face { font-family: X; font-weight: 100 900; }", []],
+  [
+    "arbitrary-property.tsx",
+    '<div className="[padding:13px] [gap:6px] [margin-top:5px] [padding:8px]" />;',
+    ["spacing", "spacing", "spacing"],
+  ],
+  [
+    "token-class.tsx",
+    '<div className="[--spacing:3.25px] p-4 [--radius-md:13px] rounded-md" />;',
+    ["token", "token"],
+  ],
+  [
+    "token.css",
+    ":root { --layer-popup: 50; }\n@theme { --radius-md: 13px; }\n.v { --spacing: 3.25px; }",
+    ["token", "token", "token"],
+  ],
+  [
+    "built-class.tsx",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
+    "export const Pad = ({ wide }: { wide: boolean }) => <div className={`p-${wide ? 5 : 7}`} />;",
+    ["classBuilt"],
+  ],
+  ["built-join.tsx", '<div className={["gap", "1.5"].join("-")} />;', ["classBuilt"]],
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
+  ["built-whole.tsx", "<div className={`${base} p-4`} />;", []],
+  [
+    "keyframes.css",
+    "@keyframes k {\n  to { background-color: #ff0000; z-index: 50; }\n}",
+    ["raw", "layer"],
+  ],
+  ["env-fallback.tsx", '<div className="p-[env(nothing,13px)]" />;', ["spacing"]],
+  [
+    "style-alias.ts",
+    'const s = el.style;\ns.padding = "13px";\ns.zIndex = "50";',
+    ["style", "style"],
+  ],
+  ["tw-fallback.tsx", '<div className="bg-(--tw-x,#f00)" />;', ["raw"]],
+  [
+    "svg-fill.tsx",
+    '<svg><rect fill="#123456" stroke="red" /><path fill="currentColor" stroke="none" /></svg>;',
+    ["raw", "raw"],
+  ],
+  ["canvas.ts", 'ctx.fillStyle = "#123456";\nctx.strokeStyle = colour;', ["raw"]],
+  ["style-element.ts", 'const tag = document.createElement("style");', ["styleTag"]],
+  [
+    "size.tsx",
+    '<div className="w-[137px] size-[18px] w-64 w-px max-w-md w-1/2 h-[calc(100vh-56px)]" />;',
+    ["size", "size"],
+  ],
+  ["size.css", ".a { width: 16px; max-width: calc(100% - 24px); }", ["size"]],
+  ["textarea.tsx", '<textarea className="min-h-24" />;', []],
+  ["dot-cn.ts", 'cn("size-2", "rounded-full");', []],
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
+  ["measured.ts", "el.style.height = `${viewport.height}px`;\nel.style.top = rect.top + 'px';", []],
+  [
+    "style-choice.tsx",
+    "<div style={{ padding: wide ? 13 : 15, zIndex: 5 }} />;",
+    ["style", "style"],
+  ],
+  [
+    "mark-in-string.tsx",
+    'const s = "// design-allow spacing: a reason";\n<div className="p-[13px]" />;',
+    ["spacing"],
   ],
   [
     "allowed.tsx",
@@ -94,7 +169,8 @@ beforeAll(async () => {
   found = await designViolations(
     PLACED.map(([path, text]) => ({ path, text })),
     theme,
-    STYLESHEET
+    STYLESHEET,
+    ["theme-source.css"]
   );
 }, 60_000);
 
@@ -120,4 +196,14 @@ test("every rule of the rules directory has a row that breaks it", async () => {
   expect(names.length).toBeGreaterThan(0);
   const broken = new Set(PLACED.flatMap(([, , rules]) => rules));
   expect(names.filter((name) => !broken.has(name))).toEqual([]);
+});
+
+test("a stylesheet that gives the classes no utility is UNKNOWN, not clean", async () => {
+  await expect(
+    designViolations(
+      [{ path: "box.tsx", text: '<div className="p-5" />;' }],
+      theme,
+      join(import.meta.dir, "fixtures/no-utilities.css")
+    )
+  ).rejects.toThrow(/compiled no utility/);
 });

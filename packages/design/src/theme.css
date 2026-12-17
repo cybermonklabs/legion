@@ -1,6 +1,5 @@
-/* The scale tokens of the design language that change no pixel of today's pages. A layer is
-   written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the layers are
-   plain custom properties. */
+/* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
+   layers are plain custom properties. */
 :root {
   --layer-popup: 400;
   --layer-modal: 500;

@@ -1,5 +1,5 @@
-/** Control heights, in Tailwind spacing steps (1 step = 4 px): 28 px from 768 px up, 36 px below
- *  (INFRA-6758's approved control height). */
+/** Control heights, in Tailwind spacing steps (1 step = 4 px): 28 px from 768 px up, 36 px
+ *  below. */
 export const CONTROL_HEIGHTS: readonly number[] = [7, 9];
 
 /** The least height of a touch target: 44 px. */

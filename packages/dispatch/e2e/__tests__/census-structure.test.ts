@@ -49,7 +49,7 @@ async function census(
   names: readonly string[]
 ): Promise<{ code: number; lines: string[] }> {
   const lines: string[] = [];
-  const code = await runCensus(groups, root, names, (line) => lines.push(line));
+  const code = await runCensus(groups, root, names, { print: (line) => lines.push(line) });
   return { code, lines: lines.map((line) => line.replaceAll(root, "<repo>")) };
 }
 
@@ -79,7 +79,10 @@ async function scopedCensus(
   paths: readonly string[]
 ): Promise<{ code: number; lines: string[] }> {
   const lines: string[] = [];
-  const code = await runCensus(groups, "/repo", names, (line) => lines.push(line), paths);
+  const code = await runCensus(groups, "/repo", names, {
+    print: (line) => lines.push(line),
+    paths,
+  });
   return { code, lines };
 }
 

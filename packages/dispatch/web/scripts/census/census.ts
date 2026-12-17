@@ -11,7 +11,7 @@
  *  declares `scoped`, and otherwise exits 2 before any group runs, naming the flag.
  *
  *  For each group it prints the group's name, the lines the group prints itself, the count of
- *  files it read, each hit and each count. A group fails where it reports a hit, and is UNKNOWN,
+ *  files it read, each hit, each count, and last the group's advice on what it found. A group fails where it reports a hit, and is UNKNOWN,
  *  and fails, where it read 0 files, since a census over nothing proves nothing, or where it
  *  throws. The exit status is 2 where an argument is malformed, 1 where any group failed, else 0.
  *  The repository is the one `git rev-parse --show-toplevel` names from the working directory. */
@@ -37,6 +37,8 @@ export interface CensusResult {
   readonly hits: readonly CensusHit[];
   /** Each kind the group counts, by its name. */
   readonly counts: Readonly<Record<string, number>>;
+  /** What to do about the hits, or about a run that read nothing, printed last. */
+  readonly advice?: readonly string[];
 }
 
 /** What a run hands each group: the prefixes `--paths` gives, empty for no restriction. */
@@ -80,8 +82,10 @@ export async function runCensus(
   groupDirectory: string,
   repoRoot: string,
   names: readonly string[],
-  print: (line: string) => void = (line) => console.log(line),
-  paths: readonly string[] = []
+  {
+    print = (line) => console.log(line),
+    paths = [],
+  }: { readonly print?: (line: string) => void; readonly paths?: readonly string[] } = {}
 ): Promise<number> {
   const files = new Map(
     groupNames(readdirSync(groupDirectory)).map((name) => [
@@ -120,7 +124,7 @@ export async function runCensus(
       if (!isGroup(loaded, name)) {
         throw new Error(`groups/${name}.ts exports no census group named ${name}`);
       }
-      const { filesRead, hits, counts } = await loaded.run(repoRoot, { paths });
+      const { filesRead, hits, counts, advice = [] } = await loaded.run(repoRoot, { paths });
       print(`files read: ${filesRead}`);
       if (filesRead === 0) {
         print(`UNKNOWN: group ${name} read 0 files`);
@@ -129,6 +133,7 @@ export async function runCensus(
       for (const { path, detail } of hits) print(`hit ${path}: ${detail}`);
       if (hits.length > 0) failed = true;
       for (const [kind, count] of Object.entries(counts)) print(`count ${kind}: ${count}`);
+      for (const line of advice) print(line);
     } catch (error) {
       print(`UNKNOWN: group ${name}: ${error instanceof Error ? error.message : String(error)}`);
       failed = true;
@@ -183,7 +188,7 @@ if (import.meta.main) {
   try {
     const root = (await git(["rev-parse", "--show-toplevel"], process.cwd())).trim();
     process.exit(
-      await runCensus(join(import.meta.dir, "groups"), root, flags.names, undefined, flags.paths)
+      await runCensus(join(import.meta.dir, "groups"), root, flags.names, { paths: flags.paths })
     );
   } catch (error) {
     console.log(`UNKNOWN: ${error instanceof Error ? error.message : String(error)}`);

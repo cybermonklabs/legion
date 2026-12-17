@@ -1,7 +1,7 @@
 import { parseCss } from "./css";
 
 /** A layer token's prefix: `z-(--layer-popup)` reads `--layer-popup`. */
-export const LAYER = "--layer-";
+const LAYER = "--layer-";
 
 /** The names a rule lets a value read. */
 export interface ThemeTokens {

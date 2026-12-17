@@ -22,7 +22,7 @@ const tailwindPath = Bun.resolveSync(
 );
 
 const WEB = "packages/dispatch/web/src";
-const PENDING = "packages/dispatch/web/scripts/design-pending";
+const PENDING = "packages/dispatch/web/design-pending";
 
 /** The files every row's repository holds: the stylesheet the classes compile against, with two
  *  colour tokens of its own, and the theme. */
@@ -78,6 +78,7 @@ const mixed: Tree = {
   [`${WEB}/features/probe/HalfStep.tsx`]: offScale("gap-1.5"),
   [`${WEB}/features/probe/OffStep.tsx`]: offScale("p-5"),
   [`${WEB}/features/probe/OnScale.tsx`]: offScale("p-4 pl-indent"),
+  [`${WEB}/features/probe/probe.css`]: ".probe {\n  padding: 13px;\n  margin: 8px auto;\n}\n",
   [`${WEB}/features/probe/Reasoned.tsx`]:
     'export const Box = () => (\n  // design-allow spacing: the Inbox list keeps its structural minimum\n  <div className="p-[13px]" />\n);\n',
   [`${WEB}/features/probe/Unreasoned.tsx`]:
@@ -94,9 +95,12 @@ beforeAll(async () => {
   run = await census(committed(scratch, mixed));
 }, rowLimit("short"));
 
-test("a new off-scale padding in a held path fails naming its file, line and rule", () => {
+test("a new off-scale padding in a held path fails naming its file, line and rule, and the fix follows every hit", () => {
   expect(run.code).toBe(1);
-  expect(run.lines.filter((line) => line.startsWith("fix: "))).toHaveLength(1);
+  const fixes = run.lines.flatMap((line, at) => (line.startsWith("fix: ") ? [at] : []));
+  const lastHit = run.lines.reduce((last, line, at) => (line.startsWith("hit ") ? at : last), -1);
+  expect(fixes).toHaveLength(3);
+  expect(Math.min(...fixes)).toBeGreaterThan(lastHit);
   expect(hits(run.lines)).toEqual(
     expect.arrayContaining([
       expect.stringMatching(
@@ -112,6 +116,7 @@ test("a new file in a new directory is held, and only the held findings fail", (
     `hit ${WEB}/features/probe/OffStep.tsx`,
     `hit ${WEB}/features/probe/Padding.tsx`,
     `hit ${WEB}/features/probe/Unreasoned.tsx`,
+    `hit ${WEB}/features/probe/probe.css`,
   ]);
 });
 
@@ -178,7 +183,7 @@ test("the run prints each rule's count, each pending entry's count, the callers 
       "callers of Row: none",
       "callers of Tooltip: none",
       "files read: 12",
-      "count rule spacing: 7",
+      "count rule spacing: 8",
       "count rule radius: 1",
       "count rule design-allow: 1",
       "count rule layer: 0",
@@ -194,7 +199,7 @@ test("the run prints each rule's count, each pending entry's count, the callers 
 test(
   "removing an outer entry leaves inner entries pending",
   async () => {
-    const { "packages/dispatch/web/scripts/design-pending/tools.txt": _outer, ...inner } = mixed;
+    const { "packages/dispatch/web/design-pending/tools.txt": _outer, ...inner } = mixed;
     const { code, lines } = await census(committed(scratch, inner));
     expect(code).toBe(1);
     expect(hits(lines)).toEqual(
@@ -238,7 +243,7 @@ test(
     const clean = await census(committed(scratch, base));
     expect(clean.code).toBe(0);
     expect(clean.lines.filter((line) => line.startsWith("fix: "))).toEqual([]);
-    expect(clean.lines).toContain("files read: 2");
+    expect(clean.lines).toContain("files read: 1");
     const none = await census(committed(scratch, base), ["--paths", `${WEB}/features/none/`]);
     expect(none.code).toBe(1);
     expect(none.lines).toContain("UNKNOWN: group design read 0 files");
@@ -246,42 +251,17 @@ test(
   rowLimit("short", "short")
 );
 
-/** The repository's pending files: one for each task that owns entries, which only shrink. */
-const PENDING_FILES = [
-  "packages/dispatch/web/scripts/design-pending/cards.txt",
-  "packages/dispatch/web/scripts/design-pending/editor.txt",
-  "packages/dispatch/web/scripts/design-pending/inbox.txt",
-  "packages/dispatch/web/scripts/design-pending/issue-page.txt",
-  "packages/dispatch/web/scripts/design-pending/issue.txt",
-  "packages/dispatch/web/scripts/design-pending/nav.txt",
-  "packages/dispatch/web/scripts/design-pending/project.txt",
-  "packages/dispatch/web/scripts/design-pending/retire.txt",
-  "packages/dispatch/web/scripts/design-pending/settings.txt",
-  "packages/dispatch/web/scripts/design-pending/tools.txt",
-];
-
-// An entry may name a file a planned pull request creates under a pending directory, so that the
-// file stays pending once the directory's own entry goes; an entry outside the roots the group
-// reads covers nothing.
-test("the repository's pending list is its owners' files, each entry under a root the group reads", () => {
+// An entry outside the roots the group reads covers nothing.
+test("each entry of the repository's pending list is under a root the group reads", () => {
   const root = fileURLToPath(new URL("../../../..", import.meta.url));
-  expect(
-    readdirSync(join(root, PENDING))
-      .map((name) => `${PENDING}/${name}`)
-      .sort()
-  ).toEqual(PENDING_FILES);
-  const entries = PENDING_FILES.flatMap((file) =>
-    readFileSync(join(root, file), "utf8")
+  const entries = readdirSync(join(root, PENDING)).flatMap((file) =>
+    readFileSync(join(root, PENDING, file), "utf8")
       .split("\n")
       .filter((entry) => entry !== "")
       .map((entry) => ({ file, entry }))
   );
-  expect(entries.length).toBeGreaterThan(PENDING_FILES.length);
-  const roots = [
-    "packages/dispatch/web/src/",
-    "packages/proof-editor/src/",
-    "packages/design/src/",
-  ];
+  expect(entries.length).toBeGreaterThan(0);
+  const roots = ["packages/dispatch/web/src/", "packages/proof-editor/src/"];
   expect(entries.filter(({ entry }) => !roots.some((prefix) => entry.startsWith(prefix)))).toEqual(
     []
   );

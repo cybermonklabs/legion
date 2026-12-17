@@ -8,8 +8,14 @@ export type Hidden = "text" | "name" | "object";
 
 /** Takes one style write: for a key or a name, `text` is that key or name and `sets` the CSS
  *  properties it may set, none for a key whose value is an object; else `sets` says how the
- *  write hides them. */
-export type StyleWrite = (node: ts.Node, text: string, sets: readonly string[] | Hidden) => void;
+ *  write hides them. `value` is the expression a key or a name is set to, where the write gives
+ *  one. */
+type StyleWrite = (
+  node: ts.Node,
+  text: string,
+  sets: readonly string[] | Hidden,
+  value?: ts.Expression
+) => void;
 
 /**
  * The CSS property an object or assignment key sets: camelCase dashed, a dashed key as written.
@@ -60,6 +66,29 @@ const isStyle = (node: ts.Expression | undefined, name: string) =>
   node !== undefined &&
   (member(node)?.name === name || [node, bare(node)].some((n) => n.getText().endsWith(`.${name}`)));
 
+/** The names a file binds to an element's style, as `const s = el.style` and
+ *  `const { style } = el` do, so a write through `s` is read as one to `el.style`. */
+export function styleAliases(source: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+      if (ts.isIdentifier(node.name) && isStyle(node.initializer, "style"))
+        names.add(node.name.text);
+      if (ts.isObjectBindingPattern(node.name)) {
+        for (const element of node.name.elements) {
+          const key = element.propertyName ?? element.name;
+          if (ts.isIdentifier(key) && key.text === "style" && ts.isIdentifier(element.name)) {
+            names.add(element.name.text);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return names;
+}
+
 /**
  * Whether an object is a style: the `style` prop's, one whose type holds `CSSProperties` in its
  * text, one under a variable or a key named as a style, or a value of another style, as
@@ -88,10 +117,20 @@ function isStyleObject(node: ts.ObjectLiteralExpression): boolean {
 /** Gives `write` each style write `node` makes, if it makes any: a style prop or object, an
  *  assignment to `el.style`, a `setProperty`, a style-map write, `setAttribute('style')` or an
  *  `Object.assign` to `el.style`. */
-export function styleWrites(node: ts.Node, write: StyleWrite): void {
+export function styleWrites(
+  node: ts.Node,
+  write: StyleWrite,
+  aliases: ReadonlySet<string> = new Set()
+): void {
+  // An element's style, as written or through a name the file binds to one.
+  const styleOf = (on: ts.Expression | undefined) =>
+    isStyle(on, "style") ||
+    (on !== undefined &&
+      ts.isIdentifier(bare(on)) &&
+      aliases.has((bare(on) as ts.Identifier).text));
   // An object or assignment key: there `cssText` sets the whole style as text.
-  const styleKey = (at: ts.Node, key: string, sets: readonly string[]) =>
-    write(at, key, key === "cssText" ? "text" : sets);
+  const styleKey = (at: ts.Node, key: string, sets: readonly string[], value?: ts.Expression) =>
+    write(at, key, key === "cssText" ? "text" : sets, value);
 
   const styleObject = (object: ts.ObjectLiteralExpression) => {
     for (const property of object.properties) {
@@ -105,8 +144,13 @@ export function styleWrites(node: ts.Node, write: StyleWrite): void {
         const nested =
           ts.isPropertyAssignment(property) &&
           ts.isObjectLiteralExpression(bare(property.initializer));
-        if (key === undefined) write(property, property.getText(), "name");
-        else styleKey(property, key, nested ? [] : [propertyOfKey(key)]);
+        const value = ts.isPropertyAssignment(property)
+          ? property.initializer
+          : ts.isShorthandPropertyAssignment(property)
+            ? property.name
+            : undefined;
+        if (key === undefined) write(property, property.getText(), "name", value);
+        else styleKey(property, key, nested ? [] : [propertyOfKey(key)], value);
       }
     }
   };
@@ -131,9 +175,9 @@ export function styleWrites(node: ts.Node, write: StyleWrite): void {
     // Only text with a declaration in it is an element's style; any other value, as
     // `opts.style = 'percent'` or `font.style = s`, is not read as one.
     if (target?.name === "style" && declares(node.right)) write(node, written, "text");
-    if (target !== undefined && isStyle(target.on, "style")) {
-      if (target.name === undefined) write(node, written, "name");
-      else styleKey(node, target.name, [propertyOfKey(target.name)]);
+    if (target !== undefined && styleOf(target.on)) {
+      if (target.name === undefined) write(node, written, "name", node.right);
+      else styleKey(node, target.name, [propertyOfKey(target.name)], node.right);
     }
   }
   if (ts.isCallExpression(node)) {
@@ -142,21 +186,21 @@ export function styleWrites(node: ts.Node, write: StyleWrite): void {
     const on = callee === undefined ? undefined : bare(callee.on);
     const [first, ...rest] = node.arguments;
     const propertyWrite =
-      (method === "setProperty" && isStyle(on, "style")) ||
+      (method === "setProperty" && styleOf(on)) ||
       ((method === "set" || method === "append") && isStyle(on, "attributeStyleMap"));
     if (propertyWrite) {
       const name = literalText(first);
       // A name is a CSS property's, lower-cased as CSSOM does: `cssText`, which is none, sets
       // nothing here, and a custom property, whose case CSSOM keeps, is refused in any case.
-      if (name === undefined) write(node, node.getText(), "name");
-      else write(node, name, [name.toLowerCase()]);
+      if (name === undefined) write(node, node.getText(), "name", rest[0]);
+      else write(node, name, [name.toLowerCase()], rest[0]);
     }
     const attribute =
       method === "setAttribute" ? first : method === "setAttributeNS" ? rest[0] : undefined;
     if (literalText(attribute)?.toLowerCase() === "style") write(node, node.getText(), "text");
     const assign =
       method === "assign" && on !== undefined && ts.isIdentifier(on) && on.text === "Object";
-    if (assign && isStyle(first, "style")) {
+    if (assign && styleOf(first)) {
       for (const source of rest) {
         const inner = bare(source);
         if (ts.isObjectLiteralExpression(inner)) styleObject(inner);

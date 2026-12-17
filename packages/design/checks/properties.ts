@@ -1,8 +1,8 @@
 const COLOUR_PROPERTY =
   /(^|-)colou?r$|^(fill|stroke|background|background-image|outline|border|border-(top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end|start|end|before|after)|border-image(-source)?|(column-|row-)?rule|text-decoration|text-stroke|color-scheme|filter|backdrop-filter)$|(^|-)text-emphasis$|shadow|gradient/;
 const RADIUS_PROPERTY = /radius$/;
-const HEIGHT_PROPERTY =
-  /^(min-|max-)?(height|block-size|logical-height|size)$|^(zoom|aspect-ratio)$|^contain-intrinsic-(height|block-size|size)$/;
+const SIZE_PROPERTY =
+  /^(min-|max-)?(height|width|block-size|inline-size|logical-height|logical-width|size)$|^(zoom|aspect-ratio)$|^contain-intrinsic-(height|width|block-size|inline-size|size)$/;
 const TYPE_PROPERTY = /^(font-size|font-weight|line-height|letter-spacing|text-transform)$/;
 const SPACING_PROPERTY = /^(margin|padding)(-.+)?$|^(row-|column-)?gap$/;
 
@@ -15,7 +15,7 @@ export function propertyKind(property: string, value?: string): string | undefin
   }
   if (COLOUR_PROPERTY.test(property)) return "a colour";
   if (RADIUS_PROPERTY.test(property)) return "a corner";
-  if (HEIGHT_PROPERTY.test(property)) return "a height";
+  if (SIZE_PROPERTY.test(property)) return "a size";
   if (property === "z-index") return "a layer";
   if (TYPE_PROPERTY.test(property)) return "type";
   if (SPACING_PROPERTY.test(property)) return "spacing";

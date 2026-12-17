@@ -2,26 +2,30 @@
  * The census group `design`: the design rules of `@legion/design/checks` over the app's source,
  * which `bun run census:ui` runs.
  *
- * It reads the scripts (`.ts`, `.tsx`) and stylesheets (`.css`) git tracks under
- * packages/dispatch/web/src, packages/proof-editor/src and packages/design/src, but no test file:
- * a name with `.test.`, `.spec.`, `.e2e.` or `fixture`, or a file under a directory `__tests__`,
- * `tests`, `fixtures` or `__fixtures__`. Their classes compile against the app's stylesheet,
- * packages/dispatch/web/src/styles.css, and a value may name the tokens that file and the
- * package's theme, packages/design/src/theme.css, declare.
+ * It reads the scripts (`.js`, `.jsx`, `.ts`, `.tsx`, with their `c` and `m` forms) and stylesheets
+ * (`.css`) git tracks under packages/dispatch/web/src and packages/proof-editor/src that exist in
+ * the working tree, but no test file: the spec leaves out only the foundation's own source,
+ * packages/design/src, and test files. A test file is one the app's build leaves out as one
+ * (web/tsconfig.app.json): a name with `.test.`, `.spec.`, `.e2e.`, `.coverage.`, `fixture` or
+ * `-in-build`, or a file under a directory `__tests__`; and a file under a directory `fixtures`
+ * or `__fixtures__`, which holds the data tests read and which the app never imports. Their classes compile against the app's
+ * stylesheet, packages/dispatch/web/src/styles.css, which alone of them defines theme tokens, and
+ * a value may name the tokens that file and the package's theme, packages/design/src/theme.css,
+ * declare.
  *
- * The pending list is the lines of the files of packages/dispatch/web/scripts/design-pending, one
+ * The pending list is the lines of the files of packages/dispatch/web/design-pending, one
  * entry each: a path from the repository's root, a directory ending in `/` or one file. A finding
  * in a file an entry covers is printed under each entry that covers it and fails nothing; every
  * other finding is a hit. A missing or empty pending directory holds no entry. The group is
  * scoped: with `--paths <prefix>` it reads only the files under those prefixes, and every finding
  * there is a hit, pending or not.
  *
- * It prints the pending findings, then the files that draw the package's card header, row and
- * tooltip, then, where a held path has a finding, how to fix it, and counts each rule's findings
- * and each pending entry's.
+ * It prints the pending findings and the files that draw the package's card header, row and
+ * tooltip, and counts each rule's findings and each pending entry's. After the hits it prints how
+ * to fix them, and after a run that read no file, the roots a prefix must be under.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { designRuleNames, designViolations, themeTokens } from "@legion/design/checks";
 import ts from "typescript";
@@ -29,24 +33,25 @@ import ts from "typescript";
 import type { CensusGroup, CensusHit } from "../census";
 import { git } from "../git";
 
-const ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src", "packages/design/src"];
+const ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"];
 const STYLESHEET = "packages/dispatch/web/src/styles.css";
 const THEME = "packages/design/src/theme.css";
-const PENDING = "packages/dispatch/web/scripts/design-pending";
+const PENDING = "packages/dispatch/web/design-pending";
 const MARK = "design-allow";
 /** The package's compositions and control whose callers the browser checks read from the census. */
 const DRAWN = ["CardHeader", "Row", "Tooltip"];
 
-/** What the group prints when a held path has a finding: how to fix it, where the reader is. */
-const FIX_ADVICE =
-  "fix: write each held finding with a class of the scale its rule names; a deliberate exception " +
-  "is `// design-allow <rule>: <reason>` on the line above it, which the reviewer reads. The " +
-  "pending list (web/scripts/design-pending) only shrinks: nobody adds an entry, and an entry " +
-  "goes once `bun run census:ui -- --paths <entry>` prints no finding for it";
+/** What the group prints after its hits: how to fix them, where the reader of a failed run is. */
+const FIX_ADVICE = [
+  "fix: write each held finding with a class of the scale its rule names (the rule's words end each hit line), and choose between whole classes rather than building one",
+  "fix: a deliberate exception is a comment `// design-allow <rule>: <reason>` on the line above the finding, which silences one finding of that rule and which the reviewer reads; the typography plugin's `prose` needs one at each use",
+  "fix: the pending list (web/design-pending) only shrinks: nobody adds an entry, and an entry goes once `bun run census:ui -- --paths <entry>` prints no finding of its owner's",
+];
+const NOTHING_READ = `fix: a --paths prefix names files under the roots the group reads: ${ROOTS.join(", ")}`;
 
-const SOURCE = /\.(tsx?|css)$/;
-const TEST_NAME = /\.(test|spec|e2e)\.|fixture/;
-const TEST_DIRECTORIES = new Set(["__tests__", "tests", "fixtures", "__fixtures__"]);
+const SOURCE = /\.([cm]?[jt]sx?|css)$/;
+const TEST_NAME = /\.(test|spec|e2e|coverage)\.|fixture|-in-build/;
+const TEST_DIRECTORIES = new Set(["__tests__", "fixtures", "__fixtures__"]);
 
 /** Whether `entry`, a directory ending in `/` or a path, covers `path`. */
 const covers = (entry: string, path: string) =>
@@ -127,20 +132,26 @@ const group: CensusGroup = {
   scoped: true,
   async run(repoRoot, { paths }) {
     const listed = await git(["ls-files", "-z", "--", ...ROOTS], repoRoot);
+    // A tracked file the working tree has deleted (git's index keeps it until the deletion is
+    // staged, and jj's until `jj new`) is gone from the change, so it is not read.
     const files = listed
       .split("\0")
       .filter(
         (path) =>
-          isSource(path) && (paths.length === 0 || paths.some((prefix) => covers(prefix, path)))
+          isSource(path) &&
+          (paths.length === 0 || paths.some((prefix) => covers(prefix, path))) &&
+          existsSync(join(repoRoot, path))
       )
       .map((path) => ({ path, text: readFileSync(join(repoRoot, path), "utf8") }));
-    if (files.length === 0) return { filesRead: 0, hits: [], counts: {} };
+    if (files.length === 0) return { filesRead: 0, hits: [], counts: {}, advice: [NOTHING_READ] };
 
     const theme = themeTokens(
       readFileSync(join(repoRoot, THEME), "utf8"),
       readFileSync(join(repoRoot, STYLESHEET), "utf8")
     );
-    const violations = await designViolations(files, theme, join(repoRoot, STYLESHEET));
+    const violations = await designViolations(files, theme, join(repoRoot, STYLESHEET), [
+      STYLESHEET,
+    ]);
     const entries = paths.length > 0 ? [] : pendingEntries(repoRoot);
 
     const hits: CensusHit[] = [];
@@ -165,8 +176,7 @@ const group: CensusGroup = {
     for (const [name, callers] of drawnBy(files)) {
       console.log(`callers of ${name}: ${callers.length > 0 ? callers.join(", ") : "none"}`);
     }
-    if (hits.length > 0) console.log(FIX_ADVICE);
-    return { filesRead: files.length, hits, counts };
+    return { filesRead: files.length, hits, counts, advice: hits.length > 0 ? FIX_ADVICE : [] };
   },
 };
 
