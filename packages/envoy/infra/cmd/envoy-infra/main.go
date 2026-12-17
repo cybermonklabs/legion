@@ -5,7 +5,9 @@
 // runs, its break-glass create while they run (package buckets); routes records a clustered hub's
 // pods at its route authorization's env stage and checks its routes once authorization is on
 // (package routes); topology applies and checks the hub's declared JetStream stores and consumers
-// (package topology); and `envoy-infra --version` prints the release it was built as.
+// (package topology); consumer-age serves the age of each durable's oldest unacknowledged message
+// as a Prometheus gauge (package consumerage); and `envoy-infra --version` prints the release it
+// was built as.
 package main
 
 import (
@@ -15,8 +17,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/envoy/infra/buckets"
+	"github.com/sjawhar/envoy/infra/consumerage"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
@@ -56,6 +60,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "topology" {
 		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
 	}
+	if len(args) > 0 && args[0] == "consumer-age" {
+		return consumerage.Command(ctx, args[1:], stderr, time.Now)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			fmt.Fprintf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -66,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
 		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, buckets, routes or topology, or --version alone")
+		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology or consumer-age, or --version alone")
 	}
 	fmt.Fprintln(stderr, "usage: envoy-infra --version")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -74,6 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
+	consumerage.Command(ctx, []string{"--help"}, stderr, time.Now)
 	if help {
 		return 0
 	}

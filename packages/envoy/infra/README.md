@@ -5148,6 +5148,47 @@ Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
 invalid consumer-name mode.
 
+## `envoy-infra consumer-age`
+
+`envoy-infra consumer-age` serves, at `/metrics` on `--listen` (`:9464` by default), the age of
+the oldest message each durable has not acknowledged.
+Give `--consumer <stream>/<durable>` once for each durable:
+
+```sh
+envoy-infra consumer-age --servers nats://hub.internal.example:4222 \
+  --token-file /var/run/secrets/consumer-age/token \
+  --consumer ENVOY_NOTIFICATIONS/clickhouse-notifications \
+  --consumer ENVOY_CI_EVENTS/clickhouse-ci
+```
+
+At each scrape it reads each durable's info: its acknowledgement floor (`ack_floor.stream_seq`)
+and its filter subjects.
+For each filter it reads the first message the stream stores above the floor on that filter
+(`$JS.API.STREAM.MSG.GET` with `seq` one past the floor and `next_by_subj` the filter).
+Every message at or below the floor is acknowledged, and the first one above it that a filter
+takes is not, so the lowest sequence of those answers is the oldest unacknowledged message.
+It serves two gauges, each labelled `stream` and `consumer`:
+
+- `envoy_consumer_oldest_unacked_age_seconds`: the scrape's time less the time the stream stored
+  that message, and 0 when no filter has a message above the floor.
+- `envoy_consumer_age_read_ok`: 1 after a read that succeeded, and 0 after one that was refused or
+  failed. A failed read serves no age, so a probe that cannot read never reads as a clean 0.
+
+The token identifies a service listed as `consumer-age/-/*=<account>` in `BROKER_NATS_SERVICES`.
+Its grant, `natsgrant.ConsumerAge()`, holds the stream info and stored-message reads of
+`ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS` and the info of `clickhouse-notifications` and
+`clickhouse-ci`, and nothing else.
+On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
+seeded user a copy of that grant.
+Exactly one credential flag is required.
+Replies come on the inbox prefix `_INBOX_consumer_age`.
+
+The command connects at start and reconnects for as long as it runs: while it cannot reach the
+hub, each scrape serves `read_ok` 0.
+The reads of one durable at a scrape are bounded by 5 seconds.
+Exit `0` means a signal stopped it, `1` a seed it could not read or an address it could not serve
+on, and `2` a usage error.
+
 ## The listener's sender limit
 
 Each component that runs a listener takes two optional inputs, `senderMessagesPerMinute` and

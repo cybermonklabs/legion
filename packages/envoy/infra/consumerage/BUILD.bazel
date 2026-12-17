@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "consumerage",
+    srcs = [
+        "command.go",
+        "read.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/consumerage",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/natscred",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "consumerage_test",
+    srcs = ["command_test.go"],
+    deadline = 1800,  # keep
+    race = "on",  # keep
+    deps = [
+        ":consumerage",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
