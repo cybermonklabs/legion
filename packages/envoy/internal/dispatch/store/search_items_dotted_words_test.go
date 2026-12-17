@@ -195,13 +195,13 @@ func TestSearchTokenWordsOfATextEndingInItsWordsAreThoseWords(t *testing.T) {
 	}
 }
 
-// searchWordsCost is how long query takes over body, run with body as $1 in tx, which bounds every
-// statement it runs, so a cost that grows with the square of the input fails the test at the bound
-// rather than holding it for minutes.
-func searchWordsCost(t *testing.T, tx pgx.Tx, query, body string) time.Duration {
+// searchWordsCost is how long query takes over body, run with body as $1 in tx under ctx, which
+// with tx's statement bound ends a cost that grows with the square of the input in seconds rather
+// than minutes.
+func searchWordsCost(ctx context.Context, t *testing.T, tx pgx.Tx, query, body string) time.Duration {
 	t.Helper()
 	started := time.Now()
-	if _, err := tx.Exec(context.Background(), query, body); err != nil {
+	if _, err := tx.Exec(ctx, query, body); err != nil {
 		t.Fatalf("%s over %d bytes: %v", query, len(body), err)
 	}
 	return time.Since(started)
@@ -220,21 +220,22 @@ func dottedRunsUpTo(bytes int) (text, last string) {
 	}
 }
 
-// The words of a text cost a small multiple of the parser's own pass over it, whatever its runs:
-// an 8,000-line log of timestamps and dotted names (about 640 KB), 32,000 distinct dotted runs
-// (about 650 KB) and 16,000 copies of `e.g.` each take at most ten times what ts_parse takes over
-// the same text, and a second besides. search_token_words runs in search_items' trigger, which every
-// writer reaches under one advisory lock and with no statement timeout, so its cost is the time
-// every other search write waits; the bound is the parser's pass because #10045's words, the
-// version before, cost about that pass. The ratio is read on one connection, so a loaded machine
-// slows both sides alike, and the first version of this change failed it a hundredfold.
+// The words of large texts cost a few times the parser's own pass over them: an 8,000-line log of
+// timestamps and dotted names (about 640 KB), 32,000 distinct dotted runs (about 650 KB) and 16,000
+// copies of `e.g.` each take at most ten times what ts_parse takes over the same text, and a
+// second besides. search_token_words runs in search_items' trigger, which every writer reaches
+// under one advisory lock and with no statement timeout, so its cost is the time every other search
+// write waits; the bound is the parser's pass because the slash words, the version before, cost
+// about that pass. The ratio is read on one connection, so a loaded machine slows both sides alike,
+// and the first version of this change failed it a hundredfold. Each input is one step with a
+// deadline of its own and its transaction rolled back whatever happens, so a failure ends in
+// seconds.
 //
 // Negative control: the first version of this change, which compared every run with every other
 // run, takes the log about 40 s and the 32,000 runs about 158 s against a parser's pass of a tenth
-// of a second, and fails at the 30 s statement bound.
+// of a second, and fails each step at its 10 s statement bound, the whole test in about 35 s.
 func TestSearchTokenWordsCostASmallMultipleOfTheParsersPass(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	var log strings.Builder
 	for i := range 8000 {
@@ -246,45 +247,49 @@ func TestSearchTokenWordsCostASmallMultipleOfTheParsersPass(t *testing.T) {
 		{"32,000 distinct dotted runs", runs},
 		{"16,000 copies of e.g.", strings.Repeat("e.g. ", 16000)},
 	} {
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `set local statement_timeout = '30s'`); err != nil {
-			t.Fatal(err)
-		}
-		parse := searchWordsCost(t, tx, `select count(*) from ts_parse('default', $1)`, input.body)
-		words := searchWordsCost(t, tx, `select length(search_token_words($1))`, input.body)
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if bound := 10*parse + time.Second; words > bound {
-			t.Errorf("%s (%d bytes): search_token_words took %v, the parser's pass %v; want at most %v", input.name, len(input.body), words, parse, bound)
-		}
-		t.Logf("%s (%d bytes): search_token_words %v, the parser's pass %v", input.name, len(input.body), words, parse)
+		t.Run(input.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			tx, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, `set local statement_timeout = '10s'`); err != nil {
+				t.Fatal(err)
+			}
+			parse := searchWordsCost(ctx, t, tx, `select count(*) from ts_parse('default', $1)`, input.body)
+			words := searchWordsCost(ctx, t, tx, `select length(search_token_words($1))`, input.body)
+			if bound := 10*parse + time.Second; words > bound {
+				t.Errorf("%d bytes: search_token_words took %v, the parser's pass %v; want at most %v", len(input.body), words, parse, bound)
+			}
+			t.Logf("%d bytes: search_token_words %v, the parser's pass %v", len(input.body), words, parse)
+		})
 	}
 }
 
 // A text at the largest size a writer can send, 1 MiB (JSONRequestMaxBytes and
 // MarkdownDocumentMaxBytes), takes every one of its words, with no cap that leaves the rest out,
 // which would be the zero-result defect again: the row of a comment that is 1 MiB of distinct
-// dotted runs ends with its last run's words and holds its first's. Its insert costs at most six
-// times the insert of a comment of the same size whose runs hold no dot, which the trigger does
-// not parse, and a second besides: the words double the text the bm25 indexes and the counts read,
-// and the rest is the words' own cost (about 3.5 times, measured on the CI image).
+// dotted runs ends with its last run's words and holds its first's. Its insert, the least of three,
+// costs at most six times the least of three inserts of a comment of the same size whose runs hold
+// no dot, which the trigger does not parse, and a second besides: the words double the text the
+// bm25 indexes read, and the rest is the words' own cost (about 3.5 times, measured
+// on the CI image). The least of three takes a one-off slowdown of either side out of the ratio.
 //
 // Negative control: a cap on the runs a text adds words for leaves the last run's words out; the
 // first version of this change exceeds the 30 s statement bound.
 func TestSearchTableAddsEveryWordOfATextAtTheLargestSize(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
 	store := openMigratedTestStore(t, latestVersion)
 	body, last := dottedRunsUpTo(1 << 20)
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.Background())
 	if _, err := tx.Exec(ctx, `set local statement_timeout = '30s'`); err != nil {
 		t.Fatal(err)
 	}
@@ -293,25 +298,31 @@ func TestSearchTableAddsEveryWordOfATextAtTheLargestSize(t *testing.T) {
 	const insertComment = `
 		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, name, text, search)
 		values ('comment', $2, 'SRCH', 'SRCH-1', now(), 'comment', $2, 'srch 1 notes', $1, ''::tsvector)`
-	cost := func(text, id string) time.Duration {
+	least := func(text, id string) time.Duration {
 		t.Helper()
-		started := time.Now()
-		if _, err := tx.Exec(ctx, insertComment, text, id); err != nil {
-			t.Fatalf("insert the comment %s of %d bytes: %v", id, len(text), err)
+		var best time.Duration
+		for n := range 3 {
+			started := time.Now()
+			if _, err := tx.Exec(ctx, insertComment, text, fmt.Sprintf("%s-%d", id, n)); err != nil {
+				t.Fatalf("insert the comment %s-%d of %d bytes: %v", id, n, len(text), err)
+			}
+			if took := time.Since(started); n == 0 || took < best {
+				best = took
+			}
 		}
-		return time.Since(started)
+		return best
 	}
-	plain := cost(strings.ReplaceAll(body, ".", " "), "c-plain")
-	dotted := cost(body, "c-largest")
+	plain := least(strings.ReplaceAll(body, ".", " "), "c-plain")
+	dotted := least(body, "c-largest")
 	var text string
-	if err := tx.QueryRow(ctx, `select text from search_items where id = 'c-largest'`).Scan(&text); err != nil {
+	if err := tx.QueryRow(ctx, `select text from search_items where id = 'c-largest-0'`).Scan(&text); err != nil {
 		t.Fatalf("read the comment's row: %v", err)
 	}
 	if !strings.HasSuffix(text, "\n"+last) || !strings.Contains(text, "\nmod0 fn0\n") {
 		t.Errorf("the 1 MiB comment's text ends %q; want it to hold mod0 fn0 and end with %q", text[max(0, len(text)-80):], last)
 	}
 	if bound := 6*plain + time.Second; dotted > bound {
-		t.Errorf("the 1 MiB comment's insert took %v, a plain comment's of its size %v; want at most %v", dotted, plain, bound)
+		t.Errorf("the 1 MiB comment's insert took %v at least, a plain comment's of its size %v; want at most %v", dotted, plain, bound)
 	}
-	t.Logf("the 1 MiB comment (%d bytes): insert %v, a plain comment's of its size %v", len(body), dotted, plain)
+	t.Logf("the 1 MiB comment (%d bytes): insert %v at least, a plain comment's of its size %v", len(body), dotted, plain)
 }

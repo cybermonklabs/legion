@@ -22,17 +22,19 @@
 -- file token adds only what its slash words lack, the split of each dotted one (`search go` for
 -- packages/envoy/internal/search.go), so a path's words count once in the text BM25 ranks by, as a
 -- plain mention's do; its file name stays whole among its slash words, so `genv.py` still finds
--- `scripts/genv.py`. A URL adds the split of its whole run.
+-- `scripts/genv.py`; a path's directory and its file's stem are not adjacent words, as before. A
+-- URL adds the split of its whole run. A path the parser starts after a `_` (`x_d1.v/f1.go`) adds
+-- its words two or three times, which the words of a text that ends with its words need (below).
 --
--- The words cost a small multiple of the parser's own pass over the text, whatever its runs: the
--- trigger that calls the function runs under the advisory lock every search-table writer takes,
--- with no statement timeout, so its cost is the time every other search write waits, and a text
--- reaches 1 MiB. No step compares a run with every other run: the runs are told from the token
--- lines by two window aggregates, one sort each, and kept once by a grouping, so the cost is
--- linear in the runs but for those sorts, and 40,000 paths or 32,000 distinct dotted runs take
--- under a second where a comparison of each run with each other one takes minutes. Every run is
--- read, with no cap: a cap would leave a large document's words out, which is the zero-result
--- defect this change fixes.
+-- The trigger that calls the function runs under the advisory lock every search-table writer
+-- takes, with no statement timeout, so its cost is the time every other search write waits, and a
+-- text reaches 1 MiB. No step compares a run with every other run: the runs are told from the
+-- token lines by two window aggregates, one sort each, and kept once by a grouping, so 40,000
+-- paths or 32,000 distinct dotted runs take under a second where a comparison of each run with
+-- each other one takes minutes. At 1 MiB the words take at most about 4 s: a single run of `a.b/`
+-- 3.9 s, 89 times the parser's own pass over it, and paths about 15 times. Every run is read, with
+-- no cap: a cap would leave a large document's words out, which is the zero-result defect this
+-- change fixes.
 --
 -- search_items_add_words parsed only a text holding a `/`, since every token that added words held
 -- one. A dotted run need not, so it now parses a text that holds a `/` or a dot or a colon between
