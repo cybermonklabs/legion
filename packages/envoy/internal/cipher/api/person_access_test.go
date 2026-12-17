@@ -127,8 +127,8 @@ func (ts *testServer) personAccess(t *testing.T, person string) wirePersonAccess
 // request naming no person is 400 PERSON_REQUIRED, and a listed caller without Dispatch's power
 // is refused it.
 func TestPersonAccessCountsLiveCredentials(t *testing.T) {
-	requireBrokerDatabase(t)
 	t.Parallel()
+	requireBrokerDatabase(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Enroll.Policy = personAccessEntries(t)
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
@@ -228,8 +228,8 @@ const (
 // after which a second pod of the account logs in as him. Grace, whom one account maps, counts 1,
 // and ada, whom no account maps, counts 0.
 func TestPersonAccessCountsEachPodAccountMappedToThePerson(t *testing.T) {
-	requireBrokerDatabase(t)
 	t.Parallel()
+	requireBrokerDatabase(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Enroll.ServiceLogins[projectsPodAccount] = enroll.ServiceLogin{Service: projectsPodService}
 		d.Enroll.ServiceLogins[personAccessBobBatch] = enroll.ServiceLogin{Service: "person-bob-batch"}
