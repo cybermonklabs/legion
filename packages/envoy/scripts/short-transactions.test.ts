@@ -2711,6 +2711,7 @@ interface Analysis {
     failures: string[];
     node_pauses: { activity_gap_ms: number; clock_gap_ms: number; hidden: unknown[] }[];
     drives_again: { site: string; pause: string; final: boolean }[];
+    gaps_under_timer: string[];
   } | null;
   census: { transactions: Record<string, unknown>[] };
   concurrent_index_builds: Record<string, unknown>[];
@@ -7455,12 +7456,14 @@ test("load span: --match-run accepts a head and base whose whole windows differ 
   const same = match(join(headDir, "inputs.json"));
   expect(same.exitCode).toBe(0);
   expect(same.stdout.toString()).toBe("");
-  // A head whose cold phase, load span, rate or concurrency is not the base's does not match.
+  // A head whose cold phase, load span, rate, concurrency or sampling interval is not the base's
+  // does not match: a run sampled every 25 ms is no pair of one sampled every 50 ms.
   for (const [change, key] of [
     [{ cold_s: 11 }, "cold_s"],
     [{ duration_s: 2 }, "duration_s"],
     [{ rates: { ...(inputs.rates as Record<string, number>), edit: 2 } }, "rates"],
     [{ concurrency: 8 }, "concurrency"],
+    [{ sample_interval_ms: 25 }, "sample_interval_ms"],
   ] as const) {
     const path = join(work, `match-${runs++}.json`);
     writeFileSync(path, JSON.stringify({ ...headInputs, ...change }));
@@ -9064,16 +9067,23 @@ test("a cold case's outage starts at PostgreSQL's own receipt of the stop where 
 
 test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us: no receipt", () => {
   const { run, earlier, ended } = stopReceiptCase();
-  // Without the receipt, stop_us starts the outage: the clock sampler's failures, the activity
-  // sampler's errors and both samplers' gaps from the receipt to stop_us count against the run.
+  // Without the receipt, stop_us starts the outage: the clock sampler's failures and the activity
+  // sampler's errors from the receipt to stop_us count against the run, and both samplers' gaps
+  // there are listed under the database's timer, which proves every length.
   const unreceived = run([earlier, ...ended]);
   expect(unreceived.failures).toEqual([
     expect.stringMatching(
       /^the clock sampler failed 14 times outside the deliberate PostgreSQL outage: /
     ),
-    "activity sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage",
-    "clock sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage",
   ]);
+  const gaps = ["activity sampler", "clock sampler"].map(
+    (sampler) => `${sampler}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
+  );
+  expect(unreceived.v12?.gaps_under_timer).toEqual(gaps);
+  for (const gap of gaps)
+    expect(unreceived.notes).toContain(
+      `the database's timer proves every length, so this fails nothing: ${gap}`
+    );
   // The activity sampler's errors are noted: the samples prove no length (the database's timer does).
   expect(unreceived.notes).toContain("the sampler failed 15 times inside the window");
   expect(unreceived.samples.max_gap_ms).toBeGreaterThan(700);
@@ -9156,13 +9166,15 @@ test("a restart whose admission barrier holds judges its start side from the rel
     },
   });
   // The same run as a restart without an admission barrier records it: no record, so the start
-  // side is judged from ready_us, and the samplers' first answers are 130 ms after it.
+  // side is judged from ready_us, and the samplers' first answers are 130 ms after it. The
+  // database's timer proves every length, so each sampler's gap is listed and fails nothing.
   const unadmitted = restartAdmitted(undefined);
-  expect(unadmitted.exit).toBe(1);
-  for (const sampler of ["activity sampler", "clock sampler"])
-    expect(unadmitted.failures).toContainEqual(
-      `${sampler}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
-    );
+  expect(unadmitted.exit).toBe(0);
+  expect(unadmitted.v12?.gaps_under_timer).toEqual(
+    ["activity sampler", "clock sampler"].map(
+      (sampler) => `${sampler}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
+    )
+  );
   expect(unadmitted.cold_case).toMatchObject({
     incomplete: [],
     admission: { record: null, start_side_from: "ready_us", ready_to_release_ms: null },
@@ -9215,7 +9227,7 @@ for (const [name, change, problem, client] of [
       incomplete: [problem],
       admission: { start_side_from: "ready_us", problems: [problem] },
     });
-    expect(result.failures).toContainEqual(
+    expect(result.v12?.gaps_under_timer).toContainEqual(
       "activity sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage"
     );
   });
@@ -11722,6 +11734,51 @@ test("v18: a hidden upper bound of 2.5 s after a failover is listed with its nod
     })
   );
   expect(result.failures.join("\n")).not.toContain("counts as open more than 5 s");
+});
+
+// Verification v34: where the database's timer proves every length, it takes the place of the
+// samplers in a cold case, so a gap of one sampler alone is listed and fails nothing there.
+const ONE_SAMPLER_GAP = /^activity sampler: coverage gap 3\d\d(\.\d+)? ms .*not a node pause/;
+
+test("v34: a cold case whose timer proves every length lists one sampler's gap and fails nothing on it", () => {
+  const from = COLD_START + 2.4 * S;
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      missedSamples: { from, to: from + 0.3 * S },
+      extraTimeUs: 3 * S,
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.v12?.gaps_under_timer).toEqual([expect.stringMatching(ONE_SAMPLER_GAP)]);
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(
+      /^the database's timer proves every length, so this fails nothing: activity/
+    )
+  );
+});
+
+test("v34: the same gap in a drive is still a coverage failure", () => {
+  const result = analyze(
+    writeRun({ missedSamples: { from: LOAD_START + 0.2 * S, to: LOAD_START + 0.5 * S } }),
+    "head"
+  );
+  expect(result.failures).toEqual([expect.stringMatching(ONE_SAMPLER_GAP)]);
+  expect(result.v12?.gaps_under_timer).toEqual([]);
+});
+
+test("v34: the same gap in a cold case whose timer proves no length is still a coverage failure", () => {
+  const from = COLD_START + 2.4 * S;
+  const dir = writeRun({
+    coldCase: { case: "restart" },
+    missedSamples: { from, to: from + 0.3 * S },
+    extraTimeUs: 3 * S,
+  });
+  unlinkSync(join(dir, "role-timer.json"));
+  const result = analyzeCold(dir, "head");
+  expect(result.failures).toContainEqual(expect.stringMatching(ONE_SAMPLER_GAP));
+  expect(result.v12?.gaps_under_timer).toEqual([]);
 });
 
 test("v18: a transaction before client release is not hidden by judging the window from the release", () => {
