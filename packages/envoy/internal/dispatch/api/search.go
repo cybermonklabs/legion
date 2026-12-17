@@ -656,9 +656,10 @@ const (
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
 )
 
-// searchQOpener opens search's statements with the query's tsquery, first term, own keys,
-// filters, and the caller's viewer. base is the first of its four parameters. Meaning
-// statements inline q so a custom plan can fold inactive filters before costing vector walks.
+// searchQOpener opens search's statements with the query's tsquery (of the query as
+// searchWebsearchText gives it), first term, own keys, filters, and the caller's viewer. base is
+// the first of its four parameters. Meaning statements inline q so a custom plan can fold inactive
+// filters before costing vector walks.
 func searchQOpener(base int, inline bool) string {
 	return searchQOpenerIn(base, searchSince, inline)
 }
@@ -675,11 +676,11 @@ func searchQOpenerIn(base int, window searchWindow, inline bool) string {
 		materialization = "not materialized "
 	}
 	return fmt.Sprintf(`
-with q as %[6]s(select websearch_to_tsquery('english', $1) as tsq,
+with q as %[6]s(select websearch_to_tsquery('english', %[8]s) as tsq,
          $4::text as term, $%[1]d::text[] as own_keys,
          $%[2]d::text as status_filter, $%[3]d::text as author_filter, $%[4]d::timestamptz as updated_since%[5]s,
          $%[7]d::jsonb as viewer),
-`, base, base+1, base+2, base+3, until, materialization, viewer)
+`, base, base+1, base+2, base+3, until, materialization, viewer, searchWebsearchText)
 }
 
 // searchViewer is the caller's viewer as an arm reads it: q's own column, read once for the

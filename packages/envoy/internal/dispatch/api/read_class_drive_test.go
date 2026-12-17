@@ -106,6 +106,8 @@ var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
+var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -276,9 +278,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},
-	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
-	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},

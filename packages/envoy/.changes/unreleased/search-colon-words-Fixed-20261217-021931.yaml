@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Search finds a URL written with its scheme. A query such as
+  `https://github.com/example/orrery/pull/42` found nothing, not even the comment that holds that
+  URL: Postgres's `websearch_to_tsquery` ends a word outside double quotes at a colon, so it asked
+  for `https` and `/github.com/example/orrery/pull/42`, which no item's vector holds. Search now
+  reads each word outside the query's double quotes that holds a colon as Postgres's parser reads
+  it in an item's text, so a URL with its scheme, or a host with its port (`db.example.com:5432`),
+  is a plain word that matches an item holding any of its words, names no operator, and beside an
+  operator is a condition of its own: `https://github.com/example/orrery/pull/42 -review` leaves
+  out the items that hold review, and `-https://…` leaves out the items that hold the URL. A URL
+  written in parentheses or followed by `!` or `:` reads as the URL alone. A
+  search at a past time finds such a URL too, and a hit's snippet marks it.
+time: 2026-12-17T02:19:31Z
+custom:
+    Issue: search-colon-words

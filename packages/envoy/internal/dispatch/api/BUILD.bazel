@@ -1816,6 +1816,7 @@ go_test(
         "search_bm25_titles_test.go",
         "search_broadening_test.go",
         "search_busy_test.go",
+        "search_colon_words_test.go",
         "search_coverage_kinds_test.go",
         "search_coverage_test.go",
         "search_deleted_post_test.go",

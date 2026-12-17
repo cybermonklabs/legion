@@ -437,6 +437,19 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
 		{"alpha\u2003beta", "alpha\u2003beta", ``, []string{}},
+		// A word that holds a colon is read as the parser reads it, as the item's own text is, and
+		// not ended at the colon: a URL with its scheme or a host with its port is a plain word, and
+		// beside an operator its tokens are its conditions and what the query ranks by.
+		{`https://github.com/example/orrery/pull/42`, `https://github.com/example/orrery/pull/42`, ``, []string{}},
+		{`db.example.com:5432 replica`, `db.example.com:5432 replica`, ``, []string{}},
+		{`https://github.com/example/orrery/pull/42 -review`, `github.com/example/orrery/pull/42 github.com /example/orrery/pull/42`,
+			`'github.com/example/orrery/pull/42' <-> 'github.com' <-> '/example/orrery/pull/42' & !'review'`, []string{"phrase", "exclude"}},
+		{`review -http://example.com`, `review`, `'review' & !'example.com'`, []string{"exclude"}},
+		{`"see https://example.com/a"`, `see example.com/a example.com /a`, `'see' <-> 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		{`"review" https://example.com/a`, `review example.com/a example.com /a`, `'review' & 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		{`(https://example.com/a)`, `example.com /a)`, `'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		// A ! inside a URL's lexeme is no exclusion.
+		{`https://example.com/x!y or foo`, `example.com/x!y example.com foo`, `'example.com/x!y' <-> 'example.com' <-> '/x!y' | 'foo'`, []string{"phrase", "or"}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
