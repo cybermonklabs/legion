@@ -118,7 +118,7 @@ web) default_cpus=3 default_cpu_request=1 default_mem=8Gi default_mem_request=7G
   default_work_disk=6Gi default_expect=2400 default_deadline=7200 ;;
 browser) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=5Gi default_pg_mem_request=3Gi
   default_work_disk=20Gi default_expect=3300 default_deadline=10800 ;;
-compare) default_cpus=4 default_cpu_request=2 default_mem=20Gi default_mem_request=20Gi default_pg_mem_request=1Gi
+compare) default_cpus=4 default_cpu_request=2 default_mem=22Gi default_mem_request=22Gi default_pg_mem_request=1Gi
   default_work_disk=16Gi default_expect=14400 default_deadline=21600 ;;
 census) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=2Gi default_pg_mem_request=1Gi
   default_work_disk=8Gi default_expect=3600 default_deadline=10800 ;;

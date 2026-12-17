@@ -11,8 +11,8 @@ step after another; the first step that does not answer as it must ends the run:
    the frozen probe set; 2: the carets of the words of every list item line of the audit, generated
    and reviewer texts) over slice I of N of the set's texts, JOB_SHARD I/N (`--slice I/N`; README.md
    says which texts a slice holds). At 1/1 the slice is the whole set, which must exit 0 (PASS); a
-   slice of N > 1 must exit 3 (PARTIAL: no unlisted result, error, shadow mismatch or coverage gap
-   among its texts, and the rest of the set left out).
+   slice of N > 1 must exit 3 (PARTIAL: no unlisted result, error, press over a bound, shadow
+   mismatch or coverage gap among its texts, and the rest of the set left out).
 
 The census writes /work/out/census/reader-steps-set<JOB_SET>-<I>-of-<N>.json. Its log line
 `READER_STEPS` holds the set, the slice, the set's and the slice's text and Enter counts and their

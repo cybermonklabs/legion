@@ -80,9 +80,11 @@ import {
   editorItems,
   editorPlaceOf,
   loadEditor,
+  loadHelper,
   type MarksEditor,
   type PmView,
 } from "./editor.ts";
+import { hangingKey, hangPressNamed } from "./hang-key.ts";
 import {
   againstOwnDocument,
   BOX_THREW,
@@ -113,15 +115,18 @@ import {
   type ReadBackWitness,
 } from "./named.ts";
 import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
+import { type Overrun, PRESS_CHILD, PRESS_SECONDS, PressChild, servePresses } from "./presses.ts";
 import {
   type BoxConduct,
   holdsShapesAndPaths,
   type KeyPressed,
   openTyping,
+  type PathTyped,
   shapesAt,
   textareaKey,
   TYPING_PATHS,
   type TypingListener,
+  typingListener,
   type TypingPath,
   type TypedWords,
   type TypingTarget,
@@ -462,7 +467,47 @@ interface CaseRecord {
   readonly r7Edge: boolean;
 }
 
-type CollectedRecord = ValidationRecord | TextRecord | CaseRecord;
+/** A case one of whose textarea presses passed a bound (presses.ts), kept in its place and
+ *  compared with nothing: the gate counts it as a failing case. */
+interface HangRecord {
+  readonly type: "hang";
+  readonly class: Overrun;
+  readonly id: number;
+  readonly textId: string;
+  readonly kind: TextSpec["kind"];
+  readonly shape: string;
+  readonly text: string;
+  readonly key: Key;
+  readonly scope: CaseSpec["scope"];
+  readonly place: string;
+  /** The press: the case's key at its caret, or over its selection, or words typed after it at
+   *  `caret` in the text the key left. */
+  readonly press:
+    | { readonly stage: "key"; readonly from: number; readonly to?: number }
+    | { readonly stage: "typing"; readonly target: TypingTarget; readonly text: string; readonly caret: number; readonly words: string };
+}
+
+type CollectedRecord = ValidationRecord | TextRecord | CaseRecord | HangRecord;
+
+/** One textarea press in collect's press child: a case's key (`textareaKey`), or one word shape
+ *  typed along every path (`Typing.type`). */
+type TextareaPressing = { readonly key: Key; readonly from: number; readonly to?: number } | { readonly caret: number; readonly words: string };
+type TextareaPressed = KeyPressed | readonly PathTyped[];
+
+// SHARDS=4 collections share a compare Job's 22Gi container (jobs/launch.sh), which their whole-set
+// run filled to 19.61 GiB with the presses inside them; their four press children hold about 0.3 GiB
+// each, so a runaway press is stopped within about 0.2 GiB of its own, in the room left.
+const PRESS_MEBIBYTES = 512;
+
+/** collect's press child: the checkout's helper (with the hang control's key where HANG_PRESS
+ *  named a press) and its box, pressed as collect would press them in its own process. */
+async function textareaPress({ hang, root }: { readonly hang?: { readonly text: string; readonly caret: number }; readonly root: string }) {
+  const loaded = await loadHelper(root);
+  const helper = hang === undefined ? loaded : { ...loaded, listNewlineEdit: hangingKey(loaded.listNewlineEdit, hang.text, hang.caret) };
+  const typing = await openTyping(Bun.resolveSync("happy-dom", join(root, "packages", "proof-editor")), helper);
+  return (text: string, each: TextareaPressing): TextareaPressed =>
+    "key" in each ? textareaKey(helper, typing, text, each.key, each.from, each.to) : typing.type(text, each.caret, each.words);
+}
 
 const validationFiles = ["enter-blank-stored.jsonl", "enter-task-stored.jsonl"];
 
@@ -471,7 +516,6 @@ async function collect(args: Args) {
   const { index: shard, count: shards } = args.shard;
   const readers = await loadReaders(args.root);
   const { editor, helper } = await loadEditor(args.root);
-  const typing = await openTyping(Bun.resolveSync("happy-dom", join(args.root, "packages", "proof-editor")), helper);
   const { documents, keep, states } = documentStore();
   const records: CollectedRecord[] = [];
 
@@ -494,6 +538,17 @@ async function collect(args: Args) {
     };
   });
   const chosen = plans.filter((plan) => args.texts === undefined || args.texts.test(plan.spec.id));
+  const named = hangPressNamed(fail);
+  let hang: { readonly text: string; readonly caret: number } | undefined;
+  if (named !== undefined) {
+    const plan = chosen.find((each) => each.spec.id === named.textId);
+    if (plan === undefined || !plan.cases.some((each) => each.key === "Enter" && offsetOf(plan.items, each.from) === named.caret))
+      fail(`HANG_PRESS ${named.textId}@${named.caret} names no Enter press of the chosen texts`);
+    hang = { caret: named.caret, text: plan.spec.text };
+  }
+  const boxPresses = new PressChild<TextareaPressing, TextareaPressed>(
+    [process.execPath, import.meta.path, PRESS_CHILD, JSON.stringify({ hang, root: args.root })], PRESS_MEBIBYTES);
+  const listener = typingListener(helper);
 
   // The validation readings: the editor's Enter after the first item's words on its marker line,
   // no typing.
@@ -593,7 +648,7 @@ async function collect(args: Args) {
       text: plan.spec.text,
       textId: plan.spec.id,
       type: "text",
-      typingListener: typing.listener,
+      typingListener: listener,
     });
   }
 
@@ -645,12 +700,24 @@ async function collect(args: Args) {
     return result;
   };
   let pressed = 0;
+  let overran = 0;
   for (const { boxOnly, boxSeed, spec, items, cases, seed } of chosen) {
     const baseline = baselines.get(spec.id);
     if (baseline?.current.baseline !== "ok") continue;
     for (const each of cases) {
       if (each.id % shards !== shard - 1) continue;
-      const key = textareaKey(helper, typing, spec.text, each.key, offsetOf(items, each.from), each.to === undefined ? undefined : offsetOf(items, each.to));
+      const overrun = (press: HangRecord["press"], bound: Overrun): HangRecord => ({
+        class: bound, id: each.id, key: each.key, kind: spec.kind, place: placeLabel(each), press, scope: each.scope, shape: spec.shape, text: spec.text, textId: spec.id, type: "hang",
+      });
+      const from = offsetOf(items, each.from);
+      const to = each.to === undefined ? undefined : offsetOf(items, each.to);
+      const [keyed] = await boxPresses.all(spec.text, [{ from, key: each.key, to }]);
+      if (keyed.overrun !== undefined) {
+        records.push(overrun({ from, stage: "key", to }, keyed.overrun));
+        overran++;
+        continue;
+      }
+      const key = keyed.result as KeyPressed;
       const caret = key.caretAfterKey;
       const above = newItemAbove(spec.text, items, each, key, readers.parse);
       // The word shapes go in only where the key changed both the textarea's text and the
@@ -669,16 +736,26 @@ async function collect(args: Args) {
         boxSeed
       );
       const shapes = pressedEditor.typed?.map((typed) => typed.words);
+      const typings = [
+        ...(above === undefined || shapes === undefined ? [] : [{ caret: above.caret, target: "new-item" as const, words: "Zed" }]),
+        ...(caret === undefined || shapes === undefined ? [] : shapes.map((words) => ({ caret, target: "key-caret" as const, words }))),
+      ];
+      const typed = await boxPresses.all(key.text, typings.map(({ caret, words }) => ({ caret, words })));
+      const over = typed.findIndex((outcome) => outcome.overrun !== undefined);
+      if (over >= 0) {
+        records.push(overrun({ ...typings[over], stage: "typing", text: key.text }, typed[over].overrun as Overrun));
+        overran++;
+        continue;
+      }
+      const paths = typed.map((outcome) => outcome.result as readonly PathTyped[]);
+      const newItem = above === undefined || shapes === undefined ? undefined : { caret: above.caret, typed: [{ paths: paths[0], words: "Zed" }] };
       const textarea: TextareaPress = {
         ...key,
-        newItem:
-          above === undefined || shapes === undefined
-            ? undefined
-            : { caret: above.caret, typed: [{ paths: typing.type(key.text, above.caret, "Zed"), words: "Zed" }] },
+        newItem,
         typed:
           caret === undefined
             ? undefined
-            : shapes?.map((words) => ({ paths: typing.type(key.text, caret, words), words })),
+            : shapes?.map((words, index) => ({ paths: paths[index + (newItem === undefined ? 0 : 1)], words })),
       };
       records.push({
         editor: pressedEditor,
@@ -754,10 +831,10 @@ async function collect(args: Args) {
     writeFileSync(join(args.out, "dimension-matrix.json"), JSON.stringify(matrix));
   }
   console.log(`input-model read-back refusals in shard ${shard}/${shards}: ${witnesses.length}; case ids 0–${total - 1}, dimension cases 99134–${total - 1}`);
-  await typing.close();
+  await boxPresses.close();
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
-    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts), ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
+    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts)${overran > 0 ? `, ${overran} more over a bound (hang or memory)` : ""}, ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
   );
 }
 
@@ -949,6 +1026,7 @@ function readShards(out: string, mode: Args["mode"]) {
   const validations: (ValidationRecord & { rendering: Rendering; startRendering: Rendering })[] = [];
   const texts: (TextRecord & { startRendering: Rendering; startState: EditorState })[] = [];
   const cases: ReadCase[] = [];
+  const hangs: HangRecord[] = [];
   for (let shard = 1; shard <= shards; shard++) {
     const name = `${shard}-of-${shards}`;
     const readShard = (file: string) => {
@@ -991,6 +1069,7 @@ function readShards(out: string, mode: Args["mode"]) {
           startRendering: at(record.startDoc).rendering,
         });
       else if (record.type === "text") texts.push({ ...record, startRendering: at(record.startDoc).rendering, startState: at(record.startDoc).state });
+      else if (record.type === "hang") hangs.push(record);
       else
         cases.push({
           ...record,
@@ -1005,13 +1084,14 @@ function readShards(out: string, mode: Args["mode"]) {
     }
   }
   cases.sort((left, right) => left.id - right.id);
-  return { cases, texts, validations };
+  hangs.sort((left, right) => left.id - right.id);
+  return { cases, hangs, texts, validations };
 }
 
 async function compare(args: Args) {
   const readers = await loadReaders(args.root);
   const { gfmItems } = readers;
-  const { cases, texts: collectedTexts, validations } = readShards(args.out, args.mode);
+  const { cases, hangs, texts: collectedTexts, validations } = readShards(args.out, args.mode);
   // Collection can check only getMarkdown(). Check the selected writer's round trip again here,
   // so a Go rendering that changes HTML is read as the writer's (plan v255): the text's cases are
   // compared against the editor's document, and only a start whose own reading fails is skipped.
@@ -1728,8 +1808,8 @@ async function compare(args: Args) {
   });
   const dir = join(args.out, `compare-${args.mode}`);
   mkdirSync(dir, { recursive: true });
-  // One line per case, and one for each text whose cases were not compared, written a line at a
-  // time: a whole run's lines are too many for one string.
+  // One line per case, and one for each text whose cases were not compared and each case whose
+  // press passed a bound, written a line at a time: a whole run's lines are too many for one string.
   const resultsFile = openSync(join(dir, "results.jsonl"), "w");
   for (const text of skipped)
     writeSync(
@@ -1748,6 +1828,7 @@ async function compare(args: Args) {
         textId: text.textId,
       })}\n`
     );
+  for (const { type, ...hang } of hangs) writeSync(resultsFile, `${JSON.stringify(hang)}\n`);
   for (const result of results) writeSync(resultsFile, `${JSON.stringify(result)}\n`);
   closeSync(resultsFile);
   // Every refusal of this run with the model's own evidence, so a widened set keeps its witnesses.
@@ -2192,16 +2273,25 @@ async function compare(args: Args) {
 
   // The gate: a case fails it when any of its comparisons (right after the key, or after any word
   // shape along any path) is of a failing class, and so does each case of a text whose starting
-  // items differ, which is not compared.
+  // items differ, which is not compared, and each case whose textarea press passed a bound.
   const failed = results.filter((result) =>
     [result.afterKey, ...result.typed].some((comparison) => FAILING.includes(comparison.class))
   ).length;
   const uncompared = skipped.reduce((sum, text) => sum + text.cases, 0);
   if (uncompared > 0)
     say(`the gate counts the ${uncompared} cases of the ${skipped.length} baseline-differs texts as unnamed differing cases`);
-  const unnamed = failed + uncompared;
+  if (hangs.length > 0) {
+    say(`the gate counts the ${hangs.length} cases whose textarea press passed a bound (hang: ${PRESS_SECONDS} s; memory: its process's ${PRESS_MEBIBYTES} MiB) as unnamed differing cases:`);
+    for (const { class: bound, id, key, place, press, scope, text, textId } of hangs) {
+      const where = press.stage === "key"
+        ? `the key ${press.to === undefined ? `at ${press.from}` : `over ${press.from}..${press.to}`} of ${JSON.stringify(text)}`
+        : `${JSON.stringify(press.words)} typed (${press.target}) at ${press.caret} of ${JSON.stringify(press.text)}`;
+      say(`  ${bound}: case ${id} ${textId} ${key} ${scope} ${place}, ${where}`);
+    }
+  }
+  const unnamed = failed + uncompared + hangs.length;
   // And it passes only on the whole generated set, each case once (`coverage`).
-  const covered = coverage(readers, texts, cases);
+  const covered = coverage(readers, texts, cases, hangs);
   say(covered.line);
   const modelled = results.filter((result) => result.noOp !== undefined);
   say(
@@ -2235,11 +2325,12 @@ async function compare(args: Args) {
 const FAMILIES = ["Enter caret", "Tab caret", "Shift-Tab caret"];
 const SELECTION_FAMILIES = ["Tab selection", "Shift-Tab selection"];
 
-/** Whether the shards' records (`texts`, `cases`) hold the generated set, read with this
- *  checkout's parser, once: every text's record, each once, and every case of each text whose
- *  starting items matched, each once, with no case or text the set does not hold, and each text
- *  holding every key family (`FAMILIES`, and `SELECTION_FAMILIES` where two of its items have
- *  places); and each case typed after (Enter, a caret Tab or Shift+Tab whose key changed both the
+/** Whether the shards' records (`texts`, `cases`, and `hangs`, the cases whose press passed a
+ *  bound) hold the generated set, read with this checkout's parser, once: every text's record,
+ *  each once, and every case of each text whose starting items matched, each once, with no case
+ *  or text the set does not hold, and each text holding every key family (`FAMILIES`, and
+ *  `SELECTION_FAMILIES` where two of its items have places); and each case typed after (Enter, a
+ *  caret Tab or Shift+Tab whose key changed both the
  *  textarea's text and the editor's document, `typedStage`, read again from the record's texts and
  *  document indices) holding its caret's word shapes (`shapesAt`, read from GFM's tree of the
  *  text after the key: every shape at a line of two markers, `Zed` alone elsewhere), each along every path
@@ -2251,7 +2342,8 @@ const SELECTION_FAMILIES = ["Tab selection", "Shift-Tab selection"];
 function coverage(
   readers: Readers,
   texts: readonly { readonly textId: string; readonly cases: number; readonly current: Baseline }[],
-  cases: readonly Pick<CaseRecord, "id" | "textId" | "textarea" | "editor" | "editorAsParsed">[]
+  cases: readonly Pick<CaseRecord, "id" | "textId" | "textarea" | "editor" | "editorAsParsed">[],
+  hangs: readonly Pick<HangRecord, "id" | "textId">[]
 ): { readonly errors: string[]; readonly missing: string[]; readonly line: string } {
   const set = planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference));
   const total = set.total;
@@ -2281,10 +2373,10 @@ function coverage(
       errors.push(`text ${text.textId} recorded with ${text.cases} cases, the set has ${plan.specs.length}`);
   }
   const seen = new Map<number, number>();
-  for (const each of cases) seen.set(each.id, (seen.get(each.id) ?? 0) + 1);
+  for (const each of [...cases, ...hangs]) seen.set(each.id, (seen.get(each.id) ?? 0) + 1);
   const duplicates = [...seen].filter(([, count]) => count > 1).length;
   if (duplicates > 0) errors.push(`${duplicates} cases recorded more than once`);
-  const strangers = cases.filter((each) => owner.get(each.id) !== each.textId).length;
+  const strangers = [...cases, ...hangs].filter((each) => owner.get(each.id) !== each.textId).length;
   if (strangers > 0) errors.push(`${strangers} case records name no case of the set`);
   if (cases.length === 0) errors.push("no case compared");
   const specById = new Map(plans.flatMap((plan) => plan.specs.map((each) => [each.id, each] as const)));
@@ -2347,6 +2439,10 @@ function coverage(
   return { errors, line, missing };
 }
 
-const args = parseArgs(process.argv.slice(2));
-if (args.command === "collect") await collect(args);
-else await compare(args);
+if (process.argv[2] === PRESS_CHILD) {
+  await servePresses(await textareaPress(JSON.parse(process.argv[3])));
+} else {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.command === "collect") await collect(args);
+  else await compare(args);
+}

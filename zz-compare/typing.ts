@@ -284,6 +284,15 @@ export interface TypingHelper {
   listNewlineEdit?(text: string, caret: number): { start: number; end: number; text: string; caret: number } | undefined;
 }
 
+/** The listener the box runs for `helper` (`TypingListener`). */
+export function typingListener(helper: TypingHelper): TypingListener {
+  return typeof helper.listenListTyping === "function"
+    ? "listenListTyping"
+    : typeof helper.textareaListInput === "function"
+      ? "textareaListInput"
+      : "none";
+}
+
 /** A key pressed in the box through the checkout's key handler: the text and the selection it
  *  left, whether the handler took the key, the native commands the box issued, and what its code
  *  did besides (`BoxConduct`). */
@@ -424,12 +433,7 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
       return true;
     },
   });
-  const listener: TypingListener =
-    typeof helper.listenListTyping === "function"
-      ? "listenListTyping"
-      : typeof helper.textareaListInput === "function"
-        ? "textareaListInput"
-        : "none";
+  const listener = typingListener(helper);
   // happy-dom's textarea is the DOM's HTMLTextAreaElement, the type the checkout's listeners take.
   const box = field as unknown as HTMLTextAreaElement;
   const install = (): (() => void) => {

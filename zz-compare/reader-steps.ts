@@ -5,6 +5,8 @@ import type * as TypeScript from "typescript";
 import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typescript";
 import { type CaseSpec, generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet, type TextPlan } from "./cases.ts";
 import { type CensusText, frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
+import { hangingKey, hangPressNamed } from "./hang-key.ts";
+import { type Overrun, PRESS_CHILD, PressChild, servePresses } from "./presses.ts";
 
 const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json> | --slice <i>/<n>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
@@ -33,6 +35,11 @@ type Compiler = typeof TypeScript;
 const PATH_CODES: Readonly<Record<CensusPath, string>> = {
   form1: "1", form2: "2", form3: "3", form4: "4", X1: "A", X2: "B", X3: "C", X4: "D", [R2_KEPT_BYTES]: "K", "browser-owned": "o", unlisted: "U",
 };
+// A press over a bound (presses.ts) took no path: its row is its bound's letter.
+const OVERRUN_CODES: Readonly<Record<Overrun, string>> = { hang: "H", memory: "M" };
+// A census Job's container holds 6Gi (jobs/launch.sh); on set 1 the census process takes about
+// 0.8 GiB and its press child at most 0.34 GiB, so a child stopped here leaves half of it free.
+const PRESS_MEBIBYTES = 1024;
 const GENERATORS: Readonly<Record<"generated" | "1" | "2", readonly string[]>> = {
   generated: ["cases.ts", "items.ts"],
   "1": ["key-census-corpus.ts", "build-key-census.ts", "key-census-set1.json.gz"],
@@ -444,6 +451,31 @@ interface SetUnlisted {
   readonly trace: Trace | null;
 }
 
+/** An Enter row whose press passed a bound (presses.ts): no outcome of either key, no trace. */
+interface SetOverrun {
+  readonly class: Overrun;
+  readonly caseId: number;
+  readonly textId: string;
+  readonly text: string;
+  readonly caret: number;
+  readonly key: "Enter";
+}
+
+/** One census press: both keys' outcomes and the copy's trace. */
+interface CensusPressed {
+  readonly actual: Outcome;
+  readonly copied: Outcome;
+  readonly trace: Trace;
+}
+
+/** The modules the press child imports, and the hang control's press (hang-key.ts). */
+interface CensusChild {
+  readonly real: string;
+  readonly shadow: string;
+  readonly observer: string;
+  readonly hang?: { readonly text: string; readonly caret: number };
+}
+
 function invoke(key: Key, text: string, caret: number): Outcome {
   try {
     const result = key(text, caret);
@@ -458,6 +490,20 @@ function invoke(key: Key, text: string, caret: number): Outcome {
   } catch (error) {
     return { error: errorOf(error), kind: "throw" };
   }
+}
+
+/** The census's press, made in its press child: the real key, then the copied key, traced. */
+async function censusPress({ hang, observer: observerPath, real: realPath, shadow: shadowPath }: CensusChild) {
+  const real: { listNewlineEdit: Key } = await import(realPath);
+  const shadow: { listNewlineEdit: Key } = await import(shadowPath);
+  const observer: { reset(): void; take(): Trace } = await import(observerPath);
+  const key = hang === undefined ? real.listNewlineEdit : hangingKey(real.listNewlineEdit, hang.text, hang.caret);
+  return (text: string, caret: number): CensusPressed => {
+    const actual = invoke(key, text, caret);
+    observer.reset();
+    const copied = invoke(shadow.listNewlineEdit, text, caret);
+    return { actual, copied, trace: observer.take() };
+  };
 }
 
 /** A throw message keeps its fixed prefix: the key's unlisted report appends a JSON case after it. */
@@ -491,6 +537,7 @@ async function census(args: Args) {
   const dependencies = new Map<string, { path: string; sha256: string }>();
   const observerPath = join(copy, "observer.ts");
   const formNames: string[] = [];
+  let presses: PressChild<number, CensusPressed> | undefined;
   try {
     writeFileSync(observerPath, OBSERVER_SOURCE);
     const copyModule = (path: string): string => {
@@ -531,10 +578,9 @@ async function census(args: Args) {
     const changedSources = () => [...originals].filter(([path, text]) => readFileSync(path, "utf8") !== text).map(([path]) => path);
     const beforeImport = changedSources();
     if (beforeImport.length > 0) throw new SetupError(`helper source changed during copying: ${JSON.stringify(beforeImport)}`);
-    const real: { listNewlineEdit: Key } = await import(join(conversation, KEY));
-    const shadow: { listNewlineEdit: Key } = await import(shadowPath);
-    const observer: { reset(): void; take(): Trace } = await import(observerPath);
-    // Loading the real helper installs the checkout's parser nesting bound before case generation.
+    // Loading the real helper installs the checkout's parser nesting bound before case generation;
+    // the press child loads it again to press it.
+    await import(join(conversation, KEY));
     const parse = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
     const coverageErrors: string[] = [];
     let generated: readonly { readonly id: string; readonly text: string }[];
@@ -593,25 +639,44 @@ async function census(args: Args) {
       coverageErrors.push("the census plans do not retain every input text, in order");
     }
     if (set.total !== set.plans.reduce((total, plan) => total + plan.cases.length, 0)) coverageErrors.push(args.set === undefined ? "planSet's total differs from its case rows" : "the census total differs from its case rows");
+    const named = hangPressNamed((message) => {
+      throw new SetupError(message);
+    });
+    let hang: CensusChild["hang"];
+    if (named !== undefined) {
+      const plan = selected.find(({ spec }) => spec.id === named.textId);
+      if (plan === undefined || !plan.cases.some((spec) => spec.key === "Enter" && offsetOf(plan.items, spec.from) === named.caret)) {
+        throw new SetupError(`HANG_PRESS ${named.textId}@${named.caret} names no Enter press of the selected texts`);
+      }
+      hang = { caret: named.caret, text: plan.spec.text };
+    }
+    const child: CensusChild = { hang, observer: observerPath, real: join(conversation, KEY), shadow: shadowPath };
+    presses = new PressChild([process.execPath, import.meta.path, PRESS_CHILD, JSON.stringify(child)], PRESS_MEBIBYTES);
     const counts = Object.fromEntries(PATHS.map((path) => [path, 0])) as Record<CensusPath, number>;
-    const rows: { caseId: number; textId: string; caret: number | null; path: CensusPath }[] = [];
+    const rows: { caseId: number; textId: string; caret: number | null; path: CensusPath | Overrun }[] = [];
     const textPaths: { textId: string; text: string; paths: string; carets?: number[] }[] = [];
     const unlisted: unknown[] = [];
     const facts: SetUnlisted[] = [];
     const errors: unknown[] = [];
     const shadowMismatches: CaseEvidence[] = [];
+    const hangs: SetOverrun[] = [];
     const processed = { enterRows: 0, realCalls: 0, shadowCalls: 0, texts: 0 };
     const inputs = createHash("sha256");
     for (const plan of selected) {
       let paths = "";
-      for (const spec of plan.cases) {
-        if (spec.key !== "Enter") continue;
-        const input = { caseId: spec.id, from: spec.from, scope: spec.scope, text: plan.spec.text, textId: plan.spec.id };
-        let caret: number;
+      const enter = plan.cases.filter((spec) => spec.key === "Enter").map((spec) => {
         try {
-          caret = offsetOf(plan.items, spec.from);
+          return { caret: offsetOf(plan.items, spec.from), spec };
         } catch (error) {
-          const failure = { ...input, caret: null, error: errorOf(error) };
+          return { error, spec };
+        }
+      });
+      const next = presses.presses(plan.spec.text, enter.flatMap((each) => ("error" in each ? [] : [each.caret])));
+      for (const each of enter) {
+        const { spec } = each;
+        const input = { caseId: spec.id, from: spec.from, scope: spec.scope, text: plan.spec.text, textId: plan.spec.id };
+        if ("error" in each) {
+          const failure = { ...input, caret: null, error: errorOf(each.error) };
           errors.push(failure);
           unlisted.push(failure);
           facts.push({ actual: { error: failure.error, kind: "throw" }, caret: null, copied: { error: failure.error, kind: "throw" }, reasons: ["the census caret could not be read"], text: plan.spec.text, textId: plan.spec.id, trace: null });
@@ -621,13 +686,19 @@ async function census(args: Args) {
           processed.enterRows++;
           continue;
         }
+        const { caret } = each;
         inputs.update(JSON.stringify([spec.id, plan.spec.id, plan.spec.text, caret]) + "\n");
-        const actual = invoke(real.listNewlineEdit, plan.spec.text, caret);
+        const pressed = await next();
+        if (pressed.overrun !== undefined) {
+          hangs.push({ caret, caseId: spec.id, class: pressed.overrun, key: "Enter", text: plan.spec.text, textId: plan.spec.id });
+          if (args.set === undefined) rows.push({ caret, caseId: spec.id, path: pressed.overrun, textId: plan.spec.id });
+          else paths += OVERRUN_CODES[pressed.overrun];
+          processed.enterRows++;
+          continue;
+        }
+        const { actual, copied, trace } = pressed.result;
         processed.realCalls++;
-        observer.reset();
-        const copied = invoke(shadow.listNewlineEdit, plan.spec.text, caret);
         processed.shadowCalls++;
-        const trace = observer.take();
         const reasons: string[] = [];
         const event = trace.events[0];
         let path: CensusPath = "unlisted";
@@ -658,8 +729,9 @@ async function census(args: Args) {
       }
       processed.texts++;
     }
+    // A press over a bound was made: it fails as `hangs`, not as a gap in coverage.
     if (processed.texts !== expected.texts || processed.enterRows !== expected.enterRows ||
-        processed.realCalls !== expected.enterRows || processed.shadowCalls !== expected.enterRows) {
+        processed.realCalls + hangs.length !== expected.enterRows || processed.shadowCalls + hangs.length !== expected.enterRows) {
       coverageErrors.push("not every selected generated Enter was invoked on both keys");
     }
     const changed = changedSources();
@@ -669,6 +741,7 @@ async function census(args: Args) {
       ...(errors.length > 0 ? ["errors"] : []),
       ...(unlisted.length > 0 ? ["unlisted"] : []),
       ...(shadowMismatches.length > 0 ? ["shadow-mismatch"] : []),
+      ...(hangs.length > 0 ? ["hangs"] : []),
     ];
     const coverage = {
       all: { enterRows: enterRows(set.plans), texts: generated.length },
@@ -720,6 +793,7 @@ async function census(args: Args) {
         errors,
         failures,
         filter: args.texts ?? null,
+        ...(hangs.length > 0 ? { hangs } : {}),
         idSums: { all: idSum(set.plans.map(({ spec }) => spec.id)), selected: idSum(selected.map(({ spec }) => spec.id)) },
         ids: chosen ?? null,
         mode: partial ? "PARTIAL" : "FULL",
@@ -741,6 +815,7 @@ async function census(args: Args) {
       errors,
       failures,
       filter: args.texts ?? null,
+      ...(hangs.length > 0 ? { hangs } : {}),
       mode: partial ? "PARTIAL" : "FULL",
       provenance,
       rows,
@@ -751,11 +826,14 @@ async function census(args: Args) {
       verdict,
     };
   } finally {
+    await presses?.close();
     rmSync(copy, { force: true, recursive: true });
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === PRESS_CHILD) {
+  await servePresses(await censusPress(JSON.parse(process.argv[3])));
+} else if (import.meta.main) {
   let args: Args | undefined;
   try {
     args = parseArgs(process.argv.slice(2));
@@ -766,6 +844,7 @@ if (import.meta.main) {
       coverage: result.coverage,
       errors: result.errors.length,
       failures: result.failures,
+      ...(result.hangs === undefined ? {} : { hangs: result.hangs.length }),
       mode: result.mode,
       ...(result.schema !== "newline-path-census-v177" ?
         { idSums: result.idSums, ids: result.ids, set: args.set, slice: result.slice, unlistedGroups: result.unlistedGroups.length } : {}),
@@ -773,6 +852,7 @@ if (import.meta.main) {
       unlisted: result.unlisted.length,
       verdict: result.verdict,
     })}`);
+    for (const each of result.hangs ?? []) console.log(`READER_HANG ${JSON.stringify(each)}`);
     if (result.schema !== "newline-path-census-v177") {
       // The complete evidence, traces included, is in the output file; the log keeps one line per case.
       for (const { count, example, key, texts } of result.unlistedGroups) {
