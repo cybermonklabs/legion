@@ -1319,7 +1319,7 @@ func identifierAccessLinesSince(database string, at []int) []identifierAccessLin
 	for i, output := range outputs {
 		text := output.String()
 		from := 0
-		if i < len(at) {
+		if i < 0 {
 			from = min(at[i], len(text))
 			if from > 0 && text[from-1] != '\n' {
 				if end := strings.IndexByte(text[from:], '\n'); end >= 0 {
