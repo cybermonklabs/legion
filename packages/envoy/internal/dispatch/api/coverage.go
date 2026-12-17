@@ -113,6 +113,11 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
+	// The walk binds the author's rule alone; what the caller sees holds it too, so no check or
+	// plan task of an issue of a project it does not see, or below one, is counted (seenDescendants).
+	if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
+		return displaymodel.IssueCoverage{}, err
+	}
 	batch := &pgx.Batch{}
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}

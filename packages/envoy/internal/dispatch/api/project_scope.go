@@ -76,7 +76,8 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// project-scoped. What every caller sees, a credential that names no project included, is the
+// sight gate's to hold, just inside this check on a write and on every read (sight.go).
 //
 // Beside the list, this check holds one kind of write to what its caller reads now: one whose path
 // names a document by its id (readsDocumentByID). There a document of a private project that the
@@ -192,26 +193,40 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
+// the project of /projects/{key}, and the artifact, ask, comment, message or check result of
+// /<kind>/{id}, each with anything under it, and the session of the upload into its conversation,
+// /agents/{session_id}/artifacts, under /api/v1, under /api/v2 or with no version prefix, as a
+// routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf column, and
+// mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"):
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case addresses(pattern, "/comments/{id}"):
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case addresses(pattern, "/messages/{id}"):
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
+		// The conversation's upload and its list of files, which this value holds to the rule that
+		// reads those files (sightStatements). The upload is sightPath on it here; the list and
+		// the routes under it, which read a file by its slug or version, are held until a project
+		// is private (sightUntilPrivate) for E2a and E2b to class on this same value.
+		return projectPathSession
 	}
 	return projectPathNone
 }
@@ -458,13 +473,15 @@ func unaddressed(err error) bool {
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
 // A write whose path names a document by its id is held to its caller's own projects too, as the
-// file comment says.
+// file comment says. A restricted member's token covers the projects it lists alone, as its person
+// reads those alone (heldToItsList): its write of a public project's row it does not list is
+// refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
+		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -505,6 +522,15 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}
+			r, unlisted, err := s.heldToItsList(r, credential, covers, belongsTo)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if unlisted {
+				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				return
+			}
 			if namesDocumentByID && private {
 				// The file comment's one write held to what its caller reads. The document check
 				// behind reads the projects this reads (withRequestViewer).
@@ -530,6 +556,15 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 					return
 				}
+				r, unlisted, err = s.heldToItsList(r, credential, covers, checkProject)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if unlisted {
+					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+					return
+				}
 			}
 			handler(w, r)
 		}
@@ -551,6 +586,28 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// all (scopeNoWrite).
 		return handler
 	}
+}
+
+// heldToItsList reports whether a project-scoped write of project's row is held to its token's list
+// and project is not on it: a restricted member's token, whose person reads the projects it is
+// listed on alone, writes no public project it does not list. A results token's credential is
+// restricted already, and its list is the token's one project (covers), so for it, and for a row of
+// that project, nothing is asked; only a public project's row the token does not list asks whether
+// the person is restricted, of the request's one read of the caller's projects (withRequestViewer),
+// which the sight gate made in front of this check (holdToSight) and the handler's holds share. No
+// caller builds a restricted member's credential for access.CredentialCovers until restricted
+// member kinds are turned on for writes (E5), so this holds the token to its person meanwhile.
+func (s *server) heldToItsList(r *http.Request, credential access.Credential, covers, project string) (*http.Request, bool, error) {
+	if credential.Restricted || project == covers {
+		return r, false, nil
+	}
+	caller, _ := s.brokerCredentialActor(r)
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, false, err
+	}
+	return r, viewer.Restricted, nil
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
