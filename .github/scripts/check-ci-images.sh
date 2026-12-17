@@ -1127,20 +1127,26 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
 # CI's reach and the files of the mirror.gcr.io sweep, as "THE TREE MODE READS THE FILES GIT
 # TRACKS" in the header says, and why.
 tracked: list[str] = []
-try:
-    listing = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=False)
-except OSError as error:
-    unlisted = f"`git ls-files -z` would not run ({type(error).__name__}: {one_line(error)})"
-else:
-    tracked = list(dict.fromkeys(os.fsdecode(name) for name in listing.stdout.split(b"\0") if name))
-    unlisted = ""
-    if listing.returncode:
-        unlisted = (
-            f"`git ls-files -z` exited {listing.returncode} "
-            f"({one_line(listing.stderr.decode(errors='replace')) or 'saying nothing on stderr'})"
+unlisted = ""
+# The package mode runs in Bazel's runfiles copy, which is no git checkout (bazel/sh/harness.sh),
+# so it lists nothing from git: it finds the workflows and actions by glob and reads each file of
+# REACH where it is, below.
+if MODE != PACKAGE:
+    try:
+        listing = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=False)
+    except OSError as error:
+        unlisted = f"`git ls-files -z` would not run ({type(error).__name__}: {one_line(error)})"
+    else:
+        tracked = list(
+            dict.fromkeys(os.fsdecode(name) for name in listing.stdout.split(b"\0") if name)
         )
-    elif not tracked:
-        unlisted = "`git ls-files -z` listed no file"
+        if listing.returncode:
+            unlisted = (
+                f"`git ls-files -z` exited {listing.returncode} "
+                f"({one_line(listing.stderr.decode(errors='replace')) or 'saying nothing on stderr'})"
+            )
+        elif not tracked:
+            unlisted = "`git ls-files -z` listed no file"
 if unlisted:
     problems.append(
         f".github/scripts/check-ci-images.sh:1: {unlisted}, so this check cannot tell which "
@@ -1157,11 +1163,19 @@ def tracked_matching(pattern: str) -> list[Path]:
 # ---------------------------------------------------------------- CI's reach
 # Both modes read it: the tree mode judges each reference (rules 4 to 7), and the package mode
 # reads whether the package holds each digest a reference names (rule 9).
-workflows = tracked_matching(r"\.github/workflows/[^/]+\.yaml")
-actions = tracked_matching(r"\.github/actions/[^/]+/action\.yml")
-for stray in tracked_matching(r"\.github/workflows/[^/]+\.yml") + tracked_matching(
-    r"\.github/actions/[^/]+/action\.yaml"
-):
+if MODE == PACKAGE:
+    workflows = sorted(Path(".github/workflows").glob("*.yaml"))
+    actions = sorted(Path(".github/actions").glob("*/action.yml"))
+    strays = sorted(Path(".github/workflows").glob("*.yml")) + sorted(
+        Path(".github/actions").glob("*/action.yaml")
+    )
+else:
+    workflows = tracked_matching(r"\.github/workflows/[^/]+\.yaml")
+    actions = tracked_matching(r"\.github/actions/[^/]+/action\.yml")
+    strays = tracked_matching(r"\.github/workflows/[^/]+\.yml") + tracked_matching(
+        r"\.github/actions/[^/]+/action\.yaml"
+    )
+for stray in strays:
     problems.append(
         f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/*/action.yml, so "
         f"this file is in no list and its images are checked by nothing. Rename it, or widen the "
@@ -1171,13 +1185,14 @@ reach: list[Path] = []
 # The reach a mode could not read. Each line is a refusal in both modes: a file either mode skips
 # is a file whose images neither checked.
 unread_reach: list[str] = []
-# A tracked workflow or action the checkout no longer holds is gone, as a file of REACH is.
+# A workflow or action the checkout no longer holds is gone, as a file of REACH is; the tree mode
+# also holds each file of REACH to the files git tracks.
 for path in workflows + actions:
     if path.is_file():
         reach.append(path)
 for name in REACH:
     path = Path(name)
-    if name not in tracked_set or not path.is_file():
+    if (MODE != PACKAGE and name not in tracked_set) or not path.is_file():
         unread_reach.append(
             f"{name}:1: CI's reach names this file, and it is gone. Delete its line from REACH in "
             f"this check, or restore the file."
@@ -1259,17 +1274,6 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
             f"check and the Bun version check read a base image's Go or Bun "
             f"release from its row, so a FROM names a row's digest. Name one, or add the row; "
             f"a bump keeps the row it leaves for this reason."
-        )
-        return
-    # A pull of MODULE.bazel fetches the image a requires-docker test loads. A row's digest is in
-    # the package by rule 9, and so is a pin's, which may name a digest no current row holds
-    # (rule 9 reads it). A pull of a digest that neither a row nor a pin names is an image no rule
-    # holds to the package.
-    if row is None and how.startswith("the oci.pull ") and digest not in pinned_digests:
-        problems.append(
-            f"{path}:{line}: {how} names a digest no row of {CI_IMAGES} holds and no other "
-            f"reference of CI's reach pins, so no rule holds it to the package. Pull a digest a "
-            f"row or a pin names, or add its row to that file, and {MIRROR_JOB} publishes it."
         )
         return
     # Rule 7. Rule 3 admits a library/golang row beside the one the ARG names, which is what a
@@ -1569,10 +1573,13 @@ def scan_module(path: Path, text: str) -> list[Pull] | None:
     try:
         module = ast.parse(text)
     except SyntaxError as error:
-        problems.append(
+        refusal = (
             f"{path}:{error.lineno or 1}: this file is not Starlark this check can read "
             f"({one_line(error.msg)}), so no oci.pull of it is held to a row of {CI_IMAGES}."
         )
+        problems.append(refusal)
+        # The package mode refuses only the reach it could not read: this file's pins are unread.
+        unread_reach.append(refusal)
         return None
     # The names `use_extension("@rules_oci//…", "oci")` is bound to: an oci.pull is a `pull`
     # call on one of them.
@@ -1792,13 +1799,6 @@ if MODE == PACKAGE:
     )
 
 
-# The digests the references other than MODULE.bazel's pulls name: a pull of one of them is held
-# to the package as that pin is, by rule 9.
-pinned_digests = {
-    parts[3]
-    for _, _, text, how, _ in references
-    if not how.startswith("the oci.pull ") and (parts := split_reference(text)) and parts[3]
-}
 for path, line, text, how, runner in references:
     judge(path, line, text, how, runner)
 
@@ -1870,7 +1870,7 @@ if pulls is not None:
                 f"at the digest of the row it loads, or delete this entry with its loader."
             )
             continue
-        # A pull whose digest no row holds is refused above, on its own line of MODULE.bazel,
+        # A pull whose digest no row holds is refused below, on its own line of MODULE.bazel,
         # and has no row tag to hold this entry to.
         row = by_digest.get(pull.digest)
         wanted = f"{REGISTRY}:{row.tag}" if row else f"{REGISTRY}:<the tag of its row>"
@@ -1892,6 +1892,15 @@ if pulls is not None:
                 f"the ones the loader loads. Write {wanted}."
             )
     for pull in pulls:
+        # Rule 11 holds a loader's tag to the row of its pull's digest, so a pull names a row's
+        # digest. A pin elsewhere in CI's reach may keep an older digest (rule 9), and that is no
+        # row to hold a loader's tag to.
+        if pull.digest and pull.digest not in by_digest:
+            problems.append(
+                f"{MODULE}:{pull.line}: the oci.pull {pull.name} names a digest no row of "
+                f"{CI_IMAGES} holds, so nothing copies it into the package and no row tag holds "
+                f"its loader's tag. Add its row to that file, and {MIRROR_JOB} publishes it."
+            )
         if pull.name not in loaders:
             problems.append(
                 f"{MODULE}:{pull.line}: the oci.pull {pull.name} has no entry in "

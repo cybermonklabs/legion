@@ -386,7 +386,7 @@ run_check() {
 # the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
 # the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
 # asked the stand-in about the digest.
-# Like run_check, it stages the tree first: both modes list CI's reach from the files git tracks.
+# Like run_check, it stages the tree first, so every run reads the tree a checkout holds.
 run_flaky() {
   local root=$1 digest=$2
   shift 2
@@ -1105,17 +1105,18 @@ check "names that row and the Go it copies" \
 check "and rule 3 reads the pinned row under its short spelling" \
   "$(is "$(contains "$out" 'no row copies library/golang')" false)"
 
-echo "case: rules 4 and 6 — an oci.pull of MODULE.bazel is a reference like any other"
-# rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched, so the
-# pull is held to the package as a FROM is: by a row, or by a pin elsewhere in CI's reach, which
-# may name a digest no current row holds. A row that moves to a new digest leaves a pull that did
-# not move on a digest no row holds, and passes while a pin names it.
+echo "case: rules 4, 6 and 11 — an oci.pull of MODULE.bazel is a reference held to a row"
+# rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched under its
+# loader's tag, which rule 11 holds to the row of the pull's digest. So a pull names a row's
+# digest, even where a pin elsewhere in CI's reach keeps that digest (a pin may name a digest no
+# current row holds; a pull may not). A row that moves to a new digest leaves a pull that did not
+# move on a digest no row holds.
 root=$(fixture pull-digest-unknown)
 sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
 run_check tree "$root"
-check "a pull on a digest no row and no pin hold fails" "$(is "$status" 1)"
+check "a pull on a digest no row holds fails" "$(is "$status" 1)"
 check "names the pull and its line" \
-  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds and no other reference of CI.s reach pins')"
+  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
 check "and leaves the loader's tag alone, having no row to hold it to" \
   "$(is "$(contains "$out" 'tags.bzl')" false)"
 
@@ -1123,8 +1124,10 @@ root=$(fixture pull-digest-pinned)
 sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
-check "a pull on a digest no row holds and a pin names passes" "$(is "$status" 0)"
-check "and names no pull" "$(is "$(contains "$out" 'the oci.pull ci_nats names a digest')" false)"
+check "a pull on a digest no row holds fails though a pin names it" "$(is "$status" 1)"
+check "names the pull and its line" \
+  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+check "and leaves the pin itself alone" "$(is "$(contains "$out" 'nats-server.ts')" false)"
 
 root=$(fixture pull-other-registry)
 sed -i "s|image = \"$REGISTRY\"|image = \"docker.io/library/nats\"|" "$root/MODULE.bazel"
@@ -1414,6 +1417,7 @@ done = subprocess.run([check, "package"], env=env, capture_output=True, text=Tru
 sys.stdout.write(done.stdout + done.stderr)
 sys.exit(done.returncode)
 PY
+stage "$root"
 proxy_log="$work/proxy.log"
 set +e
 out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
