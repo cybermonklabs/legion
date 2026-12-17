@@ -814,7 +814,9 @@ var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_
 // may have run does, while store.RowSecurityClasses and store.RowSecurityTableDrops no longer name
 // the table.
 var rlsDroppedTables = map[string]string{
-	"pull_request_texts": "20261217060357_drop_pull_request_texts.up.sql",
+	"pull_request_texts": "20261216193756_row_security_pull_request_texts.up.sql",
+	"projects":           "20261217060357_drop_pull_request_texts.up.sql",
+	"no_such_table":      "20261217060357_drop_pull_request_texts.up.sql",
 }
 
 // rlsDropTable is a `drop table` statement as pgmigrate.Statements answers it, its group 1 the list
