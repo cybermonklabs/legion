@@ -1903,7 +1903,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       codexDispatchClient(
         { enabled: true, url: "http://dispatch.test", credential: bearerCredential("secret") },
         ms,
-        (async (input) => {
+        (async (input): Promise<Response> => {
           requests.push(String(input))
           throw new Error("a refused Send asks Dispatch nothing")
         }) as typeof fetch,
