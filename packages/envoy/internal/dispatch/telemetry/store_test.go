@@ -207,9 +207,11 @@ func count(t *testing.T, store *telemetrytest.Store, query string) int {
 }
 
 // Two runners that start at once each apply a version once between them while they hold the key:
-// events.legion_schema_versions holds one row for each version, read before any merge. Control:
-// two runners that read the recorded versions before either applies one, as runners that held no
-// key would, each apply every version, and the table holds two rows for each.
+// the server finished one insert into events.legion_schema_versions for each version
+// (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
+// two inserts identical byte for byte and a merge keeps one row of two for a version. Control: two
+// runners that read the recorded versions before either applies one, as runners that held no key
+// would, each apply every version, and the server finished two inserts for each.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := telemetrytest.Start(t, storeOptions())
 	var key sync.Mutex
@@ -218,18 +220,30 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 		defer key.Unlock()
 		return fn(ctx)
 	}
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
 	versions := runTwo(t, store.Client(telemetrytest.Schema), held)
-	if rows := count(t, store, "SELECT count() FROM events.legion_schema_versions"); rows != versions {
-		t.Errorf("two runners under the key recorded %d rows for %d versions, want one each", rows, versions)
+	if inserts := versionInserts(t, store, since); inserts != versions {
+		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
 	}
 
 	control := telemetrytest.Start(t, storeOptions())
 	barrier := newReadBarrier(t, control.URL, 2)
 	unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+	since = control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
 	runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
-	if rows := count(t, control, "SELECT count() FROM events.legion_schema_versions"); rows != 2*versions {
-		t.Errorf("control: two runners that both read before either applied recorded %d rows for %d versions, want two each", rows, versions)
+	if inserts := versionInserts(t, control, since); inserts != 2*versions {
+		t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
 	}
+}
+
+// versionInserts is how many inserts into events.legion_schema_versions the store's server
+// finished from since on, after it writes its query log out.
+func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
 // runTwo runs two runners at once with lock and answers how many versions the set holds, failing
@@ -375,9 +389,10 @@ func TestTheReferencePageCheckFindsAColumnThePageLacks(t *testing.T) {
 	}
 }
 
-// columnsOf reads system.columns' answer, table, column and type a line, into each table's
-// column types.
+// columnsOf reads system.columns' answer, table, column and type a line in TabSeparated, which
+// writes a type's quote as \', into each table's column types.
 func columnsOf(answer string) map[string]map[string]string {
+	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\t`, "\t", `\n`, "\n")
 	tables := map[string]map[string]string{}
 	for line := range strings.Lines(answer) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
@@ -387,7 +402,7 @@ func columnsOf(answer string) map[string]map[string]string {
 		if tables[fields[0]] == nil {
 			tables[fields[0]] = map[string]string{}
 		}
-		tables[fields[0]][fields[1]] = fields[2]
+		tables[fields[0]][fields[1]] = unescape.Replace(fields[2])
 	}
 	return tables
 }

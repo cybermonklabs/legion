@@ -29,7 +29,7 @@ Each migration the store has applied, written by Dispatch's migration runner.
 
 ### events.bus
 
-Each message the NATS tables read, as it arrived: one row a delivery, so a message the bus delivered twice is two rows.
+Each message the NATS tables read, as it arrived: a message the bus delivered twice is two rows, unless the two inserts that carried it were identical byte for byte, which a Replicated table keeps once.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
