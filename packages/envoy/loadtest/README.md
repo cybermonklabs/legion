@@ -3785,8 +3785,8 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 | `queued` | Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender. |
 | `locked` | From that start, or its classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read. |
 | `committed` | From there to the commit's answer. |
-| `released` | Each held commit position, from the last commit its wait waited for to its release: the hold's own lag. The messages offered at one position share one wait, so a position counts once, however many messages and sockets it held. |
-| `held` | Each held commit position, from the offer of its first message to its release: the whole wait that position saw. It counts once per position, as `released` does. |
+| `released` | Once per releaser wait that ends in a release, for the oldest held commit position it waited for: from the last commit of that position's updates that the room's own append stamped to the end of the wait. The positions let go with it add none, and a wait whose updates a joined writer stored, so carrying no stamp, adds none. The hold's own lag. |
+| `held` | Once per held commit position let go, from the offer of its first message to its release: the whole wait that position saw. The messages offered at one position share one wait, so a position counts once, however many messages and sockets it held. |
 
 ### Hold check
 
@@ -3804,7 +3804,7 @@ table's.
 | `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
 | `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
 | `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers a pass is `UNKNOWN` and a failure is `FAIL`; with none it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers` |
-| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. `UNKNOWN` with no relay latency measured. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found` |
 
 ### Requests by route
 

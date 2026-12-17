@@ -19,13 +19,15 @@ var holdTimingBoundsMs = [...]float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 
 //     append's opening pipeline - a connection of the room-appends pool, the document's advisory
 //     lock, begin and the gate's read;
 //   - committed: from that answer, or the classification if later, to the commit's answer;
-//   - released: from the last commit a held position waited for to the release of its wait
-//     (awaitDeliverable), the releaser's own lag;
-//   - held: from a held position's offer to its release (releaseThroughLocked), the whole wait it
-//     saw.
-//
-// The messages offered at one commit position share its wait (heldPosition), so released and held
-// count each position once, however many messages and sockets it held.
+//   - released: once per releaser wait that ends in a release (awaitDeliverable), for the oldest
+//     held commit position it waited for: from the last commit of that position's updates that the
+//     room's own append stamped to the end of the wait, the releaser's own lag; the later positions
+//     let go with it add none, and a wait whose updates carry no stamp (a joined writer stored
+//     them) adds none;
+//   - held: once per held commit position let go (releaseThroughLocked), from the offer of its
+//     first message to its release, the whole wait that position saw. The messages offered at one
+//     position share its wait (heldPosition), so a position counts once, however many messages and
+//     sockets it held.
 var holdTimingParts = [...]string{"queued", "locked", "committed", "released", "held"}
 
 const (

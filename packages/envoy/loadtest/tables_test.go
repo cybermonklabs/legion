@@ -863,6 +863,9 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{name: "5x-no-relay", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 0, 0, 496, 703, stat{}), func(e *editorsSummary) { e.RelayMs = stat{} }),
 		}},
+		{name: "5x-no-relay-stuck", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 0, 0, 12048, 703, stat{}), func(e *editorsSummary) { e.RelayMs = stat{} }),
+		}},
 		{name: "5x-no-store-fail", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 6000, 7000, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
 		}},
@@ -896,6 +899,7 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{"10x-few-fail", two, "FAIL (100 / 150 (567))"},
 		{"10x-no-pairs", two, "UNKNOWN (no paired markers)"},
 		{"5x-no-relay", three, "UNKNOWN (no delivery measured)"},
+		{"5x-no-relay-stuck", three, "FAIL (no delivery measured, store max 12,048)"},
 		{"5x-no-store-fail", three, "FAIL (6,000 / 7,000, store not measured)"},
 		{"5x-no-store-pass", three, "UNKNOWN (no store wait measured)"},
 		{"10x-f0", one, "UNKNOWN (no parts served)"},

@@ -933,7 +933,7 @@ func holdPartsTable(md *markdown, steps []stepData) {
 		return
 	}
 	md.line("\n## Store wait parts\n")
-	md.line("Each browser update a room append stored, from dispatch_rooms.hold_ms in the window: queued, from its classification to the start of the append that stored it; locked, from that start (or the classification, if later) to the answer of the append's opening pipeline (a room-appends connection, the document's advisory lock, begin, the gate's read); committed, from there to the commit's answer. Released: from the last commit a held message waited for to its release. Held: from a held message's offer to its release. Each cell is p50 / p95 / p99 as the upper bound of the bucket it falls in (1, 2, 5, 10, 20, 50 ... 10,000 ms, then more), with the count.\n")
+	md.line("Each browser update a room append stored, from dispatch_rooms.hold_ms in the window: queued, from its classification to the start of the append that stored it; locked, from that start (or the classification, if later) to the answer of the append's opening pipeline (a room-appends connection, the document's advisory lock, begin, the gate's read); committed, from there to the commit's answer. Released: once per releaser wait that ends in a release, for the oldest held commit position it waited for, from the last commit that position waited for to the end of the wait (the positions let go with it add none). Held: once per held commit position let go, from the offer of its first message to its release. Each cell is p50 / p95 / p99 as the upper bound of the bucket it falls in (1, 2, 5, 10, 20, 50 ... 10,000 ms, then more), with the count.\n")
 	columns := append([]string{"step"}, holdParts...)
 	md.header(columns...)
 	for _, s := range steps {
@@ -1092,7 +1092,12 @@ func holdCheckTable(md *markdown, steps []stepData) {
 		var absolute string
 		switch {
 		case e.RelayMs.N == 0:
+			// The delivery limits are unmeasured, but a store wait at or past 10 s fails the
+			// judgment on its own.
 			absolute = "UNKNOWN (no delivery measured)"
+			if e.MarkersFound > 0 && e.DurableMs.Max >= 10000 {
+				absolute = verdict(false, "no delivery measured, store max "+num(e.DurableMs.Max, 0))
+			}
 		case e.MarkersFound == 0:
 			absolute = verdict(relayPass, relay+", store not measured", "no store wait measured")
 		default:
