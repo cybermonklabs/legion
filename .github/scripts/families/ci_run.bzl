@@ -249,6 +249,7 @@ def ci_run_targets():
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/gate.py",
             "ci-targets/targets.py",
             "workflow_expressions.py",
             "//:github_workflows",
@@ -260,21 +261,32 @@ def ci_run_targets():
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository. The pull request's gate: each row of its table with a planted fault
-    # its row catches, the empty selection it writes, and pr-state.sh, cancel-runs.sh and
-    # start-approved-tests.sh over a stand-in gh that counts their calls.
+    # scratch git repository; and the selection of a pull request's run that tests nothing.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
-            "ci-targets/cancel-runs.sh",
             "ci-targets/impacted.sh",
-            "ci-targets/pr-state.sh",
-            "ci-targets/start-approved-tests.sh",
             "ci-targets/targets.py",
-            "gh-read.sh",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
         ],
     )
 

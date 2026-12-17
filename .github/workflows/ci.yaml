@@ -74,10 +74,8 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A pull request's run is grouped by its event's head (and the held label's runs apart), so no run
-# cancels another head's: targets does that once it has read the current head. A newer dispatch of
-# the same ref, job and release cancels the run before it; a merge group, the merge bot's dispatch,
-# the daily run and a dispatch of main are never cancelled.
+# A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
+# ref, job and release cancels the one before; groups, the bot, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
@@ -91,33 +89,59 @@ env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
-  # The route, the base, the selection and its partition, the pull request's gate, and the checks
-  # that ask Bazel about the whole tree. Every work job needs it, so a refused route (its first step
-  # fails) starts none.
-  targets:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+  # First on each pull_request run, a draft's too: decides whether the run tests its head and
+  # ci-ok's name, and cancels this pull request's older runs it replaces.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
+  gate:
+    if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # pull-requests: read for the gate's read; actions: write for cancel-runs.sh alone.
-    # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       pull-requests: read
       actions: write
     outputs:
-      # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
-      # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
-      legs: ${{ steps.gate.outputs.legs || steps.select.outputs.legs }}
-      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone. No if: reads
-      # either output.
-      timeouts: ${{ steps.gate.outputs.timeouts || steps.select.outputs.timeouts }}
-      # The gate's: `none` where the run tests nothing, which each test job's if: reads; for ci-ok.
       tests: ${{ steps.gate.outputs.tests }}
       decision: ${{ steps.gate.outputs.decision }}
-      run: ${{ steps.gate.outputs.run }}
+      check: ${{ steps.gate.outputs.check }}
       why: ${{ steps.gate.outputs.why }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/gate.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-gate
+          path: ${{ runner.temp }}/ci-gate-record/gate.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+  # The route, the base, the selection and its partition, and the checks that ask Bazel about the
+  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
+  targets:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.result != 'failure' && (github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      contents: read
+    outputs:
+      # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
+      # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
+      legs: ${{ steps.empty.outputs.legs || steps.select.outputs.legs }}
+      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone.
+      timeouts: ${{ steps.empty.outputs.timeouts || steps.select.outputs.timeouts }}
+      # The gate's: `none` where the run tests nothing, which each test job's if: reads.
+      tests: ${{ needs.gate.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,14 +237,11 @@ jobs:
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
-      # Reads the pull request as GitHub gives it now, decides, cancels what that replaces.
       # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
-      - name: Gate this pull request's tests
-        id: gate
-        if: steps.route.outputs.route == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/ci-targets/gate.sh
+      - name: Record that this run tests nothing
+        id: empty
+        if: needs.gate.outputs.tests == 'none'
+        run: .github/scripts/ci-targets/targets.py no-tests --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this
@@ -245,12 +266,11 @@ jobs:
   # whatever its result, and nothing it does decides this job's result. A dispatch (a named job,
   # a release comparison, the train or main) starts no pr-title: none of its steps checks anything
   # there, so such a run starts only its route's jobs. Its name keeps the dispatch's own, so no
-  # check run of a dispatch carries the plain pr-title whether GitHub names the skipped job or not;
-  # nor does a run of another label's event than merge-window:held's.
+  # check run of a dispatch carries the plain pr-title whether GitHub names the skipped job or not.
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
-    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || github.event.label.name && github.event.label.name != 'merge-window:held' && 'pr-title (other label)' || 'pr-title' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, history fetch 2, base
@@ -428,8 +448,7 @@ jobs:
   # part holds one of that entry's two host-go readers. Where a leg's part needs nothing else a
   # step provides, the script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
-  # A run whose gate tests nothing starts no leg of a test job, and ci-ok judges the decision.
-  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
+  # A run whose gate tests nothing starts no leg (#the-pull-request-gate).
   test-arm64:
     needs: targets
     if: ${{ needs.targets.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64') }}
@@ -999,15 +1018,14 @@ jobs:
   # every route that starts every job, and on no dispatch that names a job or a release. A
   # re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only
   # re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group
-  # the queue already dropped. On a pull request a run whose gate tested nothing posts no passing
-  # ci-ok: it fails for a hold or an older head, and is named apart for another label's event, a
-  # missing approval, and a head another run tests now (ci-ok-judge.sh).
+  # the queue already dropped. On a pull request a run that tested nothing posts no passing plain
+  # ci-ok: it uses the gate's name for it, or its own where the gate gave none.
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
-    name: "${{ github.event.label.name && github.event.label.name != 'merge-window:held' && 'ci-ok (other label)' || needs.targets.outputs.decision == 'unapproved' && 'ci-ok (not tested: needs an approving review at this head)' || needs.targets.outputs.decision == 'testing-now' && format('ci-ok (run {0} tests this head)', needs.targets.outputs.run) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
+    name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ always() && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -1059,6 +1077,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
-          DECISION: ${{ needs.targets.outputs.decision }}
-          WHY: ${{ needs.targets.outputs.why }}
+          DECISION: ${{ needs.gate.outputs.decision }}
+          CHECK: ${{ needs.gate.outputs.check }}
+          WHY: ${{ needs.gate.outputs.why }}
         run: .github/scripts/ci-ok-judge.sh

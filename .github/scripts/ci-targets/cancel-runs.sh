@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# cancel-runs: the one use of the `targets` job's Actions write in .github/workflows/ci.yaml, after
-# its gate decided (.github/scripts/ci-targets/targets.py gate): it cancels runs of ci.yaml for this
-# run's own pull request, from the list .github/scripts/ci-targets/pr-state.sh wrote (runs.json),
-# and no other run (dispatch://INFRA-7964/spec#b-r-ci-gate, "Who cancels, with which permission").
-#   * A push run of the current head cancels each run of another head that has not ended. Each
-#     concurrency group is keyed by the head its event carries, so GitHub's own cancel stops no
-#     run of another head; this does, once the newer run has read which head is current.
-#   * A run that decided `held` cancels each other run of the current head that has not ended, so
-#     a hold that came after a run read the labels stops that run's tests too.
+# cancel-runs: the one use of the `gate` job's Actions write in .github/workflows/ci.yaml, the first
+# job of each pull_request run, a draft's too, once its decision is made (gate.py): it cancels runs
+# of ci.yaml for this run's own pull request, from the list .github/scripts/ci-targets/pr-state.sh
+# wrote (runs.json), and no other run (dispatch://INFRA-7964/spec#b-r-ci-gate, "Who cancels, with
+# which permission"). It cancels only runs older than this one (a lower run id: run ids rise, and a
+# re-run keeps its id), so a newer head's run that GitHub listed between the two reads stays.
+#   * A push run cancels each older run of another head that has not ended. Each concurrency group
+#     is keyed by the head its event carries, so GitHub's own cancel stops no run of another head;
+#     this does, before the run's selection.
+#   * A run that decided `held` also cancels each older run of the current head that has not
+#     ended, so a hold that came after a run read the labels stops that run's tests too.
 #   * A run that decided `stale` cancels nothing: its head is the older one. Nor does a run whose
 #     pull request's state could not be read: it cannot tell which head is the older one.
 # Every call is one POST actions/runs/<id>/cancel. A run that ended in between answers 409, and a
@@ -62,9 +64,9 @@ jq -e 'type == "array"' "$runs" > /dev/null || {
   exit 1
 }
 
-# The runs to cancel: of another head on a push run, and also the current head's on a hold.
+# The runs to cancel: older runs of another head on a push run, and also the current head's on a hold.
 mapfile -t targets < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" --arg kind "$kind" --arg decision "$decision" '
-  .[] | select(.status != "completed" and .id != $self)
+  .[] | select(.status != "completed" and .id < $self)
   | select((.head_sha != $head and $kind == "push") or (.head_sha == $head and $decision == "held"))
   | "\(.id) \(.head_sha)"' "$runs")
 if [ "${#targets[@]}" -eq 0 ]; then
