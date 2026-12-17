@@ -1,0 +1,24 @@
+name: Host leg runner inventory (scratch)
+on:
+  push:
+    branches: [scratch/INFRA-6469/host-leg-inventory]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inventory
+        run: bash .github/host-leg-inventory.sh tools/bazelci/runtimeinputs/runner_tools.txt "$RUNNER_TEMP/inventory"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: inventory-${{ matrix.runner }}
+          path: ${{ runner.temp }}/inventory
