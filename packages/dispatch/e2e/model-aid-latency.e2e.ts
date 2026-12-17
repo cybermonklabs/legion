@@ -81,12 +81,12 @@ const STAND_IN_GAP_MS = 1_000;
  *  the page's first word is the draft's rather than the whole answer's. */
 const PIECE_MS = 150;
 
-/** With a model of the caller's own: each aid's bars. Both draw their answer whole, so its first
- *  word is the whole answer: Rewrite's first word at most 15 s, and every whole answer at most
- *  20 s. */
+/** With a model of the caller's own: each aid's bars. Rewrite shows the model's draft as it is
+ *  written, so its first word is the draft's, at most 5 s; Define still draws its answer whole, so
+ *  its first word is the whole answer. Every whole answer is at most 20 s. */
 const BARS: Record<"define" | "rewrite", Bars> = {
   define: { firstWordMs: 20_000, wholeMs: 20_000 },
-  rewrite: { firstWordMs: 15_000, wholeMs: 20_000 },
+  rewrite: { firstWordMs: 5_000, wholeMs: 20_000 },
 };
 
 /** How long a press may show nothing before the row gives up on it: past the side question's 60 s
