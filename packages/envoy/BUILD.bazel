@@ -58,6 +58,19 @@ exports_files(
     ],
 )
 
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "docker/Dockerfile",
+        "docker/merge-window.Dockerfile",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.
@@ -67,6 +80,9 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/envoy/agentloop:all_files",
+        "//packages/envoy/agentloop/anthropicsdk:all_files",
+        "//packages/envoy/agentloop/protocols:all_files",
+        "//packages/envoy/agentloop/responsessdk:all_files",
         "//packages/envoy/awsbody:all_files",
         "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
@@ -110,6 +126,7 @@ filegroup(
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
+        "//packages/envoy/going/chips:all_files",
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
@@ -498,6 +515,9 @@ filegroup(
     srcs = [
         ":context_files",
         "//packages/envoy/agentloop:context_files",
+        "//packages/envoy/agentloop/anthropicsdk:context_files",
+        "//packages/envoy/agentloop/protocols:context_files",
+        "//packages/envoy/agentloop/responsessdk:context_files",
         "//packages/envoy/awsbody:context_files",
         "//packages/envoy/cicase:context_files",
         "//packages/envoy/cievidence:context_files",
@@ -541,6 +561,7 @@ filegroup(
         "//packages/envoy/fileerr:context_files",
         "//packages/envoy/githubrate:context_files",
         "//packages/envoy/going:context_files",
+        "//packages/envoy/going/chips:context_files",
         "//packages/envoy/going/goingtest:context_files",
         "//packages/envoy/httpoutage:context_files",
         "//packages/envoy/infra:context_files",
@@ -950,13 +971,14 @@ exports_files(
 # naming it when there is none. Then the wrapper runs
 # `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
 # this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
-# notices scripts, go.mod and go.sum, and the three directories the Dockerfile copies whole, as the
-# context_files of each package under them (every file but the test files and testdata the
-# .dockerignore drops, BUILD.bazel included), so a test file of them reaches no image build and
-# Bazel compiles nothing of the command on the host before Docker compiles it inside the image.
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The wrapper is in
-# its deps (merge_window_image_build), not its data: it runs the build and is not a file the build
-# reads, and that check lets the data hold only files the build reads.
+# notices scripts, go-licenses' module under tools/pinned, go.mod and go.sum, and the three
+# directories the Dockerfile copies whole, as the context_files of each package under them (every
+# file but the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test
+# file of them reaches no image build and Bazel compiles nothing of the command on the host before
+# Docker compiles it inside the image. .github/scripts/check-image-trigger-paths.sh holds the list
+# to the Dockerfile.
+# The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
+# a file the build reads, and that check lets the data hold only files the build reads.
 # keep
 step_test(
     name = "merge_window_image",
@@ -981,6 +1003,7 @@ step_test(
         "//packages/envoy/internal/logging:context_files",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
     ],
     tags = [
         "no-sandbox",
@@ -1044,6 +1067,7 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+        "//tools:pinned_go_licenses",
     ],
     deadline = 1200,
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
@@ -1331,6 +1355,8 @@ step_test(
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
+        # go-third-party-notices.sh builds go-licenses from it.
+        "//tools:pinned_go_licenses",
     ],
     directory = "packages/envoy",
     tags = [
@@ -1597,6 +1623,18 @@ go_srcs(
     ],
 )
 
+# What packages/pi-legion's :repository_parsers builds of this checkout: dispatch-blocks.ts's
+# overlaid parser and ask-oracle.ts's oracle, whose imports are in cmd/dispatch's transitive source
+# closure.
+# keep
+go_srcs(
+    name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+    ],
+)
+
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those
@@ -1606,6 +1644,9 @@ go_srcs(
     name = "go_tree_srcs",
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/anthropicsdk",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/agentloop/responsessdk",
         "//packages/envoy/awsbody",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
@@ -1672,6 +1713,7 @@ go_srcs(
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/chips",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/alonetest",
@@ -2029,6 +2071,9 @@ filegroup(
         ":go_files",
         ":go_tree_srcs",
         "//packages/envoy/agentloop:go_files",
+        "//packages/envoy/agentloop/anthropicsdk:go_files",
+        "//packages/envoy/agentloop/protocols:go_files",
+        "//packages/envoy/agentloop/responsessdk:go_files",
         "//packages/envoy/awsbody:go_files",
         "//packages/envoy/cicase:go_files",
         "//packages/envoy/cievidence:go_files",
@@ -2072,6 +2117,7 @@ filegroup(
         "//packages/envoy/fileerr:go_files",
         "//packages/envoy/githubrate:go_files",
         "//packages/envoy/going:go_files",
+        "//packages/envoy/going/chips:go_files",
         "//packages/envoy/going/goingtest:go_files",
         "//packages/envoy/httpoutage:go_files",
         "//packages/envoy/internal/alonetest:go_files",
