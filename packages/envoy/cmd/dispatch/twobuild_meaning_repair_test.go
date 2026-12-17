@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -278,8 +279,13 @@ func readRelayedTransactions(database *store.Store, relay *connectionRelay, sett
 // it (meaning_vectors_repair_owner) answers 55P03. Only the previous build runs the maintenance
 // pass, every second (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL; this tree's waits an hour): once it
 // has observed the entry, five more seconds of its passes leave the entry queued, copy nothing and
-// log no failed repair, so that build reads the answer as a busy owner. Once the attach makes the
-// partition, a repair copies the vector there, once.
+// log no failed repair, so that build reads the answer as a busy owner. A pass of the previous
+// build that reads a transaction start it cannot see leaves every queued owner for its next pass
+// and logs a failed repair at WARN (store.ErrMeaningVectorOwnerRepairStatisticsUnavailable): the
+// backends of either process show one for a moment as their batches' transactions begin and end,
+// and this tree waits such a start out (meaningVectorOwnerUnreadableStartWait). That line is the
+// previous build's shipped answer to its own read, not to the 55P03, so it is not counted. Once the
+// attach makes the partition, a repair copies the vector there, once.
 func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -346,7 +352,13 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 		issue, project).Scan(&copies, &awaiting); err != nil {
 		t.Fatal(err)
 	}
-	if failed := previous.logLines("dispatch: meaning vector owner repair failed"); copies != 0 || awaiting != 1 || len(failed) > 0 {
+	var failed []string
+	for _, line := range previous.logLines("dispatch: meaning vector owner repair failed") {
+		if !strings.Contains(line, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable.Error()) {
+			failed = append(failed, line)
+		}
+	}
+	if copies != 0 || awaiting != 1 || len(failed) > 0 {
 		t.Fatalf("after five seconds of the previous build's repair passes: %d copies of the issue, %d entries awaiting its partition, failed repairs %q; want 0, 1 and none",
 			copies, awaiting, failed)
 	}
