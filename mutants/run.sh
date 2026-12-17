@@ -11,9 +11,10 @@ rows=mutants/rows.tsv
 
 joined=$(cut -f2 "$rows" | sort -u | sed -e 's/^\^//' -e 's/\$$//' | paste -sd'|')
 echo "== baseline: every named test unpatched"
-(cd packages/daemon && go test -count=1 -timeout 40m -run "^(${joined})\$" ./internal/daemon) >"$out/baseline.log" 2>&1
+(cd packages/daemon && go test -count=1 -v -timeout 40m -run "^(${joined})\$" ./internal/daemon) >"$out/baseline.log" 2>&1
 rc=$?
 tail -3 "$out/baseline.log"
+grep -oE '^--- (PASS|FAIL|SKIP): Test[A-Za-z0-9_]+' "$out/baseline.log" | sort | uniq
 grep -E '^\s*--- FAIL' "$out/baseline.log" | head -20
 echo "BASELINE rc=$rc"
 
