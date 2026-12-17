@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `agent-secrets NAME... -- <command>` and `agent-secrets request` take `--replaces GRANT`, which
+  sends `replaces` in `POST /v1/requests`: the broker hands back a successor of `GRANT`, a live
+  grant of the session's own with the same names, `--ttl` and target, that ends later, while
+  `GRANT` stays live. The run form runs its command under the successor, and `request --json`
+  prints its `grant_id`. An id that is no live grant of the session's own is refused `NOT_FOUND`,
+  exit 1, as are the broker's other refusals of a successor (`REQUEST_INVALID`,
+  `GRANT_NEVER_ENDS`, `SUCCESSOR_NOT_LATER`), and an empty `--replaces` exits 2 before anything
+  is asked. The run form's command now holds `CIPHER_GRANT_ID`, the id of the grant it runs under,
+  and `CIPHER_GRANT_EXPIRES_AT`, that grant's end in RFC 3339, empty for a grant that lasts until
+  its session ends; each replaces what the command would inherit there. `NAME=CIPHER_GRANT_ID` and
+  `NAME=CIPHER_GRANT_EXPIRES_AT` exit 2 before anything is asked, and a release that would fill
+  either exits 2 before the command runs. A request without `--replaces` sends the same body as
+  before.
+time: 2026-12-17T20:04:13Z
+custom:
+  Issue: INFRA-3663

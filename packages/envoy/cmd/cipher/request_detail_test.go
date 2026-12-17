@@ -23,7 +23,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 	c, signer, _, _ := renewalSession(t, broker.URL)
 	ctx := context.Background()
 
-	refused, _, err := c.CreateRequest(ctx, signer, []string{"DETAIL_DENIED"}, "need it", nil, "", nil)
+	refused, _, err := c.CreateRequest(ctx, signer, []string{"DETAIL_DENIED"}, "need it", nil, "", nil, nil)
 	if err != nil || refused.State != "denied" || refused.Detail == nil || *refused.Detail != refusedDetail {
 		t.Fatalf("CreateRequest(DETAIL_DENIED) = %+v (detail %v), %v; want it denied with the detail %q",
 			refused, refused.Detail, err, refusedDetail)
@@ -33,7 +33,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 		t.Fatalf("GetRequest(%s) = %+v (detail %v), %v; want it denied with the detail %q",
 			refused.RequestID, read, read.Detail, err, refusedDetail)
 	}
-	unexplained, _, err := c.CreateRequest(ctx, signer, []string{"DENY_ME"}, "need it", nil, "", nil)
+	unexplained, _, err := c.CreateRequest(ctx, signer, []string{"DENY_ME"}, "need it", nil, "", nil, nil)
 	if err != nil || unexplained.State != "denied" || unexplained.Detail != nil {
 		t.Fatalf("CreateRequest(DENY_ME) = %+v (detail %v), %v; want it denied with no detail at all",
 			unexplained, unexplained.Detail, err)
