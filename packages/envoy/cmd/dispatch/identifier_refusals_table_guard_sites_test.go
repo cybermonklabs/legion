@@ -716,7 +716,8 @@ func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) ident
 
 // r4WindowFronts puts on delta, a window's changed rows, what a stack's fronts recorded between two
 // readings of them, before and after (readFronts): each counter's delta, each call log the stack
-// has a front for and the notification stream's new messages, the host each front answers on
+// has a front for and the notification stream's new messages, each mint its GitHub front logged an
+// answer to by after's reading (identifierRequestEffectDelta.Minted), the host each front answers on
 // (endpoints), how the stack signs what it sends (effects), and the window's end at after's
 // reading. A log the stack has no front for stays out of Calls, so a comparison names it not
 // collected rather than reading it as an observed empty log.
@@ -725,7 +726,7 @@ func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifie
 	if err != nil {
 		return err
 	}
-	delta.Probes, delta.Calls, delta.StreamHead = fronts.Probes, fronts.Calls, fronts.StreamHead
+	delta.Probes, delta.Calls, delta.StreamHead, delta.Minted = fronts.Probes, fronts.Calls, fronts.StreamHead, fronts.Minted
 	delta.Endpoints, delta.EffectConfig = endpoints, effects
 	delta.Window.End = after.At
 	return nil

@@ -88,6 +88,10 @@ type identifierIDBinder struct {
 	// of another table on the right, which the value maps above, one pair per value, cannot hold
 	// at once.
 	keys map[string]*identifierKeyPairs
+	// rows holds, by table, each left row key a rule paired with a right row by the two rows'
+	// contents rather than by their keys (identifierEffectContext.pairPartialChanges), which key
+	// resolution takes before a right row of the left key's own value (resolveR4RightRowKey).
+	rows map[string]map[string]string
 }
 
 // identifierKeyPairs is one kind's integer key pairs, one to one.
@@ -175,6 +179,18 @@ func (b *identifierIDBinder) keyMatch(kind, left, right string) bool {
 	}
 	r, held := b.keys[kind].leftToRight[left]
 	return held && r == right
+}
+
+// pairRow records that the left row of table keyed leftKey pairs with the right row keyed
+// rightKey, whatever right row its own key names (rows).
+func (b *identifierIDBinder) pairRow(table, leftKey, rightKey string) {
+	if b.rows == nil {
+		b.rows = map[string]map[string]string{}
+	}
+	if b.rows[table] == nil {
+		b.rows[table] = map[string]string{}
+	}
+	b.rows[table][leftKey] = rightKey
 }
 
 // BindPair records a bijective generated-ID pair tied to its database source.
@@ -310,6 +326,10 @@ type identifierEffectSnapshot struct {
 	// (readIdentifierDocRows), by which the table guard names a compaction that wrote between two
 	// snapshots (identifierCompactionLandings); nil where none were read.
 	DocRows *identifierDocRows `json:"-"`
+	// Minted is, by token, each mint the stack's GitHub front logged an answer to, read with Calls
+	// (captureIdentifierMintedTokens), which each call carrying an installation token is held to on
+	// its own side (identifierOrderConcurrent); nil where the snapshot read no calls.
+	Minted map[string][]identifierMintedToken `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -577,6 +597,12 @@ type identifierComparisonConfig struct {
 	// every rate limit this answer's window records, which each limit's end binds through on its
 	// side (identifierEffectContext.bindRateLimitUntil); a zero wait binds no end.
 	RateLimitWaits [2]time.Duration
+	// PartialCompletions is each partial pull request row the reconcile pass this answer's window
+	// holds completes at once (identifierPartialRow): each row's GitHub calls compare in their
+	// order, the rows' groups of calls as a set by the repository and number each names
+	// (identifierGroupPartialCompletions), and the delivery_changes rows the completions write by
+	// their content, each pair's seq bound one to one (identifierEffectContext.pairPartialChanges).
+	PartialCompletions []identifierPartialRow
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -7822,6 +7848,13 @@ func indexR4TableRows(rows []r4TableRow) (map[string]r4TableRow, string) {
 }
 
 func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
+	if binder != nil {
+		if paired, ok := binder.rows[table][leftKey]; ok {
+			if _, exists := rightByKey[paired]; exists {
+				return paired, true
+			}
+		}
+	}
 	if _, ok := rightByKey[leftKey]; ok {
 		return leftKey, true
 	}
@@ -11549,6 +11582,10 @@ type identifierRequestEffectDelta struct {
 	// its own registration line (identifierWindowProcesses), whose start the window's calls may
 	// hold (identifierStartReadingApart).
 	Launched int `json:",omitempty"`
+	// Minted is, by token, each mint the stack's GitHub front had logged an answer to by the
+	// window's last reading of its calls (identifierEffectSnapshot.Minted), which each call carrying
+	// an installation token is held to on its own side (identifierOrderConcurrent).
+	Minted map[string][]identifierMintedToken `json:",omitempty"`
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -11579,6 +11616,7 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		Window: identifierTimeWindow{Start: before.At, End: after.At}, StreamHead: before.Probes["nats_stream_head"],
 		Transactions: identifierXactWindow{Before: before.XactEnd, After: after.XactStart},
 		FillTokens:   map[string]string{"before": before.FillToken, "after": after.FillToken},
+		Minted:       after.Minted,
 	}
 	for _, row := range before.Rows["delivery_changes"].Rows {
 		if seq, err := strconv.ParseInt(string(row["seq"]), 10, 64); err == nil && seq > d.DeliveryChangesSeqBefore {
@@ -15046,6 +15084,55 @@ func identifierEffectBindings(path, member string, left, right any, cfg identifi
 	}
 }
 
+// pairPartialChanges pairs the delivery_changes rows the partial completions of the window's pass
+// wrote (identifierComparisonConfig.PartialCompletions) by their contents, as pairRows pairs rows
+// alike once their generated values are set aside (rowSignature), and binds each pair's seq one to
+// one (identifierBindRowIdentity), over the right row whose seq is the left row's own
+// (identifierIDBinder.rows): the completions run at once, and each draws its row's seq as it
+// commits (identifierPartialCompletionsSource), so each side's seqs follow the order its
+// completions ended in. A row of a repository and number no completion names, and a group of rows
+// alike that the two sides hold unequally many of, keep the pairing their keys give them.
+func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonResult) {
+	completions := c.cfg.PartialCompletions
+	if len(completions) == 0 {
+		return
+	}
+	const table = "delivery_changes"
+	written := func(row r4TableRow) bool {
+		image := identifierRowImage(row)
+		ref, _ := image["ref"].(string)
+		return image["kind"] == "pull_request" && slices.ContainsFunc(completions, func(p identifierPartialRow) bool {
+			return image["repo"] == p.Repo && ref == strconv.Itoa(p.Number)
+		})
+	}
+	groups := func(rows []r4TableRow, left bool) map[string][]r4TableRow {
+		out := map[string][]r4TableRow{}
+		for _, row := range rows {
+			if written(row) {
+				sig := c.rowSignature(table, row, left)
+				out[sig] = append(out[sig], row)
+			}
+		}
+		return out
+	}
+	lGroups, rGroups := groups(c.left.Tables[table], true), groups(c.right.Tables[table], false)
+	for _, sig := range slices.Sorted(maps.Keys(lGroups)) {
+		ls, rs := lGroups[sig], rGroups[sig]
+		if len(ls) != len(rs) || !identifierSortBySerialKey(ls) || !identifierSortBySerialKey(rs) {
+			continue
+		}
+		for i := range ls {
+			records, _ := identifierBindRowIdentity(table, ls[i], rs[i], c.binder)
+			if records == nil && ls[i].Key != rs[i].Key {
+				continue
+			}
+			c.binder.pairRow(table, ls[i].Key, rs[i].Key)
+			res.Bindings = append(res.Bindings, records...)
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, ls[i].Key), Kind: "partial-completion-change", Source: identifierPartialCompletionsSource})
+		}
+	}
+}
+
 // pairRows pairs each row one side's request stored with the row the other side's request stored
 // in its place, where no key or binding pairs them yet, and binds the identity (primary key) of
 // each pair: a row is its own identity's source. Rows pair where their contents agree once each
@@ -15708,10 +15795,13 @@ func identifierCallKindUnder(spec identifierConcurrentCalls, call map[string]any
 // interleaving and each in its own order, with every call counted. It answers too each call the
 // spec refuses: one of neither goroutine's kinds (identifierConcurrentCalls.Beside, BesideRest,
 // Pass), a call of a Sequence out of its order or before a call of each Shared identity, and,
-// where the spec names a Mint, a call carrying an installation token that no mint before it in the
-// log answered (answered_token, githubProxyCall.Answered). A mint's answered token leaves the call
-// it orders: the tokens bind by the calls that carry them (identifierPairMints).
-func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) ([]map[string]any, []identifierStrayCall) {
+// where the spec names a Mint, a call carrying an installation token its side does not account for
+// (identifierTokenOwn), against the mints before it in the log (answered_token,
+// githubProxyCall.Answered) and the mints its side's front logged (minted). Every other call
+// carrying a token compares with that token written as one placeholder (identifierWithOwnToken),
+// and a mint's answered token leaves the call it orders: each side's tokens are judged on that side
+// alone, since the client's mints race (identifierPairMints) and the two sides' races differ.
+func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls, minted map[string][]identifierMintedToken) ([]map[string]any, []identifierStrayCall) {
 	out := slices.Clone(calls)
 	rank := func(call map[string]any) int { return identifierRankIn(spec.Sequence, call) }
 	shared := func(call map[string]any) int { return identifierRankIn(spec.Shared, call) }
@@ -15733,20 +15823,24 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 	if spec.Apart {
 		var stray []identifierStrayCall
 		last := -1
-		answered := map[string]bool{}
+		answered := map[string]map[string]any{}
 		sharedSeen := make([]bool, len(spec.Shared))
 		for i, call := range calls {
 			path, _ := call["escaped_path"].(string)
 			beside := spec.BesideRest && !onPath(call) || identifierRankIn(spec.Pass, call) >= 0 || slices.ContainsFunc(spec.Beside, func(kind identifierCallKind) bool {
 				return call["method"] == kind.Method && strings.HasPrefix(path, kind.PathPrefix)
 			})
-			if token := identifierInstallationToken(call); spec.Mint.Path != "" && token != "" && !answered[token] {
-				stray = append(stray, identifierStrayCall{i, "call carrying an installation token no mint of its side answered before it"})
+			if token := identifierInstallationToken(call); spec.Mint.Path != "" && token != "" {
+				if detail := identifierTokenOwn(call, answered[token], minted[token]); detail != "" {
+					stray = append(stray, identifierStrayCall{i, detail})
+				} else {
+					out[i] = identifierWithOwnToken(call)
+				}
 			}
 			switch {
 			case spec.Mint.matches(call):
 				if token, _ := call["answered_token"].(string); token != "" {
-					answered[token] = true
+					answered[token] = call
 				}
 			case shared(call) >= 0:
 				sharedSeen[shared(call)] = true
@@ -15810,22 +15904,22 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 // identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
 // identifierOrderConcurrent ordered them, of one window the spec applies to on both, and answers
 // the two logs with the mints past the fewer side's count taken out. Token minting collapses no
-// concurrent callers (githubapp/client.go:1200-1271 at B b8d58194 and H): each goroutine that finds
-// no live token mints one, so a side holds at least one mint and at most one for each goroutine
-// that carried an installation token, the Sequence's and the other's, whatever the other side
-// holds, and none where no goroutine carried one (a webhook redelivery sweep reads with the App's
-// JSON Web Token alone: DeliveryPage reads each page with it, githubapp/deliveries.go:63-74). A
-// mint past the fewer side's count, with no partner on the other side, must be its side's first
-// mint again but for its receipt time and its App JSON Web Token, which must verify under the
-// side's App key and be live across the side's window (identifierSameMint); the rest pair in their
-// order with the other side's, their tokens held by the signed-credential binding. The installation
-// tokens each pair of calls at one place carries then bind as a generated pair, one to one, so a
-// call carrying a token compares with the other side's call carrying its pair and with no other
-// (identifierEmbeddedBoundIDs): a pair binds by the calls that carry it rather than by the mints'
-// order, which is the two goroutines' interleaving. Only a mint the stand-in answered
-// (identifierMintAnswered) is held so: a refused mint answers no token, so it stays with the other
-// calls, compared by count and content in its order.
-func identifierPairMints(spec identifierConcurrentCalls, left, right []map[string]any, keys map[string]*rsa.PublicKey, lWin, rWin identifierTimeWindow, binder *identifierIDBinder, res *identifierComparisonResult) ([]map[string]any, []map[string]any) {
+// concurrent callers (githubapp/client.go:1184-1256 at W 6cece6d2, :1200-1272 at B b8d58194 and
+// H): each goroutine that finds no live token mints one, carries that fresh token on the call that
+// asked for it, and writes it over the cached token every later call reads, so a side holds at
+// least one mint and at most one for each goroutine that carried an installation token, the
+// Sequence's and the other's, whatever the other side holds, and none where no goroutine carried
+// one (a webhook redelivery sweep reads with the App's JSON Web Token alone: DeliveryPage reads
+// each page with it, githubapp/deliveries.go:63-74). A mint past the fewer side's count, with no
+// partner on the other side, must be its side's first mint again but for its receipt time and its
+// App JSON Web Token, which must verify under the side's App key and be live across the side's
+// window (identifierSameMint); the rest pair in their order with the other side's, their App JSON
+// Web Tokens held by the signed-credential binding. The installation tokens the calls carry pair
+// with nothing: one side's race can hand one token to both goroutines while the other's hands each
+// its own, so each side's are judged on that side alone (identifierTokenOwn). Only a mint the
+// stand-in answered (identifierMintAnswered) is held so: a refused mint answers no token, so it
+// stays with the other calls, compared by count and content in its order.
+func identifierPairMints(spec identifierConcurrentCalls, left, right []map[string]any, keys map[string]*rsa.PublicKey, lWin, rWin identifierTimeWindow, res *identifierComparisonResult) ([]map[string]any, []map[string]any) {
 	at := "effect:" + spec.Log + "-calls"
 	answered := func(call map[string]any) bool { return spec.Mint.matches(call) && identifierMintAnswered(call) }
 	mints := func(calls []map[string]any) int {
@@ -15869,17 +15963,91 @@ func identifierPairMints(spec identifierConcurrentCalls, left, right []map[strin
 		}
 		return kept
 	}
-	left, right = trim("left", left, lMints, lWin), trim("right", right, rMints, rWin)
-	for i := range min(len(left), len(right)) {
-		l, r := identifierInstallationToken(left[i]), identifierInstallationToken(right[i])
-		if l == "" || r == "" {
+	return trim("left", left, lMints, lWin), trim("right", right, rMints, rWin)
+}
+
+// idRefGitHubInstallationID is the installation every GitHub stand-in of the harness answers each
+// installation lookup and listing with.
+const idRefGitHubInstallationID = int64(1)
+
+// identifierMintedToken is one mint a GitHub front logged an answer to, as the token the answer
+// carried keys it (identifierEffectSnapshot.Minted): the installation the mint's path names
+// (identifierMintInstallation), when the front received the mint, and the expiry the answer carried,
+// zero where it carried none the front could read.
+type identifierMintedToken struct {
+	Installation    int64
+	Minted, Expires time.Time
+}
+
+// identifierMintInstallation is the installation a mint's escaped path names
+// (identifierInstallationMint), 0 where its segment is no installation id.
+func identifierMintInstallation(path string) int64 {
+	id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/app/installations/"), "/access_tokens"), 10, 64)
+	return id
+}
+
+// identifierTokenOwn is "" where the installation token call carries is one its side's stand-in
+// answered, before call, to a mint of installation idRefGitHubInstallationID, and had not expired
+// when call reached its front, and otherwise why it is not. mint is the last mint before call in
+// its side's log whose answer carried the token, nil where none did, and minted is each mint its
+// side's front logged an answer of the token to, of which mint's own is the one the front received
+// at mint's received_at: a prepared stand-in answers every mint with one token
+// (identifier_refusals_r4_prepared_arch_e2e_test.go:124, _ci_e2e_test.go:193,
+// _last_error_e2e_test.go:150). A front sees no installation in a call that is not a mint, but
+// every GitHub stand-in of the harness answers each installation lookup and listing with
+// installation 1 (r4NativeStartGitHubStandIn, identifier_refusals_r4_native_github_e2e_test.go:144-150
+// and :158-165; identifier_refusals_r4_prepared_arch_e2e_test.go:107-109,
+// _ci_e2e_test.go:178-186 and _last_error_e2e_test.go:144-146; startIdentifierGitHubStandIn,
+// identifier_refusals_e2e_test.go:2450-2459), so a token is that installation's where the mint that
+// answered it is POST /app/installations/1/access_tokens.
+func identifierTokenOwn(call, mint map[string]any, minted []identifierMintedToken) string {
+	if mint == nil {
+		return "call carrying an installation token no mint of its side answered before it"
+	}
+	at := identifierCallReceivedAt(mint)
+	i := slices.IndexFunc(minted, func(m identifierMintedToken) bool { return !at.IsZero() && m.Minted.Equal(at) })
+	received := identifierCallReceivedAt(call)
+	switch {
+	case i < 0 || minted[i].Expires.IsZero():
+		return "call carrying an installation token whose expiry its side's front did not log"
+	case minted[i].Installation != idRefGitHubInstallationID:
+		return "call carrying an installation token that a mint of another installation answered"
+	case received.IsZero():
+		return "call carrying an installation token with no time its front received it"
+	case !received.Before(minted[i].Expires):
+		return "call carrying an installation token that had expired when its front received it"
+	}
+	return ""
+}
+
+// identifierOwnTokenPlaceholder is the credential every call carrying an installation token its
+// side accounts for (identifierTokenOwn) compares under, on both sides.
+const identifierOwnTokenPlaceholder = "<installation token its side's mint answered before it>"
+
+// identifierWithOwnToken is a copy of call with the installation token its Authorization carries
+// written as identifierOwnTokenPlaceholder. The log's call, and the headers and values it shares
+// with the window's delta, stay as they are.
+func identifierWithOwnToken(call map[string]any) map[string]any {
+	out := maps.Clone(call)
+	headers, _ := call["headers"].(map[string]any)
+	headers = maps.Clone(headers)
+	for name, values := range headers {
+		list, _ := values.([]any)
+		if !strings.EqualFold(name, "Authorization") || len(list) == 0 {
 			continue
 		}
-		if err := binder.BindPair(l, r, "installation token each side's mint answered, carried by one pair of calls"); err != nil {
-			res.differ(fmt.Sprintf("%s[%d]: %v", at, i, err), identifierGeneratedFact("minted-token", fmt.Sprintf("%s[%d].headers.Authorization[0]", at, i), "carried tokens do not pair one to one", l, r))
+		credential := identifierOwnTokenPlaceholder
+		if first, _ := list[0].(string); first != "" {
+			if scheme, _ := identifierSplitCredential(first); scheme != "" {
+				credential = scheme + " " + credential
+			}
 		}
+		list = slices.Clone(list)
+		list[0] = credential
+		headers[name] = list
 	}
-	return left, right
+	out["headers"] = headers
+	return out
 }
 
 // identifierMintAnswered is whether the stand-in answered call, a mint, with a token: a 2xx status,
@@ -16062,6 +16230,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.leaveOutSignInRefreshes(res)
 	ctx.judgeOwedSeqs(res)
 	left, right = ctx.left, ctx.right
+	ctx.pairPartialChanges(res)
 	ctx.pairRows(res)
 	ctx.pairOwnProofs(res)
 	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}, effect: ctx}
@@ -16104,13 +16273,14 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 			name     string
 			calls    map[string][]map[string]any
 			launched int
-		}{{"left", leftCalls, left.Launched}, {"right", rightCalls, right.Launched}} {
+			minted   map[string][]identifierMintedToken
+		}{{"left", leftCalls, left.Launched, left.Minted}, {"right", rightCalls, right.Launched, right.Minted}} {
 			calls, ok := side.calls[spec.Log]
 			if !ok || spec.Launched && side.launched != 1 {
 				continue
 			}
 			applied++
-			ordered, stray := identifierOrderConcurrent(calls, spec)
+			ordered, stray := identifierOrderConcurrent(calls, spec, side.minted)
 			side.calls[spec.Log] = ordered
 			for _, call := range stray {
 				at := fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, call.Index)
@@ -16123,7 +16293,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 		if applied == 2 && spec.Mint.Path != "" {
 			lCalls, rCalls := leftCalls[spec.Log], rightCalls[spec.Log]
-			leftCalls[spec.Log], rightCalls[spec.Log] = identifierPairMints(spec, lCalls, rCalls, cfg.Effects.TokenKeys, lWin, rWin, binder, res)
+			leftCalls[spec.Log], rightCalls[spec.Log] = identifierPairMints(spec, lCalls, rCalls, cfg.Effects.TokenKeys, lWin, rWin, res)
 			// The log's front counts every request it took, the mints that left the pairing among
 			// them.
 			probe := spec.Log + "_requests"
@@ -16137,6 +16307,14 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		if applied > 0 {
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
 		}
+	}
+	if len(cfg.PartialCompletions) > 0 {
+		for _, side := range []map[string][]map[string]any{leftCalls, rightCalls} {
+			if calls, ok := side["github"]; ok {
+				side["github"] = identifierGroupPartialCompletions(calls, cfg.PartialCompletions)
+			}
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:github-calls", Kind: "concurrent-set", Source: identifierPartialCompletionsSource})
 	}
 	ctx.lCalls, ctx.rCalls = leftCalls, rightCalls
 	ctx.assignPublishes(res)
@@ -16713,8 +16891,9 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 // or the pass may send, is a group of its own (identifierInstallationMint): token minting collapses
 // no concurrent callers, so either goroutine that finds no live token mints, and each side's mints
 // are held as identifierPairMints holds them. Each call carrying an installation token must carry
-// one that a mint of its side answered before it, and the two sides' tokens pair one to one
-// through the calls that carry them. A window that launched no process, or more than one, keeps its
+// one that a mint of its side answered before it, of the installation every stand-in names and
+// live at the call (identifierTokenOwn), and then compares with its token as one placeholder on both
+// sides (identifierWithOwnToken). A window that launched no process, or more than one, keeps its
 // calls in one order, so a periodic reading inside it differs by its place, beside the window's own
 // failure where it reaches a process's next reading (r4WindowReachesRateReading).
 var identifierStartReadingApart = identifierConcurrentCalls{
@@ -16736,6 +16915,69 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 // identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1233
 // at B b8d58194 and H), whose answer's token a GitHub front logs beside it (answered_token).
 var identifierInstallationMint = identifierCallIdentity{http.MethodPost, "/app/installations/*/access_tokens", ""}
+
+// identifierPartialRow is a partial delivery_pull_requests row, by its repository and number, that
+// a reconcile pass completes beside the others it lists (identifierComparisonConfig.PartialCompletions).
+// reconcilePartialPullRequests completes them through boundedFanOut, up to eight at once
+// (identifierPartialCompletionsSource), and each completion, completePartialPullRequest
+// (delivery/reconcile.go:819-856 at H, :832-869 at W 6cece6d2 and B b8d58194), makes its own
+// GitHub calls in one order: FetchPullRequest's RepositoryToken looks the repository's installation
+// up, GET /repos/<repo>/installation with the App's JSON Web Token, unless the process's repository
+// cache holds it (delivery/github_prs.go:123 at B and H, :120 at W; githubapp/client.go:741-746 and
+// :713 at B and H, :725-730 and :697 at W), and mints a token unless one is cached, which the start
+// reading's Mint group takes (identifierStartReadingApart); it then reads GET
+// /repos/<repo>/pulls/<number> (github_prs.go:177 at B and H, :174 at W) and, once that answers,
+// GET /repos/<repo>/pulls/<number>/commits?per_page=1 (:131 at B and H, :128 at W); and a merged
+// pull request's completePullRequest pages GET /repos/<repo>/pulls/<number>/commits?per_page=100
+// (delivery/intake.go:1122 at B and H, :995 at W). Its write of the row, MarkPullRequestUnfetchable
+// (delivery/store.go:540-547 at H, :522-529 at W and B) or UpsertPullRequest, logs one
+// delivery_changes row of kind pull_request naming the row's repository and, as ref, its number
+// (store/migrations/20261203200310_pull_request_attribution_tried.up.sql:40-52, the same at W, B
+// and H).
+type identifierPartialRow struct {
+	Repo   string
+	Number int
+}
+
+// owns reports whether a call of escaped path is one the row's completion makes: its repository's
+// installation lookup, or a read of its pull request or below it.
+func (p identifierPartialRow) owns(path string) bool {
+	pull := "/repos/" + p.Repo + "/pulls/" + strconv.Itoa(p.Number)
+	return path == "/repos/"+p.Repo+"/installation" || path == pull || strings.HasPrefix(path, pull+"/")
+}
+
+// identifierPartialCompletionsSource cites the code that completes a pass's partial rows at once,
+// and that orders their delivery_changes rows as they commit.
+const identifierPartialCompletionsSource = "delivery/reconcile.go:617 completes each partial row through boundedFanOut (:573-586) at reconcilePartialConcurrency 8 (:598) at H, :630 (:586-599, :611) at W 6cece6d2 and B b8d58194; each completion's delivery_changes row draws its seq under the change log's lock as its transaction commits (store/migrations/0100_delivery_changes.up.sql:31-38, delivery/changes.go:76-80, the same at W, B and H)"
+
+// identifierGroupPartialCompletions answers calls, one side's GitHub log, with the calls each row of
+// rows owns (identifierPartialRow.owns) taken out and put back, at the first of them, as one group
+// for each row, in the order of the rows' repositories and numbers, each group's calls in their
+// order, and the log's other calls from there on after them in their order: the completions run at
+// once, so only the order of each one's own calls is its code's.
+func identifierGroupPartialCompletions(calls []map[string]any, rows []identifierPartialRow) []map[string]any {
+	rows = slices.SortedFunc(slices.Values(rows), func(a, b identifierPartialRow) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
+	})
+	owner := func(call map[string]any) int {
+		path, _ := call["escaped_path"].(string)
+		return slices.IndexFunc(rows, func(row identifierPartialRow) bool { return row.owns(path) })
+	}
+	first := slices.IndexFunc(calls, func(call map[string]any) bool { return owner(call) >= 0 })
+	if first < 0 {
+		return calls
+	}
+	groups := make([][]map[string]any, len(rows))
+	var rest []map[string]any
+	for _, call := range calls[first:] {
+		if i := owner(call); i >= 0 {
+			groups[i] = append(groups[i], call)
+		} else {
+			rest = append(rest, call)
+		}
+	}
+	return slices.Concat(calls[:first], slices.Concat(groups...), rest)
+}
 
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
 // iss claim and kid header name (identifierTokenKeyName).
@@ -17782,12 +18024,18 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		return &identifierRequestEffectDelta{Tables: tables, Probes: map[string]int64{}, Calls: calls, Window: win, StreamHead: head, Endpoints: endpoints}
 	}
-	equal := func(l, r *identifierRequestEffectDelta, cfg identifierComparisonConfig) bool {
+	compared := func(l, r *identifierRequestEffectDelta, cfg identifierComparisonConfig) identifierComparisonResult {
 		cfg.Mode = compareWToB
 		answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
 			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
 		}
-		return compareIdentifierAnswersUnrecorded(answer(l), answer(r), cfg).Equal
+		return compareIdentifierAnswersUnrecorded(answer(l), answer(r), cfg)
+	}
+	equal := func(l, r *identifierRequestEffectDelta, cfg identifierComparisonConfig) bool {
+		return compared(l, r, cfg).Equal
+	}
+	failsAs := func(res identifierComparisonResult, detail string) bool {
+		return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, detail) })
 	}
 	header := func(pairs ...string) map[string]any {
 		out := map[string]any{}
@@ -18250,9 +18498,27 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		pull := func(token string) map[string]any {
 			return gh(http.MethodGet, "/repos/acme/deploy/pulls/1", "", "Bearer "+token)
 		}
+		// Each call reaches its front inside its side's window, in the log's order, and each answered
+		// mint's token is the installation's its path names and lasts an hour past the window's end,
+		// as a front logs them; a case that judges either gives the call a received_at, or the delta a
+		// minted map, of its own.
 		reads := func(win identifierTimeWindow, launched int, calls ...map[string]any) *identifierRequestEffectDelta {
-			d := delta(win, 0, nil, map[string][]map[string]any{"github": calls}, nil)
-			d.Launched, d.Probes["github_requests"] = launched, int64(len(calls))
+			stamped := make([]map[string]any, len(calls))
+			minted := map[string][]identifierMintedToken{}
+			for i, call := range calls {
+				stamped[i] = maps.Clone(call)
+				if _, own := call["received_at"]; !own {
+					stamped[i]["received_at"] = win.Start.Add(time.Duration(i+1) * 10 * time.Millisecond).Format(time.RFC3339Nano)
+				}
+				if token, _ := call["answered_token"].(string); token != "" && identifierMintAnswered(call) {
+					path, _ := call["escaped_path"].(string)
+					minted[token] = append(minted[token], identifierMintedToken{
+						Installation: identifierMintInstallation(path), Minted: identifierCallReceivedAt(stamped[i]), Expires: win.End.Add(time.Hour),
+					})
+				}
+			}
+			d := delta(win, 0, nil, map[string][]map[string]any{"github": stamped}, nil)
+			d.Launched, d.Probes["github_requests"], d.Minted = launched, int64(len(calls)), minted
 			return d
 		}
 		cfg := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}}}
@@ -18265,7 +18531,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		// order they interleave, and each side's tokens are its own stand-in's.
 		native := reads(lWin, 1, list, app, mint("ghs_r4_1"), mint("ghs_r4_2"), repos("ghs_r4_1"), install, pull("ghs_r4_2"), workflows("ghs_r4_1"), rate("ghs_r4_1"))
 		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_8"), rate("ghs_r4_8")), cfg) {
-			t.Fatal("each side's tokens, paired by the calls that carry them, must compare equal whatever order the mints came in")
+			t.Fatal("each side's own tokens must compare equal whatever order the mints came in")
 		}
 		// A pass lists the installations and reads the App as the reading does, and lists the
 		// installation's repositories: the shared calls compare as a group whatever their place.
@@ -18306,11 +18572,12 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		keyed.Effects.TokenKeys = map[string]*rsa.PublicKey{
 			identifierTokenKeyName(appIssuer, ""): &appKey.PublicKey, identifierTokenKeyName(otherIssuer, ""): &issuerKey.PublicKey,
 		}
-		mintAs := func(path, auth string) map[string]any {
+		mintFor := func(token, path, auth string) map[string]any {
 			call := gh(http.MethodPost, path, "", auth)
-			call["answered_token"] = tok
+			call["answered_token"] = token
 			return call
 		}
+		mintAs := func(path, auth string) map[string]any { return mintFor(tok, path, auth) }
 		const installationMint = "/app/installations/1/access_tokens"
 		lMint, rMint := mintAs(installationMint, signed(appKey, appIssuer, lWin.Start)), mintAs(installationMint, signed(appKey, appIssuer, rWin.Start))
 		raced := func(extra ...map[string]any) *identifierRequestEffectDelta {
@@ -18334,6 +18601,20 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
+		// One side's reading and pass raced to one mint and carry its token, while the other's each
+		// minted and carry their own.
+		once := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+			return reads(win, 1, install, list, app, mintFor("ghs_r4_1", installationMint, signed(appKey, appIssuer, win.Start)),
+				repos("ghs_r4_1"), pull("ghs_r4_1"), workflows("ghs_r4_1"), rate("ghs_r4_1"))
+		}
+		twice := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+			return reads(win, 1, list, mintFor("ghs_r4_7", installationMint, signed(appKey, appIssuer, win.Start)), install, app,
+				mintFor("ghs_r4_8", installationMint, signed(appKey, appIssuer, win.Start.Add(time.Second))),
+				repos("ghs_r4_7"), pull("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_7"))
+		}
+		if !equal(once(lWin), twice(rWin), keyed) || !equal(twice(lWin), once(rWin), keyed) {
+			t.Error("one side's one mint, whose token both goroutines carry, must compare equal with the other's two, each goroutine carrying its own")
+		}
 		if equal(reads(lWin, 1, install, list, app, mint(tok)), reads(rWin, 1, list, install, app, mint(tok)), cfg) {
 			t.Error("a mint in a window whose goroutines carried no installation token must fail")
 		}
@@ -18350,12 +18631,55 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
-		for name, r := range map[string]*identifierRequestEffectDelta{
-			"a-call-carrying-the-other-side's-token": reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_1"), workflows("ghs_r4_8"), rate("ghs_r4_8")),
-			"one-token-paired-with-two":              reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_8")),
+		if res := compared(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_1"), workflows("ghs_r4_8"), rate("ghs_r4_8")), cfg); !failsAs(res, "no mint of its side answered before it") {
+			t.Errorf("a-call-carrying-the-other-side's-token: must fail as a call carrying a token no mint of its side answered: %v", res.Differences)
+		}
+		// The client's mints have no single flight (githubapp/client.go:1184-1256 at W 6cece6d2,
+		// :1200-1272 at B b8d58194 and H): a goroutine carries the token it minted on the call that
+		// asked and the other the token cached last, so one goroutine's calls can carry each of two
+		// tokens, in whatever order the two raced on that side.
+		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_8")), cfg) {
+			t.Error("one-token-paired-with-two: each side's own tokens, whichever calls carry them, must compare equal")
+		}
+		// Each control holds both sides alike, so only its side's own judgment of its tokens fails it.
+		for name, tc := range map[string]struct {
+			side   func(win identifierTimeWindow) *identifierRequestEffectDelta
+			detail string
+		}{
+			"a-token-a-mint-of-installation-2-answered": {func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				return reads(win, 1, install, list, app, mintFor(tok, "/app/installations/2/access_tokens", jwt), repos(tok), pull(tok), workflows(tok), rate(tok))
+			}, "a mint of another installation answered"},
+			"a-token-whose-expiry-is-before-the-call's-received-at": {func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				d := reads(win, 1, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok))
+				for _, mints := range d.Minted {
+					for i := range mints {
+						mints[i].Expires = win.Start
+					}
+				}
+				return d
+			}, "had expired when its front received it"},
+			"a-token-whose-expiry-the-minted-map-lacks": {func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				d := reads(win, 1, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok))
+				for _, mints := range d.Minted {
+					for i := range mints {
+						mints[i].Expires = time.Time{}
+					}
+				}
+				return d
+			}, "whose expiry its side's front did not log"},
+			"a-token-the-minted-map-lacks": {func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				d := reads(win, 1, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok))
+				d.Minted = nil
+				return d
+			}, "whose expiry its side's front did not log"},
+			"a-call-carrying-a-token-with-no-received-at": {func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				unreceived := pull(tok)
+				unreceived["received_at"] = ""
+				return reads(win, 1, install, list, app, mint(tok), repos(tok), unreceived, workflows(tok), rate(tok))
+			}, "with no time its front received it"},
 		} {
-			if equal(native, r, cfg) {
-				t.Errorf("%s: must fail", name)
+			if res := compared(tc.side(lWin), tc.side(rWin), cfg); !failsAs(res, tc.detail) {
+				t.Errorf("%s: must fail as a call carrying an installation token %s: %v", name, tc.detail, res.Differences)
 			}
 		}
 		if equal(l, reads(rWin, 1, install, list, app, repos(tok), pull(tok), workflows(tok), rate(tok)), cfg) {
@@ -18406,6 +18730,60 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			if equal(calls(lWin), calls(rWin), cfg) {
 				t.Errorf("%s: must fail, though both sides made it", name)
 			}
+		}
+	})
+
+	t.Run("a-pass's-partial-completions-compare-each-row's-calls-in-their-order-and-the-changes-they-write-by-content", func(t *testing.T) {
+		const fetched, deleted = "acme/r4prunfetch", "acme/r4deletedrepo"
+		const app, token = "Bearer app-jwt", "Bearer installation-token"
+		gh := func(path string, status int, auth string) map[string]any {
+			return identifierProbeCall(http.MethodGet, path, status, &identifierCapturedRequest{Host: "h", EscapedPath: path, RequestURI: path, Header: header("Authorization", auth)})
+		}
+		before, after := gh("/installation/repositories", http.StatusOK, token), gh("/repos/"+fetched+"/actions/workflows/ci.yml/runs", http.StatusOK, token)
+		fetchedInstall, fetchedPull := gh("/repos/"+fetched+"/installation", http.StatusOK, app), gh("/repos/"+fetched+"/pulls/9042", http.StatusNotFound, token)
+		deletedInstall := gh("/repos/"+deleted+"/installation", http.StatusNotFound, app)
+		merged := start.Add(-30 * time.Minute).Format(time.RFC3339)
+		change := func(win identifierTimeWindow, seq int, repo, ref string) r4TableRow {
+			return r4TableRow{Key: fmt.Sprintf("seq=%d", seq), Columns: map[string]any{
+				"operation": "added",
+				"after": map[string]any{
+					"seq": json.Number(strconv.Itoa(seq)), "at": win.Start.Add(500 * time.Millisecond).Format(time.RFC3339Nano),
+					"kind": "pull_request", "run_kind": nil, "repo": repo, "ref": ref, "t_old": merged, "t_new": merged,
+				},
+			}}
+		}
+		pass := func(win identifierTimeWindow, calls []map[string]any, changes ...r4TableRow) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{"github": calls}, map[string][]r4TableRow{"delivery_changes": changes})
+			d.Probes["github_requests"] = int64(len(calls))
+			return d
+		}
+		inOrder := []map[string]any{before, fetchedInstall, fetchedPull, deletedInstall, after}
+		swapped := []map[string]any{before, deletedInstall, fetchedInstall, fetchedPull, after}
+		cfg := identifierComparisonConfig{PartialCompletions: []identifierPartialRow{{fetched, 9042}, {deleted, 9043}}}
+		l := pass(lWin, inOrder, change(lWin, 4, fetched, "9042"), change(lWin, 5, deleted, "9043"))
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"one-order":                          pass(rWin, inOrder, change(rWin, 4, fetched, "9042"), change(rWin, 5, deleted, "9043")),
+			"the-groups-in-the-other-order":      pass(rWin, swapped, change(rWin, 4, fetched, "9042"), change(rWin, 5, deleted, "9043")),
+			"one-group-amid-the-other":           pass(rWin, []map[string]any{before, fetchedInstall, deletedInstall, fetchedPull, after}, change(rWin, 4, fetched, "9042"), change(rWin, 5, deleted, "9043")),
+			"the-changes-in-the-other-seq-order": pass(rWin, inOrder, change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9042")),
+			"both-in-the-other-order":            pass(rWin, swapped, change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9042")),
+		} {
+			if res := compared(l, r, cfg); !res.Equal {
+				t.Errorf("%s: must compare equal: %v", name, res.Differences)
+			}
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"one-group's-own-calls-in-the-other-order": pass(rWin, []map[string]any{before, deletedInstall, fetchedPull, fetchedInstall, after}, change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9042")),
+			"one-extra-call-for-one-row": pass(rWin, []map[string]any{before, deletedInstall, fetchedInstall, fetchedPull, gh("/repos/"+fetched+"/pulls/9042/commits", http.StatusOK, token), after},
+				change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9042")),
+			"a-change-of-another-ref": pass(rWin, swapped, change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9044")),
+		} {
+			if equal(l, r, cfg) {
+				t.Errorf("%s: must fail", name)
+			}
+		}
+		if equal(l, pass(rWin, swapped, change(rWin, 4, deleted, "9043"), change(rWin, 5, fetched, "9042")), identifierComparisonConfig{}) {
+			t.Error("a window that names no partial completions must keep its calls' and its changes' one order")
 		}
 	})
 

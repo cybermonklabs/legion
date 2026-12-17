@@ -117,7 +117,6 @@ const (
 	idRefGitHubOwner          = "acme"
 	idRefGitHubRepo           = "widgets"
 	idRefGitHubFullRepo       = "acme/widgets"
-	idRefGitHubInstallationID = int64(1)
 	idRefGitHubBranch         = "main"
 	idRefGitHubCommit         = "1111111111111111111111111111111111111111"
 	idRefGitHubRollbackCommit = "2222222222222222222222222222222222222222"
@@ -1048,8 +1047,10 @@ type githubProxyCall struct {
 
 	Request *identifierCapturedRequest `json:"-"`
 	// Answered is the token a mint's answer carried (identifierInstallationMint), which a
-	// comparison holds each call carrying a token to (identifierOrderConcurrent).
-	Answered string `json:"-"`
+	// comparison holds each call carrying a token to (identifierOrderConcurrent), and Expires the
+	// expiry that answer carried, zero where it carried none the front could read.
+	Answered string    `json:"-"`
+	Expires  time.Time `json:"-"`
 	// Connection is how the call reached the front that logged it (r4ServeGitHubFront).
 	Connection identifierCallConnection `json:"-"`
 }
@@ -1442,6 +1443,7 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 	}
 	if calls {
 		snap.Calls = captureIdentifierProbeCalls(probes)
+		snap.Minted = captureIdentifierMintedTokens(probes)
 	}
 	return snap, nil
 }
@@ -8390,6 +8392,26 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 	}
 	if probes.AgentRelay != nil {
 		out["agent-relay"] = probes.AgentRelay.calls()
+	}
+	return out
+}
+
+// captureIdentifierMintedTokens is, by token, each mint probes' GitHub front logged an answer to
+// (githubProxyCall.Answered), with the installation its path names, the time the front received it
+// and the expiry the answer carried (identifierMintedToken); nil where probes have no GitHub log.
+func captureIdentifierMintedTokens(probes *identifierExternalProbes) map[string][]identifierMintedToken {
+	if probes == nil || probes.GitHubRequests == nil {
+		return nil
+	}
+	probes.githubMu.Lock()
+	defer probes.githubMu.Unlock()
+	out := map[string][]identifierMintedToken{}
+	for _, call := range probes.githubCalls {
+		if call.Answered != "" {
+			out[call.Answered] = append(out[call.Answered], identifierMintedToken{
+				Installation: identifierMintInstallation(call.Path), Minted: call.Connection.Received, Expires: call.Expires,
+			})
+		}
 	}
 	return out
 }

@@ -931,12 +931,12 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 }
 
 // r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
-// each call on the probes probesOf answers as the call arrives, a token mint's with the token its
-// answer carried (githubProxyCall.Answered), which the call log holds no other way, and each with
-// the process's connection it arrived on (githubProxyCall.Connection), which only the front sees:
-// the stand-in reads each call on a connection of the front's own. A call that arrives while it
-// answers none is refused with 502, so no process's call goes unlogged. The front is one of
-// r4GitHubFronts while it serves.
+// each call on the probes probesOf answers as the call arrives, a token mint's with the token and
+// the expiry its answer carried (githubProxyCall.Answered, Expires), which the call log holds no
+// other way, and each with the process's connection it arrived on (githubProxyCall.Connection),
+// which only the front sees: the stand-in reads each call on a connection of the front's own. A
+// call that arrives while it answers none is refused with 502, so no process's call goes unlogged.
+// The front is one of r4GitHubFronts while it serves.
 func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
 	t.Helper()
 	target, err := url.Parse(standIn)
@@ -984,10 +984,12 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 				Connection: connection,
 			}
 			var minted struct {
-				Token string `json:"token"`
+				Token     string `json:"token"`
+				ExpiresAt string `json:"expires_at"`
 			}
 			if mint && json.Unmarshal(rec.body.Bytes(), &minted) == nil {
 				call.Answered = minted.Token
+				call.Expires, _ = time.Parse(time.RFC3339, minted.ExpiresAt)
 			}
 			probes.recordGitHubCall(call)
 		}()
