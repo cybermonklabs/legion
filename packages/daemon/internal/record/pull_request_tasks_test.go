@@ -313,7 +313,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 
 // The merge an issue in merging is judged by (MergeRunPullRequestRow, MergedInMerging) is the pull
 // request of the task that merges (MergePullRequestRow), not the pull request of another task of
-// the issue. LEGION-208 stands in
+// the issue. The issue stands in
 // merging; its plan holds task a, which started first, so on the issue's own branch, and is done,
 // with its pull request #41 merged, and task b, which needs a and so is the task that merges, at
 // its merge on legion/LEGION-208.b with its pull request #42 open. The merger's claim is not merged

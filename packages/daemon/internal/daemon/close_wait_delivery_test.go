@@ -355,9 +355,9 @@ func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice,
 	}
 }
 
-// judge queues notice on LEGION-2 in verifying, its first attempt waiting (queueWaiting), then
-// has the root architect's session hold its role again, moves LEGION-2 as tc says, and judges the
-// next attempt against LEGION-2 as its record then stands: a publish, or a drop.
+// judge queues notice on the rig's issue in verifying, its first attempt waiting (queueWaiting),
+// then has the root architect's session hold its role again, moves the issue as tc says, and
+// judges the next attempt against the issue as its record then stands: a publish, or a drop.
 func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice) {
 	r := newCloseWaitRig(t, checkRole)
 	row := r.queueWaiting(notice)

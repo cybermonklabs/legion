@@ -14,8 +14,8 @@ import (
 )
 
 // The Envoy listener reports each message it holds for a role, an agent or a followed topic. The
-// report is a mark on the claim it names, whatever that claim's state (listenerWake,
-// dispatch://INFRA-5682 R1): a launch of that claim that waits in the daemon's pacing goes ahead of
+// report is a mark on the claim it names, whatever that claim's state (listenerWake): a launch of
+// that claim that waits in the daemon's pacing goes ahead of
 // the launches that carry no message, because Envoy keeps a role's message an hour and then drops
 // it. A role report may also wake the architect of a tree root whose tree takes the wake of a
 // retro's finding (retroWake).
@@ -59,8 +59,8 @@ type Pods interface {
 // between the wake and the relaunch, and the wake's task is never the phase's work.
 //
 // The row is marked with the wake's kind, so the start finishes without acting once a park, a
-// close or a moved phase has taken the role over while the row waited (decision 10 of
-// dispatch://INFRA-3759), and carries the wake's detail beside its kind
+// close or a moved phase has taken the role over while the row waited, and carries the wake's
+// detail beside its kind
 // (record.SuperviseRequest.WakeDetail). The outbox holds every start of a paused project.
 func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.GenerationOf("start", role), Task: task,
@@ -72,7 +72,7 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) rec
 // on one of its own claims under that name: every daemon consumes the subject, because the
 // listener does not know which daemon owns a session and must not learn. It marks the claim of
 // that name for the message it carried, in this transaction and whatever the claim's state
-// (markMessage, dispatch://INFRA-5682 R1), so a launch of the claim that waits in the pacing moves
+// (markMessage), so a launch of the claim that waits in the pacing moves
 // to the message queue. A role report that names the architect of a tree root the tree's close took
 // over wakes it while its tree takes the wake of a retro's finding (retroWake). A report of the
 // earlier release's `listener_ready` names no claim and does nothing.

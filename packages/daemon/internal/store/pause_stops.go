@@ -171,7 +171,7 @@ func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop Pause
 }
 
 // LockIssueForPause takes the transaction-scoped advisory lock every pause stop of a claim of issue
-// takes first (decision 6 of dispatch://INFRA-3759): two stops of one issue's roles then run one
+// takes first: two stops of one issue's roles then run one
 // after another, and the later reads what the earlier wrote. The lock is released when tx ends.
 //
 // It is keyed on the issue as record.Postgres.ClaimRow keys an issue's lifecycle lane, but in
@@ -255,7 +255,7 @@ func PauseStoppedClaimsTx(ctx context.Context, tx pgx.Tx, held Pause, outOfWorkf
 // StoppedByAPause is the id of the pause whose stop of claim token is the claim's newest stop that
 // ended `stopped`, whichever pause made it, and 0 where none did. It is the stop heldMessageOwed
 // reads (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's
-// debt, R4 of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped
+// debt): a role message a pause held is owed to a role a pause stopped
 // until the role's session holds its topic. A later stop of the claim that is still open, or that
 // ended any other way, is passed over: a cancelled stop stopped nothing, and what a taken-over or
 // failed one signals, the claim's state already says. It reads no ready: an agent the resume

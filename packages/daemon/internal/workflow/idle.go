@@ -101,7 +101,7 @@ const (
 	IdleHoldUnownedNotIdle
 
 	// IdleHoldPaused: the daemon's project is paused (pods.IdleView.Paused), and a pause starts
-	// no release and no close (decision 12 of dispatch://INFRA-3759). The daemon records it too for
+	// no release and no close. The daemon records it too for
 	// a release a pause cancelled at its workspace check (releaseHold in internal/daemon).
 	IdleHoldPaused
 

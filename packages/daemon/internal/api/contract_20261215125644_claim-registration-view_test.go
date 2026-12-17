@@ -37,7 +37,7 @@ var registrationViewDeadline = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 // (withoutRegistrationView), which a caller below the entry is served none of.
 var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
 
-// registrationViewClaim is a stored claim of LEGION-208 in role, launching its process in the pod
+// registrationViewClaim is a stored claim of the issue in role, launching its process in the pod
 // at statePodUID (claimInPod, the sandbox locator every older record already describes) after
 // failures failed launches and before any registration, and registrationViewWatch the armed timer
 // of a machine over that process. The registration keys are all this fixture adds to a claim view.

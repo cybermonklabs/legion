@@ -57,8 +57,8 @@ package daemon
 // which takes it over (supervise's suspendedAgain), and then resumes it by its rule; the launch is
 // refused for P, or comes up in P before its agent registers. These rows run on a pod with a
 // volume of its own, so each is named at no end, as each woken twin is. A rule under which a
-// takeover takes the pod's earlier work off the role, the loss of the tester's round 36
-// (dispatch://INFRA-4425/artifact/tester-round36-at-b7bca9a7-md), fails none of them. The three rows
+// takeover takes the pod's earlier work off the role, the loss of the tester's round 36, fails
+// none of them. The three rows
 // of TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent hold that loss, since there
 // P mounts the kept volume of the release, and the role stays taken over to the round's end. Two
 // more rows hold the rule to an agent that ran somewhere: a released member whose session is

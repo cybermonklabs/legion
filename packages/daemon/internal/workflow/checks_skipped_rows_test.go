@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A settlement of the wake rig's head (LEGION-208 implementing, its pull request #42 at head1),
+// A settlement of the wake rig's head (its root implementing, its pull request #42 at head1),
 // weighed against the one standing before it, in every row of three things
 // (dispatch://INFRA-6293 R6):
 //

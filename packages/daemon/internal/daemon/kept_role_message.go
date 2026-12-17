@@ -30,7 +30,7 @@ type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
 	// subject names this message in the row's waits and errors: "the review hook's prompt for
-	// LEGION-208", "the end of LEGION-208's testing phase".
+	// ACME-1", "the end of ACME-1's testing phase".
 	subject string
 	// who names the role in the end's clauses: "the implementer", "the role".
 	who string

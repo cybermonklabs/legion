@@ -232,7 +232,7 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 //     listener of cybermonklabs/legion#4079 keeps it whether nobody claims the role (kept_reason
 //     unclaimed) or its claim's holder is not live (holder_lapsed); a listener before #4079 keeps
 //     it only for a role nobody claims, the kept lane sjawhar/legion#2588 shipped.
-//   - 404 holder_lapsed is what a listener before #4079 answers a claim whose holder is not live,
+//   - 404 holder_lapsed is what an older listener answers a claim whose holder is not live,
 //     keeping nothing, as it answers keep: false: ErrHolderUnresponsive for a holder_state of
 //     unresponsive, and ErrNoHolder for any other state, gone among them.
 //   - 404 unclaimed or holder_lapsed is also what a listener that keeps nothing for a publish

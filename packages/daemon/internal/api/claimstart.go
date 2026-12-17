@@ -380,7 +380,7 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 // reserved (wait.ErrWaiting). Anything else is the daemon failing to carry the start out, a launch
 // write the store did not take among them, after which the claim may stand launching and try
 // again. Only a refusal is answered as what a fresh session did after its forget
-// (refusedAfterTheForget, dispatch://INFRA-5649 R2), which names the workflow's and the machine's;
+// (refusedAfterTheForget), which names the workflow's and the machine's;
 // a failure stays the failure it is.
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError

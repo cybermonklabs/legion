@@ -1018,8 +1018,7 @@ type RequestDeliver struct {
 	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
 	// (operatorDelivery). Without it a suspension of the controller at or after its ready would be
 	// undone by the message, which reads as an operator's delivery and resumes the claim whoever
-	// suspended it, keeping a session older than its age (replaceAgedSession,
-	// dispatch://INFRA-2045 R3).
+	// suspended it, keeping a session older than its age (replaceAgedSession).
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
@@ -2535,7 +2534,7 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // sendPending's first guard holds the task for that turn's end rather than sending it again at
 // every trigger. Left ready, the claim was sent the task again at every sweep, hello and
 // fenced acknowledgement, and answered busy each time, about every 2.5 seconds for the length of
-// the turn (dispatch://INFRA-3276 R4). A claim already working is in the turn the stream showed
+// the turn. A claim already working is in the turn the stream showed
 // it, and nothing is recorded.
 //
 // The agent's word that comes while an earlier prompt of the task is still outstanding
@@ -4316,8 +4315,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // an ask that reached none marks nothing, so a later sweep asks again. A suspended claim is not
 // revived for the ask, and its machine records the round all the same. A suspension
 // (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
-// sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks,
-// dispatch://INFRA-4109 R1).
+// sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks).
 //
 // A round replaces another the moment the daemon opens it, whatever the claim's worker is doing.
 // The answer the worker gives carries the round its own ask named (PodUpdateSignalled), so an

@@ -231,7 +231,7 @@ func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string,
 // release line, since it took nothing, and logs that it found no Sandbox to release; the end of the
 // pod still runs, and the mark is cleared. A kept Sandbox the release has just released is not
 // released again by the pass after it, though the runtime's store has not yet shown the release's
-// record (INFRA-3149).
+// record.
 func TestAReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

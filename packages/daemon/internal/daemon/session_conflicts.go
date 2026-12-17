@@ -87,7 +87,7 @@ import (
 // holder or another session, within that bound of that process's last registration, retries the
 // failed claim, and retries the claim it stopped only once the listener names the failed claim's
 // new session as its role's holder: a holder started before then can take that role from a
-// transcript the two claims share (review round 16 of #4220, #59-#61). A statement that makes such
+// transcript the two claims share. A statement that makes such
 // a claim the holder of its session writes no claim, and the publication of an issue's role
 // holders follows claim writes, so Dispatch is shown that claim as its role's holder at the next
 // boot, or once the claim is retried. A boot whose budget runs out on the failures still fails,

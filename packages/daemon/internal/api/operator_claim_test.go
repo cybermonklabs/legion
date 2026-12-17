@@ -13,8 +13,8 @@ import (
 
 // The operator claim view of a claim that holds a look's task writes the task's text with
 // `<look id withheld>` where the text gives the look id, keeps the rest of the text as it is, and
-// has no field that carries the id, before the task is sent and after (R3 of
-// dispatch://INFRA-3518, D8 of its plan). The listing is read: every operator route renders a
+// has no field that carries the id, before the task is sent and after. The listing is read:
+// every operator route renders a
 // claim through operatorView. A task that gives the id more than once has each of them withheld.
 func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 	for _, sent := range []bool{false, true} {

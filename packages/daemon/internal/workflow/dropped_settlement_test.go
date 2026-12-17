@@ -55,7 +55,7 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 // Each checks settlement the daemon drops before it applies it is named by one INFO line, which
 // begins with the settlement's repository, number, head, generation and snapshot, by which it is
 // matched to the listener's line that published it (dispatch://INFRA-4135 R6), on the wake rig
-// (LEGION-208 implementing, its pull request #42 recorded at head1, its implementer suspended):
+// (its root implementing, its pull request #42 recorded at head1, its implementer suspended):
 //
 //   - a settlement of pull request #99, which no record holds, says no pull request is recorded
 //     for it;

@@ -79,7 +79,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			},
 		}},
 		issues: []record.Issue{
-			// A tree at work in a slot of the cap; LEGION-110 is held at admitted by two Dispatch
+			// A tree at work in a slot of the cap, and its child held at admitted by two Dispatch
 			// links.
 			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
 			lineIssue("LEGION-110", "LEGION-100", "todo", phase.Admitted, "C"),

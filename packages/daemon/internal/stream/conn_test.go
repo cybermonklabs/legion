@@ -142,7 +142,7 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 }
 
 // The supervisor charges a prompt the agent refused, and re-sends at no charge what the transport
-// lost, telling them apart by runtime.ErrPromptRefused alone (LEGION-60). So a refusal is the
+// lost, telling them apart by runtime.ErrPromptRefused alone. So a refusal is the
 // sentinel of the command it refused and of no other: OMP's `{success:false}` for the prompt itself
 // is ErrPromptRefused, and a refused negotiation, a refused get_state, a close, the RPC timeout and
 // the caller's own deadline are not.

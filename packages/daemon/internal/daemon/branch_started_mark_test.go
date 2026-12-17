@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// nextChangeClaim and nextChangeTask are the implementer of LEGION-208 and its task of the next
-// change, written before the change's start at the branch was sent.
+// nextChangeClaim and nextChangeTask are the implementer of the rig's issue and its task of the
+// next change, written before the change's start at the branch was sent.
 var (
 	nextChangeClaim = supervise.Claim{Token: "legion-LEGION-208-implementer", Issue: "LEGION-208", Role: claim.RoleImplementer}
 	nextChangeTask  = supervise.Delivery{ID: "outbox:7", Phase: phase.Implementing, Generation: 3, Entry: 2,

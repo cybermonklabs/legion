@@ -3738,8 +3738,8 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // launch. Before any of that, before the first machine exists, every recorded session name no row
 // holds is held (holdRecordedSessions): restore builds each machine with its timers armed, and a
 // timer decides on its own goroutine the moment it fires, so a restored claim's deadline could
-// otherwise relaunch it into a name the hold had not yet given to no claim, and keep it (review
-// round 9 of #4220). Then every claim recording a name it does not hold fails
+// otherwise relaunch it into a name the hold had not yet given to no claim, and keep it. Then
+// every claim recording a name it does not hold fails
 // (failSessionConflicts); a restored timer that fires between restore and that failure
 // relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
 // and charges one launch failure. The steps before the relaunches run on boot; settle and the

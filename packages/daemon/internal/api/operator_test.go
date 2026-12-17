@@ -500,7 +500,7 @@ func TestForgetSessionRefusesAStillLiveClaimEvenWithAnExplicitSession(t *testing
 
 // The operator's retry is for a claim that runs nothing. A live claim has not failed and the
 // daemon resumes a suspended one by its own rule: each is refused, naming its state, and left as
-// it was. A retired claim is no longer one of them (dispatch://INFRA-956 R3): it runs again, which
+// it was. A retired claim is no longer one of them: it runs again, which
 // TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine and
 // TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase hold to.
 func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
@@ -1560,7 +1560,7 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 		}
 	}
 
-	// The retry is answered once its start is written launching, 202 (dispatch://INFRA-5649 R4),
+	// The retry is answered once its start is written launching, 202,
 	// and each row's start has ended before the next row runs.
 	for _, answer := range []struct {
 		route  string

@@ -70,7 +70,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 var owedAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: owedAskHead, Base: "main",
 	Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 
-// resumedWithTheAsk is mergeForwardRunner's LEGION-208 in testing with the implementer's ask of
+// resumedWithTheAsk is mergeForwardRunner's issue in testing with the implementer's ask of
 // owedAskHead owed and its row queued, the implementer's claim suspended by the daemon and resumed
 // by the operator, and the workflow behind the supervisor, so each launch's ready is applied as the
 // daemon applies it (workflowRuntime.terminal). The ask's first attempt has run while the resumed

@@ -1,7 +1,7 @@
 package daemon
 
-// podquiet.go replaces an issue's pod on an older image at a quiet moment (INFRA-3570 design row
-// 28). A new image reaches the daemon only with the daemon's own start, so at its start the daemon
+// podquiet.go replaces an issue's pod on an older image at a quiet moment (design row 28). A new
+// image reaches the daemon only with the daemon's own start, so at its start the daemon
 // writes one quiet replacement row due at once for each issue with a live claim
 // (startQuietReplacements, store.Store.StartQuietReplacements). The end of a turn and a session's
 // report that its own work stopped are each a write of a claim, which makes the issue's row due at

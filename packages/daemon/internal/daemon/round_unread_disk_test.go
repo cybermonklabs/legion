@@ -9,7 +9,7 @@ package daemon
 // project's controller asks for, as a drift that only drains opens no round — a read that finds
 // work origin does not hold, or that cannot be made, replaces nothing: the round ends with no
 // replacement, each claim that answered gets the task the round held, and the daemon records the
-// pod, the work and the moment as #4869 records a release's decline, which the pod pass reads
+// pod, the work and the moment as it records a release's decline, which the pod pass reads
 // as its own decline. The open phase's worker, where it is live, is told once; otherwise the
 // issue's architect is.
 //

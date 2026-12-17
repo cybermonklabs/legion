@@ -138,10 +138,9 @@ type PodReplacementFinish struct {
 // the issue's lock (LockIssueForPause), and then every record of the issue with its row locked,
 // oldest first, in one statement, and holds no row of the issue before it: two finishes of one
 // issue take the rows in one order, so neither holds a row the other waits on while it waits
-// itself, and neither is aborted as a deadlock (the Legion reviewer's fix 1 on #5285 at 4b123279).
+// itself, and neither is aborted as a deadlock.
 // It then decides in Go which records go, by the targets each names (PodReplacement.Targets), so
-// the rule of what an act takes is written once (the Legion reviewer's Important on #5285 at
-// 69e00593).
+// the rule of what an act takes is written once.
 //
 // notice, where it is not nil, is asked for the act's notice in the same transaction, with every
 // record the finish took (PodReplacementFinish.Took), so the notice is built from the reads of all

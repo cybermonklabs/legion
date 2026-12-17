@@ -21,7 +21,7 @@ import (
 
 // planSeed is the rows the store's plan rows read beside pgplan.ClaimsFixture: LEGION-44, a child
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
-// pods); LEGION-45, a child in the workflow whose claims the daemon suspended, with an unowned
+// pods); a second child, in the workflow, whose claims the daemon suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
 // candidate of each probe; a project pause; a confirmed pending delivery of planIssue's
 // implementer (the put back of a retaken confirmation); and the plan of the issue the fixture

@@ -229,8 +229,8 @@ const (
 // which is the clock now is read in and the clock the resume wrote the pause's end in
 // (internal/pause's Service.Resume). A project no pause has ended passes the zero floor, and now
 // less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age. A start
-// that has run against the claim and left it as it was cannot cure it (the architect's reading of
-// R7 at dispatch://INFRA-2614), which is why a failing start is no next move.
+// that has run against the claim and left it as it was cannot cure it, which is why a failing
+// start is no next move.
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
 	stop := actingStop(run, root)
 	lastStart := lastStartRow(run)

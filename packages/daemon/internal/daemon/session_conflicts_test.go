@@ -317,7 +317,7 @@ func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 // for every claim — is logged at Error naming the claim, and the boot goes on: the claim's failure
 // is written before its process is stopped, so the claim stands failed for its name, its hold
 // refuses every relaunch of it, and the daemon serves, so the operator's steps, which need a
-// serving daemon, can run (review round 11 of #4220). Nothing is launched for it.
+// serving daemon, can run. Nothing is launched for it.
 //
 // The control (the pull request records the run): the boot failing on that error, as before; the
 // daemon never answers, and the test fails at its start.

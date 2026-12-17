@@ -351,8 +351,7 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 
 // A task a false death took back goes to the process a read found running behind the one
 // sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
-// runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
+// runs it to its result, the process is let go or the task retires. The mark names the task's
 // id, which the task keeps: a provider error that ends the turn of the task sent again takes the
 // task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
 // and a send that rewrites the task for news of the approved design the record no longer reads as

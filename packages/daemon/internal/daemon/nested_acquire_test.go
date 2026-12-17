@@ -1,6 +1,6 @@
 package daemon
 
-// A whole daemon over a pool of one connection (INFRA-3169): the state route reads its whole state
+// A whole daemon over a pool of one connection: the state route reads its whole state
 // from inside a transaction it already holds, so it never asks the pool for a second connection
 // while holding its only one. On the deployment where this was measured all 32 connections sat
 // `idle in transaction`, and a pool of one is that deployment in miniature.

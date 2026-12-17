@@ -73,8 +73,8 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		}
 	}
 	// The bound and the remedy are spelled here rather than read from the code, so a wrong bound
-	// or a remedy that sends the operator to stop a claim that runs nothing fails the rows
-	// (review round 16 of #4220, #60 and #61). The remedy names the controller's stop beside
+	// or a remedy that sends the operator to stop a claim that runs nothing fails the rows. The
+	// remedy names the controller's stop beside
 	// the operator's, since the controller holds no operator's token.
 	const stopHolder, theBound, holderRunsNothing = "legion claims stop --claim " + string(holder),
 		"max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL",

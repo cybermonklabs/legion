@@ -208,7 +208,7 @@ func architectStarts(t *testing.T, pool *store.Pool, key string) int {
 	return starts
 }
 
-// told is how many owner-steps of LEGION-208 the outbox holds.
+// told is how many owner-steps of the rig's issue the outbox holds.
 func (r *acceptanceRig) told() int {
 	r.t.Helper()
 	var told int

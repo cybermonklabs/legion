@@ -1782,7 +1782,7 @@ test("the state golden carries an issue's repository correction and the change s
   expect(parses()).toBeFalse();
 });
 
-// Contract 246: the state golden carries LEGION-219, whose quiet pod a pod rule has held for
+// Contract 246: the state golden carries an issue whose quiet pod a pod rule has held for
 // background work since the evening before: the reason in the rule's own word, the first and the
 // newest pass of the streak, and the kind the session reported. An issue whose pod no hold stands
 // on carries no key at all, as does every issue of the body served a caller before 246, so the

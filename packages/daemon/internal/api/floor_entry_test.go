@@ -9,7 +9,7 @@ import (
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
 // stable-delivery-id (20261214145907): the 77 entries this branch's base held below it at
-// 175e05bd, main's, #6145's and W1Fix's (working-copy-command among them); W2's
+// 175e05bd, main's, the engine pull request's and W1Fix's (working-copy-command among them); W2's
 // (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis

@@ -1150,7 +1150,7 @@ func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 
 // PassedOverByRound is whether a pod update round passes over this claim by R1's rule, read of
 // the claim alone. The round does not ask such a claim, does not wait for it, and does not wake or
-// resume it (dispatch://INFRA-4109 R1). It is every suspension: by the daemon, a project pause's
+// resume it. It is every suspension: by the daemon, a project pause's
 // stop among them, by a root's exit, or by an unknown source. Such a claim runs no process and no
 // turn in the pod, so an ask reaches no session, and a wake or a resume for the ask would override
 // the reason the daemon stopped the claim.
@@ -2858,7 +2858,7 @@ func (m *Machine) build(c Claim, event string) {
 // flight, if one is running (stopStart), and then waits for the decision that start belongs to as
 // every event does. Without that, suspending a worker whose pod is coming up waited out the whole
 // launch — minutes under Kubernetes, and 120 seconds was not enough for a suspension to be
-// answered at all (dispatch://INFRA-714 R10). The cancelled start
+// answered at all. The cancelled start
 // has charged nothing, and the row this suspension then runs finds a claim launching with no
 // process to stop (holdSuspendUntilReady). A project pause's stop whose pause has ended cancels
 // nothing, since it stops nothing (pauseStopEnded, ErrPauseEnded): the start it would cut short

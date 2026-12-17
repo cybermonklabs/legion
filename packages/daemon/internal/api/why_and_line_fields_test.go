@@ -13,7 +13,7 @@ import (
 // whyAndLineFieldsState is waitingLineState carrying both halves of whyAndLineFieldsContract:
 // every member of the line carries the sentence the projection renders for it
 // (WaitingLineView.Reason) beside the part, kind, ranks and slot it already had, and its issue
-// carries that same answer under `why`; LEGION-60, an issue something holds where it stands, carries a
+// carries that same answer under `why`; an issue something holds where it stands carries a
 // `why` and stands in no line at all, so the strip is read on an issue of each kind — one that
 // keeps a `waitingLine` the earlier contract describes, and one that keeps no key of either.
 func whyAndLineFieldsState() State {

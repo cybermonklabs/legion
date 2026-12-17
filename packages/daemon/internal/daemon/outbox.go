@@ -2985,7 +2985,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // nobody holds.
 //
 // A row a project's pause held (record.OutboxRow.HeldByPause) is not ended for its role having no
-// live holder while it is owed to its role (R4 of dispatch://INFRA-3759): the pause took the
+// live holder while it is owed to its role: the pause took the
 // session the message was for (store.StoppedByAPause), and without the pause the role would have
 // had it. The row waits for the role to come back, which the resume starts
 // (projectPause.Resumed), and is published to the role's session once it is back: the listener
@@ -4171,7 +4171,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A wake's start (WakeKind) of a role a park, a close or a moved phase took over while the
 		// row waited — the pause holds a wake's row for as long as it stands — is that path's to
 		// start again, not the wake's: the row finishes here, above StartedBy, so it records no start
-		// against the claim (decision 10 of dispatch://INFRA-3759).
+		// against the claim.
 		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is

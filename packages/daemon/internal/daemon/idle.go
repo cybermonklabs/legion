@@ -441,7 +441,7 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // at the defaults) for as long as it stands. IdleHoldUnownedUnpushedWork is recorded too: its pod
 // stands with no live claim because its disk holds work origin does not hold.
 //
-// A project's pause's hold is recorded too (IdleHoldPaused, decision 12 of dispatch://INFRA-3759):
+// A project's pause's hold is recorded too (IdleHoldPaused):
 // it is a pod a release or a close would have taken that the pause kept on purpose, and a
 // deployment that reads it can tell the capacity a pause holds from capacity nothing holds.
 func recordableHold(hold workflow.IdleHold) bool {
@@ -531,7 +531,7 @@ func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int
 // is one reason in the records wherever the release read it. The store names a cause on every
 // cancel it decides, and those three are all it names: the pod was given work, the store no longer
 // authorizes the release, or the project was paused before the release's workspace check ran
-// (store.ReleaseCausePaused: #4115's project pause starts no release). A check that declines the
+// (store.ReleaseCausePaused: a project's pause starts no release). A check that declines the
 // release names its own hold (declineRelease).
 func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 	switch cause {

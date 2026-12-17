@@ -296,9 +296,9 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	}
 }
 
-// releasedUnasked is a member the daemon suspended before the round's ask reached it, as
-// INFRA-4455's tester was from 18:08:41Z, and never asked. The round passes over it while it is
-// suspended (dispatch://INFRA-4109 R1).
+// releasedUnasked is a member the daemon suspended before the round's ask reached it, as a
+// production issue's tester was from 18:08:41Z, and never asked. The round passes over it while
+// it is suspended.
 func releasedUnasked(role claim.Role) podUpdateRole {
 	member := podlessMember(role, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
 	member.unasked = true
@@ -689,8 +689,8 @@ func (r *podUpdateRig) launchedAgain(role claim.Role) {
 // for holds the round's ask and has not answered it: its process went while it held the ask, so
 // its unpushed work may be on the disk. Before the bound too, a project's pause keeps the pod for a
 // member it stopped, after the pause's hold has ended, while the wake pacing parks that member's
-// held launch until its let-out. At any time, a project's pause holds the pod
-// (dispatch://INFRA-3759's decision 12). This guards against a launch that always replaces the pod
+// held launch until its let-out. At any time, a project's pause holds the pod. This guards
+// against a launch that always replaces the pod
 // first, which would delete that work; at the base, where every launch keeps a live issue pod, it
 // may pass.
 //

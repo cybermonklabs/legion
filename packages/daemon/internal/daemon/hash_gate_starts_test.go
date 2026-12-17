@@ -228,7 +228,7 @@ func (r *startsRig) suspendedMerger() *supervise.Machine {
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and a
+// gated on: a member's first phase, the root's or a child's, and a
 // merger's start. The record is read first: a gate it holds closed holds the start with no read,
 // and a read never opens it. Where the record shows the gate open, the start acts only once
 // Dispatch shows each approval standing (dispatch.Approval.Stands); otherwise it waits and queues

@@ -21,8 +21,8 @@ import (
 // stopped it, so without the pause it would have had the message.
 //
 // So after the resume the role is launched once, at the wake pacing, and the message reaches it
-// once its session holds its topic. The listener answers the stopped role as production's has
-// since cybermonklabs/legion#4088 (pauseEnvoy's gone): a publish to it is refused 404
+// once its session holds its topic. The listener answers the stopped role as production's does
+// (pauseEnvoy's gone): a publish to it is refused 404
 // `holder_lapsed` with `holder_state` `gone`, which notify reads as notify.ErrNoHolder. The row
 // waits through that answer rather than ending undelivered (outbox.roleMessage), the listener
 // reports the role's wake beside it, which the test applies, and the row reaches the role's

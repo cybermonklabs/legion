@@ -99,8 +99,8 @@ func deploymentRolesDropped() string {
 // phase implementing and in `admission.active`; LEGION-241, held from step, is held from
 // implementing for a caller at recordFieldsContract or above and names no heldFrom below it, where
 // withoutRecordFields already clears it, and is served no worker of its checker; neither names a
-// stepRole; and one line names the row. At the contract, LEGION-240 is at step, both name the
-// checker, and LEGION-241's checker is served as its worker.
+// stepRole; and one line names the row. At the contract, the first is at step, both name the
+// checker, and the second's checker is served as its worker.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -231,7 +231,7 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// withCheckerClaims is state with LEGION-241's checker, whose worker the
+// withCheckerClaims is state with the checker of the issue held from step, whose worker the
 // populated and paused states hold, waiting on a wake too, added after the wakes state holds, and,
 // where state carries an open pause, the pause waiting on its stop, added after the stops it waits
 // on. No golden holds either. The lists and the pause are copied, so the state handed in is left as
@@ -250,8 +250,8 @@ func withCheckerClaims(state State) State {
 }
 
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
-// plugin contract and the claim with the list it left: the checker's waiting wake on LEGION-241,
-// the open pause's wait on its stop and its worker of LEGION-241 are three lines, and none of the
+// plugin contract and the claim with the list it left: the checker's waiting wake on that issue,
+// the open pause's wait on its stop and that issue's worker are three lines, and none of the
 // three is served. The pause is the paused state's (pausedState), since the populated state holds
 // none, and the worker is that state's too; the wake and the pause's wait are added to it here
 // (withCheckerClaims).
