@@ -786,10 +786,10 @@ refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), 
 owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
 signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
 back, and says so on its output. The writes are two functions:
-`standin_patch_access_private` makes PRIV private with carol its owner and bob on its
+`standin_put_access_private` makes PRIV private with carol its owner and bob on its
 list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
 refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
-in the airlock row, `standin_patch_access_owner` gives PRIV to bob, what `PUT
+in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
 /api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access
 schema (`projects.owner`, `projects.visibility`, `project_access`), so on a Dispatch
 without it the run stops before any row and names the route the write stands in for.
