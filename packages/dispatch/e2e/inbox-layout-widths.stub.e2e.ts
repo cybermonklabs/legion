@@ -536,10 +536,12 @@ function headControls(page: Page) {
   );
 }
 
-// c-fixes row 27 (spec R2): from the split width the page draws no title a reader sees, the
-// search box and the Inbox's controls stand on one row with the Blocked line a control in it,
-// each control is at least 44 by 44 px under a finger, and the opened item's card and the list's
-// first row each start within 128 px of the window's top.
+// c-fixes row 27 (spec R2), the part this task changes: from the split width the page draws no
+// title a reader sees, the search box and the Inbox's controls stand on one row with the Blocked
+// line a control in it, each control takes a press of at least 44 by 44 px under a finger, and
+// the list's first row starts within 128 px of the window's top. The opened item's card starts
+// under the reading pane's own head strip, which `t-card-head` takes away, so the card's 128 px
+// bound is that task's row (the plan's hardening ledger).
 // SLOW(>=2s): two windows, each with an item open and every control of the head read.
 twoQuestionsTest.describe("with touch", () => {
   twoQuestionsTest.use({ hasTouch: true });
@@ -564,7 +566,6 @@ twoQuestionsTest.describe("with touch", () => {
               `${control.name} ${control.width}x${control.height} centred on ${control.centre}`
           )
           .join(", ");
-        const cardTop = Math.round((await boxOf(card, `${named}: the card`)).y);
         const firstRow = Math.round(
           (
             await boxOf(
@@ -573,12 +574,6 @@ twoQuestionsTest.describe("with touch", () => {
             )
           ).y
         );
-        expect
-          .soft(
-            cardTop,
-            `${named}: the opened item's card starts ${cardTop} px down, under ${drawn}`
-          )
-          .toBeLessThanOrEqual(HEAD_AT_MOST);
         expect
           .soft(
             firstRow,
