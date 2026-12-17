@@ -239,8 +239,9 @@ const ROWS: Row[] = [
   {
     name: "load-stream",
     check: "c-output-durability",
-    procedure: "Load (b): 200 Sends taken by their echo while one delivery stays owed",
-    hooks: "no: the sizes are the journal's, sampled between turns",
+    procedure:
+      "Load (b): Sends past F's 30 s bound while every read fails, then 200 Sends taken by their echo while only the read that decides F fails",
+    hooks: "no: the sizes are the journal's, sampled at its rewrites and every 10 s",
     run: loadStream,
   },
   {
@@ -452,6 +453,7 @@ const CONTROLS: Record<string, string[]> = {
   "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
   "rewrite-keeps-all": ["load-stream"],
+  "restored-rows-hold": ["load-stream"],
   "rows-hold-every-take": ["load-never-written"],
   "stop-interrupt-before-records": ["stop-writable", "stop-restart"],
   "stop-no-press-bound": ["stop-stall", "stop-rewrite"],

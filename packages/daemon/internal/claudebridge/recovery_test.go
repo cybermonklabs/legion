@@ -971,6 +971,35 @@ func publishedSend(id, uuid, message string, at time.Time) map[string]any {
 	return line
 }
 
+// seedCaveatUUID and seedRenameUUID are the rows Claude Code writes for the bridge's `/rename` seed
+// of a fresh session (seedRows).
+const (
+	seedCaveatUUID = "0e64e508-1cf9-4d20-a7a2-f9a0ce553b69"
+	seedRenameUUID = "2cbdfa99-4a63-4d6f-8db7-3a691c3bc142"
+)
+
+// seedRows is what Claude Code 2.1.310 writes to a fresh session's transcript, at about at, for
+// the bridge's seed, `/rename` and the rig's title, a local command: a caveat row and the command's
+// row, both user rows with words, and neither named by a journal record, so the start's first read
+// records them as rows of the first-start rule (recordRestoredRows).
+func seedRows(t *testing.T, at time.Time) string {
+	t.Helper()
+	var rows string
+	for _, row := range []map[string]any{
+		{"type": "user", "uuid": seedCaveatUUID, "isMeta": true, "timestamp": at.UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "user", "content": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"}},
+		{"type": "user", "uuid": seedRenameUUID, "parentUuid": seedCaveatUUID, "timestamp": at.Add(-6 * time.Millisecond).UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "user", "content": "<command-name>/rename</command-name>\n            <command-message>rename</command-message>\n            <command-args>Legion implementer · ACME-7</command-args>"}},
+	} {
+		data, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows += string(data) + "\n"
+	}
+	return rows
+}
+
 // After a restart whose read of the restored transcript keeps failing, here on a sibling project
 // it cannot read while the owed Send's own project holds its row, that Send stays owed, undecided
 // and held, and is not handed over. A later Send the journal proves new, its message published
@@ -979,29 +1008,48 @@ func publishedSend(id, uuid, message string, at time.Time) map[string]any {
 // the owed Send. Claude Code's resume by session id searches the other projects too, so the read
 // reads them, and a sibling it cannot read fails it. The first read that succeeds decides the owed
 // Send: taken where its row is, never handed over, and otherwise by its own evidence, here handed
-// over once more on the capture's witness, after the later Send.
+// over once more on the capture's witness, after the later Send. So it goes too from the journal
+// every fresh session's first start leaves, whose restored_rows record holds the rows Claude Code
+// wrote for the bridge's `/rename` seed: a line published after that record's read can match none
+// of them.
 func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
-	before := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, {Kind: JournalTranscriptRead}}
+	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	seeded := time.Now().Add(-time.Minute)
 	for _, row := range []struct {
 		name  string
 		found bool
 		// searches is whether the row needs a user that permissions bind, which root is not.
 		searches bool
+		// fresh is whether the session was started fresh: its journal's restored_rows record holds
+		// the seed's rows, which the restored transcript holds too.
+		fresh bool
 	}{
 		{name: "its row, beside a sibling project whose transcript is a directory", found: true},
 		{name: "its row, beside a sibling project the read may not search", found: true, searches: true},
 		{name: "no row of it, on complete context loss"},
+		{name: "its row, after a fresh start that recorded its seed's rows as restored rows", found: true, fresh: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.searches && os.Geteuid() == 0 {
 				t.Skip("root searches every directory")
 			}
+			before := []JournalRecord{capture, {Kind: JournalTranscriptRead}}
+			if row.fresh {
+				before = []JournalRecord{capture, {Kind: JournalRestoredRows, Rows: []string{seedCaveatUUID, seedRenameUUID}}, {Kind: JournalTranscriptRead}}
+			}
 			seed, line := earlierHandover(t, before, nil, nil)
 			held, clock := &fakeHeld{}, &stopClock{}
 			var sibling string
 			r := heldRig(t, held, &journalFiles{}, clock, seed, func(config string) {
+				rows := ""
+				if row.fresh {
+					rows += seedRows(t, seeded)
+				}
 				if row.found {
-					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+					rows += nativeRow(dispatchUUID)
+				}
+				if rows != "" {
+					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
 				}
 				sibling = filepath.Join(config, "projects", "sibling")
 				if !row.searches {
@@ -1088,11 +1136,10 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 }
 
 // A restart's owed Send lets no later Send past it without the read of the restored transcript
-// where the first-start rule may need that read. Where the journal holds no earlier start's record
-// of such a read, a hand-over before this start's read would make this run's rows the rule's at
-// the next start; where it holds rows of a bridge that kept no journal that a frame may still
-// match, only that read loads their words. There the later Send waits for the read within its own
-// bound, and is refused at it, unwritten, as any delivery no read decided.
+// where the first-start rule may need that read: the journal holds no earlier start's record of
+// such a read, so a hand-over before this start's read would make this run's rows the rule's at
+// the next start. There the later Send waits for the read within its own bound, and is refused at
+// it, unwritten, as any delivery no read decided.
 func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t *testing.T) {
 	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	for _, row := range []struct {
@@ -1100,8 +1147,6 @@ func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t 
 		before []JournalRecord
 	}{
 		{name: "no record of a read of the transcript", before: []JournalRecord{capture}},
-		{name: "a restored_rows record a frame may still match",
-			before: []JournalRecord{capture, {Kind: JournalTranscriptRead}, {Kind: JournalRestoredRows, Rows: []string{exactUUID}}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, _ := earlierHandover(t, row.before, nil, nil)
@@ -1126,6 +1171,61 @@ func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t 
 				t.Fatalf("the later Send was handed over %d times", n)
 			}
 		})
+	}
+}
+
+// Past a restart's owed Send's bound, from a journal whose restored_rows record still holds a row
+// of a bridge that kept no journal, a person's Send of that row's words, published no later than
+// restoredSkew after the row was written, is no Send the journal proves new: it waits with the
+// owed Send, answered undecided and never handed over while reads fail. The first read that
+// succeeds loads the row, and the first-start rule refuses the Send on it, naming the row, with no
+// take, so it is never written. A build that holds every later Send behind such a record refuses
+// this one at its own bound before any read succeeds; one that lets it past at the owed Send's
+// bound hands it to Claude Code, whose row the restored transcript may already hold.
+func TestARestartsOwedSendHoldsASendARestoredRowMayMatchUntilTheFirstStartRuleRefusesIt(t *testing.T) {
+	const words = "Load row: a Send a row of a bridge that kept no journal may hold."
+	const minted = "b57d6e8f-a091-4c2d-8e3f-5a6b7c8d9e0f"
+	issued := time.Now().Add(-time.Minute)
+	send := upgradeSend(t, countX1Message, words, issued)
+	id, uuid := send["id"].(string), send["uuid"].(string)
+	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalRestoredRows, Rows: []string{minted}}, {Kind: JournalTranscriptRead}}, nil, nil)
+	held, clock := &fakeHeld{}, &stopClock{}
+	var sibling string
+	r := heldRig(t, held, &journalFiles{}, clock, seed, func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"),
+			nativeRow(dispatchUUID)+mintedRow(t, minted, "", issued.Add(time.Second), textBlock(words)))
+		sibling = filepath.Join(config, "projects", "sibling")
+		// A directory where the transcript file goes fails every read of it.
+		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	inbox := r.dialInbox()
+	inbox.writeLine(send)
+	afterNativeRead(t, r)
+	clock.raise(unreadBound)
+	if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(uuid) > 0 }) {
+		t.Fatalf("Claude Code read the Send past the owed Send's bound while reads failed:\n%s", claudeRead(r.recorded()))
+	}
+	within(t, r, "the Send to wait with the owed Send", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+id+" waits with the restart's owed attempts")
+	})
+	inbox.undecidedAnswer(id)
+	if err := os.RemoveAll(sibling); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(2 * unreadBound)
+	within(t, r, "the first-start rule's refusal naming the restored row", func() bool {
+		refusal := r.journalHolds(JournalWordsMatched, uuid)
+		return refusal != nil && refusal.Row == minted
+	})
+	r.quiet()
+	if take := r.journalHolds(JournalTake, uuid); take != nil {
+		t.Fatalf("the journal holds a take of the Send the first-start rule refused: %+v", take)
+	}
+	if n := r.writes(uuid); n != 0 {
+		t.Fatalf("Claude Code read the Send the first-start rule refused %d times:\n%s", n, claudeRead(r.recorded()))
 	}
 }
 
