@@ -354,6 +354,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if t.streamLimit > 0 {
 			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}
 		}
+		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
+		}
 		return resp, nil
 	}
 }
@@ -546,6 +549,66 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.left -= int64(n)
 	return n, err
+}
+
+// stopCheckedBody is an Anthropic Messages stream that fails with io.ErrUnexpectedEOF where it
+// ends before its message_stop event. The provider finishes a step only on message_stop, and the
+// SDK takes a body that ends cleanly before it, as a proxy ends one when its upstream breaks, as a
+// finished step: its tools run and its text is the answer. The error makes the provider end the
+// step in an error before any of that.
+type stopCheckedBody struct {
+	io.ReadCloser
+	// line is the start of the line being read, up to stopLineMax bytes; long says the line ran
+	// past them, so it is no stop line.
+	line    []byte
+	long    bool
+	stopped bool
+}
+
+// stopLineMax is longer than any line that says message_stop: "event: message_stop" and
+// `data: {"type":"message_stop"}`.
+const stopLineMax = 64
+
+func (b *stopCheckedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	for _, c := range p[:n] {
+		if c != '\n' {
+			if len(b.line) < stopLineMax {
+				b.line = append(b.line, c)
+			} else {
+				b.long = true
+			}
+			continue
+		}
+		if !b.long && isStopLine(bytes.TrimSpace(b.line)) {
+			b.stopped = true
+		}
+		b.line, b.long = b.line[:0], false
+	}
+	if err == io.EOF && !b.stopped && !(!b.long && isStopLine(bytes.TrimSpace(b.line))) {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// isStopLine is whether an SSE line names the message_stop event, by its event field or by the
+// type its data carries.
+func isStopLine(line []byte) bool {
+	field, value, found := bytes.Cut(line, []byte(":"))
+	if !found {
+		return false
+	}
+	value = bytes.TrimSpace(value)
+	switch string(field) {
+	case "event":
+		return string(value) == "message_stop"
+	case "data":
+		var event struct {
+			Type string `json:"type"`
+		}
+		return json.Unmarshal(value, &event) == nil && event.Type == "message_stop"
+	}
+	return false
 }
 
 // finalSchemaPath is where a request body of the protocol carries the run's Final schema, as the

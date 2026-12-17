@@ -245,12 +245,16 @@ func (r *run) askedAgain(refusal string) {
 
 // dropped marks the run's last step as a call none of whose reply goes back to the model, a cut
 // call the run makes again or a reply out of form, and starts the next ask's count of calls
-// after every call the run has made, the dropped one included.
+// after every call the run has made, the dropped one included. Where the dropped call was the
+// first of an ask that answers a CallOneOf refusal, the call made again answers that refusal
+// still, so it keeps the tools the refusal named.
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
+	if len(r.steps)-r.before > 1 {
+		r.required, r.oneOf = nil, ""
+	}
 	r.before = len(r.steps)
-	r.required, r.oneOf = nil, ""
 	r.mu.Unlock()
 }
 
@@ -384,10 +388,10 @@ type run struct {
 	before, asked, cut, bound int
 	// required is the tools the first call of the ask that answers a CallOneOf refusal must
 	// call one of, of those the request offers, and oneOf that refusal's sentence: set by
-	// refusal between two asks, like the counts above, cleared by dropped, whose next ask
-	// answers no refusal, and read by prepareStep. unforced is whether the model answers a
-	// forced tool choice with a 400 (refusesForcedToolUse), so that call offers those tools
-	// with an auto choice and the run asks again where its reply calls none of them.
+	// refusal between two asks, like the counts above, cleared by dropped unless the dropped
+	// call was the one answering the refusal, and read by prepareStep. unforced is whether the
+	// model answers a forced tool choice with a 400 (refusesForcedToolUse), so that call offers
+	// those tools with an auto choice and the run asks again where its reply calls none of them.
 	required []string
 	oneOf    string
 	unforced bool
@@ -421,23 +425,19 @@ type run struct {
 }
 
 // readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
-// which the run then asks the stream for: openai-responses for each call's output items,
-// openai-chat for a refusal, and anthropic-messages and azure-anthropic for the message_stop
-// event that ends each reply, since the SDK finishes a stream that ended before it as a reply
-// that stopped for "other". No other protocol says anything there that the SDK's own parts do
+// which the run then asks the stream for: openai-responses for each call's output items, and
+// openai-chat for a refusal. No other protocol says anything there that the SDK's own parts do
 // not carry.
 func readsRawChunks(kind Kind) bool {
-	return kind == OpenAIResponses || kind == OpenAIChat || anthropicKind(kind)
+	return kind == OpenAIResponses || kind == OpenAIChat
 }
 
 // rawCall is what one model call's raw provider chunks held of what its protocol reads back:
 // the output items an openai-responses stream reported done, each byte for byte as the event
-// carried it, the refusal an openai-chat stream carried, pieced together as the model wrote it,
-// and whether an Anthropic stream sent its message_stop.
+// carried it, and the refusal an openai-chat stream carried, pieced together as the model wrote it.
 type rawCall struct {
 	items   []json.RawMessage
 	refusal []byte
-	stopped bool
 }
 
 // drain reads both of the run's streams to their end, which the SDK needs for the run to finish
@@ -548,13 +548,6 @@ func (r *run) readRaw(raw json.RawMessage) {
 		}
 		for _, choice := range chunk.Choices {
 			call.refusal = append(append(call.refusal, choice.Delta.Refusal...), choice.Message.Refusal...)
-		}
-	case AnthropicMessages, AzureAnthropic:
-		var event struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(raw, &event) == nil && event.Type == "message_stop" {
-			call.stopped = true
 		}
 	}
 }
@@ -742,13 +735,6 @@ func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
 		// request asked for a Final object, a malformed one.
 		if refusal := r.calls[len(result.Steps)-1].refusal; len(refusal) > 0 {
 			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
-			return
-		}
-	case AnthropicMessages, AzureAnthropic:
-		// A body that ends before message_stop, as a proxy ends one when its upstream breaks,
-		// is a stream that broke: its prose, or the object it held, is no answer.
-		if !r.calls[len(result.Steps)-1].stopped {
-			result.Fault, result.Detail = FaultProviderError, "the last reply's stream ended before its message_stop event"
 			return
 		}
 	}
