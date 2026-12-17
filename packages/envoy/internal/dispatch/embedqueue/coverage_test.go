@@ -1228,14 +1228,11 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 		t.Fatal("the coverage loop settled with nothing owed while the embedder does not answer: its boot pass did not skip the identity steps")
 	}
 	retried := loop.next(t, "the scan loop's wait for ANSR-1's retry")
-	var attempts int
-	var retryAt time.Time
-	var dueOnTheDatabase bool
-	if err := database.Pool.QueryRow(ctx, `
-		select attempt_count, next_attempt_at, next_attempt_at <= now() from embeddings where kind = 'issue' and id = 'ANSR-1'`,
-	).Scan(&attempts, &retryAt, &dueOnTheDatabase); err != nil {
-		t.Fatalf("read ANSR-1's retry: %v", err)
+	claim, found := claimOf(t, database, "issue", "ANSR-1")
+	if !found {
+		t.Fatal("ANSR-1 holds no claim after its failed embed, want the retry written to it")
 	}
+	attempts, retryAt, dueOnTheDatabase := claim.attempts, claim.until, !claim.live
 	if want := booted.Add(retry.Delay(1)); attempts != 1 || !retryAt.Equal(want) || !dueOnTheDatabase {
 		t.Fatalf("ANSR-1 after its failed embed: attempt %d, retried at %v (due on the database's clock: %t); want attempt 1 retried at %v, retry.Delay(1) (%v) past the queue's clock at the failure, a moment the database's clock has reached",
 			attempts, retryAt, dueOnTheDatabase, want, retry.Delay(1))
