@@ -271,8 +271,8 @@ The change is measured from `base.txt`, `main` beneath the group, and not from t
 When a job of a merge group's first attempt fails, the job `group-entries` (`.github/scripts/group-entries.sh`, which runs `merge-bot-check entries`) names, in its step summary, who is behind each failed target, so that a removal by hand takes the entry at fault rather than the group's own.
 It needs ci-ok and runs on `failure()`, so it starts only after ci-ok has posted, also where ci-ok passed a failure no entry reaches: the verdict the queue acts on never waits for it.
 It decides nothing: ci-ok does not need it (`VERDICT_EXEMPT` in `ci-route.test.sh`), and `mergebotgithub.RunFailuresOf`, the one rule by which the merge bot, ci-ok's excuse step and `entries` read a run's failures, leaves it out by its name (`mergebot.EntriesJobName`), so its failure, time-out or cancellation changes no cause.
-The run now completes only after it, about 2 to 4 minutes after ci-ok: the merge bot takes a group run's completion time from the run's `updated_at` (`GroupRun.CompletedAt`), so a `failed_checks` removal made while the job still runs links to no run of that group.
-It runs on `ubuntu-24.04`, not ci-ok's arm64 pool, since it holds its runner while it waits.
+The run now completes only after it, later than ci-ok by the job's wait for a runner and its own run time: the merge bot takes a group run's completion time from the run's `updated_at` (`GroupRun.CompletedAt`), so a `failed_checks` removal made while the job still waits or runs links to no run of that group.
+Every runner label, x86 and arm64 alike, counts against GitHub's one cap on the repository's concurrent jobs, so the job holds a slot from every other job while it runs; its wait for the groups ahead is held to 2 minutes for that reason.
 For each failed target it gives:
 
 - the entries whose change reaches it: `mergebot.FindCause` over the run's failed-target files, with one member for each commit of the queue's chain from `base.txt` to the group's head, each commit's own change;

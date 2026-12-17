@@ -1027,8 +1027,9 @@ jobs:
     name: Name the entries behind each failed target
     needs: ci-ok
     if: ${{ failure() && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # x86, not ci-ok's arm64: it holds its runner while it waits for the groups ahead, so it takes
-    # none from the pool every group's ci-ok uses.
+    # Every runner label counts against GitHub's one cap on the repository's concurrent jobs, x86
+    # and arm64 alike, so this job holds a slot from every other job while it runs; that is why its
+    # wait for the groups ahead is held to 2 minutes.
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
