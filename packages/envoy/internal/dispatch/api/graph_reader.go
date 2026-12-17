@@ -48,7 +48,7 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 // actingViewer is actingReader beside what the request's caller may read now: the viewer the
-// sight gate resolved and carried (viewerOf), else access.Resolve over the live credential
+// sight gate resolved and carried (viewerAt), else access.Resolve over the live credential
 // optionalActor resolved, which Recorded drops. The recorded actor is what a read compares an
 // item's author with (refs' visibility registry), and the viewer is the projects the credential
 // reads (access.ProjectClause), so a read that binds both answers no item its author keeps to
@@ -62,7 +62,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	viewer, err := s.viewerOf(r.Context(), actor)
+	viewer, err := s.viewerAt(r.Context(), actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false

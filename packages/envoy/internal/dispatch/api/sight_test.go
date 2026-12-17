@@ -607,3 +607,72 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	}
 	t.Logf("rows the gate refused 401 NO_IDENTITY for a caller that carries no credential, by class: %v", classes)
 }
+
+// TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates: a
+// project-scoped credential's write of a project's row (scopeProject) is the project check's alone
+// (F0's R-35), so the sight gate reads no viewer for it (holdToSight); every read by that
+// credential, and every write by a credential that names no project, stays under the gate. Each
+// request runs the route's own chain, its handler replaced by a counter (throughChain), and reads
+// what its caller reads of the projects at most once (projectReads):
+//   - the unlisted person's token naming the private project renames the private issue through
+//     to its handler with no read, by its list, and is held at the project check, with one read, on
+//     a comment on the private project's document by id, which its person does not read;
+//   - the owner's token naming the private project comments on that document through to its
+//     handler with one read, the project check's, which the rest of the chain shares;
+//   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
+//     with one read, and the owner's token reads it;
+//   - the unlisted person's person-scoped token, which names no project, and the unlisted
+//     person's sign-in are each answered the gate's 404 on the rename, with one read.
+func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates(t *testing.T) {
+	t.Parallel()
+	reads := &projectReads{}
+	rig := newPrivateDocumentRig(t, testServerOptions{tracer: reads})
+	unlisted := rig.namingTokenOf(unlistedPerson)
+	const personScoped = "the unlisted person's token naming no project"
+	answer := personScopedTokenAnswer(rig.caller.jkt)
+	answer.Person = unlistedPerson
+	rig.broker.Says(personScoped, answer)
+	issue := "/api/v1/issues/" + rig.private.issue
+	comments := "/api/v1/artifacts/" + rig.private.document + "/comments"
+	rename := map[string]any{"title": "Renamed by whoever may"}
+	note := map[string]any{"body": "A note on the handbook."}
+	// Each request carries an Idempotency-Key of its own, so a keyed write that reaches its keyed
+	// layer claims it rather than refuse it for want of one.
+	keyed := func(request *http.Request) *http.Request {
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}
+	sign := func(method, path, token string, body any) *http.Request {
+		return keyed(rig.caller.presenting(t, method, path, token, body))
+	}
+	for _, c := range []struct {
+		name, route string
+		request     *http.Request
+		ran, status int
+		read        int64
+	}{
+		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
+			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 0},
+		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
+			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden, 1},
+		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
+			sign(http.MethodPost, comments, namingToken, note), 1, http.StatusNoContent, 1},
+		{"the unlisted person's token naming the private project reads its issue", "GET /api/v1/issues/{key}",
+			sign(http.MethodGet, issue, unlisted, nil), 0, http.StatusNotFound, 1},
+		{"the owner's token naming the private project reads its issue", "GET /api/v1/issues/{key}",
+			sign(http.MethodGet, issue, namingToken, nil), 1, http.StatusNoContent, 1},
+		{"the unlisted person's token naming no project renames the private issue", "PATCH /api/v1/issues/{key}",
+			sign(http.MethodPatch, issue, personScoped, rename), 0, http.StatusNotFound, 1},
+		{"the unlisted person's sign-in renames the private issue", "PATCH /api/v1/issues/{key}",
+			keyed(newDispatchRequest(t, http.MethodPatch, issue, rename, unlistedPerson)), 0, http.StatusNotFound, 1},
+	} {
+		got, ran, read := throughChain(t, rig.served, reads, c.route, c.request)
+		if ran != c.ran || got.Code != c.status || read != c.read {
+			t.Errorf("%s: ran the handler %d times, answered %d %s, and read the caller's projects %d times; want %d runs, %d and %d reads",
+				c.name, ran, got.Code, strings.TrimSpace(got.Body.String()), read, c.ran, c.status, c.read)
+		}
+		if c.status == http.StatusNotFound && !refusedByTheGate(tableRoute(t, c.route), got) {
+			t.Errorf("%s: answered %d %s, want the gate's own 404 of a row nobody holds", c.name, got.Code, strings.TrimSpace(got.Body.String()))
+		}
+	}
+}

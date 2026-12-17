@@ -472,20 +472,42 @@ func viewerReadRefusal(err error) error {
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
 // Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewerOf), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
-// request on. The one request a class passes on unread is a browser's on a sightPath route that
-// admits a bearer alone, which that route refuses whatever row its path names.
+// request on. Two requests a class passes on unread: a browser's on a sightPath route that admits
+// a bearer alone, which that route refuses whatever row its path names; and a project-scoped
+// credential's write of a project's row (scopeProject), which is the project check's alone
+// (withinProjectScope, F0's R-35): the credential's list decides it, with what its person reads for
+// a private document its path names by id, so the gate reads no viewer for it. Every read by such a
+// credential, and every write by any other caller, stays under the gate.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
 // write it runs inside the login, sign-in and session checks, and outside the project check, the
 // keyed layer, the body's spool and the route's decoder. So for a caller that does not see every
 // row, a sightPath route answers a row the caller does not see and a row nobody holds with one
-// answer before any of those reads the request: to a project-scoped credential's write, the
-// project check's 403 PROJECT_SCOPE, its answer to a row nobody holds; to every other caller the
-// gate's own 404 (sightNotFound). No idempotency key is claimed, the route decodes no body, and no
-// header or word of the route's own answer tells the two apart. (The outer drain still reads what
-// is left of the body while the answer is written, alike for both.)
+// answer, the gate's own 404 (sightNotFound), before any of those reads the request. No
+// idempotency key is claimed, the route decodes no body, and no header or word of the route's own
+// answer tells the two apart. (The outer drain still reads what is left of the body while the
+// answer is written, alike for both.)
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	held := s.holdToSightClass(route, next)
+	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
+		return held
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			r = s.withResolvedCaller(r)
+		}
+		if _, scoped := s.callerProject(r); scoped {
+			next(w, r)
+			return
+		}
+		held(w, r)
+	}
+}
+
+// holdToSightClass is the hold route's sight class states, for every caller holdToSight does not
+// leave to the project check.
+func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
 	case sightOwn, sightDeployment:
@@ -525,7 +547,6 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		}
 		notFound, noun := sightNotFound(route)
 		bearerOnly := route.Auth == authBearer
-		projectWrite := route.Method != http.MethodGet && route.Scope == scopeProject
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
 				// The route refuses a browser whatever row its path names, so the gate answers
@@ -550,15 +571,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			}
 			if !found || !sees {
 				// A row the caller does not see and a row nobody holds, under any spelling of
-				// its value the database does not read as a row the caller sees, get one answer:
-				// to a project-scoped credential's write, the project check's own refusal of a
-				// row nobody holds (withinProjectScope), and to every other caller the 404.
-				if projectWrite {
-					if covers, scoped := s.callerProject(r); scoped {
-						s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-						return
-					}
-				}
+				// its value the database does not read as a row the caller sees, get one answer.
 				writeError(w, r, notFound, noun+" not found")
 				return
 			}
