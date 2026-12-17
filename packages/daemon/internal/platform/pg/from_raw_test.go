@@ -25,7 +25,7 @@ func TestFromRawRefusesAnUnrecognizedTransactionBeforeSending(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer raw.Rollback(ctx)
+			defer func() { _ = raw.Rollback(ctx) }()
 			tx := FromRaw(raw, ClassBoot)
 			if tx.Class() != ClassBoot {
 				t.Fatalf("class = %s, want boot", tx.Class())
@@ -72,5 +72,30 @@ func TestFromRawRefusesAnUnrecognizedTransactionBeforeSending(t *testing.T) {
 	var nilTx *storeTx
 	if _, err := FromRaw(nilTx, ClassBoot).Exec(ctx, Read("select 1")); !errors.Is(err, ErrUnrecognizedRawTx) {
 		t.Errorf("typed nil raw transaction = %v, want ErrUnrecognizedRawTx", err)
+	}
+}
+
+// An old opener's read-only body that runs inside another read-only body gets a savepoint of the
+// open transaction, which keeps its read-only mode, so FromRaw over it refuses a Write before it is
+// sent.
+func TestFromRawOverAJoinedReadOnlyTransactionRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	ctx := Track(context.Background(), ClassFacts)
+	pool, sent := tracedPool(t, "legion_pg_from_raw_joined")
+	readOnly := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	err := TransactRaw(ctx, begins{pool}, readOnly, func(ctx context.Context, _ pgx.Tx) error {
+		return TransactRaw(ctx, begins{pool}, readOnly, func(ctx context.Context, joined pgx.Tx) error {
+			_, err := FromRaw(joined, ClassFacts).Exec(ctx, Write("insert into statement_probe values (1) /* from_raw_joined */"))
+			if !errors.Is(err, ErrStatementClass) {
+				t.Errorf("a Write through FromRaw over a joined read-only transaction = %v, want ErrStatementClass", err)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("TransactRaw: %v", err)
+	}
+	if got := sent.with("from_raw_joined"); len(got) != 0 {
+		t.Fatalf("the server received the refused write: %q", got)
 	}
 }

@@ -215,9 +215,9 @@ type errBatch struct{ err error }
 
 func (r errBatch) Exec() (CommandTag, error) { return CommandTag{}, r.err }
 
-func (r errBatch) Query() (Rows, error) { return errRows{r.err}, r.err }
+func (r errBatch) Query() (Rows, error) { return errRows(r), r.err }
 
-func (r errBatch) QueryRow() Row { return errRow{err: r.err} }
+func (r errBatch) QueryRow() Row { return errRow(r) }
 
 func (r errBatch) Close() error { return r.err }
 

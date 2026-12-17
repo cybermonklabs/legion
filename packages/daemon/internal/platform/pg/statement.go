@@ -60,7 +60,9 @@ func (k Kind) String() string {
 // before it stores the text, because pgx removes such a leading argument and a rewriter replaces
 // the statement's SQL, which the layer cannot read. Read, Write and Observe allow pgx.NamedArgs and
 // pgx.StrictNamedArgs, which only bind named placeholders the text names; Lock and LockEach refuse
-// those too, because registry lock SQL uses positional placeholders.
+// those too, because registry lock SQL uses positional placeholders. Every constructor copies the
+// arguments it is given before it checks them, so a later change to the caller's slice reaches no
+// statement: what is sent is what was checked.
 type Statement struct {
 	kind Kind
 	sql  string
@@ -90,6 +92,7 @@ var errNoClass = errors.New("platform/pg: the statement has no class; build it w
 
 // Write is a statement that writes: INSERT, UPDATE, DELETE or MERGE, or a SELECT that locks rows.
 func Write(sql string, args ...any) Statement {
+	args = slices.Clone(args)
 	if err := checkStatementArgs(args); err != nil {
 		return Statement{kind: KindWrite, err: err}
 	}
@@ -98,6 +101,7 @@ func Write(sql string, args ...any) Statement {
 
 // Read is a SELECT that locks no row.
 func Read(sql string, args ...any) Statement {
+	args = slices.Clone(args)
 	if err := checkStatementArgs(args); err != nil {
 		return Statement{kind: KindRead, err: err}
 	}
@@ -106,6 +110,7 @@ func Read(sql string, args ...any) Statement {
 
 // Observe is a read of the server's own state, such as pg_stat_activity, pg_locks or a setting.
 func Observe(sql string, args ...any) Statement {
+	args = slices.Clone(args)
 	if err := checkStatementArgs(args); err != nil {
 		return Statement{kind: KindObserve, err: err}
 	}
@@ -116,6 +121,7 @@ func Observe(sql string, args ...any) Statement {
 // the registry does not hold is refused with ErrUnknownKey, a session key (merge_read, daemon) and
 // a count of parameters other than the key's are refused too, each before anything is sent.
 func Lock(key Key, params ...any) Statement {
+	params = slices.Clone(params)
 	if !registered(key) {
 		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
 	}
@@ -131,6 +137,7 @@ func Lock(key Key, params ...any) Statement {
 
 // LockEach takes the registry's per-row lock for key, with args bound in its statement.
 func LockEach(key Key, args ...any) Statement {
+	args = slices.Clone(args)
 	if !registered(key) {
 		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
 	}

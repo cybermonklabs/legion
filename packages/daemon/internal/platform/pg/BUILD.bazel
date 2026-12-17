@@ -55,6 +55,7 @@ go_test(
         "rewriter_test.go",
         "row_test.go",
         "statement_api_test.go",
+        "statement_args_test.go",
         "statement_test.go",
         "tx_test.go",
     ],
