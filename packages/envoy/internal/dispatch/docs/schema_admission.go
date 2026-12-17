@@ -99,6 +99,13 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	// earlierPage is whether the socket's page holds no document-delete capability
+	// (webcaps.DocumentSocketIsEarlierPage), which a delete closes with 4412 rather than 4410
+	// (earlierPageClose).
+	earlierPage bool
+	// deletes is the document's count of deletes the admission held the socket to
+	// (admitDeleteFence), which its token step reads the document's against again (countClose).
+	deletes int64
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).

@@ -522,9 +522,10 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
-	// awaitingCloseFrames runs on a close of a failed instance's room once it begins to wait for
-	// the close frames of that instance's sockets (awaitCloseFrames). Nil outside tests; a test
-	// uses it to hold a close frame until the close is waiting for it.
+	// awaitingCloseFrames runs on a close of a failed instance's room, or of a deleted document's
+	// room, once it begins to wait for the close frames of that instance's sockets
+	// (awaitClosedSockets). Nil outside tests; a test uses it to hold a close frame until the close
+	// is waiting for it.
 	awaitingCloseFrames func(room string)
 	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append starts,
 	// to a closed issue's document (refuseClosedIssueAppend) or to a deleted document
@@ -3088,7 +3089,9 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // CloseDeletedRoom closes this process's room of artifactID while the document is marked deleted,
 // retired (RetireDocument), or its row has gone (api's removeArtifact). The deleted mark is one an
 // earlier build's delete wrote and that build's restore clears; no route of this build writes or
-// clears it. A document that build restored keeps its room unless it is still retired. Every close
+// clears it. A document that build restored keeps its room unless it is still retired. A room of a
+// document marked deleted has every socket closed first, each with its own code, before the room's
+// eviction ends them (closeDeletedRoomSockets). Every close
 // of a room for a delete or a removal is this one but two: the close of a room instance whose own
 // append the gate refused for the delete, which takes that instance whatever the mark reads
 // (refuseDeletedDocumentAppend), and the removing process's own close, which this build's removal
@@ -3141,13 +3144,16 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	switch owner, _, err := lockArtifactOwner(ctx, tx, artifactID); {
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// The row has gone, removed by a release before this one.
 	case err != nil:
 		return err
 	case !owner.Removed && !owner.Retired:
 		return nil
+	case owner.Removed:
+		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)
 }

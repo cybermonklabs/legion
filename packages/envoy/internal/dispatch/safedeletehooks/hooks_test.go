@@ -15,11 +15,12 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	t.Parallel()
 	read := func(switches *Switches) Settings {
 		return Settings{
-			CapabilityCheckOff:  !switches.CapabilityCheckOn(),
-			DeleteCountFenceOff: !switches.DeleteCountFenceOn(),
-			GenerationCheckOff:  !switches.GenerationCheckOn(),
-			StoreDelayMS:        switches.StoreDelay().Milliseconds(),
-			ObserverDelayMS:     switches.ObserverDelay().Milliseconds(),
+			CapabilityCheckOff:   !switches.CapabilityCheckOn(),
+			DeleteCountFenceOff:  !switches.DeleteCountFenceOn(),
+			GenerationCheckOff:   !switches.GenerationCheckOn(),
+			StoreDelayMS:         switches.StoreDelay().Milliseconds(),
+			ObserverDelayMS:      switches.ObserverDelay().Milliseconds(),
+			EarlierPageClose4410: switches.EarlierPageClosedWith4410(),
 		}
 	}
 	var production *Switches
@@ -32,7 +33,7 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	}
 	off := Settings{
 		CapabilityCheckOff: true, DeleteCountFenceOff: true, GenerationCheckOff: true, StoreDelayMS: 3000,
-		ObserverDelayMS: 250,
+		ObserverDelayMS: 250, EarlierPageClose4410: true,
 	}
 	switches.Set(off)
 	if got := read(switches); got != off {

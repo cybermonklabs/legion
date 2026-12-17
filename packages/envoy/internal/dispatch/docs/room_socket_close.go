@@ -30,20 +30,26 @@ func (a *schemaAdmission) closeForStore(cause error) {
 }
 
 // awaitCloseFrames closes every socket of instance, which has failed, with the store hold's code
-// (closeSocketsForStore), and waits, before a close of room ends its sockets with no close frame
-// (evictFailed, closeRefusedAppendRoom, closeDeletedRefusalRoom), until each has sent its close
-// frame or ended (socketEnd.finished), or closeFrameWait has passed. Closing a socket cancels its
-// context, which sends nothing itself: ygo writes the frame later, from the socket's own context
-// watcher (closeForCause), and a close of the room's connections that comes before it ends the
-// socket with no frame, which the page reads as 1006. A socket of room that has joined no instance
-// yet is waited for too while instance is still the room's: it joins instance, which closes it as
-// it joins (bindSocketLocked). An instance that has not failed closes nothing and is not waited
-// for.
+// (closeSocketsForStore), and waits for their close frames before a close of room ends its sockets
+// with no close frame (evictFailed, closeRefusedAppendRoom, closeDeletedRefusalRoom). An instance
+// that has not failed closes nothing and is not waited for.
 func (s *Service) awaitCloseFrames(room string, instance *roomInstance) {
 	if instance.deliveryFailure() == nil {
 		return
 	}
 	instance.closeSocketsForStore()
+	s.awaitClosedSockets(room, instance)
+}
+
+// awaitClosedSockets waits, once every socket of instance has been closed with a code of its own
+// (closeSocketsForStore, closeSocketsForDelete), until each has sent its close frame or ended
+// (socketEnd.finished), or closeFrameWait has passed. Closing a socket cancels its context, which
+// sends nothing itself: ygo writes the frame later, from the socket's own context watcher
+// (closeForCause), and a close of the room's connections that comes before it ends the socket with
+// no frame, which the page reads as 1006. A socket of room that has joined no instance yet is
+// waited for too while instance is still the room's: it joins instance, which closes it as it
+// joins (bindSocketLocked).
+func (s *Service) awaitClosedSockets(room string, instance *roomInstance) {
 	ends := s.schemaAdmissions.closing(room, instance, s.liveInstance(room) == instance)
 	if len(ends) == 0 {
 		return

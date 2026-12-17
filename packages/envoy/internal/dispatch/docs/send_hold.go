@@ -89,8 +89,13 @@ type roomDelivery struct {
 	failure error
 	// sockets is every document socket that joined the instance and has not ended
 	// (bindSocketLocked): the sockets the close of its failed room closes with 4412
-	// (awaitCloseFrames, closeSocketsForStore).
+	// (awaitCloseFrames, closeSocketsForStore), and a delete's close with each one's own code
+	// (closeSocketsForDelete).
 	sockets map[*schemaAdmission]struct{}
+	// deleted is set once a delete closed the instance's sockets (closeSocketsForDelete), and
+	// deletedEarlier4410 is whether that close gives an earlier page 4410: a socket that joins
+	// later is closed as it joins.
+	deleted, deletedEarlier4410 bool
 	// waiting is the instance's held document messages, one wait per commit position in the order
 	// they were offered, and releasing whether a releaser runs for them (releaseHeld).
 	waiting   []*heldPosition
@@ -169,9 +174,10 @@ func (instance *roomInstance) deliveryFailure() error {
 }
 
 // bindSocketLocked takes admission's socket among the instance's sockets, the ones the close of
-// its failed room closes (closeSocketsForStore), and closes a socket that joins the instance once
-// it has failed at once: it receives none of it. A nil admission is a socket no admission of this
-// service made. The instance's unstoredMu is held.
+// its failed room closes (closeSocketsForStore) and a delete's close closes
+// (closeSocketsForDelete), and closes a socket that joins the instance once it has failed, or once
+// a delete closed it, at once: it receives none of it. A nil admission is a socket no admission of
+// this service made. The instance's unstoredMu is held.
 func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	if admission == nil {
 		return
@@ -187,6 +193,8 @@ func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	admission.instance.Store(instance)
 	if delivery.failure != nil {
 		admission.closeForStore(delivery.failure)
+	} else if delivery.deleted {
+		admission.closeFor(deletedRoomClose(admission, delivery.deletedEarlier4410))
 	}
 }
 

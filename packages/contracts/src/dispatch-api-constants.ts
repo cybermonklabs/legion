@@ -830,7 +830,10 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * is judged again. Every socket of a room closes with it as well when the room's store fails, or
  * does not hold within ten seconds, an edit the socket was to receive: the socket never receives
  * that edit, and the reconnect reads the document the store holds, so the page keeps its saved
- * rows. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * rows. A socket of a page without the `document-delete` capability closes with it, in place of
+ * `DOCUMENT_DELETED_CLOSE_CODE`, on which such a page destroys its editor, where its document was
+ * deleted since its admission: before any answer to its token, and where the delete closes its
+ * room. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

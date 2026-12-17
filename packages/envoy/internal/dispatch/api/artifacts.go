@@ -1330,8 +1330,8 @@ type artifactText struct {
 	// (contracts.DocumentDeletedCloseCode). It is a pointer, set by every text read of this build,
 	// so the document marks the member optional: the release before this one does not answer it,
 	// two builds serve one database while a release rolls, and a reader that finds none sends
-	// none, which the socket admits as it did before the count. The /api/v2 rows that include the
-	// text do not carry it.
+	// none, whose socket the server holds to count 0 when its page holds the document-delete
+	// capability. The /api/v2 rows that include the text do not carry it.
 	DeleteCount *int64 `json:"delete_count,omitempty"`
 	Markdown    string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that

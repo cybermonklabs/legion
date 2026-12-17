@@ -6,6 +6,9 @@
     "delete_count_fence_off": {
       "type": "boolean"
     },
+    "earlier_page_close_4410": {
+      "type": "boolean"
+    },
     "fail_next_append": {
       "type": "string"
     },

@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -422,67 +423,151 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 	return tx
 }
 
-// A delete of an untouched document removes its row, and the removal can race a socket's token:
-// it can commit between the socket's admission and its token, or hold the document's lock as the
-// token comes and commit while the token is being answered, so that a token answer that read the
-// document under its lock would find it gone. The token is answered from the admission either way,
-// as the release before the count of deletes answers it, for a page that carries a count and for
-// one that carries none: read-write, not read-only and closed, so the page keeps the saved row of
-// another client it holds (otherClientsRow) rather than prune it. No store takes the row of a
-// removed document; what the page does with it after the removal's 404 is outside the token step.
-// The socket ends with its room, when the removal's announcement closes that room
-// (documentRemoved). The control, in the same run: a page that opens the document after the
-// removal is refused at its admission, 404, as both builds refuse it.
+// A delete of an untouched document removes its row, and the removal can race a socket's token.
+// The token step reads the document's count of deletes again, with no lock (D7). A removal that
+// committed before that read closes the socket before any answer to its token: 4410 for a page
+// with the document-delete capability, 4412 for an earlier page, a close on which the page neither
+// applies nor prunes the saved row of another client it holds (otherClientsRow). A removal that
+// holds the document's lock while the step reads, and commits after, is not seen by that read: the
+// token is answered from the admission, read-write, and the socket ends with its room when the
+// removal's announcement closes it (documentRemoved). The control, in the same run: a page that
+// opens the document after the removal is refused at its admission, 404.
 func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {
 		name  string
-		query func() url.Values
+		query url.Values
+		code  int
 	}{
-		{"count-free", countFreePage},
-		{"counted", countedPage},
+		{"count-free-earlier-page", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+		{"counted-earlier-page", earlierPage("0"), contracts.DocumentAdmissionRevokedCloseCode},
+		{"page-with-the-capability", capablePage("0"), contracts.DocumentDeletedCloseCode},
 	} {
 		for _, race := range []struct {
 			name string
 			// committed is whether the removal commits before the token is sent, rather than
-			// holding the document's lock as the token comes and committing once it is sent.
+			// holding the document's lock while the token step reads and committing after.
 			committed bool
 		}{
 			{"removal-committed-before-the-token", true},
-			{"removal-holding-the-lock-as-the-token-comes", false},
+			{"removal-holding-the-lock-as-the-token-step-reads", false},
 		} {
 			t.Run(side.name+"/"+race.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
-				database, service, serverURL, artifactID := tokenStepDocument(t)
-				socket := mustDialPage(t, serverURL, artifactID, side.query())
+				database, service, serverURL, artifactID := tokenStepDocumentWithHooks(t)
+				socket := mustDialPage(t, serverURL, artifactID, side.query)
 				seeded := seedOtherClientsRow(t)
+				token := strconv.Itoa(pmdoc.SchemaVersion())
 
 				removal := removingDocument(t, database, artifactID)
 				if race.committed {
 					if err := removal.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
-				}
-				sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
-				if !race.committed {
+					sendToken(t, socket, artifactID, token)
+					if answer := readTokenAnswer(t, socket); answer.scope != "" || answer.closeCode != side.code {
+						t.Fatalf("the token of a socket whose document was removed before its token step read it was %s, want closed %d before any answer, on which the page keeps the seeded row of client %d", answer, side.code, seeded.client)
+					}
+				} else {
+					if err := service.ArmSocketPause(artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("arm the after-token-read pause: %v", err)
+					}
+					sendToken(t, socket, artifactID, token)
+					if err := service.AwaitSocketParked(testwait.Context(t), artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("wait for the token step to read the count while the removal holds the document's lock: %v", err)
+					}
 					if err := removal.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
+					if _, err := service.ReleaseSocketPause(artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("release the after-token-read pause: %v", err)
+					}
+					requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "beside the document's removal")
 				}
-				requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "beside the document's removal")
 
-				refused, response, err := dialPage(t, serverURL, artifactID, side.query())
+				refused, response, err := dialPage(t, serverURL, artifactID, side.query)
 				if err == nil {
 					_ = refused.Close()
 				}
 				if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
 					t.Fatalf("the control: a page that opens the removed document = response %#v, err %v; want its admission refused 404", response, err)
 				}
-				service.documentRemoved(ctx, artifactID)
-				_ = awaitServerClose(t, socket, "the removal's close of the room ending the socket")
+				if !race.committed {
+					service.documentRemoved(ctx, artifactID)
+					_ = awaitServerClose(t, socket, "the removal's close of the room ending the socket")
+				}
 			})
 		}
+	}
+}
+
+// tokenStepDocument's document, served by a service with its test hooks on, so a row can park a
+// socket's token step (ArmSocketPause).
+func tokenStepDocumentWithHooks(t *testing.T) (*store.Store, *Service, string, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	deps := testServiceDeps(database)
+	deps.Settle, deps.TestHooks = time.Hour, true
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	server := newTestServer(t, service)
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	return database, service, server.URL, artifactID
+}
+
+// A token step that closes its socket for a delete cancels the socket's context and answers the
+// token read-only; ygo writes that answer at once and the close frame later, from the socket's
+// context watcher. The socket's end (socket_end.go) lets nothing but the close frame out once the
+// context has ended, so no answer reaches the page before the close: an answer a page of
+// legion-envoy-v36.7.0 prunes another tab's saved row on, and after which its socket is a peer the
+// room sends edits to. Each run commits a delete and its restore between a fresh document's
+// admission and its token, for a page with the capability (4410) and an earlier page (4412).
+func TestNoEarlierPageReceivesAnUnstoredEditAtTheTokenStep(t *testing.T) {
+	t.Parallel()
+	const runs = 200
+	for _, row := range []struct {
+		name  string
+		query url.Values
+		code  int
+	}{
+		{"a page with the capability is closed with 4410", capablePage("0"), contracts.DocumentDeletedCloseCode},
+		{"an earlier page is closed with 4412", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			token := strconv.Itoa(pmdoc.SchemaVersion())
+			for run := range runs {
+				artifactID := createIssueDocument(t, database, 1, "# Token step\n")
+				socket := mustDialPage(t, server.URL, artifactID, row.query)
+				markDocumentDeleted(t, database, "DOC-1", artifactID)
+				if err := restoreDocument(ctx, database, "DOC-1", artifactID); err != nil {
+					t.Fatal(err)
+				}
+				sendToken(t, socket, artifactID, token)
+				log := readSocketLog(t, socket)
+				for _, frame := range log.frames {
+					if frame.kind == "Authenticated" {
+						t.Fatalf("run %d: no token answer before the close: the socket read %v before its close %d", run, log.kinds(), log.closeCode)
+					}
+				}
+				if log.closeCode != row.code {
+					t.Fatalf("run %d: the socket ended with close %d after reading %v, want %d", run, log.closeCode, log.kinds(), row.code)
+				}
+				_ = socket.Close()
+				closeDocumentRoom(t, service, artifactID)
+			}
+		})
 	}
 }
 

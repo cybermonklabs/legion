@@ -8,17 +8,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -465,4 +469,59 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, last.RoomCloses)
 	}
 	settleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
+}
+
+// The delete-mark hook returns while a socket's token step is parked at its pause, with no release:
+// the mark's close of the document's room closes the room's sockets before it closes the room
+// (docs.Service.CloseDeletedRoom), and the parked step goes on once its socket's context has
+// ended. The parked socket, of a page with the document-delete capability, reads the 4410 close and
+// no answer to its token.
+func TestADeleteMarkReturnsWhileATokenStepIsParked(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	marking, ok := deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the test server's document service is %T, which serves no document socket", deps.Docs)
+	}
+	issue := createInteractionIssue(t, handler, "PARK", "A document whose socket's token step is parked", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Notes a parked token step holds")
+	pause := "/api/v1/artifacts/" + document.ID + "/_test/socket-pauses/before-token"
+	if armed := dispatchRequest(t, handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
+		t.Fatalf("arm the before-token pause: %d %s", armed.Code, armed.Body.String())
+	}
+	server := httptest.NewServer(http.HandlerFunc(marking.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+document.ID+
+		"?schema_version="+version+"&delete_count=0&"+contracts.WebCapabilitiesParam+"="+contracts.WebCapabilityDocumentDelete,
+		http.Header{"X-Dispatch-User": []string{"alice"}}, document.ID, crdt.New())
+	testcleanup.Add(t, peer.Close)
+	if err := peer.SendAuthToken(version); err != nil {
+		t.Fatalf("send the token: %v", err)
+	}
+	var parked struct {
+		Parked bool `json:"parked"`
+	}
+	answer := dispatchRequest(t, handler, http.MethodGet, pause+"?wait=1m", nil, "alice")
+	if err := json.Unmarshal(answer.Body.Bytes(), &parked); answer.Code != http.StatusOK || err != nil || !parked.Parked {
+		t.Fatalf("wait for the token step to park: %d %s (%v)", answer.Code, answer.Body.String(), err)
+	}
+
+	marked := make(chan int, 1)
+	go func() {
+		marked <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/delete-mark",
+			map[string]string{"action": "mark"}, "alice").Code
+	}()
+	if code := testwait.Receive(t, "the delete mark to answer with the token step parked and no release", marked); code != http.StatusNoContent {
+		t.Fatalf("the delete mark answered %d, want 204", code)
+	}
+	testwait.Receive(t, "the parked socket to end", peer.Ended)
+	if code := peer.CloseFrame(); code != contracts.DocumentDeletedCloseCode {
+		t.Fatalf("the parked socket ended with close frame %d (%s), want %d", code, peer.Ending(), contracts.DocumentDeletedCloseCode)
+	}
+	select {
+	case reply := <-peer.AuthReplies:
+		t.Fatalf("the parked socket read an answer to its token, %+v, before its close", reply)
+	default:
+	}
 }

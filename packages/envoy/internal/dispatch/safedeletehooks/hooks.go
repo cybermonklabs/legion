@@ -23,6 +23,7 @@ type Switches struct {
 	observerDelay       atomic.Int64
 	holdOffArtifact     atomic.Pointer[string]
 	settlementPause     atomic.Pointer[string]
+	earlierPage4410     atomic.Bool
 	// pauseMu guards pauseMoved, which Set closes and drops each time it runs, so a settlement
 	// paused on the switch (AwaitSettlementCommit) reads it again.
 	pauseMu    sync.Mutex
@@ -57,6 +58,10 @@ type Settings struct {
 	// backfills, wait once the repair they write is in the room and sent to its sockets, before
 	// their transaction commits, until the switch no longer names it; empty pauses none.
 	SettlementCommitPause string `json:"settlement_commit_pause"`
+	// EarlierPageClose4410 closes an earlier page's document socket with 4410, the code a page
+	// with the document-delete capability is closed with, where a delete closes the document's
+	// room, in place of the 4412 that keeps an earlier page's editor.
+	EarlierPageClose4410 bool `json:"earlier_page_close_4410"`
 }
 
 // Set makes s hold settings, every switch at once, so a member settings leaves out turns its check
@@ -69,6 +74,7 @@ func (s *Switches) Set(settings Settings) {
 	s.storeDelay.Store(int64(time.Duration(settings.StoreDelayMS) * time.Millisecond))
 	s.observerDelay.Store(int64(time.Duration(settings.ObserverDelayMS) * time.Millisecond))
 	s.holdOffArtifact.Store(&settings.HoldOffArtifact)
+	s.earlierPage4410.Store(settings.EarlierPageClose4410)
 	s.pauseMu.Lock()
 	defer s.pauseMu.Unlock()
 	s.settlementPause.Store(&settings.SettlementCommitPause)
@@ -130,6 +136,11 @@ func (s *Switches) HoldOn(artifactID string) bool {
 	off := s.holdOffArtifact.Load()
 	return off == nil || *off == "" || *off != artifactID
 }
+
+// EarlierPageClosedWith4410 reports whether a delete's close of its document's room closes an
+// earlier page's socket with 4410 rather than 4412 (Settings.EarlierPageClose4410): never for
+// production's nil.
+func (s *Switches) EarlierPageClosedWith4410() bool { return s != nil && s.earlierPage4410.Load() }
 
 // AwaitSettlementCommit waits while the switch names the document artifactID
 // (Settings.SettlementCommitPause), or until ctx ends: it returns at once for every other document
