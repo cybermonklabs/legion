@@ -1088,6 +1088,7 @@ go_test(
         "ask_reach_test.go",
         "ask_reads_test.go",
         "ask_reply_race_test.go",
+        "ask_rewrite_instructions_test.go",
         "ask_rewrite_stream_test.go",
         "ask_rows_test.go",
         "ask_selected_test.go",
