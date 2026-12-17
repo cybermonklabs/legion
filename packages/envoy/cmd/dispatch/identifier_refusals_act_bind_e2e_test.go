@@ -54,6 +54,11 @@ type actRowCaseRecord struct {
 	// stack pins the one row of the person's broker session, so a read when the comparison runs
 	// finds a later form's pin.
 	AgentPins actRowAgentPins
+	// TokenRows is the person's token rows as the case's exchange hook (actRowTokenRowsHook) read
+	// them on the side's own stack right after the exchange whose answer the binder binds: a later
+	// request with the person's token can stamp a token's last_used_at again, so a read when the
+	// comparison runs finds a later stamp than the answer's.
+	TokenRows actRowTokenRows
 }
 
 var (
@@ -205,6 +210,8 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 		rRec := actRowGetCase(seq, rightStack)
 		lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](leftStack, built)
 		rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](rightStack, built)
+		lRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](leftStack, built)
+		rRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](rightStack, built)
 		actRowBindCasePathIDs(lRec, rRec, binder)
 		actRowBindSeedTimes(lRec, rRec, built)
 		actRowBindSeededTokenSecret(ctx, leftStack.Pool, rightStack.Pool, lRec, rRec, binder)
@@ -1199,6 +1206,71 @@ func actRowReadAgentPins(ctx context.Context, at identifierExchangePoint) (any, 
 	return pins, nil
 }
 
+// actRowTokenRow is one of the person's agent_tokens or agent_read_tokens rows: the table that
+// holds it, its id, prefix and created_at, and its last_used_at, nil while the token is unused.
+type actRowTokenRow struct {
+	table, id, prefix string
+	createdAt         time.Time
+	lastUsedAt        *time.Time
+}
+
+// actRowTokenRows is the person's token rows by name.
+type actRowTokenRows map[string]actRowTokenRow
+
+// actRowTokenRowsHook is the exchange hook of a read of the person's token list, which answers
+// each token's last_used_at: Dispatch stamps a token's use as it authenticates a request, at most
+// once a minute (api/agent_tokens.go agentTokenUse, the same at W 6cece6d2 and B b8d58194), so a
+// later request with the person's token can move it after the answer, and each listed token binds
+// as that side's own exchange left it (actRowCaseRecord.TokenRows). Any other entry's hook reads
+// nothing.
+func actRowTokenRowsHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
+	if (entry.Method == http.MethodGet || entry.Method == http.MethodHead) && strings.HasSuffix(entry.Pattern, "/me/agent-tokens") {
+		return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: actRowReadTokenRows}
+	}
+	return identifierExchangeHook{}
+}
+
+// actRowExchangeHook is the exchange hook of an entry: its pin hook (actRowAgentPinHook) where its
+// binder binds a pin, and otherwise its token hook (actRowTokenRowsHook).
+func actRowExchangeHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
+	if hook := actRowAgentPinHook(entry, seq); hook.Read != nil {
+		return hook
+	}
+	return actRowTokenRowsHook(entry, seq)
+}
+
+func actRowReadTokenRows(ctx context.Context, at identifierExchangePoint) (any, error) {
+	return actRowQueryTokenRows(ctx, at.Stack.Pool)
+}
+
+// actRowQueryTokenRows reads every token row of the person on pool; a name both tables hold is the
+// agent_tokens row's.
+func actRowQueryTokenRows(ctx context.Context, pool *pgxpool.Pool) (actRowTokenRows, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT 'agent_tokens', name, id::text, prefix, created_at, last_used_at FROM agent_tokens WHERE owner = $1
+		UNION ALL
+		SELECT 'agent_read_tokens', name, id::text, prefix, created_at, last_used_at FROM agent_read_tokens WHERE owner = $1`, idRefPersonEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := actRowTokenRows{}
+	for rows.Next() {
+		var name string
+		var row actRowTokenRow
+		if err := rows.Scan(&row.table, &name, &row.id, &row.prefix, &row.createdAt, &row.lastUsedAt); err != nil {
+			return nil, err
+		}
+		if _, held := out[name]; !held || row.table == "agent_tokens" {
+			out[name] = row
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // identifierBoundExchangeRead is what built's exchange hook read on stack right after the exchange
 // whose answer a case binder binds, the request's own or, for a HEAD, its paired GET's, whose
 // answer the comparison binds in the HEAD's place: the zero T where that read failed, was never
@@ -2155,6 +2227,131 @@ func TestActRowAgentPinsBindTheirOwnRequestsRead(t *testing.T) {
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					res := compare(t, c.left, c.right)
+					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, route.path+" ") }) {
+						t.Fatalf("%s must stay a difference: %v", route.path, res.Differences)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt holds each token a token list answers to the
+// row the case's exchange hook read on the answering side's own stack right after that side's own
+// exchange, the paired GET's for a HEAD (actRowTokenRowsHook). A later request with the person's
+// token stamps the token's last_used_at again once a minute has passed, so the row as the exchange
+// left it binds while a later form's read and a read when the comparison runs both hold that later
+// stamp; a read that holds the later stamp, an answer that matches neither read, and no read each
+// leave last_used_at a difference.
+func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
+	t.Parallel()
+	const seq = 3242039
+	const name = "idref-person"
+	const lID, rID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+	const lPrefix, rPrefix = "dsp_aaa_idre", "dsp_bbb_idre"
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lCreated, rCreated := start.Add(-2*time.Hour), start.Add(-90*time.Minute)
+	lUsed, rUsed := lWin.Start.Add(time.Second), rWin.Start.Add(time.Second)
+	restamp := func(at time.Time) time.Time { return at.Add(90 * time.Second) }
+	lRows := func(used time.Time) actRowTokenRows {
+		return actRowTokenRows{name: {table: "agent_tokens", id: lID, prefix: lPrefix, createdAt: lCreated, lastUsedAt: &used}}
+	}
+	rRows := func(used time.Time) actRowTokenRows {
+		return actRowTokenRows{name: {table: "agent_tokens", id: rID, prefix: rPrefix, createdAt: rCreated, lastUsedAt: &used}}
+	}
+	item := func(id, prefix string, created, used time.Time) string {
+		return fmt.Sprintf(`{"id":%q,"name":%q,"prefix":%q,"created_at":%q,"last_used_at":%q}`,
+			id, name, prefix, created.Format(time.RFC3339Nano), used.Format(time.RFC3339Nano))
+	}
+	routes := []struct {
+		name  string
+		entry identifierInventoryEntry
+		path  string
+		body  func(item string) []byte
+	}{
+		{
+			name: "v1-list", path: "$[0].last_used_at",
+			entry: identifierInventoryEntry{Method: http.MethodGet, Pattern: "/api/v1/me/agent-tokens", Version: 1, Branch: "person-token"},
+			body:  func(item string) []byte { return []byte("[" + item + "]\n") },
+		},
+		{
+			name: "v2-list-head", path: "$.items[0].last_used_at",
+			entry: identifierInventoryEntry{Method: http.MethodHead, Pattern: "/api/v2/me/agent-tokens", Version: 2, Branch: "person-token"},
+			body:  func(item string) []byte { return []byte(`{"items":[` + item + "]}\n") },
+		},
+	}
+	t.Run("only-a-token-list-read-reads-token-rows", func(t *testing.T) {
+		for _, route := range routes {
+			if hook := actRowExchangeHook(route.entry, seq); hook.Read == nil || hook.Key != strconv.Itoa(seq) {
+				t.Errorf("%s: hook key %q reads=%t, want key %d and a read", route.name, hook.Key, hook.Read != nil, seq)
+			}
+		}
+		for _, entry := range []identifierInventoryEntry{
+			{Method: http.MethodPost, Pattern: "/api/v1/me/agent-tokens", Branch: "person-token"},
+			{Method: http.MethodGet, Pattern: "/api/v1/me/agents/state", Branch: "person-token"},
+		} {
+			if hook := actRowTokenRowsHook(entry, seq); hook.Read != nil || hook.Key != "" {
+				t.Errorf("%s %s answers no token list, yet its token hook reads under key %q", entry.Method, entry.Pattern, hook.Key)
+			}
+		}
+	})
+	for _, route := range routes {
+		hook := actRowExchangeHook(route.entry, seq)
+		own := func(rows actRowTokenRows) []identifierExchangeRead {
+			return []identifierExchangeRead{{Method: http.MethodGet, Moment: identifierAfterExchange, Value: rows}}
+		}
+		// compare binds the two answers, the right one's token used at rAnswered, from the reads each
+		// stack holds for the case. Each stack also holds the later stamp a later form's exchange read
+		// under that form's own key, and for a HEAD the HEAD's own read, made before its paired GET;
+		// the case's hook reads each stack's rows as they stand when it is called, the later stamp.
+		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead, rAnswered time.Time) identifierComparisonResult {
+			t.Helper()
+			lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+			later := map[*identifierRoleStack]actRowTokenRows{lStack: lRows(restamp(lUsed)), rStack: rRows(restamp(rUsed))}
+			for _, side := range []struct {
+				stack   *identifierRoleStack
+				reads   []identifierExchangeRead
+				earlier actRowTokenRows
+			}{{lStack, lReads, lRows(lUsed.Add(-time.Hour))}, {rStack, rReads, rRows(rUsed.Add(-time.Hour))}} {
+				side.stack.keepExchangeRead(strconv.Itoa(seq+1), identifierExchangeRead{Method: http.MethodGet, Moment: identifierAfterExchange, Value: later[side.stack]})
+				if route.entry.Method == http.MethodHead {
+					side.stack.keepExchangeRead(hook.Key, identifierExchangeRead{Method: http.MethodHead, Moment: identifierAfterExchange, Value: side.earlier})
+				}
+				for _, read := range side.reads {
+					side.stack.keepExchangeRead(hook.Key, read)
+				}
+			}
+			now := func(_ context.Context, at identifierExchangePoint) (any, error) { return later[at.Stack], nil }
+			built := identifierBuiltRequest{Method: route.entry.Method, ExchangeHook: identifierExchangeHook{Key: hook.Key, Read: now}}
+			binder := newIdentifierIDBinder()
+			lBody := route.body(item(lID, lPrefix, lCreated, lUsed))
+			rBody := route.body(item(rID, rPrefix, rCreated, rAnswered))
+			actRowBindRouteComparison(route.entry, seq)(t, &built, lStack, rStack,
+				httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder)
+			return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, nil, nil), actRowEffectAnswer(rBody, nil, rWin, nil, nil), built, binder)
+		}
+		t.Run(route.name, func(t *testing.T) {
+			t.Run("the-row-as-its-exchange-left-it-binds", func(t *testing.T) {
+				res := compare(t, own(lRows(lUsed)), own(rRows(rUsed)), rUsed)
+				if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+					return b.Path == route.path && b.Kind == "preexisting-timestamp" && b.Source == "agent_tokens.last_used_at"
+				}) {
+					t.Fatalf("each side's token as its own exchange left it must bind %s: %v", route.path, res.Differences)
+				}
+			})
+			for _, c := range []struct {
+				name        string
+				left, right []identifierExchangeRead
+				answered    time.Time
+			}{
+				{"a-read-holding-the-later-stamp-fails", own(lRows(lUsed)), own(rRows(restamp(rUsed))), rUsed},
+				{"an-answer-matching-neither-read-fails", own(lRows(lUsed)), own(rRows(rUsed)), rUsed.Add(30 * time.Second)},
+				{"no-read-fails", own(lRows(lUsed)), nil, rUsed},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					res := compare(t, c.left, c.right, c.answered)
 					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, route.path+" ") }) {
 						t.Fatalf("%s must stay a difference: %v", route.path, res.Differences)
 					}
