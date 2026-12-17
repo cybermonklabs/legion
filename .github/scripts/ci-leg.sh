@@ -869,7 +869,8 @@ cmd_ordinary() {
   last=0
   wait "$pid" || last=$?
   status=$last
-  # Once the client has ended, a late deadline is no cut, and neither the timer nor the watch stays.
+  # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
+  # timer and the watch are ended and reaped. A kill of this shell ends them with it.
   trap '' USR1
   kill "$timer" "$watch" 2> /dev/null || true
   wait "$timer" 2> /dev/null || true

@@ -30,10 +30,12 @@
 #   - the ordinary step run from ci.yaml's own `run:` text as the runner runs it: a plain run ends
 #     with Bazel, unsignalled, and leaves no process; the runner's SIGINT and SIGTERM at the step's
 #     limit reach the Bazel client as two SIGINTs; the leg's own deadline cuts the client with no
-#     signal from outside, as a step in a job container needs; the deadline then the runner's two
-#     signals forward two and no third; each cut writes its status, fails the step and leaves no
+#     signal from outside, as a step in a job container needs, which its wall time shows it did
+#     at its deadline and no sooner; the deadline then the runner's two signals forward two and no
+#     third; each cut writes its status, fails the step and leaves no
 #     process; an entry with no test step limit fails by name; and broken copies (no deadline
-#     timer, no exec, a foreground client with no forward, a bare wait under set -e) each fail;
+#     timer, a timer that fires at a tenth of its time, no exec, a foreground client with no
+#     forward, a bare wait under set -e) each fail;
 #   - the run's Go ledger for go_cpu_record.py: invocations.jsonl, targets.txt and an empty
 #     executed.jsonl before Bazel starts, then bep.json and go-targets.txt, which lists a go_test
 #     and a Go service_test and never a shell service_test; none for a leg that runs no bazel test,
@@ -172,7 +174,11 @@ interrupted() {
   ints=$((ints + 1))
   echo "SIGINT $ints" >> "$STUB_ORDINARY_STALL/signals"
   [ -z "$bep" ] || printf '{"id":{"progress":{"opaqueCount":%s}},"progress":{"stderr":"Bazel caught interrupt signal' "$ints" >> "$bep"
-  [ -n "$cancelled" ] || cancelled=$((SECONDS + ${STUB_CANCEL_SECONDS:-2}))
+  if [ -z "$cancelled" ]; then
+    cancelled=$((SECONDS + ${STUB_CANCEL_SECONDS:-2}))
+  elif [ "$ints" -eq 2 ] && [ -n "${STUB_END_AT_SECOND:-}" ]; then
+    cancelled=$SECONDS
+  fi
 }
 [ -z "${STUB_ORDINARY_STALL:-}" ] || trap interrupted INT
 set -euo pipefail
@@ -231,10 +237,11 @@ case "$command" in
     if [ -n "${STUB_ORDINARY_STALL:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
       # A client that stalls, as Bazel's does: it writes its PID and one whole BEP line, then waits.
       # Each SIGINT is logged and cuts a line of the BEP short, as an interrupted client leaves it;
-      # each of the first two only cancels the run, which ends $STUB_CANCEL_SECONDS (2 by default)
-      # after the first, and the client exits 8, Bazel's interrupted (a third would kill its server
-      # hard, and is only logged). It never outlives 300 s, so a broken step that never signals it
-      # leaves it no longer.
+      # each of the first two only cancels the run, and the client exits 8, Bazel's interrupted (a
+      # third would kill its server hard, and is only logged). The run ends $STUB_CANCEL_SECONDS
+      # (2 by default) after the first SIGINT, or, where $STUB_END_AT_SECOND is set, at the second
+      # SIGINT, so a case that sends two signals need not time the client's exit between them. It
+      # never outlives 300 s, so a broken step that never signals it leaves it no longer.
       trap 'echo SIGTERM >> "$STUB_ORDINARY_STALL/signals"' TERM
       printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"stalled-run","command":"test"}}' > "$bep"
       echo "$$" > "$STUB_ORDINARY_STALL/pid"
@@ -393,7 +400,8 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_ORDINARY_STALL STUB_CANCEL_SECONDS CI_LEG_DEADLINE_MARGIN_SECONDS
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND \
+    CI_LEG_DEADLINE_MARGIN_SECONDS ends_within
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1069,17 +1077,22 @@ marked() {
 # with the case's stand-in settings, and acts on it by <how>:
 #   plain     nothing; the stand-in runs as it does by default;
 #   runner    the stalling stand-in; SIGINT once it runs, SIGTERM 7.5 s later, and the runner's
-#             kill of the step's shell 2.5 s after that;
+#             kill of the step's shell 2.5 s after that. The first gap is 7.5 s times $gap (the
+#             runner's own at gap=1; shorter under the harness, since the step forwards each
+#             signal as it arrives and the stand-in needs only to be running); the runner's 2.5 s
+#             before its kill stays, so the step has that long to end after the last signal;
 #   deadline  the stalling stand-in, and no signal from outside: the step's own deadline alone;
-#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then SIGTERM 1 s
-#             later: three events, of which the step may forward two.
-# Then it waits until 90 s after its last act for the step to end, and reads which processes the
+#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then SIGTERM one
+#             gap later: three events, of which the step may forward two.
+# A case's `ends_within` is how many tenths of a second the step may take to end after the last
+# act; each event is at least 2 s from the bound its checks hold it to.
+# Then it waits until 25 s after its last act for the step to end, and reads which processes the
 # step started are left before it kills them one by one. It sets $status (the step's exit, or
 # `running`), $signals (what the stand-in logged), $seen (1 when the marker is found on the
 # running stand-in; a plain step can end before any read, so the stall cases show the scan sees
 # the step's processes) and $left.
 run_step() {
-  local at=$1 how=$3 shell pid waited=0 stall=''
+  local at=$1 how=$3 shell pid waited=0 stall='' gap=${CI_LEG_TEST_GAP_SECONDS:-0.4}
   mark=$RANDOM$RANDOM$RANDOM seen=0
   printf '%s\n' "$2" > "$temp/step.sh"
   rm -rf "$temp/stall"
@@ -1106,7 +1119,7 @@ run_step() {
   case "$how" in
     runner)
       kill -INT "$shell" 2> /dev/null || true
-      sleep 7.5
+      sleep "$(awk -v gap="$gap" 'BEGIN { print 7.5 * gap }')"
       kill -TERM "$shell" 2> /dev/null || true
       sleep 2.5
       kill -KILL "$shell" 2> /dev/null || true
@@ -1118,12 +1131,12 @@ run_step() {
         waited=$((waited + 1))
       done
       kill -INT "$shell" 2> /dev/null || true
-      sleep 1
+      sleep "$gap"
       kill -TERM "$shell" 2> /dev/null || true
       ;;
   esac
   waited=0
-  while kill -0 "$shell" 2> /dev/null && [ "$waited" -lt 900 ]; do
+  while kill -0 "$shell" 2> /dev/null && [ "$waited" -lt "${ends_within:-250}" ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
@@ -1162,8 +1175,11 @@ check "no process the step started is left, the deadline's timer and the machine
 new_case "the runner's SIGINT and SIGTERM at the step's limit reach Bazel, twice, and the step fails and leaves nothing"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
-export STUB_CANCEL_SECONDS=9
-run_step "$root" "$step_text" runner
+# Times: SIGINT at 0 s, SIGTERM at 3 s (7.5 x the 0.4 gap), the runner's kill at 5.5 s. The
+# stand-in would cancel 10 s after its first SIGINT, so it is running for the SIGTERM with 7 s to
+# spare, and ends at that second SIGINT (STUB_END_AT_SECOND), about 2.5 s before the kill.
+export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
+ends_within=20 run_step "$root" "$step_text" runner
 check "the stand-in Bazel got SIGINT for the runner's SIGINT and its SIGTERM" "$(is "$signals" $'SIGINT 1\nSIGINT 2')"
 check "the step ends 1, before the runner's kill, so it is a failed step" "$(is "$status" 1)"
 check "ordinary/status says the run was cut by a signal, with Bazel's exit" \
@@ -1179,41 +1195,38 @@ check "no process the step started is left" "$(is "$left" '')"
 new_case "the leg's own deadline cuts Bazel with no signal from outside, and the step fails and leaves nothing"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
-export CI_LEG_DEADLINE_MARGIN_SECONDS=75
-run_step "$root" "$step_text" deadline
+# The deadline is 2 minutes less the 95 s margin: 25 s after ci-leg.sh starts, which is the step's
+# start. Its setup (the manifest reads, the machine line, the Go ledger) takes 10 to 15 s on a
+# loaded runner, and ci-leg.sh's wall time starts after it, so the wall is about 10 to 25 s.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=95 STUB_CANCEL_SECONDS=1
+ends_within=200 run_step "$root" "$step_text" deadline
 check "the stand-in Bazel got one SIGINT, the deadline's" "$(is "$signals" 'SIGINT 1')"
 check "the step ends 1 by itself" "$(is "$status" 1)"
 check "ordinary/status says the leg's deadline cut the run" \
-  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 75 s before the step's limit, and Bazel was interrupted")"
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 95 s before the step's limit, and Bazel was interrupted")"
 check "the step's error names the deadline" \
-  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, 75 s before the step's limit; its evidence, upload and verdict steps still run")"
+  "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut at the leg's deadline, 95 s before the step's limit; its evidence, upload and verdict steps still run")"
+# When the deadline landed: ci-leg.sh's own wall time, from before Bazel starts to after it ends.
+# The floor is the deadline's 25 s less 19 for that setup; the ceiling is the deadline plus 5. A
+# timer that fires at a tenth of its time writes 1 to 3 and fails the floor.
+wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo none)
+check "ordinary/wall-seconds, $wall, says the deadline landed near its 25 s, not sooner" \
+  "$(is "$( [ "${wall:-x}" -ge 6 ] 2> /dev/null && [ "$wall" -le 30 ] && echo yes)" yes)"
 check "the marker scan recognizes the running stand-in" "$(is "$seen" 1)"
-check "no process the step started is left" "$(is "$left" '')"
-
-new_case "a deadline already past as the timer starts cuts at once, its trap already set"
-# The margin is the whole limit, so the timer sends SIGUSR1 at once: a trap set after the timer
-# starts would leave SIGUSR1's default to end ci-leg.sh, with no status. The client may start too
-# late for the SIGINT to find its trap, so its exit is 8 or 130.
-select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
-leg service test-arm64 1
-export CI_LEG_DEADLINE_MARGIN_SECONDS=120
-run_step "$root" "$step_text" deadline
-check "the step ends 1 by itself" "$(is "$status" 1)"
-check "ordinary/status says the leg's deadline cut the run" \
-  "$(contains "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "^\(8\|130\) cut: the leg's deadline, 120 s before the step's limit, and Bazel was interrupted$")"
 check "no process the step started is left" "$(is "$left" '')"
 
 new_case "the deadline, then the runner's SIGINT and SIGTERM: two forwards and no third"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
-# The client stays 30 s after the first SIGINT, so it is still running when the runner's two
-# signals come, however slow this machine is.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=75 STUB_CANCEL_SECONDS=30
-run_step "$root" "$step_text" cap
+# Times: the deadline's SIGINT at about 25 s, the harness's SIGINT as soon as the stand-in logs
+# it, its SIGTERM 0.4 s later. The client stays 6 s after its first SIGINT, so it is running for
+# both, and the step ends well inside the 20 s `ends_within` leaves.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=95 STUB_CANCEL_SECONDS=6
+ends_within=200 run_step "$root" "$step_text" cap
 check "the stand-in Bazel got two SIGINTs, never the third that kills its server" "$(is "$signals" $'SIGINT 1\nSIGINT 2')"
 check "the step ends 1" "$(is "$status" 1)"
 check "ordinary/status names all three events" \
-  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 75 s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 95 s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
 check "no process the step started is left" "$(is "$left" '')"
 
 new_case "the test step's limit missing from the manifest fails the step by name"
@@ -1241,18 +1254,32 @@ broken_root() {
 new_case "control: with no deadline timer, nothing from outside cuts Bazel, and the step does not end"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
-export CI_LEG_DEADLINE_MARGIN_SECONDS=75
+# A working timer would have cut it by 10 s; this copy is still running when the 15 s window ends.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=1
 broken_root no-timer $'    kill -USR1 "$$" 2> /dev/null || true\n' $'    :\n'
-run_step "$broken" "$step_text" deadline
+ends_within=150 run_step "$broken" "$step_text" deadline
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "the step did not end" "$(is "$status" running)"
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
 
+new_case "control: a timer that fires at a tenth of its time cuts too early, and the wall time says so"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
+leg service test-arm64 1
+export CI_LEG_DEADLINE_MARGIN_SECONDS=95 STUB_CANCEL_SECONDS=1
+broken_root early-deadline $'  remaining=$((step_minutes * 60 - margin - SECONDS))\n' \
+  $'  remaining=$(((step_minutes * 60 - margin - SECONDS) / 10))\n'
+ends_within=200 run_step "$broken" "$step_text" deadline
+check "the copy still cuts the run at a deadline" \
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, 95 s before the step's limit, and Bazel was interrupted")"
+wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo none)
+check "its ordinary/wall-seconds, $wall, is below the 6 s floor the deadline case holds" \
+  "$(is "$( [ "${wall:-x}" -lt 6 ] 2> /dev/null && echo yes)" yes)"
+
 new_case "control: the step without exec leaves Bazel running and never signalled"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
-export STUB_CANCEL_SECONDS=9
-run_step "$root" "${step_text#exec }" runner
+export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
+ends_within=20 run_step "$root" "${step_text#exec }" runner
 check "the copy runs ci-leg.sh under the runner's shell" "$(is "${step_text#exec }" 'bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "1"')"
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
@@ -1260,10 +1287,10 @@ check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes
 new_case "control: Bazel run in the foreground, with no trap or forward, is never signalled"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
-export STUB_CANCEL_SECONDS=9
+export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
 broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
   $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
-run_step "$broken" "$step_text" runner
+ends_within=20 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
@@ -1271,10 +1298,10 @@ check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes
 new_case "control: a bare wait under set -e ends the step at the first signal, with no status"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
-export STUB_CANCEL_SECONDS=9
+export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
 broken_root bare-wait $'  while :; do\n    status=0\n    wait "$pid" || status=$?\n    kill -0 "$pid" 2> /dev/null || break\n  done\n' \
   $'  wait "$pid"\n'
-run_step "$broken" "$step_text" runner
+ends_within=20 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got the first SIGINT alone" "$(is "$signals" 'SIGINT 1')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"

@@ -669,7 +669,7 @@ jobs:
           overwrite: true
       - &upload-warning
         name: Warn that this leg's evidence was not kept
-        if: always() && steps.upload.outcome != 'success'
+        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}
         run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
       - &verdict
         name: Judge this leg

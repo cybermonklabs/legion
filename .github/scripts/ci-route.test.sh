@@ -1193,14 +1193,21 @@ class Verdict(unittest.TestCase):
                     "${{ github.event_name == 'merge_group' && always() || !cancelled() }}", replacement)))
                 self.assertTrue(all(self.judge_starts(broken, case, **status) == expect for case in cases))
 
-    LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg")
+    LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg",
+                 "Warn that this leg's evidence was not kept")
+    # The warning step is the host legs' alone; test-browser's upload fails its leg, so it needs none.
+    WARNING = "Warn that this leg's evidence was not kept"
+    WARNING_JOBS = ("test-arm64", "test-x86_64")
 
     @staticmethod
-    def leg_steps_run(document, **status):
-        """Whether each test job's evidence, upload and verdict steps run in a pull request's leg
-        after earlier steps in that status, by (job, step)."""
+    def leg_steps_run(document, upload="failure", **status):
+        """Whether each test job's evidence, upload, verdict and warning steps run in a pull
+        request's leg after earlier steps in that status, by (job, step); the warning reads the
+        upload step's outcome, `upload`."""
         case = next(case for case in CASES if case.name == "pull request")
-        evaluator = Evaluator(case.context(document), **status)
+        context = case.context(document)
+        evaluator = Evaluator({**context, "steps": {**context.get("steps", {}), "upload": {"outcome": upload}}},
+                              **status)
         return {(job, step["name"]): runs(step, evaluator, f"{job} {step['name']}")
                 for job in TEST_JOBS for step in document["jobs"][job]["steps"]
                 if step.get("name") in Verdict.LEG_STEPS}
@@ -1210,21 +1217,32 @@ class Verdict(unittest.TestCase):
         # would hold the newer run of the group until it ended.
         document = load(CI_TEXT)
         after_failure = self.leg_steps_run(document, failure=True)
-        self.assertEqual(len(after_failure), len(TEST_JOBS) * len(self.LEG_STEPS), after_failure)
+        self.assertEqual(len(after_failure),
+                         len(TEST_JOBS) * (len(self.LEG_STEPS) - 1) + len(self.WARNING_JOBS), after_failure)
         self.assertTrue(all(after_failure.values()), after_failure)
         self.assertFalse(any(self.leg_steps_run(document, cancelled=True).values()))
+        # The warning is the host legs' alone, and it names no artifact that the upload kept.
+        self.assertEqual({job for (job, name) in after_failure if name == self.WARNING}, set(self.WARNING_JOBS))
+        after_upload = self.leg_steps_run(document, upload="success")
+        self.assertEqual({key for key, go in after_upload.items() if not go},
+                         {(job, self.WARNING) for job in self.WARNING_JOBS})
         # The controls: each step back under always() runs on a cancelled run, in every test job.
         # The upload carries `id: upload` on the host legs, and test-browser has an upload step of
         # its own, so both of its places go back.
         cancelled_if, always_if = "        if: ${{ !cancelled() }}\n", "        if: always()\n"
-        places = {name: [f"        name: {name}\n"] for name in self.LEG_STEPS}
-        places["Keep this leg's evidence"] = ["        name: Keep this leg's evidence\n        id: upload\n",
-                                              "      - name: Keep this leg's evidence\n"]
+        places = {name: [(f"        name: {name}\n", cancelled_if, always_if)] for name in self.LEG_STEPS}
+        places["Keep this leg's evidence"] = [
+            ("        name: Keep this leg's evidence\n        id: upload\n", cancelled_if, always_if),
+            ("      - name: Keep this leg's evidence\n", cancelled_if, always_if)]
+        places[self.WARNING] = [(f"        name: {self.WARNING}\n",
+                                 "        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}\n",
+                                 "        if: always() && steps.upload.outcome != 'success'\n")]
         for name in self.LEG_STEPS:
             with self.subTest(step=name):
-                broken = mutate(*[(head + cancelled_if, head + always_if) for head in places[name]])
+                broken = mutate(*[(head + old, head + new) for head, old, new in places[name]])
                 ran = self.leg_steps_run(broken, cancelled=True)
-                self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in TEST_JOBS})
+                jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
+                self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
 
     DAILY = "Run the daily fresh pair and compare it with the ordinary run"
     DAILY_IF = ("${{ !cancelled() && steps.ordinary.outcome == 'success' && github.event_name == 'schedule' "
