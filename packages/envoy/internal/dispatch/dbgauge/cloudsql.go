@@ -249,22 +249,24 @@ func (g CloudSQL) read(ctx context.Context, rec *recorder) (Reading, error) {
 	if err != nil {
 		return Reading{}, err
 	}
+	// Cloud SQL writes the two series apart, so the newest minute of utilization often has no
+	// reserved_cores point yet (a capture read 14 utilization points against 13). A sample counts
+	// only with its own minute's reserved cores: a neighbour's would be wrong across a resize, and
+	// a sample left out is not a zero. NewestSample is then the newest sample that counted.
 	reservedAt := make(map[time.Time]float64, len(reserved))
 	for _, p := range reserved {
 		reservedAt[p.At] = p.Value
 	}
 	samples := make([]Sample, 0, len(utilization))
 	for _, u := range utilization {
-		reservedCores, ok := reservedAt[u.At]
-		if !ok {
-			return Reading{}, fmt.Errorf("Cloud Monitoring holds no %s point for %s at %s, the end of a %s sample, so that sample's busy cores are unknown",
-				reservedCoresMetric, g.databaseID(), u.At.Format(time.RFC3339), cpuUtilizationMetric)
+		if reservedCores, ok := reservedAt[u.At]; ok {
+			samples = append(samples, Sample{End: u.At, Utilization: u.Value, ReservedCores: reservedCores})
 		}
-		samples = append(samples, Sample{End: u.At, Utilization: u.Value, ReservedCores: reservedCores})
 	}
 	busy, newest, err := Summarize(samples)
 	if err != nil {
-		return Reading{}, err
+		return Reading{}, fmt.Errorf("no %s point of %s from %s to %s has its minute's %s point: %w",
+			cpuUtilizationMetric, g.databaseID(), cpuStart.Format(time.RFC3339), end.Format(time.RFC3339), reservedCoresMetric, err)
 	}
 	diskStart := end.Add(-diskWindow)
 	used, err := g.newest(ctx, client, token, rec, diskUsedMetric, diskStart, end)
