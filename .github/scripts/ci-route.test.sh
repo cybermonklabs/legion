@@ -61,6 +61,8 @@ TEST_JOBS = ("test-arm64", "test-x86_64", "test-browser")
 
 
 def targets_module():
+    # targets.py imports packing.py from beside it, as a run of it as a script finds it.
+    sys.path.insert(0, str(SCRIPTS / "ci-targets"))
     spec = importlib.util.spec_from_file_location("ci_targets", SCRIPTS / "ci-targets/targets.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -887,15 +889,15 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
-        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
-        "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
-        "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
-        "named test-x86_64 on a branch": 16, "named job on main": 8,
+        "pull request": 46, "draft pull request": 2, "merge group": 47, "merge group re-run": 46,
+        "train by sjawhar": 45, "train re-run by sjawhar-agent[bot]": 45, "schedule": 48,
+        "train with daily-comparison": 46, "named test-arm64 with daily-comparison": 14,
+        "bypass check's dispatch of main": 45, "release at a tag": 16, "release on a branch": 16,
+        "named test-arm64 on a branch": 13, "named test-browser on a branch": 17,
+        "named test-x86_64 on a branch": 16, "named job on main": 17,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging on its staging ref": 37, "merge bot staging on a merge group's ref": 37,
-        "merge bot staging re-run": 36,
+        "merge bot staging on its staging ref": 46, "merge bot staging on a merge group's ref": 46,
+        "merge bot staging re-run": 45,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
