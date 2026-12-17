@@ -18,7 +18,7 @@ import {
   askThreadQuery,
   issueQuery,
 } from "../../api/queries";
-import type { Actor, AskRead, CommentRead, MessageRead } from "../../api/types";
+import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -33,7 +33,7 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
-import { isDecisionAsk } from "./ask-decision";
+import { type AskDecisionBlock, isDecisionAsk } from "./ask-decision";
 import { decisionReadinessQuery } from "./decision-readiness";
 import type { InboxListRow } from "./list-row";
 
@@ -334,12 +334,13 @@ export function startPressRead<T, TKey extends QueryKey>(
 }
 
 /** Sends the reads a decision block's column draws its early form from (`DocumentPane`) - its
- *  issue's and its block's readiness, under that column's own keys - as soon as the ask's own read
- *  answers which they are, rather than once the column has drawn the ask and mounted. The column
- *  then joins them, and keeps the queries and their errors. */
-function startDecisionDocumentReads(client: QueryClient, answer: AskRead, threadId: string): void {
-  const { ask } = answer;
-  if (ask.id !== threadId || !isDecisionAsk(ask)) return;
+ *  issue's and its block's readiness, under that column's own keys - from the ask's own facts, so
+ *  they are out before the column has drawn the ask and mounted. The column then joins them, and
+ *  keeps the queries and their errors. */
+function startDecisionDocumentReads(
+  client: QueryClient,
+  ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+): void {
   if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
   startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
 }
@@ -399,7 +400,8 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
  *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
  *  deleted either; a question's asker, resolver and replies' authors), which the open's
  *  completion waits on; its body keeps the queries and their errors. A question comes with its
- *  facts in its row, so no read of it goes out here. */
+ *  facts in its row, so no read of it goes out here, and a decision question's document reads go
+ *  out from those facts. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
@@ -407,6 +409,7 @@ export function startInboxRowRead(
 ): void {
   if (row?.kind === "ask") {
     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+    if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask);
     return;
   }
   if (row?.kind !== "thread") return;
@@ -445,9 +448,13 @@ export function startInboxRowRead(
     // A decision block's ask opens its document's column, whose reads need the ask's block: they
     // go out from the ask's answer, while the open is still the reader's.
     start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
-      inboxAskQuery(thread.thread_id, read, (answer) => {
-        if (open === undefined || open.isCurrent()) {
-          startDecisionDocumentReads(client, answer, thread.thread_id);
+      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
+        if (
+          (open === undefined || open.isCurrent()) &&
+          ask.id === thread.thread_id &&
+          isDecisionAsk(ask)
+        ) {
+          startDecisionDocumentReads(client, ask);
         }
       })
     );
