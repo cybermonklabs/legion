@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // The project of every node, which a read limited to a project depends on. Each object a project
@@ -34,15 +34,15 @@ var projectKinds = []string{
 // authorParty is, for an actor stored as jsonb at column, the party graphstore.AuthorOf names it
 // as: a person by their canonical login, a session by its id, a personal token's owner by theirs,
 // or null for an actor that names nobody. The login is canonical by model.CanonicalLogin's rule,
-// spelled in SQL (model.CanonicalLoginSQL).
+// spelled in SQL (fold.LoginSQL).
 func authorParty(column string) string {
 	return `case
 		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + model.CanonicalLoginSQL(column+`->>'id'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + fold.LoginSQL(column+`->>'id'`) + `
 		when ` + column + `->>'kind' = 'session' and coalesce(` + column + `->>'id', '') <> ''
 			then '` + graphstore.KindSession + `:' || (` + column + `->>'id')
 		when coalesce(` + column + `->>'owner', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + model.CanonicalLoginSQL(column+`->>'owner'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + fold.LoginSQL(column+`->>'owner'`) + `
 	end`
 }
 
@@ -280,11 +280,11 @@ var classedRows = `,
 
 // refusedPartySQL is graphstore.PartiesValue's refusal spelled in SQL over the text[] expression
 // parties: whether one party is empty or holds a character unicode.IsSpace reports
-// (model.WhiteSpaceSQL). No writer writes a node between such parties, and every pass of the
+// (fold.WhiteSpaceSQL). No writer writes a node between such parties, and every pass of the
 // backfill skips its row (partiesRefused), so the census names no command that writes it.
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, '` + model.WhiteSpaceSQL + `', '') <> party)`
+		where party = '' or translate(party, '` + fold.WhiteSpaceSQL + `', '') <> party)`
 }
 
 // ProjectKindReport is what the project census read of one kind: how many rows it holds, and how

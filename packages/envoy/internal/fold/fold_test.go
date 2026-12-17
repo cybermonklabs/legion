@@ -3,6 +3,7 @@ package fold
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // ASCII lowers A-Z and keeps every other character, so a Unicode letter that strings.ToLower maps
@@ -32,5 +33,20 @@ func TestASCIIIsToLowerOnASCIIText(t *testing.T) {
 	}
 	if got, want := ASCII(every.String()), strings.ToLower(every.String()); got != want {
 		t.Fatalf("ASCII and strings.ToLower differ on ASCII text:\n%q\n%q", got, want)
+	}
+}
+
+// WhiteSpaceSQL, the set LoginSQL trims, holds every character strings.TrimSpace trims and no
+// other, and no quote that would end the SQL literal it is written into. The database tests of
+// LoginSQL's callers pad logins with this set, so they cannot see a character it leaves out.
+func TestWhiteSpaceSQLIsTheSetTrimSpaceTrims(t *testing.T) {
+	if strings.ContainsRune(WhiteSpaceSQL, '\'') {
+		t.Fatalf("WhiteSpaceSQL %q holds a quote", WhiteSpaceSQL)
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		trimmed := strings.TrimSpace(string(r)) == "" && unicode.IsSpace(r)
+		if held := strings.ContainsRune(WhiteSpaceSQL, r); held != trimmed {
+			t.Errorf("WhiteSpaceSQL holds %U: %t; strings.TrimSpace trims it: %t", r, held, trimmed)
+		}
 	}
 }
