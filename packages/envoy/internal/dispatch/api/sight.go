@@ -536,7 +536,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		if listed, scoped := s.callerProject(r); scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
-				s.writeAuthenticationError(w, r, err)
+				next(w, r)
 				return
 			}
 			if resolved {

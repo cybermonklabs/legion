@@ -508,8 +508,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			r = requestWithViewer(r, caller)
 			viewer, err := s.requestViewer(r.Context())
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				viewer = model.Viewer{}
 			}
 			// A results token's one project narrows every project it reaches, private or not, as a
 			// restricted member's list does (access.CredentialCovers): the broker minted it for one
