@@ -1218,7 +1218,7 @@ Each blob read has a 120-second deadline, and each retryable failure counts towa
 Bazel 8.9.0 defaults `--remote_max_connections` to 100 and `--remote_max_concurrency_per_connection` to 100 for gRPC.
 Those flags limit connections and requests per connection, not the number of actions that Bazel schedules.
 The cache configuration does not change either flag.
-A unit's own `--local_test_jobs=1` (dispatch-memory, dispatch-two-builds) still runs its tests one at a time, but a test can run alongside up to four default-CPU build actions on a four-core runner.
+No CI leg sets `--local_test_jobs`: `exclusive` holds `//packages/envoy/cmd/dispatch:dispatch_memory_test` alone in its test-arm64 leg, but a test without that tag, such as the two-build targets (`dispatch_twobuild_previous_test` and its siblings in `//packages/envoy/cmd/dispatch`), can run alongside other tests and up to four default-CPU build actions on a four-core runner.
 
 A [baseline](https://github.com/cybermonklabs/legion/actions/runs/49391083819) and a [64-job comparison](https://github.com/cybermonklabs/legion/actions/runs/49395644484) used a workflow limited to three jobs, with a warm build cache; the largest of these jobs downloaded about 190 MB from the bucket.
 The commits differed in the resource flags and a timestamp added to the probe's memory sampler; they were not identical trees.

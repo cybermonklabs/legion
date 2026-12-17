@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 # The address of a Postgres service container on the runner's Docker network.
-# ci-job-dispatch-memory.yaml and postgres-roundtrips.sh connect to it directly.
+# postgres-roundtrips.sh connects to it directly: the envoy-go job's round-trip probe step
+# (ci-job-envoy-go.yaml) runs it in each leg.
 #
 #   .github/scripts/postgres-service-address.sh <container id>
 #
-# It prints `address=<ip>`, the line a step writes to $GITHUB_OUTPUT, and nothing else; the caller
-# adds the port (ci-job-dispatch-memory.yaml's URL puts `:5432` after it). Every refusal is one
-# ::error:: line on stderr: exit 2 when it is given no argument, more than one, or an empty one,
-# and exit 1, naming the container, when docker inspect fails or reports no address or more than
-# one. A job that cannot read one address fails here rather than running its tests against a URL
-# with no host in it.
+# It prints `address=<ip>`, a line in the form a step writes to $GITHUB_OUTPUT, and nothing else;
+# the caller adds the port (postgres-roundtrips.sh's container URL puts `:5432` after it). Every
+# refusal is one ::error:: line on stderr: exit 2 when it is given no argument, more than one, or
+# an empty one, and exit 1, naming the container, when docker inspect fails or reports no address
+# or more than one. A job that cannot read one address fails here rather than probing a URL with
+# no host in it.
 #
-# Why not localhost:5432: docker serves a published port (`ports:`) on localhost through a
-# userland proxy (docker-proxy), a process that copies every byte of every connection in both
-# directions, and a lane whose tests talk to Postgres all run long pays for it in the proxy's CPU
-# and in the suite's time. So ci-job-dispatch-memory.yaml publishes no port. Measured on the
-# dispatch-memory suite, the same tests, the same runner image and the same service, three runs
-# each way, one job a row (scratch run 46055613107, dispatch://INFRA-5962):
+# Why reach the container and not localhost:5432: docker serves a published port (`ports:`) on
+# localhost through a userland proxy (docker-proxy), a process that copies every byte of every
+# connection in both directions, and a lane whose tests talk to Postgres all run long pays for it
+# in the proxy's CPU and in the suite's time. The memory suite runs as
+# //packages/envoy/cmd/dispatch:dispatch_memory_test in ci.yaml's test-arm64 job, whose service
+# publishes 5432 and whose URLs name localhost:5432, and postgres-roundtrips.sh times both paths in
+# each envoy-go leg. Measured on that suite (cmd/dispatch's `//go:build memory` tests), the same
+# tests, the same runner image and the same service, three runs each way, one job a row (scratch
+# run 46055613107):
 #
 #   reached at      job           tests  machine  docker-proxy   Postgres  servers
 #   localhost:5432  140697245037  539.2    1,898  131.2 (6.9 %)     281.5  1,024.8
@@ -34,14 +38,14 @@
 # Postgres's own CPU falls in every run, from 281.5-288.8 to 258.9-267.7 CPU-s; the Dispatch
 # servers' falls from 1,024.8-1,084.1 to 992.6-1,036.3 CPU-s, two ranges that overlap.
 #
-# The address is read at run time from the container the runner made, as this job already reads
-# that container for its settings (postgres-service-settings.sh) and its connection ceiling
+# The address is read at run time from the container the runner made, as the envoy-go job already
+# reads that container for its settings (postgres-service-settings.sh) and its connection ceiling
 # (pg-connection-ceiling.sh), so nothing here depends on a network name or a subnet staying what
 # it is today. A runner whose services stop being reachable this way fails the job at this script
-# or at the first connection, and never skips the tests for want of a database: the tests that
-# open the store skip only when DISPATCH_TEST_DATABASE_URL is unset or empty
-# (`packages/envoy/internal/dispatch/store/storetest/storetest.go#ready`), the test step sets it
-# to a URL that is never empty, and a failure of this script stops the job before that step runs.
+# or at the probe's first connection, before the test step runs, and never skips the tests for
+# want of a database: the tests that open the store skip only when DISPATCH_TEST_DATABASE_URL is
+# unset or empty (`packages/envoy/internal/dispatch/store/storetest/storetest.go#ready`), and the
+# job sets it to its localhost URL, which is never empty.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
