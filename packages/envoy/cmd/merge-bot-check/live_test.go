@@ -243,8 +243,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-4", Project: "ACME", ResolvedPriority: &three, BoardRank: "a3"}}
 	for i := range fixture.Groups {
 		fixture.Groups[i].LeftOut = append(fixture.Groups[i].LeftOut, waiting)
+		fixture.Groups[i].Judgement++
 	}
-	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
+	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	var saturated, lowBudget atomic.Bool
 	// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
 	// lists it in the window.

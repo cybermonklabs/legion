@@ -33,7 +33,7 @@ func newGoalBuild() *goalBuild {
 	return &goalBuild{
 		r: goalRecord{
 			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
-			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
+			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
 			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
 		},
 		ranks: map[int]*goalRank{},
@@ -82,9 +82,11 @@ type goalRow struct {
 func goalIn(number int) goalRow                 { return goalRow{number: number} }
 func goalOut(number int, reason string) goalRow { return goalRow{number: number, reason: reason} }
 
-// group adds group id, recorded at pass, holding rows, each at its pull request's rank.
+// group adds group id, recorded at pass, holding rows, each at its pull request's rank. Its
+// judgement follows the last group's, as each pass of the window takes the next; judged changes
+// it.
 func (b *goalBuild) group(id string, pass time.Time, rows ...goalRow) *goalBuild {
-	g := groupRecord{ID: id, PassAt: pass, Members: []goalMember{}, LeftOut: []goalLeftOut{}}
+	g := groupRecord{ID: id, PassAt: pass, Judgement: int64(len(b.r.Groups) + 1), Members: []goalMember{}, LeftOut: []goalLeftOut{}}
 	for _, row := range rows {
 		if row.reason == "" {
 			g.Members = append(g.Members, goalMember{Number: row.number, Head: goalHead(row.number), Rank: b.rank(row.number)})
@@ -93,6 +95,12 @@ func (b *goalBuild) group(id string, pass time.Time, rows ...goalRow) *goalBuild
 		}
 	}
 	b.r.Groups = append(b.r.Groups, g)
+	return b
+}
+
+// judged gives the last group added judgement.
+func (b *goalBuild) judged(judgement int64) *goalBuild {
+	b.r.Groups[len(b.r.Groups)-1].Judgement = judgement
 	return b
 }
 
@@ -160,8 +168,8 @@ func goalTopStarvedRecord() *goalRecord {
 		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
 		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), CreatedAt: goalAt(-time.Hour)}},
 		Groups: []groupRecord{
-			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Members: []goalMember{}, LeftOut: []goalLeftOut{}},
-			{ID: "start", PassAt: goalAt(-time.Minute), Members: []goalMember{}, LeftOut: []goalLeftOut{starved}},
+			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
+			{ID: "start", PassAt: goalAt(-time.Minute), Judgement: 2, Members: []goalMember{}, LeftOut: []goalLeftOut{starved}},
 		},
 		JobWeeks: []goalJobWeek{
 			{From: goalAt(-goalWeek), Runs: []goalRunJobs{{Run: 900, Jobs: []goalJob{{ID: 9000, Status: "completed", StartedAt: goalAt(-6 * 24 * time.Hour), CompletedAt: goalAt(-6*24*time.Hour + 30*time.Minute)}}}}},
@@ -181,7 +189,7 @@ func goalTopStarvedRecord() *goalRecord {
 		pass := goalAt(30*time.Minute + time.Duration(k)*2*time.Hour)
 		merged := pass.Add(50 * time.Minute)
 		commit, tree, ci := fmt.Sprintf("landed-%02d", k), fmt.Sprintf("tree-%02d", k), int64(1000+k)
-		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, LeftOut: []goalLeftOut{starved}}
+		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, Judgement: int64(3 + k), LeftOut: []goalLeftOut{starved}}
 		check := treeCheck{Kind: "merge_group", HeadSHA: commit, Verdict: "runs_ci", CIRun: ci}
 		for j := range size {
 			n := 100 + k*size + j

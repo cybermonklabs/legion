@@ -176,11 +176,14 @@ type githubGroupsRecord struct {
 	Ruleset    ruleset      `json:"ruleset"`
 }
 
+// groupRecord is one group of Dispatch's groups read. Judgement orders it among the others, as
+// Dispatch does (goalJudgementOrder); a record made before the read answered it has none (0).
 type groupRecord struct {
-	ID      string        `json:"id"`
-	PassAt  time.Time     `json:"pass_at"`
-	Members []goalMember  `json:"members"`
-	LeftOut []goalLeftOut `json:"left_out"`
+	ID        string        `json:"id"`
+	PassAt    time.Time     `json:"pass_at"`
+	Judgement int64         `json:"judgement"`
+	Members   []goalMember  `json:"members"`
+	LeftOut   []goalLeftOut `json:"left_out"`
 }
 
 type stagingDay struct {

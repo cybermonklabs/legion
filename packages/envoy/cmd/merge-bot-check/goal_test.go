@@ -39,6 +39,11 @@ func TestGoalFromFile(t *testing.T) {
 		{"merged-before-window", 3, "#3 merge time is unreadable"},
 		{"merged-not-searched", 3, "#3 merged at 2026-12-09T07:00:00Z"},
 		{"merged-unread", 3, "the window's merged pull requests were not read"},
+		// The reviewer's planted record: #4 is left out beyond_size by judgement 3 at 07:00:01,
+		// after an empty judgement 2 at 07:00:05. In judgement order judgement 3 is the latest group
+		// from 07:00:01 on, so #4 waits at the end; the control swaps the two judgements.
+		{"judgement-order", 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
+		{"judgement-order-control", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

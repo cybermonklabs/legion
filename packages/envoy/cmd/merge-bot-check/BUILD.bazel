@@ -8,6 +8,7 @@ go_library(
         "github.go",
         "github_groups.go",
         "goal.go",
+        "goal_readiness.go",
         "goal_runs.go",
         "handover.go",
         "handover_run.go",

@@ -119,6 +119,21 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.Runs = nil
 			return b.record()
 		}, []string{"UNKNOWN: window enumerated no group runs"}, nil},
+		{"a higher judgement recorded at an earlier pod clock stays the latest group", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
+				group("full", goalAt(h), goalOut(1, "beyond_size")).judged(3).group("empty", goalAt(2*h)).judged(2).record()
+		}, []string{"ready and not merged: 0 at the start, 1 at the end"}, nil},
+		{"a recheck of one judgement at a later pass_at is the latest group", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
+				group("b-first", goalAt(h), goalOut(1, "beyond_size")).judged(2).group("a-recheck", goalAt(2*h)).judged(2).record()
+		}, []string{"ready and not merged: 0 at the start, 0 at the end"}, nil},
+		{"of one judgement at one pass_at the higher id is the latest group", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
+				group("b", goalAt(h), goalOut(1, "beyond_size")).judged(2).group("a", goalAt(h)).judged(2).record()
+		}, []string{"ready and not merged: 0 at the start, 1 at the end"}, nil},
+		{"a group with no judgement", func() *goalRecord {
+			return newGoalBuild().group("old", goalAt(h)).judged(0).record()
+		}, []string{"UNKNOWN: group old has no judgement"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

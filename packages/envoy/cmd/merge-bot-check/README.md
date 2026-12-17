@@ -53,7 +53,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
   request is ready at a time when the latest recorded group at or before it lists the pull
   request as a member or leaves it out `beyond_size`, `waits_for_cap` or `stack_not_proven`, or
-  when it is a member of a staging in flight then. The population is every pull request ready
+  when it is a member of a staging in flight then. The latest group at or before a time is the
+  one Dispatch's own lookup takes: of the groups whose `pass_at` is at or before it, the highest
+  `judgement`, then the latest `pass_at` and the highest id, since `pass_at` is a pod's clock; a
+  group with no judgement gives UNKNOWN. The population is every pull request ready
   and not merged at any time in the window. Each one's first ready record, read back to its
   creation, gives its first ready time and its delivery rank; a left-out row recorded before the
   groups read answered ranks takes the rank of the pull request's earliest record that has one,
