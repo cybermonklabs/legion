@@ -699,39 +699,74 @@ describe("a relay socket", () => {
     server.trades = "refuse";
     const told: string[] = [];
     const asks = { count: 0 };
+    const answers = { count: 0 };
     const restored = { count: 0 };
     const outage = inboundUnavailable(({ why }) => told.push(why), {
       restored: () => {
         restored.count += 1;
       },
     });
-    // The token client answers a refusal again with no trade until its own retry, 15 s or so
-    // later (`RETRY_FIRST_WAIT_MS`, @legion/cipher-client/token-client), and the relay asks it at
-    // 1 s, 3 s, 7 s, 15 s and 31 s: the open comes on one of the last two.
-    const opening = opened(server, "ses_a", { asks, outage, boundMs: 50_000 });
-    await until(
-      () => told.length > 0,
-      5_000,
-      () => "a refused trade was never told"
-    );
-    // Asked again after 1 s, then 2 s: still refused, and told no second time.
-    await until(
-      () => asks.count >= 3,
-      5_000,
-      () => `the relay asked its credential ${asks.count} times`
-    );
-    expect(told).toHaveLength(1);
-    expect(told[0]).toContain(
-      "the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 400 invalid_grant"
-    );
-    server.trades = "mint";
-    await opening;
-    expect(opens(server)).toHaveLength(1);
+    // The relay asks its credential again 1 s, 2 s, 4 s and 8 s after each failure, on timers of
+    // Bun's fake clock, and asks inside the timer, so the row reads each wait to the millisecond.
+    // The token client answers a refusal again with no trade until its own retry, which it draws
+    // between 7.5 s and 15 s after the refusal (`RETRY_FIRST_WAIT_MS`,
+    // @legion/cipher-client/token-client), on the same clock, which stands still while a trade or
+    // a socket is under way: so the ask at 7 s trades nothing and the one at 15 s trades.
+    jest.useFakeTimers();
+    try {
+      let outcome: string | undefined;
+      void opened(server, "ses_a", { asks, answers, outage, boundMs: 50_000 }).then(
+        () => {
+          outcome = "open";
+        },
+        (error: unknown) => {
+          outcome = messageFor(error);
+        }
+      );
+      // The relay takes an answer in promise jobs, which have all run by the turn after it.
+      const answered = async (ask: number) => {
+        await turnsUntil(`the credential's answer to ask ${ask}`, () => answers.count >= ask);
+        await turn();
+      };
+      const asksAfter = (wait: number) => {
+        const before = asks.count;
+        jest.advanceTimersByTime(wait - 1);
+        expect({ wait, asks: asks.count }).toEqual({ wait, asks: before });
+        jest.advanceTimersByTime(1);
+        expect({ wait, asks: asks.count }).toEqual({ wait, asks: before + 1 });
+      };
+      await answered(1);
+      expect(told).toHaveLength(1);
+      // Asked again after 1 s, then 2 s: still refused, and told no second time.
+      asksAfter(1_000);
+      await answered(2);
+      asksAfter(2_000);
+      await answered(3);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain(
+        "the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 400 invalid_grant"
+      );
+      server.trades = "mint";
+      const traded = server.tradesAsked;
+      asksAfter(4_000);
+      await answered(4);
+      expect({ trades: server.tradesAsked - traded, outcome }).toEqual({
+        trades: 0,
+        outcome: undefined,
+      });
+      asksAfter(8_000);
+      await turnsUntil("the socket to open once the broker trades", () => outcome !== undefined);
+      expect(outcome).toBe("open");
+      expect(server.tradesAsked - traded).toBe(1);
+      expect(opens(server)).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
     // The socket's open ends no outage; the registration the open lets the host make is accepted,
     // and that ends the outage the failed trade told, once.
     await registerOnce(outage, () => false);
     expect(restored.count).toBe(1);
-  }, 60_000);
+  });
 
   test("a trade that fails for a session the relay has since followed away from tells no outage", async () => {
     // `follow` opens for the session the host moved to while the old session's trade still waits;

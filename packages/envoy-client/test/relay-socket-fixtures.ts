@@ -28,6 +28,8 @@ import {
 export interface Heard {
   readonly logs?: string[];
   readonly asks?: { count: number };
+  /** Counts each ask the credential has answered, with headers or a failure. */
+  readonly answers?: { count: number };
   /** The outage report the socket shares with a row's registrations; one that tells nothing
    *  where a row gives none. */
   readonly outage?: RelayOutage;
@@ -84,11 +86,21 @@ export function relaySocketFixtures(prefix: string) {
           ...credential,
           headers: (...args) => {
             if (heard.asks !== undefined) heard.asks.count += 1;
+            let answer: Promise<Readonly<Record<string, string>>>;
             if (heard.tradeFails !== undefined && heard.tradeFails.count > 0) {
               heard.tradeFails.count -= 1;
-              return Promise.reject(new Error("the secrets broker refused the trade (fixture)"));
+              answer = Promise.reject(new Error("the secrets broker refused the trade (fixture)"));
+            } else {
+              answer = credential.headers(...args);
             }
-            return credential.headers(...args);
+            const answers = heard.answers;
+            if (answers !== undefined) {
+              const count = () => {
+                answers.count += 1;
+              };
+              answer.then(count, count);
+            }
+            return answer;
           },
         },
         outage: heard.outage ?? { refused: () => undefined },
