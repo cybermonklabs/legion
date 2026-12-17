@@ -105,7 +105,6 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 // class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
 // changes the connection's accounting, and nothing reads it yet.
 func FromRaw(tx pgx.Tx, class Class) Tx {
-	_ = class // dispatch://INFRA-8409/spec gives this call the class; nothing reads it yet.
 	own, ok := tx.(*storeTx)
 	if !ok || own == nil {
 		return &typedTx{unrecognized: true}

@@ -556,13 +556,14 @@ func openerRule(info *types.Info, ident *ast.Ident) string {
 }
 
 // checkedRule is the rule a selector breaks, or "" for one the guard does not check: a method of
-// the checked surface on a receiver whose static type implements none of inside, pgx.Tx and pg.Tx
-// (R2, R3), called, taken as a method value, or named in a method expression. A method of the
-// surface is one of the names above whose signature takes a context.Context first, whatever the
-// caller passes there. A receiver that implements one of inside admits only that interface's own
-// methods: a type that embeds pg.Tx and *pg.Pool implements pg.Tx and still sends the pool's
-// statements outside every transaction. A method of an interface is checked as one of a pool,
-// since the guard cannot see what the interface holds.
+// the checked surface whose declaring type implements none of inside, pgx.Tx and pg.Tx (R2, R3),
+// called, taken as a method value, or named in a method expression. A method of the surface is one
+// of the names above whose signature takes a context.Context first, whatever the caller passes
+// there. The guard judges the type that declares the selected method, not the outer receiver, and
+// admits only that interface's own methods: a type that embeds pg.Tx and *pg.Pool implements pg.Tx
+// and still sends the pool's statements outside every transaction, and so does a type whose
+// depth-1 field promotes a method of pg.Tx's name in place of a depth-2 pg.Tx's. A method of an
+// interface is checked as one of a pool, since the guard cannot see what the interface holds.
 func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.Interface) string {
 	selection := info.Selections[selector]
 	if selection == nil {
@@ -579,7 +580,7 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.
 	if params.Len() == 0 || params.At(0).Type().String() != "context.Context" {
 		return ""
 	}
-	receiver := selection.Recv()
+	receiver := method.Type().(*types.Signature).Recv().Type()
 	for _, tx := range inside {
 		if !ownsMethod(tx, method.Name()) {
 			continue
@@ -719,11 +720,47 @@ type plantedRawAndPool struct {
 	*pg.Pool
 }
 
+// Each planted shadow type holds pg.Tx or pgx.Tx at depth 2 and, at depth 1, a field with a method
+// of the same name and signature, which Go promotes in its place: the type implements the
+// interface, and the method called is the shallower field's.
+type plantedCopier interface {
+	CopyFrom(ctx context.Context, table pg.Identifier, columns []string, src pg.CopyFromSource) (int64, error)
+}
+
+type plantedRawSQL interface {
+	Exec(ctx context.Context, sql string, args ...any) (pg.CommandTag, error)
+}
+
+type plantedInnerTyped struct{ pg.Tx }
+
+type plantedInnerRaw struct{ pgx.Tx }
+
+type plantedShadowCopy struct {
+	plantedCopier
+	plantedInnerTyped
+}
+
+type plantedShadowStore struct {
+	*store.Pool
+	plantedInnerRaw
+}
+
+type plantedShadowRaw struct {
+	plantedRawSQL
+	plantedInnerRaw
+}
+
+var (
+	_ pg.Tx  = plantedShadowCopy{}
+	_ pgx.Tx = plantedShadowStore{}
+	_ pgx.Tx = plantedShadowRaw{}
+)
+
 func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, typed pg.Tx,
 	both plantedTypedAndPool, overRaw plantedRawAndPool, holder interface {
 		pg.Tx
 		ExecText(ctx context.Context, sql string, args ...any) (pg.CommandTag, error)
-	}, q interface {
+	}, shadowCopy plantedShadowCopy, shadowStore plantedShadowStore, shadowRaw plantedShadowRaw, q interface {
 		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	}, db *sql.DB) {
 	_ = pgx.BeginFunc(ctx, raw, func(pgx.Tx) error { return nil })  // L1 reported: R1
@@ -761,6 +798,11 @@ func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn
 	_, _ = holder.ExecText(ctx, "update issues set title = 'x'") // L34 reported: R3, through an interface that holds pg.Tx
 	_, _ = both.BeginRaw(ctx, pgx.TxOptions{})                   // L35 reported: R2, the pool's opener on such a receiver
 	_, _ = overRaw.ExecText(ctx, "update issues set title = 'x'") // L36 reported: R3, the same shape over pgx.Tx
+	_, _ = shadowCopy.CopyFrom(ctx, pg.Identifier{"issues"}, []string{"title"}, nil) // L37 reported: R3, a COPY a depth-1 field shadows over pg.Tx
+	_, _ = shadowStore.Exec(ctx, "update issues set title = 'x'")                   // L38 reported: R3, the pool's statement shadowing pgx.Tx's
+	_ = shadowStore.QueryRow(ctx, "select count(*) from issues")                   // L39 reported: R3, the same, a read
+	_, _ = shadowRaw.Exec(ctx, "update issues set title = 'x'")                    // L40 reported: R3, a raw-SQL interface at depth 1 over pgx.Tx
+	_, _ = shadowCopy.Exec(ctx, pg.Write("update issues set title = 'x'"))          // a typed statement promoted from depth 2
 }
 
 func apply(ctx context.Context, raw *pgxpool.Pool) error { // a name the allowlist holds, in another package
@@ -914,15 +956,18 @@ var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
 
 // TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
 // files added. The production code must add no line; the planted files must add exactly their
-// thirty-six marked lines. A real call outside the boundary fails by being listed, a guard blind
-// to a receiver kind, a method, a method value, a method expression, a context of another type,
-// database/sql, a dot import, pgconn's pipeline, a pool statement or opener on a receiver that
-// implements pg.Tx or pgx.Tx, a context from outside a transaction's body, a local that holds one,
-// a body a wrapper runs, a body that returns a value, a typed body, a literal
+// forty marked lines. A real call outside the boundary fails by being listed, a guard blind to a
+// receiver kind, a method, a method value, a method expression, a context of another type,
+// database/sql, a dot import, pgconn's pipeline, a context from outside a transaction's body, a
+// local that holds one, a body a wrapper runs, a body that returns a value, a typed body, a literal
 // nested in a body, a named function given where a body goes, or a package fails by a missing
-// marked line, and a guard that reaches into the boundary fails by listing the TransactWith body,
-// the savepoint, the statement in a transaction, a typed statement, a context the body derived, a
-// nested body's own context, a nested literal that passes the body's own context or a hook.
+// marked line. So does a guard blind to a planted pool or raw-SQL method on a type that also
+// implements pg.Tx or pgx.Tx: one promoted beside the interface (plantedTypedAndPool,
+// plantedRawAndPool), one declared by an interface that embeds pg.Tx, and one a depth-1 field
+// promotes in place of the interface's own (the plantedShadow types). A guard that reaches into the
+// boundary fails by listing the TransactWith body, the savepoint, the statement in a transaction, a
+// typed statement (on pg.Tx, or promoted from depth 2), a context the body derived, a nested body's
+// own context, a nested literal that passes the body's own context or a hook.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 	dir := moduleDir(t)
 	overlay := map[string][]byte{}
@@ -941,8 +986,8 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
 		}
 	}
-	if len(want) != 36 {
-		t.Fatalf("the planted files mark %d lines, want 36", len(want))
+	if len(want) != 40 {
+		t.Fatalf("the planted files mark %d lines, want 40", len(want))
 	}
 	slices.Sort(want)
 
