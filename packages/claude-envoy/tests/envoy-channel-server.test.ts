@@ -68,7 +68,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -370,6 +370,8 @@ async function paneSendHarness(
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
     readonly nats?: FakeNats
+    /** Holds every take the router records until it settles; the take then goes to the server. */
+    readonly takeHold?: Promise<void>
     /** Given the channel's start as it begins, answers the started session: a row that holds the
      *  start part way acts in between, on the relay and the registrations as they are then.
      *  Omitted, the start is awaited at once. */
@@ -391,6 +393,10 @@ async function paneSendHarness(
   const modCalls: ModCallName[] = []
   const firstWrite = Promise.withResolvers<void>()
   const secondWrite = Promise.withResolvers<void>()
+  const takeStarted = Promise.withResolvers<void>()
+  const takeLanded = Promise.withResolvers<void>()
+  /** Per router, in the order the session built them, whoever waits for its next `idle` call. */
+  const idleWaiters: (() => void)[][] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -470,36 +476,53 @@ async function paneSendHarness(
         notifier,
         ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
         router: (state, reply, taken) => {
+          const takeHold = options.takeHold
           const shared = {
             dispatch: (ms: number) => userTurnDispatchClient(identity, configFile, ms),
             reply,
-            taken,
+            taken:
+              takeHold === undefined
+                ? taken
+                : async (take: TakenMessage) => {
+                    takeStarted.resolve()
+                    await takeHold
+                    await taken(take)
+                    takeLanded.resolve()
+                  },
             sessionId: () => identity.id,
             state,
             warn: () => undefined,
           }
-          if (options.host === "Codex") {
-            return createCodexUserTurnRouter({
-              ...shared,
-              ask: async (question) => {
-                sideTurns.push(question)
-                return question
-              },
-              deliver: async ({ content, dispatchMessageId }) => {
-                await notifier.notification({
-                  content,
-                  ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
+          const router =
+            options.host === "Codex"
+              ? createCodexUserTurnRouter({
+                  ...shared,
+                  ask: async (question) => {
+                    sideTurns.push(question)
+                    return question
+                  },
+                  deliver: async ({ content, dispatchMessageId }) => {
+                    await notifier.notification({
+                      content,
+                      ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
+                    })
+                  },
                 })
-              },
-            })
+              : createUserTurnRouter({
+                  ...shared,
+                  effortPicked: () => undefined,
+                  inbox: notifier.notification,
+                  refreshSettings: () => undefined,
+                  session: claude,
+                })
+          const index = idleWaiters.push([]) - 1
+          return {
+            ...router,
+            idle() {
+              for (const waiter of idleWaiters[index]?.splice(0) ?? []) waiter()
+              return router.idle()
+            },
           }
-          return createUserTurnRouter({
-            ...shared,
-            effortPicked: () => undefined,
-            inbox: notifier.notification,
-            refreshSettings: () => undefined,
-            session: claude,
-          })
         },
       }),
     )
@@ -517,6 +540,12 @@ async function paneSendHarness(
       accepts,
       channel,
       firstWrite,
+      /** Resolves at the next call of `idle` on the router the session built `index`-th. */
+      nextIdleOf: (index: number): Promise<void> => {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        idleWaiters[index]?.push(resolve)
+        return promise
+      },
       modCalls,
       move,
       nats,
@@ -525,6 +554,8 @@ async function paneSendHarness(
       replies,
       secondWrite,
       sideTurns,
+      takeLanded: takeLanded.promise,
+      takeStarted: takeStarted.promise,
       stateDirectory,
       writes,
       async stop() {
@@ -694,6 +725,88 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 }
+
+/**
+ * Stops the session while its router's take is held, and answers in which order the take landed
+ * and the stop ended. The take is released one turn of the event loop after the stop asks the
+ * first router the session built to finish (`idle`), or once the stop has ended: a stop that does
+ * not wait for the take has ended by then, since nothing after that ask waits on the disk.
+ */
+async function stopAgainstHeldTake(
+  harness: {
+    readonly channel: { shutdown(): Promise<void> }
+    readonly nextIdleOf: (index: number) => Promise<void>
+    readonly takeLanded: Promise<void>
+  },
+  release: () => void,
+): Promise<string[]> {
+  const order: string[] = []
+  void harness.takeLanded.then(() => order.push("take landed"))
+  const asked = harness.nextIdleOf(0)
+  const stopped = harness.channel.shutdown().then(() => {
+    order.push("stopped")
+  })
+  await Promise.race([asked, stopped])
+  const turn = Promise.withResolvers<void>()
+  setImmediate(turn.resolve)
+  await turn.promise
+  release()
+  await stopped
+  await harness.takeLanded
+  return order
+}
+
+// A take is recorded on disk after the message was taken, by a write nothing in the delivery
+// waits for; a stop right after it must still leave it there.
+for (const replaced of [false, true]) {
+  const which = replaced ? "a router a /clear replaced" : "the session's router"
+  test(`a stop waits for the take record ${which} started just before it`, async () => {
+    const takeHold = Promise.withResolvers<void>()
+    const harness = await paneSendHarness({ takeHold: takeHold.promise })
+    const { firstWrite, move, nats, stateDirectory, takeStarted, writes } = harness
+    const recipient = "ses_claude"
+    try {
+      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+      await waitFor(async () => writes.length === 1, "Claude's write of the Send to start")
+      // The /clear builds the session's second router; the pane's write, still running, is the
+      // first router's, and its take with it.
+      if (replaced) await move("ses_new")
+      firstWrite.resolve()
+      await takeStarted
+      expect(await stopAgainstHeldTake(harness, takeHold.resolve)).toEqual([
+        "take landed",
+        "stopped",
+      ])
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
+    } finally {
+      takeHold.resolve()
+      await harness.stop()
+    }
+  })
+}
+
+// Codex's router takes a slash command it refuses once its refusal is posted (`postThenRecordTake`,
+// `../src/codex/codex-user-turns.ts`); a plain Send's take is the session's, not the router's.
+test("a stop of a Codex session waits for the take record of a command its router just refused", async () => {
+  const takeHold = Promise.withResolvers<void>()
+  const harness = await paneSendHarness({
+    host: "Codex",
+    takeHold: takeHold.promise,
+    acceptedBody: "/compact",
+  })
+  const { nats, replies, stateDirectory, takeStarted } = harness
+  const recipient = "ses_claude"
+  try {
+    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+    await takeStarted
+    expect(replies.map((reply) => reply.messageId)).toEqual([FIRST_SEND])
+    expect(await stopAgainstHeldTake(harness, takeHold.resolve)).toEqual(["take landed", "stopped"])
+    expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
+  } finally {
+    takeHold.resolve()
+    await harness.stop()
+  }
+})
 
 function movedSendReply(
   messageId: string,
@@ -2440,7 +2553,11 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           notifier: new FakeNotifier(),
           router: (_state, reply) => {
             replies.push(reply)
-            return { prepare: async () => undefined, observe: () => undefined }
+            return {
+              prepare: async () => undefined,
+              observe: () => undefined,
+              idle: async () => undefined,
+            }
           },
         }),
         ...(userAgent === undefined ? {} : { userAgent }),

@@ -445,7 +445,6 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
-  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -824,7 +823,8 @@ ${rewrites
  */
 export async function resetDatabase(): Promise<void> {
   // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
-  // serving an override web dist, so restore both before quiescing documents across them.
+  // running on an override web dist, binary or settle delay, so restore both before quiescing
+  // documents across them.
   if (
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
