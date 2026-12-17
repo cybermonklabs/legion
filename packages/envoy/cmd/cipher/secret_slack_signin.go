@@ -32,19 +32,19 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// slackAuthorizeURL is Slack's authorization endpoint, which the sign-in's link opens,
-// slackTokenURL the method it trades the code at, slackResourceMetadataURL the Slack MCP server's
-// protected-resource metadata (RFC 9728), whose scopes the link asks for, and slackRevokeURL the
-// method that revokes the access token of a sign-in that came back too late to store; tests point
-// the last three at a stand-in.
+// slackTokenURL is the method the sign-in trades the code at, slackResourceMetadataURL the Slack
+// MCP server's protected-resource metadata (RFC 9728), whose scopes the link asks for, and
+// slackRevokeURL the method that revokes the access token of a sign-in that came back too late to
+// store; tests point them at a stand-in.
 var (
-	slackAuthorizeURL        = "https://slack.com/oauth/v2_user/authorize"
 	slackTokenURL            = slackTokenMethod
 	slackResourceMetadataURL = "https://mcp.slack.com/.well-known/oauth-protected-resource"
 	slackRevokeURL           = "https://slack.com/api/auth.revoke"
 )
 
 const (
+	// slackAuthorizeURL is Slack's authorization endpoint, which the sign-in's link opens.
+	slackAuthorizeURL = "https://slack.com/oauth/v2_user/authorize"
 	// slackTokenMethod is the token_url a stored sign-in names, where the broker refreshes it.
 	slackTokenMethod = "https://slack.com/api/oauth.v2.user.access"
 	// slackResource is the RFC 8707 resource the sign-in asks for, the Slack MCP server; the broker

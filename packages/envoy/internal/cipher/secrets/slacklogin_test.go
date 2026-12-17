@@ -116,7 +116,6 @@ func (c *memoryChains) only(t *testing.T) (key [2]string, sealed []byte) {
 // fakeSlack is Slack's token endpoint: it answers each refresh with the next of its answers, the
 // last one again once they run out, and keeps every form it was sent.
 type fakeSlack struct {
-	t       *testing.T
 	server  *httptest.Server
 	mu      sync.Mutex
 	answers []slackAnswer
@@ -132,8 +131,8 @@ type slackAnswer struct {
 // unanswered is a refresh Slack reads and never answers: it closes the connection instead.
 var unanswered = slackAnswer{}
 
-// rotated is Slack's answer to a refresh that rotates the chain to the access token access and
-// the refresh token refresh, each lasting twelve hours.
+// rotated is Slack's answer to a refresh that rotates the chain to the access token access, which
+// lasts twelve hours, and the refresh token refresh.
 func rotated(access, refresh string) slackAnswer {
 	return slackAnswer{http.StatusOK, `{"ok":true,"acc` + `ess_token":"` + access + `","ref` + `resh_token":"` + refresh + `","expires_in":43200,"token_type":"user"}`}
 }
@@ -146,7 +145,7 @@ func refusedBySlack(code string) slackAnswer {
 
 func newFakeSlack(t *testing.T, answers ...slackAnswer) *fakeSlack {
 	t.Helper()
-	f := &fakeSlack{t: t, answers: answers}
+	f := &fakeSlack{answers: answers}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		form, err := url.ParseQuery(string(body))
