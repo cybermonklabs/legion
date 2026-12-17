@@ -212,3 +212,104 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterAManualRemoval(t *testing.T
 			first.Number, first.Head, before, writes.dequeues[first.Number], len(teller.toldOf(first.Number)), read.queue)
 	}
 }
+
+// removedRows is the journal's removed rows of pull request number.
+func removedRows(t *testing.T, r *stagingRig, number int) int {
+	t.Helper()
+	var rows int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and number=$2 and action='removed'`, stagingRepo, number).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// reenter puts member back into GitHub's queue alone, entered by hand at its tested head.
+func reenter(t *testing.T, read *landingGitHub, member mergebot.Member) {
+	t.Helper()
+	read.queue = []mergebot.QueueEntry{{Number: member.Number, Head: member.Head, Position: 1}}
+	recordEvent(t, read, member.Number, mergebot.QueueEvent{Added: true})
+}
+
+// During drain, an entry of the landing that someone else removes, a person by hand or GitHub, is
+// journalled as removed, and the same pull request entered again at the same head after the drain
+// is an entry the journal did not write: the bot removes it and tells its issue (R7). The entry the
+// drain itself removed is the control.
+func TestMergeBotRemovesForeignEntryEnteredAgainAfterTheDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string // "" is the control: the drain itself removes the entry
+	}{
+		{name: "removed by hand during the drain", reason: "MANUAL"},
+		{name: "removed by GitHub during the drain", reason: "FAILED_CHECKS"},
+		{name: "drained by the bot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Teller = teller
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			members := r.group.Members
+			subject := members[len(members)-1]
+			if tc.reason != "" {
+				// Someone else removes the head entry before the drain reaches it.
+				subject = members[0]
+				var rest []mergebot.QueueEntry
+				for _, e := range read.queue {
+					if e.Number != subject.Number {
+						rest = append(rest, mergebot.QueueEntry{Number: e.Number, Head: e.Head, Position: len(rest) + 1})
+					}
+				}
+				read.queue = rest
+				read.removals[subject.Number] = mergebot.RemovalEvent{Reason: tc.reason, Actor: "alice", At: recordEvent(t, read, subject.Number, mergebot.QueueEvent{})}
+			}
+			for range len(members) + 2 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+				t.Fatalf("setup: the drain did not finish: staging=%+v queue=%+v dequeues=%v", s, read.queue, writes.dequeues)
+			}
+			if tc.reason != "" && removedRows(t, r, subject.Number) != 1 {
+				t.Fatalf("the drain journalled %d removals of #%d, which %s removed; want one", removedRows(t, r, subject.Number), subject.Number, tc.reason)
+			}
+			reenter(t, read, subject)
+			before := writes.dequeues[subject.Number]
+			r.step(t)
+			if writes.dequeues[subject.Number] != before+1 || len(teller.toldOf(subject.Number)) != 1 || len(read.queue) != 0 {
+				t.Fatalf("#%d entered again by hand at %s after the drain: dequeues %d -> %d, told=%d, queue=%+v",
+					subject.Number, subject.Head, before, writes.dequeues[subject.Number], len(teller.toldOf(subject.Number)), read.queue)
+			}
+		})
+	}
+}
+
+// A rollback that finds one of its confirmed entries gone with no removal GitHub's timeline shows
+// yet ends the staging all the same; the enqueue of a staging that ended is no longer the bot's, so
+// the same pull request entered again at the same head afterwards is removed and its issue told
+// (R7).
+func TestMergeBotRemovesForeignEntryEnteredAgainAfterAnUnseenRemoval(t *testing.T) {
+	r, read, writes := queueWholeGroup(t)
+	teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+	r.b.Teller = teller
+	first := r.group.Members[0]
+	var rest []mergebot.QueueEntry
+	for _, e := range read.queue {
+		if e.Number != first.Number {
+			rest = append(rest, mergebot.QueueEntry{Number: e.Number, Head: e.Head, Position: len(rest) + 1})
+		}
+	}
+	// The entry leaves the queue, and neither the timeline nor a removal event shows it yet.
+	read.queue = rest
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
+	r.step(t)
+	if got := r.first(t); got.EndedAt.IsZero() || len(read.queue) != 0 || removedRows(t, r, first.Number) != 0 {
+		t.Fatalf("setup: staging=%+v queue=%+v removed rows=%d; want the rollback ended with #%d's removal unseen", got, read.queue, removedRows(t, r, first.Number), first.Number)
+	}
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	reenter(t, read, first)
+	before := writes.dequeues[first.Number]
+	r.step(t)
+	if writes.dequeues[first.Number] != before+1 || len(teller.toldOf(first.Number)) != 1 {
+		t.Fatalf("#%d entered again at %s after its landing ended: dequeues %d -> %d, told=%d, queue=%+v",
+			first.Number, first.Head, before, writes.dequeues[first.Number], len(teller.toldOf(first.Number)), read.queue)
+	}
+}
