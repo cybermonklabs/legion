@@ -345,7 +345,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 //
 // attempt is the pair's delivery-ledger attempt that the report settles: the one decideAgentMessage
 // took for a session with no record, or the one decideConsumerCopy takes before it reports the
-// wake of a copy it held or could not hold (reportConsumerCopyWake).
+// wake of a copy it held or could not hold (reportConsumerCopyWake). At the stream's last delivery
+// it is the zero attempt where the ledger could not be read or held another pod's attempt
+// (reportLedgerAttempt), and settles nothing.
 //
 // An edge listener reports no wake (cfg.edge): its grant may not publish the wake topic
 // (natsgrant.Edge), so the stream would never store the report and the message would be sent
