@@ -713,16 +713,23 @@
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose own
-//     head's read stands and lacks an input (a read of its JoinedHead stands, its needs are done
-//     and its join is ready, and its join is not current or does not hold an input's attestation
-//     head), whose own pull request did not merge to main (a merge into another issue's branch is no
-//     merge of its work), and that passed, or merges and waits for attestation at the merge's gate,
-//     returns as To return the inputs returns an input: at its last implementation step, running,
-//     its Pass raised, entered moved back, its start owed or held carrying its own head as the one
-//     that failed (Task and Place its own, Input its id, Head its PassedHead). A task whose own pull
-//     request merged to main stays: passed, it stands as on main (below), and the checks at
-//     verifying raise the defect; at the merge's gate, it stands as merged and the gate lets it
-//     through.
+//     pull request did not merge to main (a merge into another issue's branch is no merge of its
+//     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
+//     of two cases returns as To return the inputs returns an input: at its last implementation step,
+//     running, its Pass raised, entered moved back, its start owed or held carrying its own head as
+//     the one that failed (Task and Place its own, Input its id, Head its PassedHead). The first case:
+//     its own head's read stands and lacks an input (a read of its JoinedHead stands, its needs are
+//     done and its join is ready, and its join is not current or does not hold an input's attestation
+//     head). The second: it implements and cannot be read (its needs are done, no read of its
+//     JoinedHead stands, and Runs holds no run of it at its place: Runs is the current generation's,
+//     and a re-admission that carries the plan carries a task with none), LEGION's decisions of
+//     2026-12-17 06:33Z (passed) and 08:05Z (at the merge's gate). Each passed task of that state that
+//     implements nothing and cannot be read, its own pull request not merged to main, is rejoined as
+//     the attestation settle rejoins a task (rejoinAttester: back at its first attesting place, its
+//     owed tasks withdrawn as entry superseded, its Pass and JoinAttempt raised, its join asked),
+//     LEGION's decision of 2026-12-17 08:05Z. A task whose own pull request merged to main stays:
+//     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
+//     merge's gate, it stands as merged and the gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

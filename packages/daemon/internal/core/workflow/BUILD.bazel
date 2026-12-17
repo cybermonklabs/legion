@@ -57,6 +57,7 @@ go_test(
         "step_techread_test.go",
         "step_test.go",
         "step_tree_test.go",
+        "unread_return_table_test.go",
         "words_test.go",
     ],
     embed = [":workflow"],

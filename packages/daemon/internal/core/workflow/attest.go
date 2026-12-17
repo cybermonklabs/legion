@@ -1007,7 +1007,8 @@ func doneTasks(tasks []Task) int {
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
 // and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
 // head is read once: a read that stands answers for it, whether it found every input or lacks one
-// (readLacksInput).
+// (readLacksInput). The read names the entry of t's run at its place; where the current generation
+// holds none, no read is asked (unreadable).
 func (st *stepping) queueAttestationRead(s State, t Task) {
 	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
 		return
@@ -1166,6 +1167,20 @@ func readLacksInput(s State, t Task) bool {
 	_, ready := joinInputs(s.Tasks, t)
 	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
+}
+
+// unreadable says whether the read of t's head is due but can never be asked: its needs are done, no
+// read of its own current head stands (ownHeadCovered), and no run of t at its place stands
+// (latestRunAt). Runs holds the runs of the issue's current generation alone, so a task a
+// re-admission carried into a new generation, its place and joined head with it, has none, and the
+// read of its head names that run's entry (queueAttestationRead). The settle's last pass returns such
+// a task that implements, passed or waiting for attestation at the merge's gate, to its last
+// implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and
+// 08:05Z), and rejoins such a passed task that implements nothing (rejoinAttester, 08:05Z), unless it
+// stands as on main (returnLacking). INFRA-3570.
+func unreadable(s State, t Task) bool {
+	_, ran := latestRunAt(s.Runs, t.ID, t.At)
+	return inputsDone(s.Tasks, t) && !ownHeadCovered(t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

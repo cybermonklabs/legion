@@ -3258,6 +3258,64 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
+			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
+			// carried it): its read can never be asked, so the settle returns c to its implementation step.
+			name:   "unread_no_run_returns",
+			start:  noRunHead(workflow.PullRequestOpen),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a passed task with no run in the generation", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Pass != 1 {
+					t.Fatalf("the settle left c %s at %d, Pass %d; want it returned to 1 at Pass 1", c.State, c.At, c.Pass)
+				}
+			},
+		},
+		{
+			// The copy's merged_no_run_stands: the same, c's pull request merged to main: c stands as on main,
+			// neither returned nor done, and nothing is emitted.
+			name:   "unread_merged_no_run_stands",
+			start:  noRunHead(workflow.PullRequestMerged),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged passed task with no run in the generation", effects[0])
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
+					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-17 08:05Z, the copy's gate_no_run_returns: m merges and waits at the merge's gate, its
+			// pull request open, no read of its head and no run of m: the gate stays shut and the settle returns m.
+			name:   "unread_gate_no_run_returns",
+			start:  gateNoRunHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate with no run in the generation", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 || m.Wait != "" {
+					t.Fatalf("the settle left m %s at %d, Pass %d, wait %q; want it returned to 1 at Pass 1", m.State, m.At,
+						m.Pass, m.Wait)
+				}
+			},
+		},
+		{
+			// LEGION 08:05Z, the copy's attester_no_run_rejoins: t implements nothing, passed, no read of its head
+			// and no run of t: the settle rejoins t, its join asked at attempt 1.
+			name:   "unread_attester_no_run_rejoins",
+			start:  attesterNoRunHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a passed attester with no run in the generation", effects[0], workflow.EffectJoin)
+				if a := states[0].Tasks[1]; a.State != workflow.TaskRunning || a.Wait != workflow.WaitJoin || a.Pass != 1 ||
+					a.JoinAttempt != 1 {
+					t.Fatalf("the settle left t %s, wait %q, Pass %d, attempt %d; want it rejoined at attempt 1", a.State,
+						a.Wait, a.Pass, a.JoinAttempt)
+				}
+			},
+		},
 	}
 }
 
@@ -3313,6 +3371,35 @@ func gateMergedHead(intoBase, loaded bool) workflow.State {
 		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
 			MergedIntoIssueBase: intoBase}
 	}
+	return s
+}
+
+// noRunHead is mergedUnreadHead with c's pull request in state pull and no run of c: the plan
+// carried into a generation that holds none.
+func noRunHead(pull string) workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1].PullState = pull
+	s.Runs = nil
+	return s
+}
+
+// gateNoRunHead is gateLackingHead with no read of m's head and no run of m: the plan carried into a
+// generation that holds none.
+func gateNoRunHead() workflow.State {
+	s := gateLackingHead()
+	s.Tasks[1].JoinedInputs = nil
+	s.Runs = nil
+	return s
+}
+
+// attesterNoRunHead: a is done at head-a; t implements nothing, attests at its one place, needs a, and
+// passed at head-t with its join's input a@head-a, no read of head-t and no run of t.
+func attesterNoRunHead() workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1] = workflow.Task{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester,
+		Claim: "tester", Attests: true}}, At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "head-t",
+		JoinedHead: "head-t", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}}}
+	s.Runs = nil
 	return s
 }
 
