@@ -214,16 +214,13 @@ func newestTextTreeVersionsQuery(partitions []TextTreePartition) string {
 }
 
 // ensuredVersions is the set of display-tree versions one database is known to have a partition of
-// text_trees for (Pool.textTreePartitions). A nil set holds nothing and records nothing.
+// text_trees for (Pool.textTreeVersions).
 type ensuredVersions struct {
 	mu       sync.Mutex
 	versions map[int]struct{}
 }
 
 func (e *ensuredVersions) holds(version int) bool {
-	if e == nil {
-		return false
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, held := e.versions[version]
@@ -231,9 +228,6 @@ func (e *ensuredVersions) holds(version int) bool {
 }
 
 func (e *ensuredVersions) add(version int) {
-	if e == nil {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.versions == nil {
@@ -243,9 +237,6 @@ func (e *ensuredVersions) add(version int) {
 }
 
 func (e *ensuredVersions) forget(version int) {
-	if e == nil {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.versions, version)
@@ -256,7 +247,7 @@ func (e *ensuredVersions) forget(version int) {
 // wraps shares it), so a store makes one catalog read per database before its first store at a
 // version, and none after.
 func EnsureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) error {
-	if pool.textTreePartitions.holds(version) {
+	if pool.textTreeVersions().holds(version) {
 		return nil
 	}
 	return EnsureTextTreePartition(ctx, pool, version)
@@ -266,7 +257,7 @@ func EnsureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) e
 // EnsureTextTreePartitionOnce of it reads the catalog again: a store whose insert found no
 // partition covering it (IsNoTextTreePartition), because retention dropped it since.
 func ForgetTextTreePartition(pool *Pool, version int) {
-	pool.textTreePartitions.forget(version)
+	pool.textTreeVersions().forget(version)
 }
 
 // errTextTreeNameHeld rolls an ensure's transaction back when a standalone table holds the name of
@@ -295,7 +286,7 @@ func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 	for range 3 {
 		err := ensureTextTreePartitionInTx(ctx, pool, version, name)
 		if err == nil {
-			pool.textTreePartitions.add(version)
+			pool.textTreeVersions().add(version)
 			return nil
 		}
 		if !errors.Is(err, errTextTreeNameHeld) {

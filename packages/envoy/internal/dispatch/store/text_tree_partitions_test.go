@@ -186,6 +186,50 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	}
 }
 
+// The pool Open returns - production's - keeps the versions it has made the partition of, and its
+// display tree fill's pool shares that set: a second EnsureTextTreePartitionOnce of a version on
+// either reads nothing and takes no key. Another process holds textTreePartitionLockKey while they
+// run, so an ensure that took the key again would wait out textTreeEnsureLockTimeout and fail with
+// 55P03. The control is a full ensure of the same version beside the same holder, which waits for
+// the key and fails so.
+func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	const version = 41
+	if err := EnsureTextTreePartitionOnce(ctx, store.Pool, version); err != nil {
+		t.Fatalf("ensure version %d: %v", version, err)
+	}
+	fill, err := store.Pool.TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill's pool: %v", err)
+	}
+	holder, err := otherProcessPool(t, store, 1).Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, textTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	defer func() {
+		if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, textTreePartitionLockKey); err != nil {
+			t.Errorf("give the partition key back: %v", err)
+		}
+	}()
+	if err := EnsureTextTreePartition(ctx, store.Pool, version); !IsLockTimeout(err) {
+		t.Fatalf("control: a full ensure beside the key's holder answered %v, want 55P03", err)
+	}
+	for _, ensured := range []struct {
+		name string
+		pool *Pool
+	}{{"the pool Open returned", store.Pool}, {"its display tree fill's pool", fill}} {
+		if err := EnsureTextTreePartitionOnce(ctx, ensured.pool, version); err != nil {
+			t.Errorf("%s ensured version %d again, taking the partition key: %v", ensured.name, version, err)
+		}
+	}
+}
+
 // Eight sessions of as many processes ensuring one version at once make one partition, and none of
 // them fails: the advisory lock serializes them, and each reads the catalog only once it holds it.
 func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {

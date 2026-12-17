@@ -425,12 +425,33 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	}
 }
 
+// noPartitionInserts counts the inserts into text_trees that Postgres refused because no partition
+// covered a row (23514) on the pool it traces.
+type noPartitionInserts struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (n *noPartitionInserts) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (n *noPartitionInserts) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if store.IsNoTextTreePartition(data.Err) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.count++
+	}
+}
+
 // A store at a version whose partition this pool has made, which retention dropped since, finds no
-// partition (23514), forgets the version, makes the partition again and stores once more.
+// partition (23514), forgets the version, makes the partition again and stores once more: the
+// pool's set still holds the version, so the insert, not an ensure, is what finds the partition gone.
 func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.New(database.Pool)
+	refused := &noPartitionInserts{}
+	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil))
 	version := pmdoc.DisplayTreeVersionNow()
 	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
 		t.Fatalf("store the first text: %v", err)
@@ -445,6 +466,9 @@ func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.
 	const text = "The second text, stored after its partition was dropped."
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store after the partition was dropped: %v", err)
+	}
+	if refused.count != 1 {
+		t.Errorf("Postgres refused %d inserts for want of a partition, want the one the retry follows", refused.count)
 	}
 	if landed, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || landed != partition {
 		t.Errorf("the row landed in %q (held %t), want %s", landed, held, partition)

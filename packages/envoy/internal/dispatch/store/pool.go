@@ -77,8 +77,10 @@ type Pool struct {
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
 	// textTreePartitions is the display-tree versions this database is known to have a partition
-	// of text_trees for (EnsureTextTreePartitionOnce). The pool TextTrees wraps shares it, so it is
-	// one set per database a process opens, not one per wrapper.
+	// of text_trees for (EnsureTextTreePartitionOnce), made on first use and guarded by mu
+	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
+	// pool TextTrees wraps shares it, so it is one set per database a process opens, not one per
+	// wrapper.
 	textTreePartitions *ensuredVersions
 	// sizes is what Sizes answers.
 	sizes PoolSizes
@@ -91,7 +93,17 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool, sizes: productionPoolSizes, textTreePartitions: &ensuredVersions{}}
+	return &Pool{pool: pool, sizes: productionPoolSizes}
+}
+
+// textTreeVersions is p's set of ensured display-tree versions, which it makes on first use.
+func (p *Pool) textTreeVersions() *ensuredVersions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.textTreePartitions == nil {
+		p.textTreePartitions = &ensuredVersions{}
+	}
+	return p.textTreePartitions
 }
 
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
@@ -891,7 +903,7 @@ func (p *Pool) TextTrees() (*Pool, error) {
 	// The pool this wraps is the same database's, so it shares the set of versions known to have
 	// a partition of text_trees.
 	wrapped := NewPool(opened)
-	wrapped.textTreePartitions = p.textTreePartitions
+	wrapped.textTreePartitions = p.textTreeVersions()
 	return wrapped, nil
 }
 
