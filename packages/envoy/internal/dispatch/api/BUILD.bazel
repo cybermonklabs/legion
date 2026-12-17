@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
@@ -13,6 +14,7 @@ go_library(
         "agents.go",
         "agents_known.go",
         "anchors.go",
+        "answer_agreements.go",
         "answers.go",
         "api_version.go",
         "approval_gate.go",
@@ -309,6 +311,7 @@ go_library(
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
+        "route_api_v1_asks_{id}_agreement+put.go",
         "route_api_v1_asks_{id}_answer+post.go",
         "route_api_v1_asks_{id}_asked-of+put.go",
         "route_api_v1_asks_{id}_decline+post.go",
@@ -434,6 +437,7 @@ go_library(
         "route_api_v1_me_agent-tokens_{id}+patch.go",
         "route_api_v1_me_agents_state+get.go",
         "route_api_v1_me_agents_{session_id}_state+put.go",
+        "route_api_v1_me_agreements+get.go",
         "route_api_v1_me_answers+get.go",
         "route_api_v1_me_asks_{id}_snooze+delete.go",
         "route_api_v1_me_asks_{id}_snooze+put.go",
@@ -995,6 +999,7 @@ go_test(
         "anchor_mark_flush_test.go",
         "anchored_write_concurrency_test.go",
         "anchors_test.go",
+        "answer_agreements_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
         "answer_question_references_test.go",
@@ -2008,6 +2013,7 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_historical_tree_any",  # keep
@@ -2636,4 +2642,70 @@ filegroup(
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
+# mutate this package, each applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_clients_edit_drops",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-edit-drops.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_mint_authority",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-mint-authority.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_p0",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-p0.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_read_beside",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-read-beside.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_read_only",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-read-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_no_person",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_owner",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-owner.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_v1_only",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
 )
