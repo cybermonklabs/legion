@@ -122,22 +122,22 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - `non_go_targets` selects the other files whose text it rewrites: each old import path, and for `file_rename` each source path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `symbols` is for a `file_rename`'s references written relative to a module, as in `.github/go-legs.yaml`.
+- `symbols` is for a `file_rename`'s references written relative to a module, such as the package paths of a YAML file keyed by module directory.
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
   A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
   In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
   A `#` comment line at column 0 ends no section: it stays in the section above it.
-  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+  In such a file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml
   packages/daemon:
-    daemon-go:
+    lane:
       1:
         - internal/redact
   packages/envoy:
-    envoy-go:
+    lane:
       1:
         - internal/redact
   ```
@@ -582,7 +582,7 @@ Run at most two build steps concurrently, through that runner's standard Bazel r
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
-### Native clock build in CI
+### Native clock build
 
 `TestNativeClockBuild`, behind the `nativeclock` Go build tag, is the complete clock-closure compile scenario.
 It calls the same `newNative` and `rootModule` helpers, then moves clock, testwait and logtest together with one actual `file_rename` map and `bazel_format`.
@@ -591,131 +591,25 @@ The actual root output then comes from a composed `module_merge` plus full-index
 It checks target names, root-internal visibility, unchanged model visibility and whole-tree native Gazelle parity.
 Ordinary formatter tests and the default test target do not acquire this compile.
 
-The slow `envoy-infra-go` job in `.github/workflows/ci-job-envoy-infra-go.yaml` runs its live and native-clock Bazel units on separate matrix rows.
-Its job-level `if:` requires the `envoy-infra-go` caller and a selected unit.
-Selection fails open when `changes` did not succeed; otherwise `bazel_units` must list `envoy-infra-go/envoy-infra-go` or `envoy-infra-go/native-clock`.
-`matrix.unit` lists exactly the selected units, `envoy-infra-go` and/or `native-clock`, with both on fail-open.
-With no selected unit the job is skipped before the matrix expands.
-`fail-fast: false` keeps either row running if the other fails.
-Shared setup runs on each row.
-Each unit is a configuration of `.github/ci/configurations.json`: `envoy-infra-go` and `envoy-infra-go-native-clock`, whose source `envoy-infra-go/native-clock` the job names in `CONFIGURED_GROUP_2`.
-Each gives its row as its executor's `unit` coordinate.
-The image pulls and the live test each require the live row and the live unit's existing presence/fail-open term.
-The budget step and native build each require the native row and the native unit's existing presence/fail-open term.
-A clock-only selection pulls no image.
-The live unit keeps its configuration: its patterns, its flags and the natslive filter the plan derives from its `tag`.
-The clock unit has no infra-only filter and runs no existing formatter test again.
-
-The live row keeps the check name `envoy-infra-go / envoy-infra-go-share`.
-The native row is `envoy-infra-go / envoy-infra-go-share (native-clock)`.
-Each row ends with its own ci-ok report under `if: always()`.
-GitHub makes the caller's result, which ci-ok reads, from every row; a failed or cancelled row fails the call.
-When the job is skipped under the `envoy-infra-build` caller or with no selected unit, GitHub shows the skipped check under the `name:` expression's text, as daemon-go's legs do.
-None of these check-run names is required.
-
-`.github/ci/pull-request-held-back.json` holds the whole `envoy-infra-go` caller on a pull request, so neither row runs there.
-Merge groups, the daily run and ordinary dispatches request every configured population, so each of their calls runs both rows.
-The unit's fixed target is `//.github/ci/jobs:legion_carry_native_clock`, outside text-checks' `//tools/...` patterns.
-Its data edges cover the carry's test and transitive Go sources, including the tagged test file, the native setup/tool/configuration inputs and the infra source tree.
-There is no extra path selector or command/ref workflow input.
-The caller, unit IDs, per-unit BEP artifact names (`bazel-bep-envoy-infra-go-<unit>-1`), cache keys and ci-ok dependency are unchanged.
-No new caller, workflow or required check is added.
-
-The workflow supplies `CARRY_NATIVE_CLOCK_HEAD_SHA` from the event's pull-request head, merge-group head or tested commit, and `TMPDIR` from runner scratch.
-The script requires a 40-character lowercase hexadecimal SHA and shallow-fetches that exact public source commit.
-The test and the real CLI it builds come from that source, not a pull request's synthetic merge-only checkout.
-The old infra tests still use their usual checkout.
-Buildozer and buildifier use that source's `tools/go.mod` tool directives through the standard `go mod download` and offline `go build ... tool` route.
-The transformed fixture is always the complete pinned `e1d913cca477f8dc94e99aa99fec09691b0d4e78` tree with its actual module merge and full-index configuration patch.
-`LEGION_TEST_BAZEL_GRAPH` names the public HTTPS repository; `newNative` owns the frozen SHA and fetches it once through the recorded Git shim.
-No current-checkout repository configuration or standalone Gazelle is substituted.
-
-The unit preserves the runner's `HOME`, `BAZELISK_HOME`, pinned Bazelisk launcher and standard Go/Bazel caches from setup-bazel.
-It does not inherit the outer checkout's `BAZELISK_VERIFY_SHA256`.
-Bazelisk selects and, if needed, acquires the native backend through its normal path from the frozen fixture's own `.bazelversion`.
-The scenario records that backend's reported release and install identity, checks its release against the fixture pin, and records its binary SHA256 against Bazelisk's native version/platform download metadata.
-Missing programs, fixture source, receipt setup or the required repository-cache configuration fail rather than skip, and the failure names each missing input.
-An additional native Bazel rc sets `build --jobs=2`; host Go uses `GOMAXPROCS=2` and `GOFLAGS=-p=2`.
-
-Both rows use `.github/actions/setup-bazel/action.yml`, whose `~/.bazelrc` gives the restore-only shared repository cache and no disk cache.
-Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
-`cache-policy.txt` records only the repository-cache line; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
-
-The native test stops only its fixture's Bazel servers, never the outer unit's server.
-Go's timeout can end the test before its synchronous `t.Cleanup` expunge finishes, leaving writers alive.
-`.github/scripts/prove-carry-native-clock.sh` starts the timed scenario with `setsid` in its own process group.
-On exit it lists every live process in that group or whose arguments name a path under its scratch.
-This also finds each nested Bazel server, whose output base is under scratch and which runs in its own session.
-It sends SIGTERM and waits up to 10 seconds, then SIGKILLs any remaining writers and waits up to 5 seconds.
-If a writer remains or listing fails, it keeps scratch and exits non-zero.
-A failed scratch removal also exits non-zero.
-Cleanup never replaces the script's existing non-zero status.
-If the script itself gets SIGKILL, no trap runs: writer termination and scratch removal can stay incomplete until the runner is torn down.
-
-Each row uses its own `ubuntu-24.04-arm` standard runner and its own unchanged 32-minute job limit.
-On the native row, the workflow calls `_gh_read_deadline` from `.github/scripts/gh-read.sh` in its own shell, where the actual `Runner.Worker` ancestry is available.
-The helper reads that row's start, so live work no longer reduces the native allowance.
-The workflow leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds, the configuration's `--test_timeout`.
-It passes that fixed absolute deadline to the test as `CARRY_NATIVE_CLOCK_DEADLINE`, so Bazel startup and other time already spent cannot reset it.
-An unreadable deadline or an allowance of at most 60 seconds fails by name, rather than skipping the unit or starting a fresh 1,500-second budget.
-A configuration's flags are literal (`tools/bazelci/configurations`), so the outer target's own `--test_timeout` stays 1,500 seconds even where less remains; the setup script bounds its own work by the fixed deadline instead (below).
-The same 32-minute row limit also covers the job's post steps: the remote-cache drain where setup-bazel started that cache.
-The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that it finishes.
-The outer invocation takes the configuration's flags:
+No CI job runs it, and no Bazel target holds it: `bazel/test-inventory.sh` lists the file as one no job runs.
+`.github/scripts/prove-carry-native-clock.sh` runs it.
+The script fetches the commit `CARRY_NATIVE_CLOCK_HEAD_SHA` names (40 lowercase hexadecimal digits, a commit of this public repository), builds the tagged test binary, buildozer and buildifier from that source's `tools` module, and runs one quick control for each prerequisite with that one input taken away: buildozer, buildifier and Bazel on `PATH`, the fixture source (`LEGION_TEST_BAZEL_GRAPH`) and the cache configuration (a `HOME` without the runner's `.bazelrc`).
+Each control must fail before any build and name its missing prerequisite.
+It then runs `TestNativeClockBuild` alone and requires it to run and pass, with no skipped, failed, extra or absent test result.
+It bounds its work by `CARRY_NATIVE_CLOCK_DEADLINE`, an absolute deadline in epoch seconds, and by `TEST_TIMEOUT`, less 60 seconds for its receipts, and names the step that overruns them.
+`BAZELISK_HOME` is the Bazelisk launcher cache: Bazelisk selects the native Bazel from the frozen fixture's own `.bazelversion`.
+`HOME` must hold the `.bazelrc` whose repository-cache configuration the scenario requires.
+The script writes its evidence under `$TEST_UNDECLARED_OUTPUTS_DIR/native-clock/` and its scratch under `TMPDIR`, which it removes on exit once every writer it started, nested Bazel servers among them, has stopped.
+Run it by hand with its three variables set, and the two a Bazel test would set:
 
 ```bash
-bazel test --config=ci --test_timeout=1500 \
-  --test_env=HOME --test_env=TMPDIR --test_env=CARRY_NATIVE_CLOCK_HEAD_SHA --test_env=CARRY_NATIVE_CLOCK_DEADLINE \
-  //.github/ci/jobs:legion_carry_native_clock
+export CARRY_NATIVE_CLOCK_HEAD_SHA=<a pushed commit of this repository>
+export CARRY_NATIVE_CLOCK_DEADLINE=$(( $(date +%s) + 1500 ))
+export BAZELISK_HOME=<the Bazelisk launcher cache>
+TEST_UNDECLARED_OUTPUTS_DIR=$(mktemp -d) TEST_TIMEOUT=1500 bash .github/scripts/prove-carry-native-clock.sh
 ```
 
-The setup script, `.github/scripts/prove-carry-native-clock.sh`, compiles the tagged Go test binary once.
-Before the positive run, it runs that same binary once for each required prerequisite with that one input taken away and every other one present: buildozer, buildifier and Bazel (each absent from a PATH that holds the other native programs), the fixture source (`LEGION_TEST_BAZEL_GRAPH` empty) and the cache configuration (a `HOME` without the runner's `.bazelrc`).
-Each quick control must execute `TestNativeClockBuild`, fail before any build, and name exactly its missing prerequisite (`native clock requires <tool> on PATH`, `native clock requires LEGION_TEST_BAZEL_GRAPH: fixture source is not set` or `native clock requires cache configuration: …`), with no skip.
-A pass, a skip, a tool-launch error, an empty event stream, an unrelated setup failure or another named prerequisite is not accepted as a control.
-The positive native invocation is `go tool test2json -p github.com/sjawhar/legion/tools/moves/cmd/legion-carry -t <binary> -test.v=test2json -test.run=^TestNativeClockBuild$ -test.count=1 -test.timeout=<budget>s`.
-Its `<budget>` is the smaller of Bazel's remaining `TEST_TIMEOUT` after setup and the controls, and the seconds left until `CARRY_NATIVE_CLOCK_DEADLINE`, less 60 seconds for event checks and receipts.
-The script requires the fixed deadline at startup and fails by name if either bound leaves no positive Go timeout.
-Before setup and before each control, it checks the seconds left until `CARRY_NATIVE_CLOCK_DEADLINE`, less the same 60 seconds, and fails by name when too few remain: any at all for setup, and 60 for a control, which runs under a one-minute Go timeout.
-It runs each setup step that fetches or compiles (the head's fetch and checkout, the module download, the buildtools build and the test compile) under `timeout` set to those seconds, and names the step that overruns them.
-Go's timeout is below both the outer target and whole-job deadlines, allowing time for its goroutine dump and events; GitHub cancellation or work that overruns the reserved margins can still interrupt capture or upload.
-Its event reader requires exactly that named scenario to run and pass, with no skipped, failed, extra or absent test result.
-
-The native query is the original one-deep reverse dependencies union changed Go directories, excluding the moved packages.
-For both the moved packages plus model and every importer package, it queries all `go_library`, `go_test` and `go_binary` rules.
-The two complete target sets are derived from this transformed pinned tree by that native query, not read from a list: the moved packages plus untouched `model`, and every importer package.
-A failed query, an empty set or a moved package or `model` with no Go target fails the scenario.
-The frozen clock proof recorded 10 moved/model targets and 300 importer targets on the same pinned tree; those counts are a historical baseline kept beside each derived count in `targets/derivation.json`, not a gate.
-Each derived set is saved and built whole with `bazel build --keep_going --target_pattern_file=<saved-derived-file>`, keeping its native BEP.
-The build's own events must report each derived base target completed successfully with an empty aspect; an aspect-only completion cannot satisfy it.
-Immediately before each actual build, after its queries, `states/before-build-<group>/` binds HEAD, index, full working diff and current configuration to that invocation; `states/after-build-<group>/` retains any changes the build generates.
-A missing query/build result or nonzero child exit cannot pass.
-
-The existing bazel-test action uploads `bazel-bep-envoy-infra-go-native-clock-1`.
-Under the target's undeclared outputs, `native-clock/` holds:
-
-- `commands/<tool>.<id>/command.json`, `stdout`, `stderr`, `exit`, `stdout.exit`, `stderr.exit` and `finished` for recorded CLI, Git, Go, Bazel and buildtools children, including children the real CLI starts.
-  Both stream writers are waited on by PID and must succeed; a failed evidence write cannot return command success.
-  Commands retain their complete argv, cwd, times and allowlisted effective policy, not a full environment or process listing.
-
-- `controls/<prerequisite>.jsonl`, `.stderr`, `.exit` and `.accepted.json` for each missing-prerequisite control, and `native-events.*` and `events-accepted.json` for the positive scenario.
-
-- `maps/` and `states/<stage>/` for actual maps and patches, commit/index/tree identities, status, full generated diffs and original/native-generated module and Bazel configuration states.
-
-- `targets/clock-build-*.txt` and `clock-build-*.bep.json` for each complete derived set and its build, with `targets/derivation.json` (derived counts, targets by package and the historical baseline) and the derivation's inputs, `targets/importer-rdeps.txt`, `changed-go-directories.txt`, `emptied-go-directories.txt` and `importer-packages.txt`.
-
-- Source identity, selected tool/module pins, actual tool build information and binary/SDK hashes, plus explicit compile/cache policy.
-  `compile-policy.txt` records the actual exported `GOMAXPROCS`, `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK` and `GOENV` values, not an environment dump.
-  `native-bazel.txt`, `native-bazel-metadata.txt` and `native-bazel.sha256` identify the fixture-selected backend independently of the outer checkout's backend.
-  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its repository-cache line is kept (`cache-policy.txt`), so authentication configuration is not published.
-
-When both units are selected, two physical standard runners run instead of one.
-The conservative ceiling is 64 ARM runner-minutes instead of 32.
-At the observed gross rate of USD 0.005/minute, that is USD 0.320 instead of USD 0.160 per caller execution, a ceiling rather than a prediction.
-For observed live-only, native-only and both-unit attempts `L`, `N` and `B`, runner attempts go from `L+N+B` to `L+N+2B`.
-One execution is a sample, not a p90 or a worst-runner margin.
-Run this compute-bearing scenario in CI only, never in an issue pod or a builds Job.
-
+Run this compute-bearing scenario only on a machine with `git`, `go`, `bazel`, `jq` and the other tools the script checks for on `PATH`, never in an issue pod or a builds Job.
 
 ## Make a move
 
@@ -728,16 +622,17 @@ Run this compute-bearing scenario in CI only, never in an issue pod or a builds 
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module.
+CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which `.github/scripts/ci-leg.sh` fetches and names in `REGISTRY_BASE_SHA`.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
+On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
-For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
+A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
@@ -781,7 +676,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
    In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`packages/daemon/internal/prompts/roles/pod.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
-   `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+   The merge queue finds a conflict or a broken build only between queued entries, and removes whichever is behind; this check finds both while P is not yet queued, so M waits for P rather than breaking it.
 
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
@@ -795,7 +690,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
-One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
+One race is left: a P approved after M's last check is overtaken.
 M lands first and P carries over M with a review of its carried head; P's merge-group run builds P on `main` with M and fails until it does, so nothing broken reaches `main`.
 
 ## Carry a branch across the moves

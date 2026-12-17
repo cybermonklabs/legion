@@ -578,16 +578,23 @@ func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
 
 // registerGraphText registers with reader, as field, the tree of markdown, a text of node that a
 // read of the graph draws - its own text, its pin's, the excerpt of it cut at the block blockID,
-// or its name - read in node's mode (graphTextMode) with source beside it (registerBlockTree). A
-// text cut from inside a whole text is a piece (blockTreeSource.piece): a text of a document's
-// block (graphDocumentBlock), cut from its document's markdown, and of a block of a comment's or
-// a message's body (itemBodyBlock), whose parent is that item. Every other text such a read draws
-// is a whole text read from its start, whose leading U+FEFF is the byte order mark a read drops:
-// a part of an ask, a finding of a lens, a run's words, the head of an item's text and a name.
+// or its name - read in node's mode (graphTextMode) with source beside it (registerBlockTree),
+// a piece where graphTextPiece says it is one.
 func registerGraphText(reader *displayTreeReader, node model.GraphNode, blockID string, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
-	_, ofDocument := graphDocumentBlock(node, blockID)
-	source.piece = ofDocument || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
+	source.piece = graphTextPiece(node, blockID)
 	registerBlockTree(reader, graphTextMode(node), field, markdown, source)
+}
+
+// graphTextPiece is whether a text of node that a read of the graph draws, cut at the block
+// blockID, is cut from inside a whole text, a piece (blockTreeSource.piece): a text of a
+// document's block (graphDocumentBlock), cut from its document's markdown, and of a block of a
+// comment's or a message's body (itemBodyBlock), whose parent is that item. Every other text such
+// a read draws is a whole text read from its start, whose leading U+FEFF is the byte order mark a
+// read drops: a part of an ask, a finding of a lens, a run's words, the head of an item's text
+// and a name.
+func graphTextPiece(node model.GraphNode, blockID string) bool {
+	_, ofDocument := graphDocumentBlock(node, blockID)
+	return ofDocument || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that
@@ -631,8 +638,11 @@ type graphEdgeRead struct {
 // so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
 // of the node it was cut from, the edge's node (graphTextMode): one cut from a document's block
 // or from a block of a comment's or a message's body as a piece, and the head of a node's own
-// text and a name as the whole text it starts (registerGraphText).
-func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
+// text and a name as the whole text it starts (registerGraphText). An excerpt whose index hidden
+// names leaves out of its tree the task-form comments at the Starts it lists
+// (graph_excerpt_comments.go): its tree is read where it stands, a piece spelled as one, with
+// those nodes taken out (excerptTreeWithout), and its text keeps every byte.
+func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}
@@ -644,10 +654,16 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 				Kind: edge.Kind, Direction: edge.Direction, Node: edge.Node, Block: edge.Block,
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
-			if edge.Excerpt != nil {
-				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerGraphText(reader, edge.Node, edge.Excerpt.BlockID, &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
+			if edge.Excerpt == nil {
+				continue
 			}
+			read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
+			if left := hidden[index]; reader != nil && len(left) > 0 {
+				read.Excerpt.TextTree = excerptTreeWithout(graphTextMode(edge.Node), edge.Excerpt.Text,
+					graphTextPiece(edge.Node, edge.Excerpt.BlockID), excerpts[index], left)
+				continue
+			}
+			registerGraphText(reader, edge.Node, edge.Excerpt.BlockID, &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
 		}
 	})
 	return reads

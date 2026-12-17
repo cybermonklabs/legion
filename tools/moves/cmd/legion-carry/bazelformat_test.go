@@ -54,7 +54,7 @@ func newNative(t *testing.T) *nativeCheckout {
 		t.Skipf("%s: this test carries the whole tree of cybermonklabs/legion#6877 (%s) with native Bazel; put bazel, buildozer and buildifier on PATH and set %s to a git repository or URL that holds that commit, as tools/moves/README.md, \"Test bazel_format\", says",
 			strings.Join(missing, "; "), bazelGraph, bazelGraphSource)
 	}
-	bin := buildLegionCarry(t)
+	bin := testrepo.LegionCarry(t, ".")
 	dropPodEnvironment(t)
 	testrepo.Isolate(t)
 	parent := t.TempDir()

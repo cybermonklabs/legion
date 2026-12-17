@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -451,7 +452,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	}
 	seed := func(a *adoptionHarness, write func(tx pgx.Tx) error) {
 		a.t.Helper()
-		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return write(tx)
 		}); err != nil {
 			a.t.Fatalf("seed: %v", err)

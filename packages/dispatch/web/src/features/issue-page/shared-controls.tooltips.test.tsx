@@ -632,12 +632,13 @@ const MOUNTS: readonly Mount[] = [
     name: "ConnectionDot, each state and a pending notice",
     node: () => (
       <>
-        <ConnectionDot connection="connected" pending={undefined} />
-        <ConnectionDot connection="connecting" pending={undefined} />
-        <ConnectionDot connection="failed" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connected" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connecting" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="failed" pending={undefined} />
         <ConnectionDot
+          artifactId="artifact-1"
           connection="offline"
-          pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
+          pending={{ count: 2, kept: 0, readOnly: false, stored: true }}
         />
       </>
     ),
@@ -1251,7 +1252,7 @@ const githubUnread: Mount = {
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(
-          new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
+          new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
         );
       }
       return Promise.reject(new Error(`no GitHub answer for ${path}`));

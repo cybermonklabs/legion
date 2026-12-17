@@ -36,7 +36,7 @@ type patchFixture struct {
 
 func patchBinary(t *testing.T) string {
 	t.Helper()
-	bin := buildLegionCarry(t)
+	bin := testrepo.LegionCarry(t, ".")
 	dropPodEnvironment(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)

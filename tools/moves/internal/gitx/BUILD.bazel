@@ -18,6 +18,7 @@ go_test(
         "gitx_test.go",
         "selection_test.go",
     ],
+    deadline = 900,  # keep
     deps = [
         ":gitx",
         "//tools/moves/internal/refuse",

@@ -81,12 +81,7 @@ import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
-import {
-  useFieldTextarea,
-  useQuoteIntake,
-  useQuotePlacement,
-  withQuote,
-} from "../threads/quote-reply";
+import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -178,6 +173,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
+import { heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -200,6 +196,7 @@ import {
   unedited,
   waitsBesideComment,
 } from "./send-request";
+import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
@@ -934,7 +931,7 @@ export function MentionComposer({
       edit !== undefined &&
       held.status === "refused" &&
       offeredBesideComment(held.request, held.refusal)
-        ? offerRefused(held.draft.draft)
+        ? offerRefused(heldText(held))
         : replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
@@ -1011,28 +1008,25 @@ export function MentionComposer({
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
   const replaceDraft = useCallback((draft: Draft) => {
+    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
+    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
     previousBody.current = draft.body;
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
   /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
-   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+   *  the empty line under them once the field holds them (`useQuotePlacement`). The composer
+   *  records them as it records a draft it puts in the field, not as the reader's edit
+   *  (`onBodyChange`), so the reader's next edit is measured from here. */
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
-    (blocks: readonly string[]) => {
-      const quoted = withQuote(previousBody.current, blocks);
-      if (quoted === null) return;
-      previousBody.current = quoted.text;
-      followedBlocks.current = followEdit(
-        followedBlocks.current,
-        quoted.text,
-        undefined,
-        undefined
-      );
-      setBody(quoted.text);
-      placeQuote(quoted);
-    },
+    (blocks: readonly string[]) =>
+      placeQuote(blocks, (quoted) => {
+        previousBody.current = quoted;
+        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
+        setBody(quoted);
+      }),
     [placeQuote]
   );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
@@ -1095,6 +1089,11 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
+  // Filled by `DraftPills` while it is mounted: a press that begins in the composer holds the
+  // pills as they are drawn until its click has run, so a References section drawn meanwhile does
+  // not move an upload's Retry and Send from under the pointer. Boxes that draw no pills leave
+  // this empty and do nothing on a press.
+  const pillsHold = useRef<(() => void) | undefined>(undefined);
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
   // pick, or a reply that moves the message to another channel - the live draft takes the new
@@ -1264,7 +1263,7 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
-  const appendToField = useAppendToField(setBody, previousBody);
+  const appendToField = useAppendToField(field, setBody, previousBody);
   // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -1751,6 +1750,7 @@ export function MentionComposer({
       // arms the form's hand-off on a press as a held send does.
       heldSend={heldSend || inInbox}
       outlined={outlined}
+      pillsHold={pillsHold}
       pressCapture={submitPress}
       submit={submit}
     >
@@ -1796,6 +1796,7 @@ export function MentionComposer({
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
           pills={pills}
+          pillsHold={pillsHold}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -2353,6 +2354,7 @@ function ComposerControls({
   kindSwitch,
   optionLabelFields,
   pills,
+  pillsHold,
   replacement,
   replacementField,
   replyQuote,
@@ -2374,6 +2376,7 @@ function ComposerControls({
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
+  readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
@@ -2488,6 +2491,7 @@ function ComposerControls({
           />
         }
         pills={pills}
+        pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}

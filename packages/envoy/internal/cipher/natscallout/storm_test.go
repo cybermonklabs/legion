@@ -101,8 +101,9 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 // more than the service's decision slots, so the reconnects that reach it together queue for a
 // slot. Under the race detector it is two hundred (raceEnabled): the clients run in the test's own
 // process, and at five hundred under -race on a loaded machine the first connects failed before
-// anything under test had started. envoy-go's plain step runs the five hundred. The first connects
-// are made twenty at a time for the same reason: they set the storm up and are not the storm.
+// anything under test had started. natscallout_alone_test (BUILD.bazel) runs the five hundred, in
+// the plain build. The first connects are made twenty at a time for the same reason: they set the
+// storm up and are not the storm.
 //
 // The nonces are exact where the server's log is not: the server takes one answer per request, so
 // an admission it does not take leaves no client connected on that nonce. And every client signs

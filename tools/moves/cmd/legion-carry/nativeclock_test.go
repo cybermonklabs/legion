@@ -22,7 +22,8 @@ import (
 )
 
 // TestNativeClockBuild compiles the complete moved clock closure and every native-query
-// importer, including the infra SDK. Only the slow CI unit supplies its receipt setup.
+// importer, including the infra SDK. Only .github/scripts/prove-carry-native-clock.sh supplies its
+// receipt setup.
 func TestNativeClockBuild(t *testing.T) {
 	out := os.Getenv("CARRY_NATIVE_CLOCK_OUTPUTS")
 	tools := os.Getenv("CARRY_NATIVE_CLOCK_TOOLS")

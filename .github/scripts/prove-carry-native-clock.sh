@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One fixed nativeclock scenario in envoy-infra-go's slow unit. No command or ref dispatch input.
+# One fixed nativeclock scenario (tools/moves/README.md, "Native clock build"). No command or ref input.
 # --record is used only by the private PATH shims below: preserve each child's complete streams
 # and status, including the tools the real CLI starts. Both stream writers must complete and
 # report success before the call can succeed. No environment or process listing is printed.
@@ -48,16 +48,16 @@ if [ "${1:-}" = --record ]; then
 fi
 
 [ "$#" -eq 0 ] || { echo 'prove-carry-native-clock.sh takes no arguments' >&2; exit 2; }
-: "${TEST_UNDECLARED_OUTPUTS_DIR:?run through the fixed Bazel native-clock unit}"
+: "${TEST_UNDECLARED_OUTPUTS_DIR:?set TEST_UNDECLARED_OUTPUTS_DIR to the evidence directory}"
 : "${TMPDIR:?set TMPDIR to runner scratch}"
 : "${HOME:?preserve the runner HOME and its native Bazel caches}"
-: "${BAZELISK_HOME:?native clock requires the setup-bazel launcher cache}"
+: "${BAZELISK_HOME:?native clock requires BAZELISK_HOME, the Bazelisk launcher cache}"
 : "${CARRY_NATIVE_CLOCK_HEAD_SHA:?pass the exact event head SHA}"
 [[ $CARRY_NATIVE_CLOCK_HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo 'native clock head must be 40 lowercase hex digits' >&2; exit 2; }
 [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]] || { echo 'native clock requires the Bazel test budget TEST_TIMEOUT in seconds' >&2; exit 2; }
-[[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed workflow deadline in epoch seconds' >&2; exit 2; }
-# The outer target's --test_timeout is the configuration's fixed 1,500 seconds, so the script bounds
-# its own work by the fixed workflow deadline, keeping 60 seconds for its events and receipts.
+[[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed deadline in epoch seconds' >&2; exit 2; }
+# TEST_TIMEOUT alone does not count the time spent before the script starts, so the script bounds
+# its own work by the fixed deadline, keeping 60 seconds for its events and receipts.
 # time_left <step> <seconds>: fail by name unless <seconds> still fit before <step>, and leave the
 # seconds that fit in $left.
 time_left() {
@@ -267,8 +267,8 @@ control fixture-source 'native clock requires LEGION_TEST_BAZEL_GRAPH: fixture s
 control cache-configuration 'native clock requires cache configuration: ' "HOME=$scratch/controls/home"
 # Native Go events must prove the one named scenario executed, rather than accepting a
 # successful package build, an empty selection or a prerequisite skip. Use the smaller of
-# the remaining target budget and the fixed workflow deadline, less 60 seconds for events
-# and receipts. The workflow deadline already leaves another 60 seconds for upload/report.
+# the remaining target budget and the fixed deadline, less 60 seconds for events and
+# receipts.
 remaining=$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))
 budget=$((TEST_TIMEOUT - SECONDS))
 [ "$budget" -le "$remaining" ] || budget=$remaining
