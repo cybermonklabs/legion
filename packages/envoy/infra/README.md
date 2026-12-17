@@ -6039,6 +6039,26 @@ It publishes to:
   included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
   subscription already trusts them with every reply.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+- for the bucket `envoy_refusals` (each refused stored message's refusal history, which a
+  machine's listener pods will share so that one pod alone emits the message's
+  `refused_message_end` event), the five subjects that the calls of a listener that opens the
+  bucket send, and no wider one (`natsgrant.Refusals`), with `<u>` spelled as for
+  `envoy_listener`. No listener of this release opens this bucket yet; the listener of
+  dispatch://INFRA-9217 will, keeping a record for the stream's 72 h duplicate window:
+  - `$JS.API.STREAM.INFO.KV_envoy_refusals`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_refusals`: the create of an absent bucket;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_refusals`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.<u>.*.*` and
+    `$KV.envoy_refusals.refusal.<u>.*.*`: a record's read and its conditional writes, two tokens
+    after the prefix, the digest of the stream and the sequence and the session token.
+
+  One machine's user reads and writes its own machine's records alone, and the bucket trusts
+  every listener user of the fleet otherwise, as `envoy_listener` does. That listener does not
+  exit where its grant lacks `envoy_refusals`: it logs an ERROR naming the bucket and keeps its
+  refusals in its own process. An edge listener's grant (`EdgePermissions`, below) never holds the
+  bucket;
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
@@ -6273,10 +6293,12 @@ no other notification topic: `notifications.agent.>` (a send); `notifications.ro
 each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
-session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
+session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped);
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
+report, and an unheld role's refusal); and `notifications.envoy.refused_message_end.>` (each
+`refused_message_end` event the edge listener of dispatch://INFRA-9217 will publish; no listener
+of this release publishes there). So a direct publish of the edge's reaches no Dispatch,
 GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project

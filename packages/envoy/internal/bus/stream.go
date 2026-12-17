@@ -95,6 +95,16 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
+	// RefusalsBucket is for the refusal history of each stored message a session refused, by
+	// machine (RefusalPrefix), which the listener pods of one machine share. No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-9217 will, so that the pod that relays a
+	// session after a hand-over ends a refused message with the refusals the pod before it heard,
+	// and one pod alone emits the message's refused_message_end event. It is a bucket of its own
+	// because that listener keeps its records for the stream's 72 h duplicate window, as long as a
+	// copy of a message can come again, and ListenerStateBucket's keys for 20 minutes. Like
+	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
+	// (natsgrant.Refusals).
+	RefusalsBucket = "envoy_refusals"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
 	// it and the listeners read it to hold each session to its token's projects. It is deliberately
@@ -186,6 +196,14 @@ func ListenerLeaseKey(machineID string) string {
 // write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// RefusalPrefix begins each refusal record in RefusalsBucket of the listeners that bind durable
+// (ListenerDurable), durable spelled as one token of the bucket's keys (listenerStateToken). By a
+// key write, the listener's grant (natsgrant.Refusals) allows a write of its own machine's records
+// and of no other machine's.
+func RefusalPrefix(durable string) string {
+	return "refusal." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
@@ -654,6 +672,14 @@ var streamSubjects = []string{
 // (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
 // is carried by the stream and kept out of every consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+
+// RefusedMessageEndSubjectPrefix begins the subjects of the refused-message end lane: the
+// listener of dispatch://INFRA-9217 publishes each refused_message_end event, one for each stored
+// message a session refused and that ended, on this prefix and the session's token, and the stream
+// of that build carries the lane as one of the listener's own (listenerOwnStreamLanes). No
+// listener of this build publishes there; the edge's grant publishes the lane already
+// (natsgrant.Edge), so a hub carries the grant before a listener uses it.
+const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
