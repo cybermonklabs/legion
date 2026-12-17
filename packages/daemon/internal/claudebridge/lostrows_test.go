@@ -1047,6 +1047,35 @@ func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 	}
 }
 
+// A row whose line fills the 64 KiB read buffer is spooled, and gets its observed_row record all
+// the same, of its exact bytes, after the row Claude Code showed before it: here the tool's result
+// of 70 KB. The answer after it names that result as its predecessor. A bridge that records no
+// spooled line leaves the repair the call without its result, and the answer after a row that
+// is in no source.
+func TestTheBridgeRecordsARowWhoseLineIsSpooled(t *testing.T) {
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-big-result.jsonl"))
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(observedRowKind)) == 4 }) {
+		t.Fatalf("the journal holds observed rows %+v, want four before the turn's result; the bridge logged:\n%s", r.journalOf(observedRowKind), r.log)
+	}
+	raw, err := os.ReadFile(filepath.Join(packageTestdata, "observed-rows-big-result.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := []byte(strings.Split(strings.TrimSpace(string(raw)), "\n")[3])
+	rows := r.journalOf(observedRowKind)
+	if got := rows[2]; got.RowUUID != observedResult || got.Row != observedCall || got.Reason != "tool_result" || !jsonEqual(t, got.Line, result) {
+		t.Fatalf("observed row 2 is %s after %s showing %s with %d bytes, want the spooled result %s after %s with its exact line", got.RowUUID, got.Row, got.Reason, len(got.Line), observedResult, observedCall)
+	}
+	if got := rows[3]; got.RowUUID != observedAnswer || got.Row != observedResult {
+		t.Fatalf("observed row 3 is %s after %s, want %s after the spooled result %s", got.RowUUID, got.Row, observedAnswer, observedResult)
+	}
+	r.open()
+}
+
 // An observed_row record stays through every rewrite of the journal until a read finds, and a sync
 // covers, its row, and while an owed repair names its row; an owed repair goes with the done repair
 // that follows it, and the done one with it.

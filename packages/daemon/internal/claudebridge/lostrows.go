@@ -144,7 +144,14 @@ func (c *repairContent) UnmarshalJSON(data []byte) error {
 // one after a row of the running turn is a fold.
 func (b *bridge) observeRow(l *heldOutput, data []byte) []JournalRecord {
 	if l.line.file != nil {
-		return nil
+		// data is only the projection the output record reads (projectNative); the repair writes
+		// a row back from its exact line, which the spool holds whole once its chunks are durable.
+		spooled, err := io.ReadAll(l.line.reader())
+		if err != nil {
+			b.log.Printf("a row Claude Code showed on a spooled stdout line gets no observed_row record: its spool cannot be read: %v", err)
+			return nil
+		}
+		data = spooled
 	}
 	var row stdoutRow
 	if json.Unmarshal(data, &row) != nil {
@@ -157,7 +164,11 @@ func (b *bridge) observeRow(l *heldOutput, data []byte) []JournalRecord {
 	if row.Type != "assistant" && row.Type != "user" || row.UUID == "" || row.ParentToolUseID != nil && *row.ParentToolUseID != "" {
 		return nil
 	}
-	record := JournalRecord{Kind: JournalObservedRow, RowUUID: row.UUID, Row: b.observedLast, Line: bytes.Clone(data)}
+	line := data
+	if l.line.file == nil {
+		line = bytes.Clone(data)
+	}
+	record := JournalRecord{Kind: JournalObservedRow, RowUUID: row.UUID, Row: b.observedLast, Line: line}
 	b.observedLast = row.UUID
 	switch {
 	case row.Type == "assistant":
