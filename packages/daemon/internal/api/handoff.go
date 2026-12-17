@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -203,16 +204,18 @@ func (a *completionAnswer) answered() int {
 // (VERDICT_NOT_TAKEN), and while its task stands in testing it must name the head it tested
 // (TESTED_HEAD_REQUIRED); a record that carries none moves by the tester's verdict, which must be
 // pass or fail (TESTER_VERDICT_REQUIRED), with a return step and failed inputs only beside the fail
-// (RETURN_TO_NEEDS_FAIL, FAILED_TASKS_NEED_FAILURE). A tester's completion that the release before
-// recorded, under a key whose verdict segment is pass or fail, is answered HANDOFF_ALREADY_RECORDED
-// by that key once its record is held to it, before any of those refusals, and records nothing:
-// the key at the task's position now, or, while the tester's row still holds that completion, the
-// key at the position the task stood at when that release keyed it, after the move that release's
-// pass or fail made (keyedBefore), which no entry fence refusal hides. Every other phase completion
-// carries no verdict (VERDICT_NOT_TAKEN) but that of a role of the deployment or of the issue's
-// plan, pass or fail (STEP_VERDICT_REQUIRED). The route ignores a verdict sent beside a record with
-// a serial by a tester from a plugin below the testing completion contract, and decides nothing by
-// its value.
+// (RETURN_TO_NEEDS_FAIL, FAILED_TASKS_NEED_FAILURE). A tester's completion recorded before under a
+// key whose verdict segment is pass or fail, by the release before or by this release's verdict
+// path, sent again naming the same verdict, or none, is answered HANDOFF_ALREADY_RECORDED by that
+// key once its record is held to it, before any of those refusals, and records nothing: the key at
+// the task's position now, or, while the tester's row still holds that completion, the key at the
+// position the task stood at when it was keyed, after the move its pass or fail made (keyedBefore),
+// which no entry fence refusal hides. The same completion naming the other verdict is another
+// completion, which meets the phase's own refusal once the task has left testing. Every other
+// phase completion carries no verdict (VERDICT_NOT_TAKEN) but that of a role of the deployment or
+// of the issue's plan, pass or fail (STEP_VERDICT_REQUIRED). The route ignores a verdict sent
+// beside a record with a serial by a tester from a plugin below the testing completion contract,
+// and decides nothing by its value.
 // The engine takes a late report only where this run's role actually started its step
 // (workflow's ranUnreported). A completion that names no check from a claim that serves a look of
 // an issue in verifying is the look's report without its check: CHECK_LOOK_NOT_SERVED, before any
@@ -543,13 +546,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// the check states decide. That route keyed the completion where the issue stood when it read
 	// it, and its pass then moved a tested issue on to reviewing and its fail moved it back, raising
 	// the pass. So a tester's completion is also looked up under the keys that release would have
-	// given it (keyedBefore, by intake.Applied's exact lookup), whatever verdict it sends: at the
-	// position the issue stands at now, and, for a completion its own row still holds, at each
-	// position the issue could have stood at when that release keyed it. A completion found so is
-	// one that release recorded. Every part of the key but the position and the verdict is this
-	// call's: the generations, the run, who completed, the task, the record, the return step and
-	// the failed inputs, so a completion of another run, claim, task, return step or failure finds
-	// none of them.
+	// given it (keyedBefore, by intake.Applied's exact lookup), under the verdict it sends, or under
+	// either where it sends none: at the position the issue stands at now, and, for a completion its
+	// own row still holds, at each position the issue could have stood at when that release keyed
+	// it. A completion found so is one recorded before, by that release or by this one's verdict,
+	// whose key has the same form. Every part of the key but the position is this call's: the
+	// generations, the run, who completed, the task, the record, the verdict it names, the return
+	// step and the failed inputs, so a completion of another run, claim, task, verdict, return step
+	// or failure finds none of them, and one sent after the phase moved meets the phase's refusal.
 	reported, received := req.Commit, "at commit "+req.Commit
 	if recordBacked {
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
@@ -565,7 +569,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	recordedBefore, keyedAt, keyedPass := false, stands, pass
 	if role == claim.RoleTester {
-		if keyedAt, keyedPass, recordedBefore, err = s.keyedBefore(r.Context(), key, stands, pass, resent); err != nil {
+		if keyedAt, keyedPass, recordedBefore, err = s.keyedBefore(r.Context(), key, req.Verdict, stands, pass, resent); err != nil {
 			s.logRequestFailure(r, err, "api: read whether the release before recorded a completion", "issue", issue.Key)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 			return
@@ -800,39 +804,47 @@ func (k completionKey) at(p phase.Phase, pass int, verdict string) string {
 }
 
 // releaseBeforeVerdicts is each verdict segment the release before's route put in a tester's key:
-// the verdict that route required of a tester.
+// the verdict that route required of a tester. This release puts the same segment in the key of a
+// tester whose verdict decides.
 var releaseBeforeVerdicts = [...]string{"pass", "fail"}
 
 // keyedBeforeBatch is how many passes one read of keyedBefore's walk asks for.
 const keyedBeforeBatch = 8
 
-// keyedBefore says whether the release before recorded the tester's completion key is of, and
-// where: the phase and the pass the stored key names. It is intake.Applied's exact lookup of the
-// keys that release would have given the completion (completionKey.at, under each verdict of
-// releaseBeforeVerdicts), and recognizes no key by a part of it. The completing task stands at
-// phase at, pass pass through it, now. A completion its row does not hold (resent false) is looked
-// up there alone: nothing durable says it stood anywhere else, and a key of another position would
-// be another completion's for all this route knows. A resent completion, whose claim's own
-// completion naming the same record at the same version still stands on its row
-// (completionPosition.completed), is looked up at each position that release can have keyed it
-// at: every phase, since a late report was keyed where the task stood when it arrived, and
-// every pass from pass down to 0, since a task's pass only rises while that row stands, which no
-// field of the row records at the completion (record.PhaseRow.Pass is the implementer's count).
-// The walk reads keyedBeforeBatch passes at a time, the newest first, stops at the first key it
-// finds, and holds no more ids than one batch asks for; the request's context bounds it.
-func (s *server) keyedBefore(ctx context.Context, key completionKey, at phase.Phase, pass int, resent bool) (phase.Phase, int, bool, error) {
+// keyedBefore says whether the tester's completion key is of was recorded before under a key that
+// ends with a verdict, by the release before or by this release's verdict path, and where: the
+// phase and the pass the stored key names. It is intake.Applied's exact lookup of the keys that
+// release would have given the completion (completionKey.at): under verdict, the one the
+// completion sends, so that a completion naming the other verdict is another completion, or under
+// each verdict of releaseBeforeVerdicts where it sends none, as a plugin of this release resending
+// the release before's completion does. It recognizes no key by a part of it. The completing task
+// stands at phase at, pass pass through it, now. A completion its row does not hold (resent false)
+// is looked up there alone: nothing durable says it stood anywhere else, and a key of another
+// position would be another completion's for all this route knows. A resent completion, whose
+// claim's own completion naming the same record at the same version still stands on its row
+// (completionPosition.completed), is looked up at each position it can have been keyed at: every
+// phase, since a late report was keyed where the task stood when it arrived, and every pass from
+// pass down to 0, since a task's pass only rises while that row stands, which no field of the row
+// records at the completion (record.PhaseRow.Pass is the implementer's count). The walk reads
+// keyedBeforeBatch passes at a time, the newest first, stops at the first key it finds, and holds
+// no more ids than one batch asks for; the request's context bounds it.
+func (s *server) keyedBefore(ctx context.Context, key completionKey, verdict string, at phase.Phase, pass int, resent bool) (phase.Phase, int, bool, error) {
+	verdicts := releaseBeforeVerdicts[:]
+	if slices.Contains(verdicts, verdict) {
+		verdicts = []string{verdict}
+	}
 	phases, lowest := []phase.Phase{at}, pass
 	if resent {
 		phases, lowest = phase.All, 0
 	}
-	perPass := len(phases) * len(releaseBeforeVerdicts)
+	perPass := len(phases) * len(verdicts)
 	ids := make([]string, 0, min(keyedBeforeBatch, pass-lowest+1)*perPass)
 	for top := pass; top >= lowest; top -= keyedBeforeBatch {
 		ids = ids[:0]
 		for p := top; p > top-keyedBeforeBatch && p >= lowest; p-- {
 			for _, standing := range phases {
-				for _, verdict := range releaseBeforeVerdicts {
-					ids = append(ids, key.at(standing, p, verdict))
+				for _, segment := range verdicts {
+					ids = append(ids, key.at(standing, p, segment))
 				}
 			}
 		}
@@ -842,7 +854,7 @@ func (s *server) keyedBefore(ctx context.Context, key completionKey, at phase.Ph
 		}
 		for i, id := range ids {
 			if applied[id] {
-				return phases[i%perPass/len(releaseBeforeVerdicts)], top - i/perPass, true, nil
+				return phases[i%perPass/len(verdicts)], top - i/perPass, true, nil
 			}
 		}
 	}

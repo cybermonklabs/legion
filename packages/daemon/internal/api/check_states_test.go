@@ -255,6 +255,40 @@ func TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSeri
 	}
 }
 
+// Where the tester's test record carries no serial, its verdict moved the issue, and the tester's
+// row still holds that completion, the same completion sent again is the one recorded: the same
+// record, version and verdict are answered 409 HANDOFF_ALREADY_RECORDED by its key. The same record
+// with the other verdict is another completion, sent after the phase moved, and is refused 409
+// HANDOFF_NOT_CURRENT_PHASE. Neither moves the issue.
+func TestATestersRepeatAfterItsVerdictMovedTheIssueIsAlreadyRecordedOnlyWithTheSameVerdict(t *testing.T) {
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		verdict, other string
+		at             phase.Phase
+	}{
+		{"pass", "fail", phase.Reviewing},
+		{"fail", "pass", phase.Implementing},
+	} {
+		t.Run(tc.verdict, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedPullRequest(t, h, issue, headSHA)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
+			written := tester.writeUnserialedTestHandoff(1)
+			req := func(verdict string) HandoffCompleteRequest {
+				return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Verdict: verdict,
+					Commit: headSHA, HandoffID: written, HandoffVersion: 1}
+			}
+			completion(t, h.complete(req(tc.verdict)))
+			assertIssuePhase(t, h, tc.at)
+
+			refused(t, h.complete(req(tc.verdict)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			refused(t, h.complete(req(tc.other)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+			assertIssuePhase(t, h, tc.at)
+		})
+	}
+}
+
 // Where the tester's test record carries no serial, its verdict decides, and its failed inputs
 // follow the verdict as a review's do: a pass naming one is refused 409 FAILED_TASKS_NEED_FAILURE
 // and records nothing, and a fail naming it is taken, its fact carrying both.

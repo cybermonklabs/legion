@@ -85,12 +85,9 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 			t.Fatalf("C's first read lacks %s", id)
 		}
 	}
-	// The tester sends no verdict: the failing check state at the head it read decides its step,
-	// and the inputs it names are the ones that fail.
-	r.testedAt(oldHead, false)
-	failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: oldHead}
+	failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: oldHead, Verdict: "fail"}
 	failed.HandoffID, failed.HandoffVersion = r.writeHandoff(tester.session, "test")
-	for _, bad := range [][]string{{"c"}, {"a", "a"}} {
+	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
 		failed.FailedTasks = bad
 		status, body := r.complete(tester, failed)
 		if status != http.StatusConflict || !(strings.Contains(string(body), "FAILED_TASKS_REQUIRED") || strings.Contains(string(body), "FAILED_TASK_INVALID")) {
@@ -149,9 +146,8 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	if control == "old-test-pass" {
 		// Count the pre-fix read as the corrected tester's report at the report/decision
 		// boundary. Only the read head is wrong; the current entry and source fence stay fixed.
-		stale := api.HandoffCompleteRequest{Summary: "the pre-fix tester pass is reused", Commit: oldHead}
+		stale := api.HandoffCompleteRequest{Summary: "the pre-fix tester pass is reused", Commit: oldHead, Verdict: "pass"}
 		stale.HandoffID, stale.HandoffVersion = r.writeHandoff(rereader.session, "test")
-		r.testedAt(oldHead, true)
 		r.countOldTesterPass(rereader, stale, fixedHead, corrected)
 		rereader.endTurn()
 	} else {
@@ -252,8 +248,7 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	r.workStep(starts["b"].agent, b)
 	tester, test := r.nextStep("C's first test")
 	old := r.repo.Head(t, test.branch)
-	r.testedAt(old, false)
-	failed := api.HandoffCompleteRequest{Summary: "A failed. B passed.", Commit: old, FailedTasks: []string{"a"}}
+	failed := api.HandoffCompleteRequest{Summary: "A failed. B passed.", Commit: old, Verdict: "fail", FailedTasks: []string{"a"}}
 	failed.HandoffID, failed.HandoffVersion = r.writeHandoff(tester.session, "test")
 	if status, body := r.complete(tester, failed); status != http.StatusOK {
 		t.Fatalf("C's failure = %d %s", status, body)

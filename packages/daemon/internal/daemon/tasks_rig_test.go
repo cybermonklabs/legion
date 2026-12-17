@@ -68,7 +68,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -83,7 +82,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -1399,8 +1397,7 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 }
 
 // test is the tester of step's task: it reads every file of the working copy its task names
-// (tested), writes its handoff record, and completes with no verdict at the head it read, where
-// the check state that decides it passes (testedAt).
+// (tested), writes its handoff record and passes.
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1414,23 +1411,12 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		}
 		r.tested[path] = string(content)
 	}
-	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
+	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
 	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
-	r.testedAt(req.Commit, true)
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
 	}
 	c.endTurn()
-}
-
-// testedAt applies the check state that decides a tester's completion at head ahead of it, as
-// Dispatch's event of the tester's result puts it there: k1, the head's one check, passing where
-// passes and failing where not, on the issue's repository (checkstatetest.ApplyTested). A tester
-// sends no verdict, so this state alone decides whether its attestation passes or fails.
-func (r *tasksRig) testedAt(head string, passes bool) {
-	r.t.Helper()
-	checkstatetest.ApplyTested(r.t, r.st.Pool(), r.key, r.issueRepo().String(), head, passes,
-		workflow.New(record.NewStore(), workflow.Config{Project: r.cfg.Project}, quietLogger()))
 }
 
 // retroOf is the retro of the task that merges, rating the plan at the head of its branch, by c,

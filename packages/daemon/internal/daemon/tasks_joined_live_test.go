@@ -1101,13 +1101,11 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 }
 
 // failTest is c's tester's first run, at the head its working copy stands at (copyAt), failing a
-// and passing b (joinedReport): its completion at that head with no verdict, the check state there
-// failing (testedAt), naming a alone among its failed inputs, which the walk sends again later as
-// that attempt's delivery.
+// and passing b (joinedReport): its completion with the verdict fail at that head, naming a alone
+// among its failed inputs, which the walk sends again later as that attempt's delivery.
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: joinedReport, Commit: j.copyAt(step, ""), FailedTasks: []string{"a"}}
-	j.testedAt(req.Commit, false)
+	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"}}
 	req.HandoffID, req.HandoffVersion = j.writeHandoff(c.session, "test")
 	if status, body := j.complete(c, req); status != http.StatusOK {
 		j.t.Fatalf("c's tester's completion failing a at %s = %d %s, want 200", req.Commit, status, body)

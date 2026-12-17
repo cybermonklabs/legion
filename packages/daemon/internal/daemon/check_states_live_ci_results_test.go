@@ -45,11 +45,13 @@ import (
 //   - recovered-current: two pull requests whose events are as old (statesBackdated). #c opens at
 //     Hc and no webhook of acme-unit at Hc ever reaches the listener, while GitHub holds its
 //     terminal success: the CI reconcile pass reads Hc from GitHub (recovery-read), writes the run
-//     into the record, the listener settles Hc, and Dispatch stores k3 at Hc yes after that read and
-//     that settlement and never before the read (current-yes). #e was opened at He with acme-unit
-//     running there before the first row (prepareExpired), and GitHub holds its terminal success
-//     since: the record of He expires (expired), the pass reads He again (expired-recovery-read),
-//     and Dispatch stores k3 at He yes after that read and a settlement of #e (expired-yes).
+//     into the record, and Dispatch stores k3 at Hc yes after that read and never before it
+//     (current-yes), and the listener settles Hc after the read (current-settled). The pass stores
+//     the state from the record it repaired, so the yes and the settlement come in either order. #e
+//     was opened at He with acme-unit running there before the first row (prepareExpired), and
+//     GitHub holds its terminal success since: the record of He expires (expired), the pass reads
+//     He again (expired-recovery-read), and Dispatch stores k3 at He yes after that read
+//     (expired-yes), and the listener settles #e after it (expired-settled), in either order.
 
 // statesCIResultsGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesCIResultsGroup = "ci-results-from-record"
@@ -417,14 +419,11 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	read := r.readBeforeYes(issue, head, opened, statesWait, "recovery-read", "current-yes")
 	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub, and Dispatch stored no yes of k3 there before it: %s", head, read)
 	yes := r.awaitStored(issue, "k3", head, "the CI reconcile pass's read", "current-yes", isYes)
-	settled := r.bus.settlementsOf(pull.number, read.at)
-	if len(settled) == 0 || settled[0].at.After(yes.at) {
-		r.fail("current-yes", "Dispatch stored the yes of k3 at %.12s (%s) before the listener's settlement of the recovered record of #%d (%d settlements since the read)", head, yes, pull.number, len(settled))
-	}
 	if yes.ciCase != "success" {
 		r.fail("current-yes", "Dispatch stored the yes of k3 at %.12s with the CI case %q, want success", head, yes.ciCase)
 	}
-	r.note("read back: the listener's settlement of #%d, %s after the read, then Dispatch stores k3 %s", pull.number, settled[0].at.Sub(read.at).Round(time.Millisecond), yes)
+	settled := r.awaitSettlement(pull.number, read.at, "current-settled")
+	r.note("read back: after the read, Dispatch stores k3 %s, and the listener settles #%d %s after the read", yes, pull.number, settled.at.Sub(read.at).Round(time.Millisecond))
 	r.storedNotSent(issue, head)
 
 	// The expired record.
@@ -440,14 +439,30 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	again := r.readBeforeYes(expired.issue, expired.head, expired.from, statesWait+cireconcileInterval, "expired-recovery-read", "expired-yes")
 	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub again, and Dispatch stored no yes of k3 there before it: %s", expired.head, again)
 	yesAgain := r.awaitStored(expired.issue, "k3", expired.head, "the CI reconcile pass's read of the expired head", "expired-yes", isYes)
-	settledAgain := r.bus.settlementsOf(expired.pull.number, again.at)
-	if len(settledAgain) == 0 || settledAgain[0].at.After(yesAgain.at) {
-		r.fail("expired-yes", "Dispatch stored the yes of k3 at %.12s (%s) before the listener's settlement of the recovered record of #%d", expired.head, yesAgain, expired.pull.number)
-	}
-	r.note("read back: the listener's settlement of #%d, then Dispatch stores k3 %s", expired.pull.number, yesAgain)
+	settledAgain := r.awaitSettlement(expired.pull.number, again.at, "expired-settled")
+	r.note("read back: after the read, Dispatch stores k3 %s, and the listener settles #%d %s after the read", yesAgain, expired.pull.number,
+		settledAgain.at.Sub(again.at).Round(time.Millisecond))
 	r.storedNotSent(expired.issue, expired.head)
 	r.noSettlerRequests(from)
 	r.noSettlerRequests(expired.from)
+}
+
+// awaitSettlement waits up to statesWait for the listener's first settlement of pull request number
+// at or after from on the bus, and ends the row at assertion where none comes. The CI reconcile
+// pass stores the state from the record it repaired, so the settlement can come after the state.
+func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
+	r.t.Helper()
+	deadline := time.Now().Add(statesWait)
+	for {
+		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
+			return settled[0]
+		}
+		if time.Now().After(deadline) {
+			r.fail(assertion, "the listener published no settlement of #%d within %s of the CI reconcile pass's read", number, statesWait)
+			return statesSettlement{}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // readBeforeYes waits up to within for the CI reconcile pass's read of head's check runs at or

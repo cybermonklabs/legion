@@ -1743,8 +1743,10 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			if err := json.Unmarshal([]byte(answer), &pull); err != nil {
 				r.fail("decode the pull request head the tester reads for %s: %v", key, err)
 			}
+			// The board's test record carries a check states serial, so the passing state at the head
+			// decides the tester's step and its completion carries no verdict.
 			testedAs(r.t, r.st.Pool(), key, pull.Head.SHA, true)
-			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
+			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: pull.Head.SHA})
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
