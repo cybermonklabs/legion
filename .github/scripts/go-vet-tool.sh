@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The -vettool of the darwin vets (bazel/go/defs.bzl, go_vet_darwin) and of the ci-caches.yaml
-# fills that build their caches: cmd/vet itself, the binary GO_VET_TOOL names, except that its
-# -flags answer leaves out -tags.
+# The -vettool of the darwin vets (bazel/go/defs.bzl, go_vet_darwin): cmd/vet itself, the binary
+# GO_VET_TOOL names, except that its -flags answer leaves out -tags.
 #
 # cmd/vet declares a -tags flag that has no effect (golang.org/x/tools,
 # go/analysis/internal/analysisflags/flags.go: "no effect (deprecated)"). go vet passes each flag

@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -190,15 +191,19 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
+# Job test-arm64: `go vet -tags e2e ./...`, a go vet with its analyzers: no compile-only build
+# stands in for it, and no nogo, which would run in every Go compile of every job. The declared Go
+# SDK and module proxy read this module and, through the root go.work (//:go_work), the envoy module
+# it imports, run by checkout.sh in the tree of the files declared here (source_tree): both modules'
+# trees and the workspace files.
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_e2e",
     timeout = "long",
-    command = [
+    args = [
+        "--in",
+        "packages/daemon",
+        "--",
         "go",
         "vet",
         "-tags",
@@ -207,14 +212,15 @@ step_test(
     ],
     data = [
         ":tree",
+        "//:bazel_pins",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
@@ -676,18 +682,17 @@ exports_files(
 )
 
 # The daemon's legion, which the legion release path check
-# (//.github/scripts:check_legion_release_paths), packages/pi-legion's rebuild tests, and the tests
-# of internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build
-# with the host go
-# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
+# (//.github/scripts:check_legion_release_paths) builds with a go command, which
+# internal/leakguard's push-step harness builds with the link values it chooses when it runs, and
+# which internal/textcheck's boundary guard type-checks from its source (bazel/go:srcs.bzl): none of
+# them runs a binary Bazel built, so their runs compile none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )

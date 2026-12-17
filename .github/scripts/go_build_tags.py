@@ -29,12 +29,8 @@ platform and the set, says so, so Go's own constraint grammar, file-name suffixe
 toolchain names decide every answer. This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the two fills
-of .github/workflows/ci-caches.yaml that build those vets' caches as the targets vet: the
-envoy-darwin-vet job's vet step and .github/scripts/go-envoy-infra-fill-build.sh. The envoy job of
-that file reads the sets too, to extract the module sources of every set's tests
-(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet
-through go-vet-tool.sh, which says why.
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), which run the
+declared Go SDK in the sandbox. They run cmd/vet through go-vet-tool.sh, which says why.
 """
 
 import itertools

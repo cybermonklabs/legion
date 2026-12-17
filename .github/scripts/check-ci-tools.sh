@@ -79,11 +79,11 @@
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and otherwise fetches this
-#      row with .github/scripts/fetch-ci-tool.sh, as .github/actions/install-helm installs it, and
-#      refuses it at another version, so a row at another version breaks both. That file is read
-#      only where a helm row exists, and then a file that is missing, is not readable as text, or
-#      holds no such line is refused too.
+#      a helm on PATH only where that helm answers this version, and cluster_test's declared helm
+#      tool (bazel/tools/defs.bzl) is this row's; otherwise it fetches this row with
+#      .github/scripts/fetch-ci-tool.sh and refuses it at another version, so a row at another
+#      version breaks both. That file is read only where a helm row exists, and then a file that
+#      is missing, is not readable as text, or holds no such line is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -1012,10 +1012,11 @@ for row in readable:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
             f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and fetches this row "
-            f"with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a row of another "
-            f"version, as .github/actions/install-helm installs this row's: move this row to the "
-            f"HELM= line's version, or that line to the row's."
+            f"runs a helm on PATH only where it answers v{helm_version}, and cluster_test's "
+            f"declared helm tool is this row's, so the render passes this row's helm over, and "
+            f"fetches this row with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a "
+            f"row of another version: move this row to the HELM= line's version, or that line to "
+            f"the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(

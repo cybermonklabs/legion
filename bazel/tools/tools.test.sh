@@ -22,8 +22,22 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for clustered_hub: each CLUSTERED_HUB_<program> is a runfile; helm, nats-server and the
+#   exporter print the releases their row files (the second to fourth arguments) pin, and the
+#   reloader, which nack publishes no binary of, the release its go.mod (the fifth) pins;
+# - for model_tools: QUINT, QUINT_HOME, JAVA_HOME and the row variables name runfiles; Quint and
+#   Java print the releases their rows pin, and QUINT_HOME holds the evaluator and Apalache's jar at
+#   the versions their rows pin, where Quint and the models command look for them;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
+# - for go_licenses: GO_LICENSES is a runfile that runs, and its build information names the
+#   release of github.com/google/go-licenses/v2 its go.mod (the second argument) pins, since
+#   go-licenses prints no version;
+# - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
+#   release its go.mod (the second argument) pins;
+# - for prepush_strace: LEGION_PREPUSH_STRACE is a runfile that prints the version its source.json
+#   (the second argument) pins, and that records the execve of a trivial run with the push rig's
+#   own flags (prepush_rig_test.go's prepushRecorderArgs);
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
@@ -41,8 +55,10 @@ fail() {
   exit 1
 }
 
+# The row file a tool's control takes second; a tool built from its module takes its go.mod there,
+# and the push recorder its source.json.
 version=
-if [ "$#" -ge 2 ]; then
+if [ "$#" -ge 2 ] && [[ $2 != */go.mod && $2 != */source.json ]]; then
   read -r _ version _ <"$runfiles/$2" || fail "cannot read the row file $2"
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
@@ -217,6 +233,35 @@ case $tool in
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
+  clustered_hub)
+    [ "$#" -ge 5 ] || fail "want the helm, nats-server and exporter row files and the reloader's go.mod"
+    for variable in CLUSTERED_HUB_HELM CLUSTERED_HUB_NATS_SERVER CLUSTERED_HUB_EXPORTER CLUSTERED_HUB_RELOADER; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    read -r _ nats_server _ <"$runfiles/$3" || fail "cannot read the row file $3"
+    read -r _ exporter _ <"$runfiles/$4" || fail "cannot read the row file $4"
+    reloader=$(sed -n 's|^[[:space:]]*github\.com/nats-io/nack v\([^[:space:]]*\).*|\1|p' "$runfiles/$5")
+    [ -n "$reloader" ] || fail "$5 pins no github.com/nats-io/nack"
+    prints "v$release" "$CLUSTERED_HUB_HELM" version --short
+    prints "v$nats_server" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
+    prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
+    ;;
+  model_tools)
+    [ "$#" -ge 5 ] || fail "want the quint, evaluator, Apalache and Temurin row files"
+    for variable in QUINT QUINT_HOME JAVA_HOME QUINT_ROW QUINT_EVALUATOR_ROW APALACHE_ROW; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    names QUINT quint
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row file $3"
+    read -r _ apalache _ <"$runfiles/$4" || fail "cannot read the Apalache row file $4"
+    read -r _ java _ <"$runfiles/$5" || fail "cannot read the Temurin row file $5"
+    prints "$release" quint --version
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "QUINT_HOME holds no apalache-dist-$apalache/apalache/lib/apalache.jar"
+    [ -x "$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc" ] || fail "QUINT_HOME holds no executable apalache-dist-$apalache/apalache/bin/apalache-mc"
+    prints "$java" "$JAVA_HOME/bin/java" -version
+    ;;
   go)
     declared go >/dev/null
     pinned=$(sed -n 's/^go //p' go.work)
@@ -256,6 +301,47 @@ case $tool in
     listed=$(cd "$TEST_TMPDIR" && gofmt -l unformatted.go formatted.go) || fail "gofmt -l failed: $listed"
     [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
     echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
+    ;;
+  go_licenses)
+    [ "$#" -ge 2 ] || fail "want the go.mod go-licenses is built from"
+    case ${GO_LICENSES:-} in "$runfiles"/*) ;; *) fail "GO_LICENSES is '${GO_LICENSES:-}', which is no runfile" ;; esac
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/google/go-licenses/v2 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/google/go-licenses/v2"
+    # The build information `go version -m` reads: a line `mod <module> <version> [<sum>]` for the
+    # module the binary's main package is in, or `dep <module> <version> <sum>` for one it links,
+    # as scripts/go-third-party-notices.sh reads it. go-licenses has no version command.
+    line=$(printf '(mod|dep)\tgithub\\.com/google/go-licenses/v2\t%s(\t|$)' "${pinned//./\\.}")
+    grep -aqE "$line" "$GO_LICENSES" ||
+      fail "$GO_LICENSES links no github.com/google/go-licenses/v2 $pinned, the release $2 pins"
+    # `help`, not --help: main's flag.Parse takes --help and prints klog's flags alone.
+    out=$("$GO_LICENSES" help 2>&1) || fail "$GO_LICENSES help exited $?: $out"
+    case $out in
+      *report*) echo "tools.test.sh $tool: go-licenses $pinned runs: $out" ;;
+      *) fail "$GO_LICENSES help names no report command: $out" ;;
+    esac
+    ;;
+  golangci_lint)
+    [ "$#" -ge 2 ] || fail "want the go.mod golangci-lint is built from"
+    declared golangci-lint >/dev/null
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
+    prints "$pinned" golangci-lint version --short
+    ;;
+  prepush_strace)
+    [ "$#" -ge 2 ] || fail "want the source.json the recorder is built from"
+    recorder=${LEGION_PREPUSH_STRACE:-}
+    case $recorder in "$runfiles"/*) ;; *) fail "LEGION_PREPUSH_STRACE is '$recorder', which is no runfile" ;; esac
+    pinned=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no version"
+    prints "$pinned" "$recorder" -V
+    # The rig's flags over sh running true: the trace holds the execve of /bin/true, which sh makes
+    # after the recorder starts it, so the recorder follows a child as a push's checks need.
+    trace=$TEST_TMPDIR/control.trace
+    out=$("$recorder" -f -qq -v -e trace=execve -e signal=none -s 65535 -o "$trace" /bin/sh -c '/bin/true; exit 0' 2>&1) ||
+      fail "the recorder could not trace /bin/sh -c '/bin/true; exit 0': $out"
+    grep -q '^[0-9]\+ \+execve("/bin/true", \["/bin/true"\]' "$trace" ||
+      fail "the trace holds no execve of /bin/true by sh's child: $(cat "$trace")"
+    echo "tools.test.sh $tool: the recorder traced sh's child: $(grep -c execve "$trace") execve lines"
     ;;
   *) fail "no control for this tool" ;;
 esac

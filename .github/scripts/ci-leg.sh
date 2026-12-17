@@ -40,13 +40,16 @@
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
 #             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
-#             where it holds one of that entry's two host-go readers,
-#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
-#             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
+#             where it holds that entry's one host-go reader,
+#             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
+#             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
-#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             go-envoy-test=true on a test-x86_64
+#             leg that holds a label, whose host-go tests build the envoy module's commands, and on
+#             a test-arm64 leg only where it holds
+#             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
+#             builds them (the base commit's Dispatch server, from git history), else
+#             go-envoy-test=false; dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -125,7 +128,15 @@
 #             those bytes in each test that inherits it; no other leg lays it out. A failed build
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images;
+#             subcommand exports as it exports leg/images; where a test of the part inherits
+#             DISPATCH_MODULES_MODE (the same query), the boundary check's choice of check or
+#             check --exact, which only the change's history decides and its sandboxed tree does
+#             not hold: dispatch-modules-mode.sh's answer in this checkout, which validate made
+#             hold the change base, as exact for `check --exact` and check for `check`, a failure
+#             or any other answer failing the leg by name, recorded with those tests in
+#             leg/dispatch-modules-mode, one `DISPATCH_MODULES_MODE=<mode> <label>...` line, which
+#             every later subcommand exports as it exports leg/images, so the ordinary run passes
+#             the mode to the tests that inherit it, in their keys;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
 #             query), the stamp daemon-go's merge-order unit gave
@@ -157,7 +168,7 @@
 #             built and run from the checkout's root, which it reads, so they enter the shards'
 #             keys; a failed run, or an output other than the two assignments, fails the leg by
 #             name. In a test-arm64 leg,
-#             GOCACHE at the one fixed path the go-daemon restore fills; then every
+#             GOCACHE at the one fixed path the Go restores fill; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -201,10 +212,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack
-# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
-# records its client's environment in its build events, so the script unsets the token-request
-# variables before any Bazel command.
+# service, ordinary and daily do nothing. Then each exports the variables leg/images,
+# leg/envoy-stack, leg/omp and leg/dispatch-modules-mode record (export_prepared), which a
+# subcommand before prepare finds none of. Bazel records its client's environment in its build
+# events, so the script unsets the token-request variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -470,10 +481,10 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
-  # The tests that start a live stack (packages/envoy-client/test/envoy-stack.ts, dispatch-stack.ts,
-  # ci-results-stack.ts) and the role takeover smoke start its Go commands from the directory
-  # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
-  # read real clocks.
+  # The external tests that start a live stack (packages/envoy-client/test/dispatch-stack.ts,
+  # ci-results-stack.ts: the Dispatch lanes, ci_results and count_filters) start its Go commands from
+  # the directory LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their
+  # rows that read real clocks. The cacheable stack tests take the bundle from their own runfiles.
   local stack
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then
@@ -483,6 +494,14 @@ cmd_prepare() {
   # variables. Oh My Pi has a linux-x64 build alone.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
+  fi
+  # The boundary check (//.github/scripts:dispatch_boundary) runs check or check --exact by the
+  # change's history, which its sandboxed tree does not hold: dispatch-modules-mode.sh reads it
+  # here, once, before any test runs, and the check takes the answer from DISPATCH_MODULES_MODE.
+  local modes
+  modes=$(inheritors DISPATCH_MODULES_MODE)
+  if [ -n "$modes" ]; then
+    dispatch_modules_mode "$modes"
   fi
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
@@ -654,12 +673,35 @@ prepare_omp() {
   echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
 }
 
-# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/omp record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy stack's directory
-# or Oh My Pi's path, to the tests that inherit its variable.
+# dispatch_modules_mode <labels, one a line>: dispatch-modules-mode.sh's choice for the boundary
+# check, in this checkout, which validate made hold the change base: DISPATCH_MODULES_MODE=exact for
+# its `check --exact` and check for its `check`. It fails the leg by name when the script fails or
+# answers anything else, and records the variable with the labels in leg/dispatch-modules-mode,
+# from which each later subcommand exports it (export_prepared).
+dispatch_modules_mode() {
+  local readers=$1 named chosen mode
+  named=$(paste -sd ' ' - <<<"$readers")
+  chosen=$("$script_dir/dispatch-modules-mode.sh") ||
+    fail "dispatch-modules-mode.sh failed, so whether $named runs check or check --exact is unknown (its reason is above)"
+  case $chosen in
+    check) mode=check ;;
+    "check --exact") mode=exact ;;
+    *) fail "dispatch-modules-mode.sh printed \"$chosen\", neither check nor check --exact, for $named" ;;
+  esac
+  echo "ci-leg: $job leg $leg: DISPATCH_MODULES_MODE=$mode (dispatch-modules-mode.sh chose $chosen), for:"
+  sed 's/^/  /' <<<"$readers"
+  export "DISPATCH_MODULES_MODE=$mode"
+  mkdir -p "$legdir"
+  printf 'DISPATCH_MODULES_MODE=%s %s\n' "$mode" "$named" > "$legdir/dispatch-modules-mode"
+}
+
+# export_prepared: exports each variable leg/images, leg/envoy-stack, leg/omp and
+# leg/dispatch-modules-mode record, so this subcommand's Bazel commands pass what prepare readied,
+# an image's tag, the Envoy stack's directory, Oh My Pi's path or the boundary check's mode, to the
+# tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
@@ -1015,19 +1057,22 @@ cmd_failed_targets() {
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false infra=false envoy_test=false label pair tool variable wanted name tools=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
+  if [ "$job" = test-x86_64 ] && [ "${#labels[@]}" -gt 0 ]; then
+    envoy_test=true
+  fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
+      //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
-  echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
+  echo "go-envoy-test=$envoy_test" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   for pair in "${VARIABLE_TOOLS[@]}"; do
     tool=${pair%%=*} variable=${pair#*=} wanted=false
@@ -1043,7 +1088,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-test=$envoy_test docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
