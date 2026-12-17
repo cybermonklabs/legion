@@ -84,8 +84,11 @@ func lostStagingRunner(job RunJob) bool {
 // Sources: GitHub runner setup, ci.yaml and the workflows/actions it calls.
 var stagingSetupSteps = [...]string{
 	"Set up job",
+	"Download the targets job's checkout",
+	"Check out this run's commit from the targets job's checkout",
 	"Download this run's selection",
 	"Pull the test container images",
+	"Wait for the test container images",
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-zsh",
