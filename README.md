@@ -254,7 +254,7 @@ that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.3 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
+(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
 The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
 on ports no other role of the pod holds.

@@ -45,29 +45,27 @@ import (
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each puts the tools it runs, at the versions chart
-// 2.15.1 runs by default, into its own temporary directory, and a tool it cannot put there fails
-// the test. helm is the one on PATH where it answers helmTool's version, which under Bazel is the
-// declared helm (gcp_natslive_test's tools, bazel/tools/defs.bzl); elsewhere it, like the
-// exporter, is the release .github/ci-tools.yaml pins, which the
-// checkout's .github/scripts/fetch-ci-tool.sh fetches and holds to their rows' sha256. nats-server
-// is built from packages/envoy's module, whose go.mod pins it, and the config reloader, of which
-// nack publishes no release binary, from tools/pinned/nats-server-config-reloader: each build reads
-// its module's go.mod and go.sum and no list of versions from the module proxy, where `go install
-// <package>@<version>` loads the newest release's go.mod and fails while a release is on the proxy
-// and not yet in the checksum database. The chart is the vendored archive, so no test reaches the
-// chart repository.
+// natslive tag. They need no container runtime: each puts the tools it runs, at pinned versions,
+// into its own temporary directory, and a tool it cannot put there fails the test. helm is the one
+// on PATH where it answers helmTool's version, which under Bazel is the declared helm
+// (gcp_natslive_test's tools, bazel/tools/defs.bzl); elsewhere it, like the exporter, is the
+// release .github/ci-tools.yaml pins, which the checkout's .github/scripts/fetch-ci-tool.sh fetches
+// and holds to their rows' sha256. nats-server is built from packages/envoy's module, whose go.mod
+// pins it, and the config reloader, of which nack publishes no release binary, from
+// tools/pinned/nats-server-config-reloader: each build reads its module's go.mod and go.sum and no
+// list of versions from the module proxy, where `go install <package>@<version>` loads the newest
+// release's go.mod and fails while a release is on the proxy and not yet in the checksum database.
+// The chart is the vendored archive, so no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
-// (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
-// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
-// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
-// of the rendered authorization, not by these.
+// provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// the clustered hub's natsImage pins in place of the chart's default (container.image.tag
+// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
+// authorization on the hub's own image (testnats.HubImage) as well.
 var (
 	helmTool       = liveTool{binary: "helm", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
-	natsServerTool = liveTool{binary: "nats-server", version: "v2.15.1", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
+	natsServerTool = liveTool{binary: "nats-server", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
 	reloaderTool   = liveTool{binary: "nats-server-config-reloader", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
 	exporterTool   = liveTool{binary: "prometheus-nats-exporter", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
 )
@@ -1172,7 +1170,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 }
 
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
-// v2.15.1 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
+// v2.15.4 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every
 // acknowledged message exactly once across a SIGKILL of its leader and recovers the killed copy;
 // the exporter, run as the chart runs it, reports a copy's last sequence per server; and the

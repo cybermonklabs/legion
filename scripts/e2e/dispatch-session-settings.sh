@@ -39,7 +39,7 @@
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
 #                               Dispatch's migrations need; the run creates a database of its own in
 #                               it and drops it on any exit
-#   LEGION_E2E_NATS_BIN         a nats-server; default v2.15.1, the version packages/envoy pins,
+#   LEGION_E2E_NATS_BIN         a nats-server; default v2.15.4, the version packages/envoy pins,
 #                               built once into /legion/scratch/bin on an issue pod's volume,
 #                               else into the run's own directory
 #   LEGION_TEST_OMP             the Oh My Pi binary; default the `omp` on PATH, else the worker
@@ -92,10 +92,10 @@ anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
-# The nats-server the run builds when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs, as child-adoption.sh builds it. The Envoy
+# The nats-server the run builds when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
 # listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
-nats_version=v2.15.1
+nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS

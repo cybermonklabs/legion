@@ -165,7 +165,7 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
       build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
       PATH=$nats_goroot/bin:$PATH &&
-      build_nats_server "$root/packages/envoy" v2.15.1 "$work/bin/nats-server"
+      build_nats_server "$root/packages/envoy" v2.15.4 "$work/bin/nats-server"
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi

@@ -10,10 +10,11 @@ import {
 } from "./script-functions";
 
 // lib/live-daemon-proof.sh's require_nats_server, with lib/nats-server.sh's two ways to a server,
-// over stand-ins: fetch-ci-tool.sh records what it was asked for and writes a nats-server of the
-// release the row pins, v2.15.3, and `go` answers for a packages/envoy whose go.mod pins
-// nats-server v2.15.1 and records each build, writing a nats-server of that version. Each written
-// nats-server prints its version. Nothing is fetched or compiled.
+// over stand-ins: fetch-ci-tool.sh records what it was asked for and writes a nats-server of
+// v2.15.3, standing for a nats-server row that pins another release than packages/envoy's, and
+// `go` answers for a packages/envoy whose go.mod pins nats-server v2.15.4, this file's nats_pin,
+// and records each build, writing a nats-server of that version. Each written nats-server prints
+// its version. Nothing is fetched or compiled.
 const proofLib = join(import.meta.dir, "live-daemon-proof.sh");
 const natsLib = join(import.meta.dir, "nats-server.sh");
 const fn = scriptFunctions(proofLib, natsLib);
@@ -41,20 +42,20 @@ chmod +x "$2"
   );
   chmodSync(fetch, 0o755);
   // The go that build_nats_server asks for its GOROOT, the pin and the build: it names its own
-  // directory as GOROOT's bin, answers the pin of a packages/envoy whose go.mod names v2.15.1, and
+  // directory as GOROOT's bin, answers the pin of a packages/envoy whose go.mod names v2.15.4, and
   // writes a nats-server of that version where it is asked to build one.
   writeFileSync(
     join(bin, "go"),
     `#!/bin/sh
 case "$*" in
   *"env GOROOT"*) echo ${JSON.stringify(dir)} ;;
-  *"list -m"*) echo v2.15.1 ;;
+  *"list -m"*) echo v2.15.4 ;;
   *" build "*)
     printf '%s\\n' "$*" >>${JSON.stringify(builds)}
     out= prev=
     for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
     mkdir -p "$(dirname "$out")"
-    printf '#!/bin/sh\\necho "nats-server: v2.15.1"\\n' >"$out"
+    printf '#!/bin/sh\\necho "nats-server: v2.15.4"\\n' >"$out"
     chmod +x "$out" ;;
   *) echo "go stand-in: $*" >&2; exit 1 ;;
 esac
@@ -131,7 +132,7 @@ test("a caller that names no release gets envoy's pin built in packages/envoy, h
   });
   expect(run.builds).toHaveLength(1);
   expect(run.builds[0]).toContain(`build -o ${run.nats} github.com/nats-io/nats-server/v2`);
-  expect(run.out).toContain("nats-server: v2.15.1");
+  expect(run.out).toContain("nats-server: v2.15.4");
 });
 
 // require_nats_server builds only where the caller's release is this file's nats_pin, so the
@@ -140,7 +141,7 @@ test("a caller that names no release gets envoy's pin built in packages/envoy, h
 test("a build whose module pins another release is refused, with no server left", () => {
   const run = requireNatsServer(null, "v2.15.9");
   expect(run.code).toBe(1);
-  expect(run.out).toContain("go.mod pins nats-server v2.15.1, and this run asks for v2.15.9");
+  expect(run.out).toContain("go.mod pins nats-server v2.15.4, and this run asks for v2.15.9");
   expect(run.out).toContain("could not build nats-server v2.15.9");
   expect(run.builds).toEqual([]);
   expect(existsSync(run.nats)).toBe(false);

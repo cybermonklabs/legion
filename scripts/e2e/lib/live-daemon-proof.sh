@@ -24,7 +24,7 @@
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
 # nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
 # (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or nats_version
-# put in place for the run (require_nats_server): the default v2.15.1 built from packages/envoy,
+# put in place for the run (require_nats_server): the default v2.15.4 built from packages/envoy,
 # another release fetched from the nats-server row of .github/ci-tools.yaml and held to its
 # sha256; lib/live-rig.sh's run makes those two
 # checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
@@ -154,15 +154,14 @@ key_leaks() {
   { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
 }
 
-# The nats-server the run builds when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs. The daemon refuses a nats-server below v2.11.12,
-# v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's packages/envoy,
-# named here while root is this checkout: a caller may set root to a base tree, whose go.mod can
-# pin another version. A caller may also set nats_version to another release it needs, such as
-# v2.15.3 for a broker whose stream delete a following create cannot race, which must then be the
-# release the nats-server row of .github/ci-tools.yaml pins; nats_pin keeps this file's own, which
-# alone require_nats_server holds to packages/envoy's pin.
-nats_version=v2.15.1
+# The nats-server the run builds when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs. The daemon refuses a nats-server below
+# v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's
+# packages/envoy, named here while root is this checkout: a caller may set root to a base tree,
+# whose go.mod can pin another version. A caller may also set nats_version to another release it
+# needs, which must then be the release the nats-server row of .github/ci-tools.yaml pins;
+# nats_pin keeps this file's own, which alone require_nats_server holds to packages/envoy's pin.
+nats_version=v2.15.4
 nats_pin=$nats_version
 nats_envoy=$root/packages/envoy
 
