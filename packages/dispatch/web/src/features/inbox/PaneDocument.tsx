@@ -10,7 +10,12 @@
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
-import { type DocumentJSON, drawDisplayTree, findBlockHost } from "@legion/proof-editor/display";
+import {
+  type DocumentJSON,
+  drawDisplayTree,
+  findBlockHost,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import {
   hashKey,
@@ -1290,6 +1295,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           document.isClosed,
           { artifactId, ask: decisionAsk, blockId }
         );
+  // A malformed block's early form draws the block's own content, every paragraph and list of it,
+  // as the base's placed block does above its malformed footer; a well-formed one draws its
+  // question alone, its options being the footer's.
+  const malformed = earlyForm?.kind === "ready" && earlyForm.facts.malformedReason !== undefined;
+  const malformedNode = useMemo(
+    () => (malformed && readinessAnswer !== undefined ? readinessNode(readinessAnswer) : undefined),
+    [malformed, readinessAnswer]
+  );
   // A decision whose early form's reads stay out past the open's target is built into its
   // document then, as a thread whose own read does (`placement.reading`).
   const earlyReadsOut = decision !== undefined && earlyForm?.kind === "waiting";
@@ -1797,17 +1810,21 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? createPortal(
             <InboxOpenPaintScope threadId={item}>
               {decisionHeader}
-              <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-                {markdownText({
-                  markdown: earlyForm.facts.question,
-                  source: askTextSource(decisionAsk),
-                  surface: "ask-card-question",
-                  tree:
-                    earlyForm.facts.question === decisionAsk.question
-                      ? decisionAsk.question_tree
-                      : undefined,
-                })}
-              </div>
+              {malformedNode === undefined ? (
+                <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+                  {markdownText({
+                    markdown: earlyForm.facts.question,
+                    source: askTextSource(decisionAsk),
+                    surface: "ask-card-question",
+                    tree:
+                      earlyForm.facts.question === decisionAsk.question
+                        ? decisionAsk.question_tree
+                        : undefined,
+                  })}
+                </div>
+              ) : (
+                <BlockContent node={malformedNode} />
+              )}
             </InboxOpenPaintScope>,
             questionHost
           )
@@ -1827,6 +1844,26 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     </PaneFrame>
   );
 });
+
+/** A decision block's own content - its paragraphs and lists - drawn read-only by proof-editor's
+ *  display entry as the editor draws the block's content, with none of the block's chrome. */
+function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    const engine = loadedEngine();
+    if (element === null || engine === undefined) return;
+    const drawn = drawDisplayTree(engine.schema.topNodeType.create(null, node), {
+      schema: engine.schema,
+      serializer: engine.serializer,
+    });
+    const content = drawn.querySelector("[data-proof-block-content]");
+    element.replaceChildren(...(content === null ? [] : [...content.childNodes]));
+  }, [node]);
+  return (
+    <div className="dispatch-markdown mt-2" ref={root} {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }} />
+  );
+}
 
 /**
  * A retired document's current text, which no live room opens: drawn read-only by proof-editor's
