@@ -159,8 +159,10 @@ To recapture a historical answer, name only that answer and the listener its rul
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
-`nats-server` at the version that commit's `packages/envoy/go.mod` requires, natscli v0.5.2, and,
-at the checkout's own commit, the capture program and notify package's test binary (`go test -c`).
+`nats-server` at the version that commit's `packages/envoy/go.mod` requires, and, at the
+checkout's own commit, the capture program and notify package's test binary (`go test -c`); it
+fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
+`.github/scripts/fetch-ci-tool.sh`.
 Every listener and NATS server it starts listens on
 loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
 own and the settings the script gives it. The capture program reads each bearer from a file in
