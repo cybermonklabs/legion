@@ -503,13 +503,14 @@ func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
 	if err != nil {
 		return err
 	}
-	members, err := treeCheckMembers(c)
-	if err != nil {
-		return err
-	}
-	workflows, err := b.membersChangeWorkflows(ctx, c.Repo, members)
-	if err != nil {
-		return err
+	// A merge group no queue read bound by the end of its binding window is pushed with the
+	// workflows access: no read says what its commit changes, and the plain access refuses a push
+	// that changes a workflow file.
+	workflows := true
+	if members := treeCheckMembers(c); len(members) > 0 {
+		if workflows, err = b.membersChangeWorkflows(ctx, c.Repo, members); err != nil {
+			return err
+		}
 	}
 	access, err := b.Tokens.StagingAccess(ctx, c.Repo, workflows)
 	if err != nil {
@@ -565,20 +566,16 @@ func (b *treePass) deleteTreeCIRefs(ctx context.Context, c TreeCheck) error {
 }
 
 // treeCheckMembers is the pull requests whose change c's push carries: the head of a head check,
-// and the bound members of a merge group's. A group check with no bound members pushes nothing,
-// since no read can decide whether its push changes a workflow file.
-func treeCheckMembers(c TreeCheck) ([]Member, error) {
+// and the bound members of a merge group's, none while no queue read bound them.
+func treeCheckMembers(c TreeCheck) []Member {
 	if c.Kind == TreeKindHead {
-		return []Member{{Number: c.Number, Head: c.HeadSHA}}, nil
-	}
-	if len(c.Members) == 0 {
-		return nil, errors.New("the merge group's members are not bound, so its push waits")
+		return []Member{{Number: c.Number, Head: c.HeadSHA}}
 	}
 	members := make([]Member, len(c.Members))
 	for i, entry := range c.Members {
 		members[i] = Member{Number: entry.Number, Head: entry.Head}
 	}
-	return members, nil
+	return members
 }
 
 func (b *treePass) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) {

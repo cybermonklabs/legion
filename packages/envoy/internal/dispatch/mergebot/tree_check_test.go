@@ -106,6 +106,7 @@ type treeWrites struct {
 	gh               *treeGitHub
 	posts            []githubapp.CheckRunPost
 	pushes           []string
+	pushTokens       []string // the token each push carried: contents-write, or contents-write-workflows
 	deleted          []string
 	completions      []string
 	completionTitles []string
@@ -143,6 +144,7 @@ func (w *treeWrites) Stage(_ context.Context, req conflicts.StageRequest) (confl
 		return conflicts.StageAnswer{}, fmt.Errorf("wrong push %+v", req)
 	}
 	w.pushes = append(w.pushes, req.Ref)
+	w.pushTokens = append(w.pushTokens, req.Token)
 	w.gh.lastRef = req.Ref
 	if w.visible {
 		w.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: req.Ref}}
@@ -155,7 +157,10 @@ func (w *treeWrites) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRe
 	w.deleted = append(w.deleted, req.Refs...)
 	return nil
 }
-func (w *treeWrites) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+func (w *treeWrites) StagingAccess(_ context.Context, _ string, workflows bool) (mergebot.StagingAccess, error) {
+	if workflows {
+		return mergebot.StagingAccess{Token: "contents-write-workflows"}, nil
+	}
 	return mergebot.StagingAccess{Token: "contents-write"}, nil
 }
 
@@ -422,6 +427,10 @@ func TestMergeBotGroupCheckFailsAnEarlierGroupOfTheLandingBeforeItsLaterEntries(
 				h.assertVerdict("earlier_part", 0)
 			} else {
 				h.assertVerdict("runs_ci", 1)
+				// The bound members change no workflow file (plainChanges), so the push is plain.
+				if !slices.Equal(h.w.pushTokens, []string{"contents-write"}) {
+					t.Fatalf("push tokens=%v, want the plain access", h.w.pushTokens)
+				}
 			}
 		})
 	}
@@ -444,6 +453,10 @@ func TestMergeBotGroupCheckWaitsForTheQueueReadThatNamesTheGroup(t *testing.T) {
 			h.step()
 			if late {
 				h.assertVerdict("runs_ci", 1)
+				// No queue read bound the group, so no read says what its commit changes.
+				if !slices.Equal(h.w.pushTokens, []string{"contents-write-workflows"}) {
+					t.Fatalf("push tokens=%v, want the workflows access", h.w.pushTokens)
+				}
 			} else {
 				h.assertVerdict("tested_tree", 0)
 			}
