@@ -242,14 +242,14 @@ func TestProviderKeysMayNotNameAnAgentSecretsVariable(t *testing.T) {
 	}
 }
 
-// A provider key named for a gh variable the daemon sets on every pane and pod is refused by the
-// loader, naming the key and that every pane sets it, so `legion config check` refuses the
-// file under either runtime rather than the deployment stopping on every pane's shim; a key of
-// another name passes.
-func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
-	for _, name := range []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"} {
+// A provider key named for a gh variable the daemon sets itself, on every pane and pod or on an
+// enrolled pod role whose App the airlock switch maps, is refused by the loader, naming the key
+// and why the daemon sets it, so `legion config check` refuses the file under either runtime
+// rather than the deployment stopping on every pane's shim; a key of another name passes.
+func TestProviderKeysMayNotNameAGhVariableTheDaemonSets(t *testing.T) {
+	for _, name := range []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_GH_AIRLOCK_DIR"} {
 		t.Run(name, func(t *testing.T) {
-			want := "provider_keys names " + name + ", which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name"
+			want := "provider_keys names " + name + ", which the daemon sets itself (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them; LEGION_GH_AIRLOCK_DIR is the mirror of the broker grants an enrolled pod role's `legion gh` calls through), so a provider key may not use that name"
 			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  "+name+": "+name+"_TESTS\n"), noEnv)
 			if err == nil || err.Error() != want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, want)
@@ -307,7 +307,7 @@ func TestAProviderKeyMayNameAFileUnderTmux(t *testing.T) {
 		t.Fatalf("ProviderKeys = %+v, want %+v", cfg.ProviderKeys, want)
 	}
 	_, err = LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  GH_TOKEN: file:/etc/legion/providers/GH_TOKEN\n"), noEnv)
-	if err == nil || !strings.HasPrefix(err.Error(), "provider_keys names GH_TOKEN, which the daemon sets on every pane and pod") {
+	if err == nil || !strings.HasPrefix(err.Error(), "provider_keys names GH_TOKEN, which the daemon sets itself") {
 		t.Fatalf("LoadForValidation of a file provider key named GH_TOKEN = %v, want the gh variable refused", err)
 	}
 }

@@ -2243,6 +2243,145 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 	}
 }
 
+// airlockBlock is an agent_secrets block whose github_airlock mapping holds members, a line each.
+func airlockBlock(members ...string) string {
+	block := "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile + "      github_airlock:\n"
+	for _, member := range members {
+		block += "        " + member + "\n"
+	}
+	return block
+}
+
+// oneAppFile is kubernetesFile with one App in both roles (github_apps.one_app_for_both_roles).
+var oneAppFile = kubernetesWith("  review: { app_id: \"2\", private_key_command: \"exit 1\" }\n", "  one_app_for_both_roles: true\n")
+
+// runtime.kubernetes.agent_secrets.github_airlock names the broker profile each App's roles ask
+// their grant of: the implement App's alone under two Apps, both under one App, and either way
+// the targets' default, the task's repositories. An agent_secrets block without it reads no
+// switch. A block that names no profile would switch nothing, so it is refused, as are one that
+// is no mapping and a member the reader does not know, which a daemon older than a member refuses
+// at boot too.
+func TestGitHubAirlockReadsProfilesPerAppRole(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want *GitHubAirlockConfig
+	}{
+		"no switch": {kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, nil},
+		"the implement App's roles under two Apps": {kubernetesFile + airlockBlock("implement: GITHUB_WRITE"),
+			&GitHubAirlockConfig{Implement: "GITHUB_WRITE", Targets: AirlockTargetsRepositories}},
+		"both Apps' roles under one App": {oneAppFile + airlockBlock("implement: GITHUB_WRITE", "review: GITHUB_REVIEW"),
+			&GitHubAirlockConfig{Implement: "GITHUB_WRITE", Review: "GITHUB_REVIEW", Targets: AirlockTargetsRepositories}},
+		"the review App's roles alone under one App": {oneAppFile + airlockBlock("review: GITHUB_REVIEW"),
+			&GitHubAirlockConfig{Review: "GITHUB_REVIEW", Targets: AirlockTargetsRepositories}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Runtime.Kubernetes.AgentSecrets.GitHubAirlock; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("github_airlock = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ block, want string }{
+		"no profile": {airlockBlock("targets: owner"),
+			"runtime.kubernetes.agent_secrets.github_airlock names no profile: name implement, review or both, or leave the block out"},
+		"not a mapping": {"    agent_secrets:\n      url: https://s\n" + agentSecretsTokenFile + "      github_airlock: GITHUB_WRITE\n",
+			"runtime.kubernetes.agent_secrets.github_airlock must be a mapping"},
+		"a member no reader knows": {airlockBlock("implement: GITHUB_WRITE", "controller: GITHUB_READ"),
+			"unknown key runtime.kubernetes.agent_secrets.github_airlock.controller"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A review profile while the roles run as two Apps is refused naming the setting it needs: a
+// review role then acts as the review App, and a grant would act as the App the broker's profile
+// mints on. Under one App the same block loads.
+func TestGitHubAirlockRefusesAReviewProfileWithTwoApps(t *testing.T) {
+	block := airlockBlock("implement: GITHUB_WRITE", "review: GITHUB_REVIEW")
+	const want = "runtime.kubernetes.agent_secrets.github_airlock.review needs github_apps.one_app_for_both_roles: true: while the roles run as two Apps, a review role's grant would act as an App other than its own, and no role holds the other App's token"
+	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv); err == nil || err.Error() != want {
+		t.Errorf("two Apps: err %v, want %q", err, want)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, oneAppFile+block), noEnv); err != nil {
+		t.Errorf("one App: %v", err)
+	}
+}
+
+// A profile is what the keeper hands agent-secrets as its first argument, and a shell takes as a
+// variable's name: an upper-case letter, then upper-case letters, digits and _. Any other name is
+// refused, in either member, naming the value only where it has a key's shape, so a token pasted
+// where the profile goes is never quoted.
+func TestGitHubAirlockRefusesANameNoShellTakes(t *testing.T) {
+	const rule = " must be a broker profile name: an upper-case letter, then upper-case letters, digits and _, since the keeper hands it to agent-secrets as its first argument and a shell takes it as a variable's name"
+	const implement = "runtime.kubernetes.agent_secrets.github_airlock.implement"
+	for name, tc := range map[string]struct{ member, want string }{
+		"a hyphen":                 {"implement: GITHUB-WRITE", implement + rule},
+		"a leading digit":          {"implement: 1GITHUB_WRITE", implement + rule},
+		"a space":                  {`implement: "GITHUB WRITE"`, implement + rule},
+		"an option":                {`implement: "-x"`, implement + rule},
+		"a command substitution":   {`implement: "$(id)"`, implement + rule},
+		"lower case":               {"implement: github_write", implement + ` "github_write"` + rule},
+		"blank":                    {`implement: ""`, implement + " must not be empty"},
+		"a token where it goes":    {"implement: ghp_madeUpAirlockToken0123456789", implement + rule},
+		"the review member's name": {"review: GITHUB-REVIEW", "runtime.kubernetes.agent_secrets.github_airlock.review" + rule},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, oneAppFile+airlockBlock(tc.member)), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// targets is the grant's reach: the task's repositories of each owner (`repositories`, the
+// default), or the owner whole (`owner`). Any other word is refused, named as written only where
+// it has a key's shape.
+func TestGitHubAirlockTargetsForm(t *testing.T) {
+	for name, tc := range map[string]struct{ member, want string }{
+		"left out":     {"", AirlockTargetsRepositories},
+		"repositories": {"targets: repositories", AirlockTargetsRepositories},
+		"owner":        {"targets: owner", AirlockTargetsOwner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			members := []string{"implement: GITHUB_WRITE"}
+			if tc.member != "" {
+				members = append(members, tc.member)
+			}
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+airlockBlock(members...)), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Runtime.Kubernetes.AgentSecrets.GitHubAirlock.Targets; got != tc.want {
+				t.Errorf("targets = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	const key = "runtime.kubernetes.agent_secrets.github_airlock.targets"
+	for name, tc := range map[string]struct{ member, want string }{
+		"another word": {"targets: organization", key + ` must be repositories or owner (got "organization")`},
+		"a word of no key's shape": {"targets: Owner",
+			key + " at line 29 has no key's shape (" + keyShapeWords + "): it must be repositories or owner"},
+		"a list":  {"targets: [owner]", key + " must be a string"},
+		"a blank": {`targets: ""`, key + " must not be empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+airlockBlock("implement: GITHUB_WRITE", tc.member)), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // runtime.kubernetes.agent_secrets.exchange_audience is the audience of a second projected token
 // each enrolled pod carries (the daemon-launched controller's pod alone under
 // controller_only_exchange without dispatch_token_broker), the one the secrets broker's exchange

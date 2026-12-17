@@ -696,7 +696,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// Write the kept pod's slot credential and hold off the refresher until the start is answered.
 	if !replace {
-		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+		credential, release, err := r.writeLaunchCredential(starting, pod, &l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
@@ -1939,7 +1939,9 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // which its container projects at GHConfigDir.
 //
 // The Secret holds the role's own directories, which its gh volume projects (l.gitHubDirs,
-// gitHubBundles), and the refresher keeps them current (refreshGitHubCredential).
+// gitHubBundles), each marked for the role's broker grant where the airlock switch maps its App
+// (withAirlock), as every refresh writes them, and the refresher keeps them current
+// (refreshGitHubCredential).
 // Record the launching slot's role and generation. Every other slot's process ended with
 // the old pod, so it has no launch record until it starts.
 func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launch) error {
@@ -1961,7 +1963,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			PrepushRepositoriesKey: []byte(r.prepushRepositories),
 		}
 		for _, dir := range bundle.DirNames() {
-			rendered := bundle.Dirs[dir]
+			rendered := r.withAirlock(role, bundle.Dirs[dir])
 			data[GitHubHostsKey(dir)], data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
 		meta := r.secretMeta(s, *l, roleSecretName(s.Name, role))
@@ -1993,13 +1995,14 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
 // (Options.GitHubBundles) and records on l each role's own directories, which its gh volume
-// projects, and the bundles' default, every agent's GH_CONFIG_DIR. A mint that fails, a bundle
-// Validate refuses, and a role whose bundle names another default fail the launch, naming the
-// role, since a pod whose gh holds no token would start every role unable to reach GitHub. The
-// one exception is the controller of a project with no GitHub owner to mint for
-// (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh acting as nobody,
-// as `legion controller start` does there, its bundle empty — no directory, no default — and its
-// gh directory an empty one (volumes).
+// projects, the bundles' default, every agent's GH_CONFIG_DIR, and the App the launching slot's
+// bundle is minted as, which tells mainEnvironment whether the launch is told the airlock's
+// mirror. A mint that fails, a bundle Validate refuses, and a role whose bundle names another
+// default fail the launch, naming the role, since a pod whose gh holds no token would start every
+// role unable to reach GitHub. The one exception is the controller of a project with no GitHub
+// owner to mint for (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh
+// acting as nobody, as `legion controller start` does there, its bundle empty — no directory, no
+// default — and its gh directory an empty one (volumes).
 //
 // Each role projects the directories of its own bundle, which its own Secret holds, so no role
 // loses an owner another role of the pod lacks: the roles of an issue pod run as two Apps whose
@@ -2026,7 +2029,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // the same App and repository. Each is asked for on the launch's issue, whose plan can define the
 // slot's role and then decides its App (appauth.RoleApps.Of).
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
-	l.gitHubDirs, l.gitHubDefault = map[claim.Role][]string{}, ""
+	l.gitHubDirs, l.gitHubDefault, l.gitHubApp = map[claim.Role][]string{}, "", ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
 	dirs := make(map[claim.Role][]string, len(l.roles))
 	var holders map[slotKey]slotHolder
@@ -2066,6 +2069,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			l.gitHubDefault = bundle.Default
 		}
 		bundles[role], dirs[role] = bundle, bundle.DirNames()
+		if claim.Agent(role) == l.slot() {
+			l.gitHubApp = appauth.AppRole(bundle.Dirs[bundle.Default].App)
+		}
 	}
 	for _, role := range l.roles {
 		if bundles[role].Default != l.gitHubDefault {
