@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "upkeeptest",
+    srcs = [
+        "copy.go",
+        "gauge.go",
+        "harness.go",
+        "reads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "upkeeptest_test",
+    srcs = ["harness_test.go"],
+    embed = [":upkeeptest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+    ],
+)

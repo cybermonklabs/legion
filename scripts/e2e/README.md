@@ -349,6 +349,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
 
+## [lib/index-upkeep.sh](docs/lib/index-upkeep.md)
+
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
 ## [lib/omp-home.sh](docs/lib/omp-home.md)

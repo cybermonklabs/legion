@@ -1,0 +1,67 @@
+# index-upkeep-cycle-copy
+
+`cf-cycle-copy` runs the server's rebuild-and-cleanup cycle on a production-shaped copy of `embeddings` under production's write rate.
+Its inputs are the copy measurement's harness, ported into `scripts/e2e/index-upkeep-copy` so that a reviewer can rebuild the copy and rerun the measurement runs it names.
+The production inputs the port holds are summary statistics only: nine numbers of vector geometry, the kinds' shares, text percentiles by kind, write rates by class and server settings.
+It holds no production row, vector or text, and it names no bucket: evidence leaves through the builds runner's `RT_STORE` checkpoint, as [`lib/hnsw-freeze.sh`](lib/hnsw-freeze.md) stores it.
+
+## The port
+
+- `schema.sql`, `indexes_btree.sql` and `indexes_hnsw.sql`: `embeddings` as main's migrations left it on 2026-12-16, with production's eight btree indexes and its four HNSW graphs at pgvector's default options.
+
+- `corpus.py`: the generator of rows, texts and vectors, deterministic in its seed, 8789, and its fitted parameters, `corpus.FITTED` (`{"a":1.0,"alpha":0.7033,"s_topic":0.9024,"s_owner":0.6034,"s_block":0.6351,"s_iso":0.6365,"zipf":0.9544}`).
+  Its blocks per owner, `BLOCKS_PER_OWNER`, are an inference: production's owner sizes were not read.
+
+- `calibrate.py`: the fit of those parameters to production's sample of 2000 vectors (mean norm, random-pair cosine percentiles, nearest-neighbour cosine percentiles).
+
+- `load.py`: the parallel binary `COPY` of the rows, and the staging of the re-embedded vectors.
+
+- `setup.py`: the starting state, production's shape on 2026-12-16: the live rows, today's backlog of dead elements and dead line pointers, and `vacuum_index_cleanup` off.
+
+- `writer.py DSN OUTDIR MIX SCALE`: production's write load with the statements of `embedqueue`, `today` or `post6816`, writing `writer.jsonl` and `stmts.tsv`.
+  Its 13% share of pending rows that take one retry rewrite, `RETRY_SHARE`, is an inference that brings the updates beyond enqueue, claim and commit to production's 2.2k an hour.
+
+- `rates.py`: a writer run's offered and committed rows by class, and the check that it reached its rates.
+
+- `summary.py`: the copy's summary statistics, drawn from the generator (`expect`), read from a built copy (`read`), and compared (`compare`).
+  `expected/copy-100000.json` and `expected/generator.json` are the generator's statistics at 100,000 live rows and its geometry, which `test_ported.py` holds the generator to.
+
+- `cycle.py`, with `mkplans.py`, `sampler.py`, `hnswparse.py`, `instrument.py` and `run.sh`: the measurement runner, with which a reviewer reruns runs f-a to f-p4-44.
+
+`uvx --with numpy pytest scripts/e2e/index-upkeep-copy` runs `test_ported.py`: the generator at seed 8789 reproduces the committed statistics, a copy that differs fails the comparison, the writer's classes sum to its offered rate and its scheduler offers each statement at its rate, and the rate check fails a shortfall or a failed statement.
+`summary.py expect` reads the very draws `load.py` writes (`load.owner_rows`, `load.reembed_picks`), so the comparison checks a copy against the draws that built it.
+
+## Rerunning a measurement run
+
+`run.sh` builds pgvector v0.8.7 with `instrument.py`'s counters (`-DHNSW_BENCH -DHNSW_VACUUM_PROGRESS`; the patch applies to v0.8.7 unchanged), starts an owned PostgreSQL 18 with the setup's settings, builds the copy with `setup.py`, restarts the server with production's settings and runs one plan of `cycle.py`.
+Run it as root in a builds Job whose image is `.github/ci-images.yaml`'s PostgreSQL 18 pgvector row, with a disk at `/scratch` that holds the copy, the snapshots its plan takes (`snapshot` copies the data directory) and the write-ahead log, after `python3 scripts/e2e/index-upkeep-copy/mkplans.py /scratch/plans`:
+
+```bash
+RUNID=f-p4-44-rerun LIVE=6422181 PLAN=/scratch/plans/plan-f-p4-44.json \
+  bash scripts/e2e/index-upkeep-copy/run.sh
+```
+
+Runs f-a through f-p4-44, which the spec's R9 numbers come from, ran an instrumented pgvector v0.8.5; a rerun runs v0.8.7.
+The difference between the two is recorded below.
+
+## pgvector 0.8.5 and 0.8.7
+
+Production's library is pgvector 0.8.7 (Cloud SQL PostgreSQL 18.7), and production's catalog reports the extension at 0.8.5.
+The measurement runs ran 0.8.5, so the build, vacuum and insert paths of the two were compared once, with `git diff v0.8.5 v0.8.7 -- src/hnswbuild.c src/hnswvacuum.c src/hnswutils.c src/hnswinsert.c` in a clone of pgvector at v0.8.5 `159b79aaad5983fb7459c1e3df2897fbb2d11788` and v0.8.7 `f37c13f68b57d2c3472b2214fbcff699d6d34876`.
+Its output, 72 lines added and 36 removed in the four files, is `scripts/e2e/index-upkeep-copy/pgvector-0.8.5-0.8.7-hnsw.diff`.
+
+- The insert path changed: every update of a neighbour's tuple on disk now first checks that the connection does not exist already (pgvector's fix of the duplicate neighbours of an insert racing a vacuum, `UpdateNeighborOnDisk`), where 0.8.5 checked only on the vacuum's repair.
+  An insert of an HNSW element on disk, and a build's insert once its graph no longer fits its memory, now read each neighbour's connections before writing one.
+
+- Every built or inserted value is now checked against the index's dimensions (`HnswCheckDim`), one more function call per tuple.
+
+- The build's and the vacuum's size arithmetic is now overflow-checked (`add_size`, `mul_size`), and a level draw of exactly zero takes the top level, where it was undefined; neither changes a build of valid sizes.
+
+- The vacuum path changed only in its call of the neighbour update, which 0.8.5 already made with the existence check, so the repair does the same work.
+
+Beside the four files, `src/hnsw.h` caps an element's level at 63 instead of 255 (an element of a graph with `m` 16 reaches level 63 with a probability below 10^-75), and the `Makefile` adds `-ffp-contract=fast`, which lets the compiler fuse the multiply and add of distance computations; the measurement runs and `run.sh` build with `OPTFLAGS=""`.
+
+The insert and build paths changed, so runs f-a through f-p4-44 stay as calibration only, and `cf-cycle-copy` at 0.8.7 is what proves the cycle.
+
+pgvector's upgrade scripts between the two versions change no function, type, operator, aggregate, operator class or access method: `sql/vector--0.8.5--0.8.6.sql` holds only its guard line, and `sql/vector--0.8.6--0.8.7.sql` holds 147 `COMMENT ON` statements, on 114 functions, 26 operators, 4 aggregates and 3 types.
+A catalog at 0.8.5 therefore names every SQL object the 0.8.7 library serves, with the same definitions, and differs from a catalog at 0.8.7 only in those descriptions and its `extversion`.
