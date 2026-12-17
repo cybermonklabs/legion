@@ -45,6 +45,7 @@ go_library(
         "outbox.go",
         "outbox_cap_prompt.go",
         "outbox_core_outage.go",
+        "outbox_core_point.go",
         "outbox_dispatch.go",
         "outbox_lifecycle.go",
         "outbox_messages.go",
