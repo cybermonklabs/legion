@@ -19,6 +19,7 @@ go_test(
     name = "startup_test",
     srcs = [
         "parallel_rule_test.go",
+        "started_loop_test.go",
         "started_test.go",
     ],
     data = [
@@ -32,6 +33,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

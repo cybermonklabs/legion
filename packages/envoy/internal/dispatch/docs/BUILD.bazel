@@ -487,6 +487,8 @@ go_test(
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
         "task_progress_owed_test.go",
+        "task_progress_owing_test.go",
+        "task_progress_plans_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
         "testhooks_task_progress_test.go",

@@ -47,6 +47,7 @@ go_library(
         "request_time.go",
         "search_indexes.go",
         "search_items.go",
+        "search_items_worker.go",
         "session_titles_fill.go",
         "sessions.go",
         "statement_timeout.go",
