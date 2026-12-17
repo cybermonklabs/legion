@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -33,9 +34,12 @@ type introspectionResponse = oauthwire.Introspection
 // answering that as "not live" would deny a sound token and hide the outage. A row whose stored
 // project claim this broker could not have written is 500 STORED_CLAIM_MALFORMED, naming the
 // session and launcher credential whose token it is, so an operator looks at that row and not at
-// the database. A live token whose person Dispatch holds is answered active and held; one whose
-// person's hold the gate cannot tell is 503 HOLD_UNCHECKABLE, naming the person and why in fixed
-// words, with the gate's own error in the log alone. A caller's own token whose issuer's
+// the database. A live token whose person Dispatch holds is answered active and held, and one
+// whose person the broker's entitlement view does not entitle is answered active false, as a token
+// the broker does not honour. One whose person's hold the gate cannot tell is 503
+// HOLD_UNCHECKABLE, and one whose person's entitlement the view cannot tell 503
+// ENTITLEMENT_UNCHECKABLE (hold.Verdict.Refusal), each naming the person and why in fixed words,
+// with the gate's own error in the log alone. A caller's own token whose issuer's
 // discovery document or key set could not be read is answered before this runs, by
 // authenticate: 503 ISSUER_UNAVAILABLE with Retry-After, the key set's spacing of its reads
 // (refuseIssuerUnavailable), since the check reached no verdict on that token. Dispatch answers
@@ -65,6 +69,10 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, _ string) {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):
 		slog.Error("broker: introspect token failed: a stored claim is malformed", "error", err)
 		writeError(w, http.StatusInternalServerError, "STORED_CLAIM_MALFORMED", err.Error())
+		return
+	case errors.As(err, &uncheckable) && uncheckable.Verdict.Kind == hold.EntitlementUnknown:
+		slog.Error("broker: introspect token failed: whether its person is entitled cannot be read", "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
+		writeError(w, http.StatusServiceUnavailable, "ENTITLEMENT_UNCHECKABLE", uncheckable.Error())
 		return
 	case errors.As(err, &uncheckable):
 		slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read", "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)

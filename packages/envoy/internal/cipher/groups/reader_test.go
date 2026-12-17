@@ -311,13 +311,14 @@ func TestTheReaderReadsEachGroupOncePerHour(t *testing.T) {
 	}
 }
 
-// TestRunReadsEveryWantedGroupEachTick: Run reads every wanted group at each tick until its
-// context ends, and returns then. Run makes its reads on its own goroutine, one after another, so
-// once it has returned no read of its can start: its return is what the test waits for.
+// TestRunReadsEveryWantedGroupEachTick: Run reads every wanted group at each tick of the reader's
+// Every until its context ends, and returns then. Run makes its reads on its own goroutine, one
+// after another, so once it has returned no read of its can start: its return is what the test
+// waits for.
 func TestRunReadsEveryWantedGroupEachTick(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
-	groups.SetEvery(r.reader, 10*time.Millisecond)
+	r.reader.Every = 10 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -416,6 +417,48 @@ func TestMembershipAnswersTheLastReadAndItsFreshness(t *testing.T) {
 	r.clock.Advance(groups.StaleAfter + time.Minute)
 	if listed, fresh := r.reader.Membership(approvers, member); !listed || fresh {
 		t.Fatalf("Membership two hours after the read = %v, %v; want listed and stale", listed, fresh)
+	}
+}
+
+// TestAReaderOnItsOwnScheduleGoesStaleAfterItsOwnSpan: a reader given Every and StaleAfter, as the
+// second reader that answers membership at most ten minutes old is, reads every wanted group at
+// each tick of its Every, and its last good read is fresh for its StaleAfter and stale one second
+// later, where a reader on the package's spans (ReadEvery, StaleAfter) would still be fresh.
+//
+// The faults: Run ticking on ReadEvery whatever Every says (no tick comes within the wait); fresh
+// reading the package's StaleAfter (the read ten minutes and a second old is still fresh).
+func TestAReaderOnItsOwnScheduleGoesStaleAfterItsOwnSpan(t *testing.T) {
+	const span = 10 * time.Minute
+	r := newRig(t, map[string][]listed{approvers: {user(member)}})
+	r.reader.Every, r.reader.StaleAfter = 10*time.Millisecond, span
+	r.want(approvers)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.reader.Run(ctx)
+	}()
+	testwait.Eventually(t, "two ticks of the reader's own Every reading the group", func() bool {
+		return r.directory.calls(approvers) >= 3
+	})
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return within 10s of its context's end")
+	}
+
+	r.clock.Advance(span)
+	if listed, fresh := r.reader.Membership(approvers, member); !listed || !fresh {
+		t.Fatalf("Membership %v after the last read = %v, %v; want listed and fresh", span, listed, fresh)
+	}
+	r.clock.Advance(time.Second)
+	if listed, fresh := r.reader.Membership(approvers, member); !listed || fresh {
+		t.Fatalf("Membership %v and a second after the last read = %v, %v; want listed and stale", span, listed, fresh)
+	}
+	if span+time.Second > groups.StaleAfter {
+		t.Fatalf("the span %v is past the package's StaleAfter %v, so the stale answer above cannot tell the reader's span from the package's", span+time.Second, groups.StaleAfter)
 	}
 }
 

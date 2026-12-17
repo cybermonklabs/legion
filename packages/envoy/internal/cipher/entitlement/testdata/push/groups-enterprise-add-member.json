@@ -1,0 +1,37 @@
+{
+  "kind": "admin#reports#activity",
+  "id": {
+    "time": "2026-12-17T09:06:01.456Z",
+    "uniqueQualifier": "8822446600113355779",
+    "applicationName": "groups_enterprise",
+    "customerId": "C00example"
+  },
+  "etag": "\"example-etag-activity-2\"",
+  "actor": {
+    "callerType": "USER",
+    "email": "admin@example.com",
+    "profileId": "100000000000000000001"
+  },
+  "events": [
+    {
+      "type": "moderator_action",
+      "name": "add_member",
+      "parameters": [
+        {
+          "name": "group_id",
+          "value": "engineering@example.com"
+        },
+        {
+          "name": "member_id",
+          "value": "frank@example.com"
+        },
+        {
+          "name": "member_role",
+          "multiValue": [
+            "member"
+          ]
+        }
+      ]
+    }
+  ]
+}

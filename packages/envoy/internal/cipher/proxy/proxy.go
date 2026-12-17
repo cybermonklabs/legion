@@ -139,8 +139,9 @@ type Options struct {
 	// Grants is the broker's own reads, in production a *requests.Machine: the grant behind a
 	// connection, its values, the policy version and the airlock's rules.
 	Grants GrantSource
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
+	// Hold is the check of a person at each use (hold.Gate.Decide): whether the entitlement view
+	// entitles them, and whether Dispatch holds their credentials until they sign in again. Nil is
+	// a broker with neither, which refuses nobody.
 	Hold *hold.Gate
 	// CA signs the certificate of each bound host.
 	CA *Authority
@@ -793,6 +794,11 @@ const holdUnreadable = "airlock proxy: whether Dispatch holds a person could not
 // when its caller went away first (logHoldUnread).
 const holdCallerEnded = "airlock proxy: the caller ended before whether Dispatch holds a person could be read"
 
+// entitlementUnreadable is the message of the line a check of the hold logs at ERROR when the
+// broker's entitlement view cannot tell whether the person is entitled (hold.EntitlementUnknown),
+// with the gate's own error.
+const entitlementUnreadable = "airlock proxy: whether a person is entitled could not be read"
+
 // logHoldUnread writes the line of a check of the hold asked on ctx that decided nothing
 // (holdRefusal, carryHold): holdUnreadable at ERROR, but for a check whose context ended with
 // context.Canceled, the caller's leaving, which says nothing of Dispatch or of the broker's store
@@ -810,10 +816,12 @@ func (s *Server) logHoldUnread(ctx context.Context, person string, err error) {
 // its grant's session acts for (requests.AirlockConnection's Operator) is one the hold refuses,
 // by the gate's Verdict (hold.Verdict.Refusal), and zero for a person it serves and for a grant
 // whose enrollment names no person - a pod's own, a machine's own session. A held person is 403
-// MEMBERSHIP_HELD. Every kind that decides nothing is 503 HOLD_UNCHECKABLE, a held answer the
-// broker could not keep among them, since the broker could serve that person in a later outage of
-// Dispatch. A request reads it after the connection read and before any value of the grant, so a
-// held person's request reaches neither the values this pod holds nor the store's.
+// MEMBERSHIP_HELD, and a person the entitlement view does not entitle 403 NOT_ENTITLED. A person
+// the view cannot tell of is 503 ENTITLEMENT_UNCHECKABLE with the view's reason, logged as
+// entitlementUnreadable. Every other kind that decides nothing is 503 HOLD_UNCHECKABLE, a held
+// answer the broker could not keep among them, since the broker could serve that person in a later
+// outage of Dispatch. A request reads it after the connection read and before any value of the
+// grant, so a refused person's request reaches neither the values this pod holds nor the store's.
 //
 // The 503 names the failure by its kind in fixed words (hold.Verdict.Words) and never in the
 // gate's own words, which hold a Postgres error's database user, name and address when the broker
@@ -824,7 +832,11 @@ func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, s
 		return 0, "", ""
 	}
 	v := s.hold.Decide(ctx, person)
-	if v.Kind != hold.Served && v.Kind != hold.Held {
+	switch v.Kind {
+	case hold.Served, hold.Held, hold.NotEntitled:
+	case hold.EntitlementUnknown:
+		s.log.Error(entitlementUnreadable, "person", person, "error", v.Err)
+	default:
 		s.logHoldUnread(ctx, person, v.Err)
 	}
 	return v.Refusal()

@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "holdtest",
+    srcs = ["holdtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/hold/holdtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cipher/entitlement"],
+)

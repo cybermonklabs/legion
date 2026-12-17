@@ -32,10 +32,21 @@ const answerLimit = 1 << 20
 // nobody.
 var ErrNoDirectoryAccount = errors.New("no directory account")
 
+// Scopes are the four read-only scopes of the directory token: a group's members (this package's
+// reads), the Reports API's audit events, Cloud Identity's groups with each membership's expiry,
+// and a Directory user's custom attributes (the entitlement view's reads). It reads nothing else.
+var Scopes = []string{
+	"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+	"https://www.googleapis.com/auth/admin.reports.audit.readonly",
+	"https://www.googleapis.com/auth/cloud-identity.groups.readonly",
+	"https://www.googleapis.com/auth/admin.directory.user.readonly",
+}
+
 // TokenOptions are the directory token's reader account, its endpoint, its transport and the
 // credential it mints with. Account is the reader account (BROKER_DIRECTORY_ACCOUNT), a
-// user-managed Google service account that holds Workspace's Groups Reader role; config.Load holds
-// it to that form. IAMCredentialsURL is Google's when empty; a test names its stand-in. HTTP is a
+// user-managed Google service account that holds Workspace's Groups Reader role, and for the
+// entitlement view the admin privileges its other reads need; config.Load holds it to that form.
+// IAMCredentialsURL is Google's when empty; a test names its stand-in. HTTP is a
 // client with a 30-second timeout when nil, and follows no redirect either way. Default, which is
 // required, is the broker pod's own credential (secrets.OwnGoogleCredential in cmd/cipherd), which
 // must hold Token Creator on Account: the Admin SDK refuses that credential's own token, and IAM
@@ -47,10 +58,11 @@ type TokenOptions struct {
 	Default           oauth2.TokenSource
 }
 
-// NewTokenSource answers the token the group read sends the Directory: the reader account's access
-// token, minted through generateAccessToken with the one scope Scope, called with the pod's own
-// credential. With no Account it answers ErrNoDirectoryAccount and mints nothing. A token is
-// handed out again until it is about to end (oauth2.ReuseTokenSource). No error quotes a token.
+// NewTokenSource answers the token the group read and the entitlement view send Google: the reader
+// account's access token, minted through generateAccessToken with the read-only Scopes, called with
+// the pod's own credential. With no Account it answers ErrNoDirectoryAccount and mints nothing. A
+// token is handed out again until it is about to end (oauth2.ReuseTokenSource). No error quotes a
+// token.
 func NewTokenSource(o TokenOptions) oauth2.TokenSource {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: tokenCallTimeout}
@@ -74,7 +86,7 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	// builds its URL: an escaped colon reads to Google as a resource of its own.
 	endpoint := cmp.Or(d.o.IAMCredentialsURL, secrets.GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(d.o.Account) + ":generateAccessToken"
-	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: []string{Scope}, Lifetime: secrets.GoogleAccessTokenLifetime})
+	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: Scopes, Lifetime: secrets.GoogleAccessTokenLifetime})
 	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("the token mint: %w", err)

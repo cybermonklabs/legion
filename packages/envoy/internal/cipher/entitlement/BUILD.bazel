@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "entitlement",
+    srcs = [
+        "fanout.go",
+        "google.go",
+        "receive.go",
+        "verdict.go",
+        "view.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/entitlement",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/entitlementwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/redirects",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "entitlement_test",
+    srcs = [
+        "export_test.go",
+        "fanout_test.go",
+        "parallel_rule_test.go",
+        "receive_test.go",
+        "rig_test.go",
+        "verdict_test.go",
+        "view_test.go",
+    ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(["testdata/**"]) + [
+        # The view's list is held to the wire contract's fixtures.
+        "//packages/envoy/entitlementwire:testdata/list.json",  # keep
+        "//packages/envoy/entitlementwire:testdata/list-after-removal.json",  # keep
+    ],
+    embed = [":entitlement"],
+    # Its fan-out tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/entitlementwire",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

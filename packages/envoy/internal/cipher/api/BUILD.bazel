@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "entitlement.go",
         "handlers_enroll.go",
         "handlers_grantlog.go",
         "handlers_introspect.go",
@@ -34,10 +35,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/entitlementwire",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/entitlement",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
@@ -92,6 +95,7 @@ go_test(
         "edge_test.go",
         "ended_request_test.go",
         "enroll_projects_test.go",
+        "entitlement_test.go",
         "existence_test.go",
         "expired_requests_test.go",
         "github_app_field_test.go",
@@ -182,6 +186,7 @@ go_test(
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/entitlementwire",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -189,9 +194,11 @@ go_test(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/entitlement",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/hold/holdtest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",

@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/hold/holdtest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
@@ -106,12 +108,14 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 	}
 }
 
-// heldRig is the rig with a real hold in front of the proxy: the gate's Dispatch stand-in, the
-// store the gate keeps its answers in, the clock the gate and its client read, the account the
-// client presents, the count of answers, how many connections the proxy port has accepted, and
-// the words the gate gives a hold of ada.
+// heldRig is the rig with a real hold in front of the proxy: the gate's entitlement view, which
+// entitles everyone until a row says otherwise, its Dispatch stand-in, the store the gate keeps its
+// answers in, the clock the gate and its client read, the account the client presents, the count
+// of answers, how many connections the proxy port has accepted, and the words the gate gives a
+// hold of ada.
 type heldRig struct {
 	*rig
+	view      *holdtest.View
 	dispatch  *projectaccesstest.Server
 	store     *store.Store
 	clock     *testClock
@@ -141,6 +145,7 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 		answers = answer.NewAnswers(registry)
 	}
 	h := &heldRig{
+		view:      &holdtest.View{},
 		store:     storetest.Open(t),
 		clock:     &testClock{now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)},
 		registry:  registry,
@@ -157,7 +162,7 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 	client := projectaccess.New(h.dispatch.URL, h.account, nil)
 	client.UseClock(h.clock.read)
 	client.Keep(h.store, slog.New(slog.DiscardHandler), nil)
-	gate := hold.New(hold.Config{Access: client, Log: slog.New(slog.DiscardHandler), Now: h.clock.read, RequireDeadline: requireDeadline})
+	gate := hold.New(hold.Config{Access: client, Entitlement: h.view, Log: slog.New(slog.DiscardHandler), Now: h.clock.read, RequireDeadline: requireDeadline})
 	h.rig = newRig(t, Options{Hold: gate, Watch: watchFast, Answers: answers}, func(c net.Conn) net.Conn {
 		h.accepts.Add(1)
 		return c
@@ -596,6 +601,59 @@ func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 		time.Sleep(5 * watchFast)
 		h.served(t, h.client(bobPlaceholder), bob, "a new connection once ada's deadline passed")
 		h.carriesOn(t, bob, "once ada's deadline passed")
+	})
+}
+
+// TestAnAirlockCallOfAPersonNotEntitledIsCut: for ada, a new connection, a request on an open bound
+// connection, a joined connection and a streamed answer are each served. Once the broker's
+// entitlement view no longer entitles her, the joined connection and the streamed answer are cut
+// within the watch, 403 in the words that say she is not entitled, and a new connection, a plain
+// request and the next request on the open connection are refused 403 NOT_ENTITLED. While the view
+// instead cannot tell of her, each new request is refused 503 ENTITLEMENT_UNCHECKABLE carrying the
+// view's reason, and her carried calls are left alone through several checks of the watch, each
+// logged. Bob's calls are served throughout.
+//
+// The faults: carryRefusal leaving a NotEntitled call alone (the first row fails naming ada
+// served); carryRefusal cutting an EntitlementUnknown call (the second row fails naming the cut).
+func TestAnAirlockCallOfAPersonNotEntitledIsCut(t *testing.T) {
+	t.Run("the view does not entitle ada", func(t *testing.T) {
+		const when = "once she is not entitled"
+		h := newHeldRig(t, metrics.New(), nil)
+		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
+		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
+
+		h.view.NotEntitled(heldPerson)
+		h.cutWithin(t, ada, http.StatusForbidden, adaNotEntitled, when)
+		h.refusedNewConnection(t, ada, http.StatusForbidden, hold.CodeNotEntitled, adaNotEntitled, when)
+		h.refusedOnOpen(t, ada, http.StatusForbidden, hold.CodeNotEntitled, adaNotEntitled, when)
+
+		time.Sleep(5 * watchFast)
+		h.served(t, h.client(bobPlaceholder), bob, "a new connection once ada is not entitled")
+		h.served(t, bob.open, bob, "the next request on his open connection once ada is not entitled")
+		h.carriesOn(t, bob, "once ada is not entitled")
+	})
+
+	t.Run("the view cannot tell of ada", func(t *testing.T) {
+		const when = "while the view cannot tell of her"
+		h := newHeldRig(t, metrics.New(), nil)
+		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
+		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
+
+		h.view.Unknown(heldPerson, unreadReason)
+		h.refusedNewConnection(t, ada, http.StatusServiceUnavailable, hold.CodeEntitlementUncheckable, adaEntitlementRead, when)
+		h.refusedOnOpen(t, ada, http.StatusServiceUnavailable, hold.CodeEntitlementUncheckable, adaEntitlementRead, when)
+		// Three more checks of ada by the watch, so what her carried calls show is what the watch
+		// did with an answer that decides nothing rather than a watch that has not run.
+		asked := func() int {
+			return len(slices.DeleteFunc(h.view.Asked(), func(p string) bool { return p != heldPerson }))
+		}
+		before := asked()
+		testwait.Eventually(t, "the watch to check ada three more times", func() bool { return asked() >= before+3 })
+		h.carriesOn(t, ada, when+": a check that decides nothing leaves a carried call alone")
+		h.carriesOn(t, bob, when)
+		if lines := h.logs.lines(entitlementUnreadable); len(lines) == 0 || lines[0].level != slog.LevelError || lines[0].fields["person"] != heldPerson {
+			t.Fatalf("the watch's checks of ada %s logged %s; want ERROR lines of %q naming her", when, describe(lines), entitlementUnreadable)
+		}
 	})
 }
 

@@ -1,0 +1,11 @@
+{
+  "kind": "admin#directory#user",
+  "id": "104455667788990011224",
+  "etag": "\"example-etag-dave\"",
+  "primaryEmail": "dave@example.com",
+  "name": {
+    "givenName": "Dave",
+    "familyName": "Example",
+    "fullName": "Dave Example"
+  }
+}

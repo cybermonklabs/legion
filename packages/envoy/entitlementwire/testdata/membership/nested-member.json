@@ -1,0 +1,10 @@
+{
+  "request": {
+    "group": "research@example.com",
+    "member": "alice@example.com"
+  },
+  "status": 200,
+  "answer": {
+    "member": true
+  }
+}

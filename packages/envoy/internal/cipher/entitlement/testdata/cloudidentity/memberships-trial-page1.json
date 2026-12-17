@@ -1,0 +1,53 @@
+{
+  "memberships": [
+    {
+      "name": "groups/03rdcrjn1kn7q6g/memberships/223344556677889900111",
+      "preferredMemberKey": {
+        "id": "bob@example.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER",
+          "expiryDetail": {
+            "expireTime": "2027-01-01T00:00:00Z"
+          }
+        }
+      ],
+      "type": "USER",
+      "createTime": "2026-12-01T09:30:00Z",
+      "updateTime": "2026-12-01T09:30:00Z"
+    },
+    {
+      "name": "groups/03rdcrjn1kn7q6g/memberships/223344556677889900112",
+      "preferredMemberKey": {
+        "id": "carol@example.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        }
+      ],
+      "type": "USER",
+      "createTime": "2026-12-03T14:00:00Z",
+      "updateTime": "2026-12-03T14:00:00Z"
+    },
+    {
+      "name": "groups/03rdcrjn1kn7q6g/memberships/223344556677889900113",
+      "preferredMemberKey": {
+        "id": "root-ci@example-root.iam.gserviceaccount.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        },
+        {
+          "name": "OWNER"
+        }
+      ],
+      "type": "USER",
+      "createTime": "2026-11-20T00:00:00Z",
+      "updateTime": "2026-11-20T00:00:00Z"
+    }
+  ],
+  "nextPageToken": "page2"
+}

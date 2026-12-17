@@ -560,6 +560,11 @@ func main() {
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
 	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
+	// The entitlement view and the membership reader, each where the deployment names what it
+	// reads (newEntitlement); the view is up, its first read done or its wait over, before the
+	// hold gate below asks it about anyone.
+	entitled, err := newEntitlement(serving, cfg, st, enr, groupReader, senderID)
+	fatal(err)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
 	enr.Chain.EdgeAudience = cfg.EdgeURL
@@ -616,14 +621,18 @@ func main() {
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
-	// cannot be asked. With no Dispatch to ask the broker builds no gate and holds nobody, as
-	// before the hold. An IAP deployment's broker sets BROKER_HOLD_REQUIRES_DEADLINE, so the gate
-	// serves a person only on an answer with a deadline (hold.Config.RequireDeadline).
+	// cannot be asked. An IAP deployment's broker sets BROKER_HOLD_REQUIRES_DEADLINE, so the gate
+	// serves a person only on an answer with a deadline (hold.Config.RequireDeadline). The same gate
+	// asks the entitlement view first, where there is one; with neither a view nor Dispatch to ask
+	// the broker builds no gate and holds nobody (newHoldGate).
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+	}
+	if holdGate = newHoldGate(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline}, entitled.view); holdGate != nil {
 		exchangeConfig.Hold = holdGate
+	}
+	if projectAccess != nil {
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {
 		slog.Info("project access check", "state", "off",
@@ -797,6 +806,15 @@ func main() {
 		// service's own verifier of its token, and store only what one of its keys signed.
 		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
 	}
+	// Set only where each exists, so a broker with neither leaves the interfaces nil and Register
+	// mounts none of the entitlement routes.
+	if entitled.view != nil {
+		deps.Entitlement = entitled.view
+	}
+	if entitled.membership != nil {
+		deps.Membership = entitled.membership
+	}
+	deps.EntitlementCallers = cfg.EntitlementCallers
 	// A pod whose proxy holds no intermediate it may sign with is not ready: it would fail every
 	// bound host's handshake.
 	if airlockCA != nil {

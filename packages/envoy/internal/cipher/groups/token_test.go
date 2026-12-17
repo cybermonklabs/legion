@@ -130,11 +130,12 @@ func (noToken) Token() (*oauth2.Token, error) {
 	return nil, errors.New("google: could not find default credentials, read from " + defaultToken)
 }
 
-// TestTheTokenIsTheReaderAccountsWithTheMemberReadScope pins the directory token: the mint is for
-// the reader account the deployment names, it asks for the one member-read scope for an hour,
-// with the pod's own token as its bearer, and the token answered is the minted one, ending when
-// IAM says it ends.
-func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
+// TestTheTokenIsTheReaderAccountsWithTheFourReadOnlyScopes pins the directory token: the mint is
+// for the reader account the deployment names, it asks for exactly the four read-only scopes the
+// group reads and the entitlement view need (a group's members, the Reports API's audit events,
+// Cloud Identity's groups and a Directory user's custom attributes) for an hour, with the pod's own
+// token as its bearer, and the token answered is the minted one, ending when IAM says it ends.
+func TestTheTokenIsTheReaderAccountsWithTheFourReadOnlyScopes(t *testing.T) {
 	g := newIAM(t)
 	token, err := g.source(readerAccount).Token()
 	if err != nil {
@@ -154,8 +155,14 @@ func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 	if mint.method != http.MethodPost || mint.account != readerAccount {
 		t.Fatalf("IAM was asked %s for account %q, want POST generateAccessToken for %s, the reader account", mint.method, mint.account, readerAccount)
 	}
-	if !slices.Equal(mint.scope, []string{groups.Scope}) || mint.lifetime != "3600s" {
-		t.Fatalf("the mint asked for scope %v and lifetime %q, want exactly [%s] and 3600s", mint.scope, mint.lifetime, groups.Scope)
+	scopes := []string{
+		"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+		"https://www.googleapis.com/auth/admin.reports.audit.readonly",
+		"https://www.googleapis.com/auth/cloud-identity.groups.readonly",
+		"https://www.googleapis.com/auth/admin.directory.user.readonly",
+	}
+	if !slices.Equal(mint.scope, scopes) || !slices.Equal(groups.Scopes, scopes) || mint.lifetime != "3600s" {
+		t.Fatalf("the mint asked for scope %v and lifetime %q, and groups.Scopes is %v; want exactly %v and 3600s", mint.scope, mint.lifetime, groups.Scopes, scopes)
 	}
 	if mint.bearer != "Bearer "+defaultToken || mint.contentType != "application/json" {
 		t.Fatalf("the mint carried Authorization %q and Content-Type %q, want the pod's own token and application/json", mint.bearer, mint.contentType)

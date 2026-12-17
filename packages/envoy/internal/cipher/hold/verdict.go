@@ -34,13 +34,23 @@ const (
 	// BrokerRefused is a Dispatch refusal of the broker's own account, a misconfiguration that the
 	// token endpoint answers with refusedByDispatch rather than an ordinary HOLD_UNCHECKABLE error.
 	BrokerRefused
+	// NotEntitled is a person the broker's entitlement view refuses: one, of the Workspace or
+	// outside it, whom no roster group lists, or whose every membership of one has ended.
+	// Dispatch is not asked.
+	NotEntitled
+	// EntitlementUnknown is a person the entitlement view cannot tell of, for the view's own
+	// reason: a check that decides nothing, which Dispatch is not asked about either.
+	EntitlementUnknown
 )
 
-// The codes a JSON route answers a refusal with: 403 MEMBERSHIP_HELD for Held, and 503
-// HOLD_UNCHECKABLE for every kind that decides nothing.
+// The codes a JSON route answers a refusal with: 403 MEMBERSHIP_HELD for Held, 403 NOT_ENTITLED
+// for NotEntitled, 503 ENTITLEMENT_UNCHECKABLE for EntitlementUnknown, and 503 HOLD_UNCHECKABLE
+// for every other kind that decides nothing.
 const (
-	CodeHeld        = "MEMBERSHIP_HELD"
-	CodeUncheckable = "HOLD_UNCHECKABLE"
+	CodeHeld                   = "MEMBERSHIP_HELD"
+	CodeUncheckable            = "HOLD_UNCHECKABLE"
+	CodeNotEntitled            = "NOT_ENTITLED"
+	CodeEntitlementUncheckable = "ENTITLEMENT_UNCHECKABLE"
 )
 
 // Verdict is what one check of a person decided (Gate.Decide). The check's error is decoded once,
@@ -63,8 +73,9 @@ type Verdict struct {
 	// error's database user, name and address. Words say what a refused caller may read.
 	Err error
 	// words is the fixed reason a refused caller reads, decided by decode; empty for Served and for
-	// a Held person, whose words are HeldWords. It never carries Err's text. A Verdict built
-	// outside Decide has none, and Words reads its Kind's own reason instead (kindWords).
+	// a Held or NotEntitled person, whose words name them alone. For EntitlementUnknown it is the
+	// entitlement view's own reason. It never carries Err's text. A Verdict built outside Decide
+	// has none, and Words reads its Kind's own reason instead (kindWords).
 	words string
 	// requireDeadline is the gate's Config.RequireDeadline, which HeldWords reads.
 	requireDeadline bool
@@ -79,15 +90,22 @@ func (g *Gate) Decide(ctx context.Context, person string) Verdict {
 }
 
 // decode is the gate's one reading of a check's error (checkUntil's): the Kind a caller switches on
-// and the fixed reason a refused caller reads, in the one order. A held answer the broker could not
-// keep matches both errHeld and errUncheckable, and a passed deadline both errDeadlinePassed and
-// errUncheckable, so order decides; the two reasons no caller reads apart (a required deadline
-// absent, no kept answer) are Uncheckable with their own words. The words never carry Err's text,
-// which can hold a database user, name and address.
+// and the fixed reason a refused caller reads, in the one order. The entitlement view's two
+// answers come first, as checkUntil asks the view before Dispatch, and an EntitlementUnknown
+// carries the view's reason. A held answer the broker could not keep matches both errHeld and
+// errUncheckable, and a passed deadline both errDeadlinePassed and errUncheckable, so order
+// decides; the two reasons no caller reads apart (a required deadline absent, no kept answer) are
+// Uncheckable with their own words. The words never carry Err's text, which can hold a database
+// user, name and address.
 func decode(err error) (Kind, string) {
+	var unknown *entitlementUnknown
 	switch held := errors.Is(err, errHeld); {
 	case err == nil:
 		return Served, ""
+	case errors.Is(err, errNotEntitled):
+		return NotEntitled, ""
+	case errors.As(err, &unknown):
+		return EntitlementUnknown, unknown.reason
 	case held && errors.Is(err, errUncheckable):
 		return HeldUnkept, kindWords(HeldUnkept)
 	case held:
@@ -104,20 +122,27 @@ func decode(err error) (Kind, string) {
 	return Uncheckable, kindWords(Uncheckable)
 }
 
-// Words is what a refused caller reads: for Held the gate's words for a held person (HeldWords),
-// and for every kind that decides nothing, HeldUnkept among them, that whether Dispatch holds the
-// person cannot be read and why: the reason decode chose, or, for a Verdict built outside Decide,
-// which carries none, its Kind's own reason (kindWords). Served says nothing.
+// Words is what a refused caller reads: for Held the gate's words for a held person (HeldWords);
+// for NotEntitled that the person is not entitled and why that can be; for EntitlementUnknown that
+// whether the person is entitled cannot be read and the view's reason; and for every other kind
+// that decides nothing, HeldUnkept among them, that whether Dispatch holds the person cannot be
+// read and why. A reason is the one decode chose, or, for a Verdict built outside Decide, which
+// carries none, its Kind's own (kindWords). Served says nothing.
 func (v Verdict) Words() string {
 	switch v.Kind {
 	case Served:
 		return ""
 	case Held:
 		return v.HeldWords()
+	case NotEntitled:
+		return v.Person + " is not entitled: no roster group of this deployment lists them, or their membership has ended"
 	}
 	words := v.words
 	if words == "" {
 		words = kindWords(v.Kind)
+	}
+	if v.Kind == EntitlementUnknown {
+		return "whether " + v.Person + " is entitled cannot be read: " + words
 	}
 	return "whether Dispatch holds " + v.Person + " cannot be read: " + words
 }
@@ -133,6 +158,8 @@ func kindWords(k Kind) string {
 		return "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
 	case BrokerRefused:
 		return "Dispatch refused the broker's own account"
+	case EntitlementUnknown:
+		return "the broker's view of the roster groups cannot tell"
 	}
 	return "the broker could not ask Dispatch, nor read the last answer Dispatch gave"
 }
@@ -149,14 +176,20 @@ func (v Verdict) HeldWords() string {
 	return fmt.Sprintf("%[1]s's credentials are held by Dispatch; they work again when %[1]s signs in to Dispatch, or when Dispatch can confirm %[1]s with Google again", v.Person)
 }
 
-// Refusal is how a route refuses the person: 0, "" and "" for Served; 403 CodeHeld for Held; and
-// 503 CodeUncheckable for every kind that decides nothing, HeldUnkept among them; each with Words.
+// Refusal is how a route refuses the person: 0, "" and "" for Served; 403 CodeHeld for Held; 403
+// CodeNotEntitled for NotEntitled; 503 CodeEntitlementUncheckable for EntitlementUnknown; and 503
+// CodeUncheckable for every other kind that decides nothing, HeldUnkept among them; each with
+// Words.
 func (v Verdict) Refusal() (status int, code, words string) {
 	switch v.Kind {
 	case Served:
 		return 0, "", ""
 	case Held:
 		return http.StatusForbidden, CodeHeld, v.Words()
+	case NotEntitled:
+		return http.StatusForbidden, CodeNotEntitled, v.Words()
+	case EntitlementUnknown:
+		return http.StatusServiceUnavailable, CodeEntitlementUncheckable, v.Words()
 	}
 	return http.StatusServiceUnavailable, CodeUncheckable, v.Words()
 }

@@ -2,9 +2,6 @@ package groups
 
 import "time"
 
-// SetEvery makes Run read at every tick of every, so a test sees ticks without waiting an hour.
-func SetEvery(r *Reader, every time.Duration) { r.every = every }
-
 // SetReadTimeout makes one group's read give up after timeout, so a test sees a hung read end.
 func SetReadTimeout(r *Reader, timeout time.Duration) { r.readTimeout = timeout }
 

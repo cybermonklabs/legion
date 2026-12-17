@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -172,6 +173,10 @@ const (
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
 )
+
+// labelEntitlementUncheckable is the reason label of a session whose person the entitlement view
+// cannot judge.
+const labelEntitlementUncheckable = "entitlement_uncheckable"
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
 // a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
@@ -339,9 +344,11 @@ const sessionNamePrefix = "session/"
 // outlive it, as the airlock cuts a call it carries then. A not-held answer the gate judged past
 // its deadline, by its own clock or as Dispatch's unavailable answer, whose deadline is its own
 // as_of, reaches here with a not_held_until every clock is past (oauth.Provider's withHold), so it
-// is refused as a deadline passed too. Every other case the gate cannot tell is introspection's
-// *oauth.HoldUncheckableError, refused under its own label, apart from a broker that did not
-// answer.
+// is refused as a deadline passed too. A person the entitlement view does not entitle reaches
+// here as an inactive token. Every other case the gate cannot tell is introspection's
+// *oauth.HoldUncheckableError, refused under its own label: entitlement_uncheckable while the
+// entitlement view cannot tell, hold_uncheckable otherwise; a broker that did not answer is
+// apart from both.
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -350,6 +357,9 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		}
 		var uncheckable *oauth.HoldUncheckableError
 		if errors.As(err, &uncheckable) {
+			if uncheckable.Verdict.Kind == hold.EntitlementUnknown {
+				return Decision{}, refuse(labelEntitlementUncheckable, "entitlement unchecked: whether the token's person is entitled cannot be read").because(err)
+			}
 			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)

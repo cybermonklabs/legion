@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/entitlement",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/clock",
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "bounds_test.go",
         "deadline_test.go",
+        "entitlement_test.go",
         "export_test.go",
         "hold_test.go",
         "verdict_internal_test.go",
@@ -33,6 +35,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/hold/holdtest",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/store",

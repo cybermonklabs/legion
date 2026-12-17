@@ -1,0 +1,50 @@
+{
+  "memberships": [
+    {
+      "name": "groups/01ksv4uv2bkpk3a/memberships/112233445566778899001",
+      "preferredMemberKey": {
+        "id": "alice@example.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        }
+      ],
+      "type": "USER",
+      "createTime": "2026-03-02T10:11:12.345Z",
+      "updateTime": "2026-03-02T10:11:12.345Z"
+    },
+    {
+      "name": "groups/01ksv4uv2bkpk3a/memberships/112233445566778899002",
+      "preferredMemberKey": {
+        "id": "robot@example.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        }
+      ],
+      "type": "SERVICE_ACCOUNT",
+      "createTime": "2026-04-05T08:00:00Z",
+      "updateTime": "2026-04-05T08:00:00Z"
+    },
+    {
+      "name": "groups/01ksv4uv2bkpk3a/memberships/112233445566778899003",
+      "preferredMemberKey": {
+        "id": "root-ci@example-root.iam.gserviceaccount.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        },
+        {
+          "name": "OWNER"
+        }
+      ],
+      "type": "SERVICE_ACCOUNT",
+      "createTime": "2026-01-10T00:00:00Z",
+      "updateTime": "2026-01-10T00:00:00Z"
+    }
+  ],
+  "nextPageToken": ""
+}

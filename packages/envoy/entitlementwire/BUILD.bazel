@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "entitlementwire",
+    srcs = ["entitlementwire.go"],
+    importpath = "github.com/sjawhar/envoy/entitlementwire",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "entitlementwire_test",
+    srcs = ["entitlementwire_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":entitlementwire"],
+)
+
+# The lists the broker's entitlement view is held to.
+# keep
+exports_files(
+    [
+        "testdata/list.json",
+        "testdata/list-after-removal.json",
+    ],
+    visibility = ["//packages/envoy/internal/cipher/entitlement:__pkg__"],
+)

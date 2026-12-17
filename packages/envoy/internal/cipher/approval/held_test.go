@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/hold/holdtest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -42,12 +43,14 @@ func (a *brokerAccount) Read() (string, error) {
 }
 
 // holdRig is newRig's broker with the hold of refused people wired as cmd/cipherd wires it where
-// BROKER_PROJECT_ACCESS_URL is set: one real hold.Gate over the Dispatch stand-in and the rig's own
-// database, given to the approval page and to the API's routes (withHold). The gate and its
-// Dispatch client read a clock the test moves past the client's cache of an answer.
+// BROKER_PROJECT_ACCESS_URL is set: one real hold.Gate over the entitlement view's stand-in, the
+// Dispatch stand-in and the rig's own database, given to the approval page and to the API's routes
+// (withHold). The gate and its Dispatch client read a clock the test moves past the client's cache
+// of an answer; the view entitles everyone until a test says otherwise.
 type holdRig struct {
 	*rig
 	dispatch *projectaccesstest.Server
+	view     *holdtest.View
 	account  *brokerAccount
 	ahead    atomic.Int64
 }
@@ -82,13 +85,13 @@ func newHoldRig(t *testing.T) *holdRig {
 	t.Helper()
 	h := &holdRig{dispatch: projectaccesstest.NewServer(t, nil, map[string]string{
 		ada: projectaccess.MemberFull, ben: projectaccess.MemberFull, bob: projectaccess.MemberFull, carol: projectaccess.MemberFull,
-	})}
+	}), view: &holdtest.View{}}
 	h.account = &brokerAccount{bearer: h.dispatch.Token}
 	access := projectaccess.New(h.dispatch.URL, h.account, nil)
 	access.UseClock(h.now)
 	h.rig = newRig(t, withHold(func(st *store.Store) *hold.Gate {
 		access.Keep(st, nil, nil)
-		return hold.New(hold.Config{Access: access, Now: h.now})
+		return hold.New(hold.Config{Access: access, Entitlement: h.view, Now: h.now})
 	}))
 	return h
 }
@@ -150,5 +153,58 @@ func TestHeldApproverDecisionIsRefused(t *testing.T) {
 			t.Errorf("%s's approval while Dispatch refuses the broker's account = %d, want 503 saying %q:\n%s", c.who, res.Status, says, pageText(t, res.Body))
 		}
 		r.requirePending(t, c.recordID)
+	}
+}
+
+// TestANotEntitledApproverDecisionIsRefused: a decision on the approval page by a person the
+// broker's entitlement view no longer entitles, whose session signed in before, is refused with
+// the page's 403 saying so, printing its answer id, and decides nothing; while the view cannot
+// tell of her, the decision is the page's 503 refusal carrying the view's reason and decides
+// nothing; bob's decision is made throughout.
+//
+// The fault: refuseHeld answering every kind but Served and Held as one that decides nothing (the
+// 403 row's page is the 503's "Unavailable" page, in words that do not end the person's own
+// sentence).
+func TestANotEntitledApproverDecisionIsRefused(t *testing.T) {
+	r := newHoldRig(t)
+	enrollmentID, key := r.benSession(t, "ben-box")
+	asked := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
+	shared := r.request(t, enrollmentID, key, "shared deploy", nil, "", "SHARED_SECRET")
+	adaBrowser := r.browser(t)
+	adaBrowser.SignIn(t, asked.recordID, person(ada))
+	adaForm := decisionForm(t, adaBrowser.Page(t, asked.recordID).Body, asked.recordID)
+	bobBrowser := r.browser(t)
+	bobBrowser.SignIn(t, shared.recordID, person(bob))
+	bobForm := decisionForm(t, bobBrowser.Page(t, shared.recordID).Body, shared.recordID)
+	if adaForm == nil || bobForm == nil {
+		t.Fatalf("a page offers no decision form for a record this test decides: ada's %v, bob's %v", adaForm != nil, bobForm != nil)
+	}
+
+	for _, c := range []struct {
+		name   string
+		set    func()
+		status int
+		says   string
+	}{
+		{"while the view does not entitle her", func() { r.view.NotEntitled(ada) }, http.StatusForbidden,
+			ada + " is not entitled: no roster group of this deployment lists them, or their membership has ended."},
+		{"while the view cannot tell of her", func() { r.view.Unknown(ada, "the roster groups have not been read yet") }, http.StatusServiceUnavailable,
+			"Whether " + ada + " is entitled cannot be read: the roster groups have not been read yet."},
+	} {
+		c.set()
+		res := adaBrowser.FromPage(t, "/approve", decision(adaForm, "approve"))
+		if res.Status != c.status || !strings.Contains(pageText(t, res.Body), c.says) {
+			t.Errorf("ada's approval %s = %d, want %d saying %q:\n%s", c.name, res.Status, c.status, c.says, pageText(t, res.Body))
+		}
+		if id := res.Header.Get("X-Broker-Answer-Id"); c.status < http.StatusInternalServerError && (id == "" || !strings.Contains(res.Body, id)) {
+			t.Errorf("the refusal of ada's approval %s prints no answer id (%q)", c.name, id)
+		}
+		r.requirePending(t, asked.recordID)
+	}
+	if res := bobBrowser.FromPage(t, "/approve", decision(bobForm, "approve")); res.Status != http.StatusSeeOther {
+		t.Errorf("bob's approval = %d, want 303:\n%s", res.Status, pageText(t, res.Body))
+	}
+	if state := r.state(t, shared.recordID); state != "approved" {
+		t.Errorf("the record bob approved is %s, want approved", state)
 	}
 }

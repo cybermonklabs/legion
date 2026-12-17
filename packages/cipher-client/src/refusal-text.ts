@@ -387,6 +387,12 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // (`BROKER_HOLD_REQUIRES_DEADLINE`), where the Workspace Directory, not a sign-in, ends the hold.
   `${PERSON_SLOT}'s credentials are held by Dispatch; they work again when \\k<person> signs in to Dispatch, or when Dispatch can confirm \\k<person> with Google again`,
   `Google's Workspace Directory no longer confirms ${PERSON_SLOT}; their credentials work again once it does`,
+  // The entitlement view's refusals of a person (`access_denied` for one no roster group lists, and
+  // `temporarily_unavailable` while the view cannot tell), in the hold gate's words
+  // (`packages/envoy/internal/cipher/hold/verdict.go`, `Words`) and the view's reasons
+  // (`packages/envoy/internal/cipher/entitlement/view.go`).
+  `${PERSON_SLOT} is not entitled: no roster group of this deployment lists them, or their membership has ended`,
+  `whether ${PERSON_SLOT} is entitled cannot be read: (?:no good full read of the roster groups yet|the last good full read of the roster groups has reached the maximum age|no live notification channel and no good full read for the fail-closed span|the broker's view of the roster groups cannot tell)`,
   // A read trade's own refusals: the cut (`as_of`), the launcher credential a read trade never
   // makes or moves, the holder's proof (`DPoP-Holder`), the key a read token may not share
   // with a launcher credential, and a job entry's read trade, whose token is minted whole.

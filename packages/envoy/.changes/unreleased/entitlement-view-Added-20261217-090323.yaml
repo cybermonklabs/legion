@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The broker can keep one view of who is entitled: a person, of the Workspace or outside it, whom a
+  roster group of `BROKER_ENTITLEMENT_GROUPS` lists as a direct member, until that membership's
+  expiry or a member's end-date attribute. A Google service account is no person and is not judged.
+  The broker reads the groups whole every hour, rereads a group when the Workspace Reports API
+  pushes a change of it to `POST /v1/entitlement/notifications` (also served on the edge), and acts
+  at each end by itself. Every point that serves a person's credential refuses a person it does not
+  entitle `403 NOT_ENTITLED`, and every person `503 ENTITLEMENT_UNCHECKABLE` before its first good
+  read, from 15 minutes with neither a live push channel nor a good read, and from the moment its
+  last good read is 75 minutes old. A person who stops being entitled has their sign-ins, machine
+  logins and enrollments ended once, under the person's lock, and at its first good read the broker
+  does the same for every person who holds a login and is not entitled. Callers listed in
+  `BROKER_ENTITLEMENT_CALLERS` read the whole list at `GET /v1/entitlement`, waiting up to 30
+  seconds for a change, and ask a group's membership, nested groups included, at
+  `POST /v1/entitlement/membership`. The group reader's token carries three more read-only scopes
+  for it.
+time: 2026-12-17T09:03:23Z
+custom:
+  Issue: entitlement-view

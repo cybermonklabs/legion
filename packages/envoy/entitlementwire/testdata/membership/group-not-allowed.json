@@ -1,0 +1,11 @@
+{
+  "request": {
+    "group": "finance@example.com",
+    "member": "alice@example.com"
+  },
+  "status": 403,
+  "answer": {
+    "code": "GROUP_NOT_ALLOWED",
+    "error": "the caller may not ask about the members of this group"
+  }
+}

@@ -15,12 +15,15 @@ import (
 // Kind is refused as a route refuses it. A held answer the broker could not keep, which matches
 // ErrHeld and ErrUncheckable at once in either order of the join, is HeldUnkept and a 503, never
 // Held and a 403; a passed deadline, which matches ErrUncheckable too, is DeadlinePassed; an error
-// matching no sentinel decides nothing. No refusal repeats the error behind it, which for a store
-// carries the database's user, name and address.
+// matching no sentinel decides nothing. A person the entitlement view refuses is NotEntitled and a
+// 403 NOT_ENTITLED, and one it cannot tell of is EntitlementUnknown and a 503
+// ENTITLEMENT_UNCHECKABLE carrying the view's reason. No refusal repeats the error behind it, which
+// for a store carries the database's user, name and address.
 //
 // The faults: decode testing errHeld before errUncheckable (the unkept hold reads Held and a 403),
-// or errUncheckable before errDeadlinePassed (the passed deadline reads Uncheckable); each fails a
-// row by name.
+// or errUncheckable before errDeadlinePassed (the passed deadline reads Uncheckable); decode
+// reading neither entitlement error (both read Uncheckable and HOLD_UNCHECKABLE); each fails a row
+// by name.
 func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
 	const ada = "ada@example.com"
 	stored := errors.New(`failed to connect to user=broker database=broker_db host=10.0.0.7: connection refused`)
@@ -51,6 +54,10 @@ func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
 			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, and keeps no answer Dispatch gave for them")},
 		{"an error matching no sentinel", errors.New("hold: a person's hold is checked, and none was named"), Uncheckable,
 			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, nor read the last answer Dispatch gave")},
+		{"a person the entitlement view lists in no roster group", fmt.Errorf("%w: %s", errNotEntitled, ada), NotEntitled,
+			http.StatusForbidden, "NOT_ENTITLED", ada + " is not entitled: no roster group of this deployment lists them, or their membership has ended"},
+		{"a person whose entitlement the view cannot tell", &entitlementUnknown{person: ada, reason: "the roster groups have not been read yet"}, EntitlementUnknown,
+			http.StatusServiceUnavailable, "ENTITLEMENT_UNCHECKABLE", "whether " + ada + " is entitled cannot be read: the roster groups have not been read yet"},
 	} {
 		kind, words := decode(c.err)
 		v := Verdict{Kind: kind, Person: ada, Err: c.err, words: words}
@@ -90,7 +97,31 @@ func TestAVerdictBuiltOutsideDecideSaysItsKindsReason(t *testing.T) {
 	}
 }
 
-// TestDecideOfANilGateServes: a broker with no Dispatch to ask builds no gate, and holds nobody.
+// TestAnEntitlementVerdictBuiltOutsideDecideSaysItsWords: a NotEntitled Verdict a caller builds
+// itself says who is not entitled, as one Decide made does, and an EntitlementUnknown one carries
+// no reason the view gave, so its words end with the Kind's own reason, never an empty one after
+// the colon.
+func TestAnEntitlementVerdictBuiltOutsideDecideSaysItsWords(t *testing.T) {
+	const ada = "ada@example.com"
+	for _, c := range []struct {
+		kind   Kind
+		status int
+		code   string
+		words  string
+	}{
+		{NotEntitled, http.StatusForbidden, CodeNotEntitled, ada + " is not entitled: no roster group of this deployment lists them, or their membership has ended"},
+		{EntitlementUnknown, http.StatusServiceUnavailable, CodeEntitlementUncheckable, "whether " + ada + " is entitled cannot be read: the broker's view of the roster groups cannot tell"},
+	} {
+		v := Verdict{Kind: c.kind, Person: ada, Err: errors.New("a refusal")}
+		if status, code, words := v.Refusal(); status != c.status || code != c.code || words != c.words || v.Words() != c.words {
+			t.Errorf("a Verdict{Kind: %d} built outside Decide refuses %d %q %q and says %q; want %d %q %q",
+				c.kind, status, code, words, v.Words(), c.status, c.code, c.words)
+		}
+	}
+}
+
+// TestDecideOfANilGateServes: a broker with neither an entitlement view nor Dispatch to ask builds
+// no gate, and holds nobody.
 func TestDecideOfANilGateServes(t *testing.T) {
 	var g *Gate
 	if v := g.Decide(context.Background(), "ada@example.com"); v.Kind != Served || v.Err != nil {

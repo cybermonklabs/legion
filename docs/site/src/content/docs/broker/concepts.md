@@ -598,6 +598,67 @@ complete (a 5xx, such as while its database is away) spends neither, and one ans
 `503 ISSUER_UNAVAILABLE`, a token it could not check because the discovery document or the key set
 of the token's issuer could not be read, spends no address request, the one bucket it reached.
 
+## Entitlement: who the broker serves
+
+A deployment can name its roster groups in `BROKER_ENTITLEMENT_GROUPS`, Google Workspace groups such
+as `engineering@example.com research@example.com trial@example.com=trial.endDate`
+(`packages/envoy/internal/cipher/entitlement`). A person is **entitled** while one of these groups
+lists them as a direct member, until that membership's end. That holds for a person of the
+Workspace and for an outside account alike, such as one that logs a machine in through the
+broker's edge: a Google group can hold an outside account, and an outside account no roster group
+holds is not entitled. A membership ends at the expiry Google holds for its `MEMBER` role. For an
+entry that names a Directory custom attribute, such as `trial.endDate`, a membership with no expiry
+ends at the start, in UTC, of the date that attribute holds for the member. A member of such a
+group with neither is listed as having no end, marked `end_missing`. A member that is no user,
+and a Google service account, is no person and makes no one entitled; a Google service account is
+not judged by the roster, and acts at the broker as its own account.
+
+The broker keeps one view of who is entitled, and every point that serves a person's credential
+asks it before it asks Dispatch whether it holds the person: an enrollment, a request, a release,
+an airlock connection or request, a token trade, an approval and an introspection. A person the
+view does not entitle is refused `403 NOT_ENTITLED` (`access_denied` at the token endpoint), and an
+introspection of their token answers it inactive. The airlock cuts a call it carries for them.
+
+The view reads every roster group whole every 60 minutes, with Cloud Identity's membership list,
+which gives each direct member, its type and its expiry. It also opens push channels for the
+Workspace Reports API's Admin and Groups Enterprise logs (`activities.watch`), renewed before they
+expire, and Google pushes each change to `BROKER_ENTITLEMENT_RECEIVER_URL`. A push that names a
+roster group makes every broker process read that group again at once. A push is a hint: Google
+gives an admin's change as "near real time (couple of minutes)" and warns that some events arrive
+late or not at all ([Google, data retention and lag times](https://knowledge.workspace.google.com/admin/reports/data-retention-and-lag-times)),
+so the hourly read bounds every change it misses. The view acts at each membership's end by
+itself, with no push.
+
+The view refuses every person, `503 ENTITLEMENT_UNCHECKABLE`, in three cases, so a broker that
+cannot see the roster serves nobody on an old list:
+
+- before its first good read of every group;
+- from the moment 15 minutes have passed with neither a live push channel nor a good read of every
+  group;
+- from the moment its last good read of every group is 75 minutes old, whatever the channels'
+  state.
+
+A full read or a channel that fails is tried again a minute later.
+
+When a person stops being entitled, by a read or at an end, the broker ends what they hold once,
+as revoking it would: each of their sign-ins on a box, each machine login and Dispatch sign-in they
+approved, and each enrollment that acts for them, with its grants and pending requests. A token
+that names one of those credentials ends with it. The end takes the person's lock that a sign-in
+trade and a machine login's approval take, so a trade under way when it starts commits first and is
+ended too. At each broker process's first good read, the broker also ends what every person who
+holds something and is not entitled holds, so a person who left while no broker served is not
+left holding it.
+
+Two routes let a listed service read the view, with its own identity token, as a
+`BROKER_API_ACCOUNTS` caller presents one, from an account `BROKER_ENTITLEMENT_CALLERS` lists.
+`GET /v1/entitlement` answers the whole list of entitled people, with each membership and its end,
+and a digest; with `?after=<digest>&wait=<seconds>` it waits up to 30 seconds for the list to
+differ from that digest, so a caller learns of each change, an end included, without a timer of its
+own. `POST /v1/entitlement/membership` answers whether a person is a member of a group, nested
+groups included, by a read of that group made at most ten minutes ago, for the groups the caller's
+entry lists and no other. The JSON forms are `packages/envoy/entitlementwire`, with a fixture of
+each under its `testdata`.
+
 ## Owner and tier: who may have which secret
 
 The broker reads who may have a secret from the secret itself

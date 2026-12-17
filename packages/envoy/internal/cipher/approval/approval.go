@@ -106,8 +106,9 @@ type Config struct {
 	// ApplyPageDecision), and its group reader (requests.Machine.Groups) says whether the signed-in
 	// person is a member of a group approver and so sees the buttons (record.MayDecide).
 	Machine *requests.Machine
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
+	// Hold is the check of a person at each use (hold.Gate.Decide): whether the entitlement view
+	// entitles them, and whether Dispatch holds their credentials until they sign in again. Nil is
+	// a broker with neither, which refuses nobody.
 	Hold *hold.Gate
 	// Clock is what the sign-in spaces two failed reads of the provider's discovery document on
 	// (oidc.CodeFlow.SpaceFailuresOn), and what the page bounds its read of whether the signed-in
