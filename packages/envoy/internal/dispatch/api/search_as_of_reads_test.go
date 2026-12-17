@@ -1122,25 +1122,22 @@ const explainOneBlockReads = "set local io_combine_limit = 1"
 // block (explainOneBlockReads), so that each block a counted run reads is counted. A sequential or
 // bitmap heap scan reads its table through a read stream, which joins up to io_combine_limit
 // neighbouring blocks into one read (read_stream.c). Each block such a read takes is pinned at
-// once, and counted at once if it is a hit; a miss is counted when its read starts. A read that
-// finds another backend reading one of its blocks stops short of that block (AsyncReadBuffers,
-// bufmgr.c), and hands it and the blocks after it, still pinned, to the next read. When that
-// other backend has made the block valid by then, the next read takes it as a hit without
-// counting it, in neither the plan node's hits nor its reads (StartReadBuffersImpl, bufmgr.c, at
-// PostgreSQL 18.7 and at master). So a scan counts fewer blocks than it read whenever another
-// backend reads the same blocks of the same table from outside shared buffers at the same moment:
-// on the tests' shared server, a search of the same database that runs beside the measurement,
-// while other tests push its pages out of the 128 MB of shared buffers. The walk of a meaning arm
-// is such a scan, a bitmap heap scan of embeddings, and readings of one statement then fell short
-// there by 1 to 16 blocks (INFRA-8556). With io_combine_limit at 1 every read is one block, which
-// no read stops short of and none hands on: each block is counted when it is pinned or when its
-// read starts, or, if another backend read it first, when this read finds it valid
-// (AsyncReadBuffers). The scan pins the same blocks as before, and the planner does not read the
-// setting. On PostgreSQL 18.6, eight backends that each read one 1,358-block table from outside
-// shared buffers at the same moment counted fewer than its 1,358 blocks in 157 of 160 scans, by 1
-// to 126 blocks, and in none of 160 under io_combine_limit 1; main's meaning statement read beside
-// four sequential scans of embeddings, each after an eviction of its pages, fell short in 22 of
-// 40 counted runs, and in none of 40 under io_combine_limit 1.
+// once, and counted at once if it is a hit; a miss is counted when its read starts. Under an
+// io_method other than sync, as the tests' servers run, a read that finds another backend reading
+// one of its blocks stops short of that block (AsyncReadBuffers, bufmgr.c), and hands it and the
+// blocks after it, still pinned, to the next read. When that other backend has made the block
+// valid by then, the next read takes it as a hit without counting it, in neither the plan node's
+// hits nor its reads (StartReadBuffersImpl, bufmgr.c, at PostgreSQL 18.7 and at master). So a
+// scan can count fewer blocks than it read when another backend reads the same blocks of the same
+// table from outside shared buffers at the same moment: on the tests' shared server, a search of
+// the same database that runs beside the measurement, while other tests push its pages out of the
+// 128 MB of shared buffers. The walk of a meaning arm is such a scan, a bitmap heap scan of
+// embeddings, and two readings of one statement then differed there by a few blocks (INFRA-8556).
+// With io_combine_limit at 1 every read is one block, which no read stops short of and none hands
+// on: each block is counted when it is pinned or when its read starts, or, if another backend read
+// it first, when this read finds it valid (AsyncReadBuffers). A scan that runs to its end, as each
+// walk does into its sort, pins the same blocks as before, and the planner does not read the
+// setting.
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
