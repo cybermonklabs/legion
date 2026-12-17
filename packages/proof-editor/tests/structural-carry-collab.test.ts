@@ -2867,9 +2867,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
 
 describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then replaces the item", () => {
   const LETTERS = "bcdfghjkmnp";
-  // Every page and the server read Alice's view as she replaced the item, with Bob's later edits
-  // she never saw: each letter of the word once, in order; his later Y once, where he typed one;
-  // each of his breaks she kept once, and none she deleted; and a break he put and undid nowhere.
+  // Every page and the server read Bob's view after his later edits, which Alice never saw, less
+  // the breaks she deleted: the word, each break she kept and his Y, where he typed one, exactly
+  // in that order, his Y in his authorship; a break he put and undid stands nowhere.
   for (let run = 1; run <= 120; run++) {
     test(`seed ${run}`, async () => {
       const pick = seeded(run);
@@ -2943,6 +2943,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
         };
         if (order === "the edit first") alicesWrites();
         bobsLater();
+        const expected = liveTokens(bob.doc, unitId).filter(({ id }) => !deleted.has(id));
         if (order === "the typing first") alicesWrites();
         if (delivery === "a reconnect") {
           room.sync();
@@ -2957,22 +2958,19 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
         await room.settle();
         expectConverged(room);
         const kept = breakIds.length - deleted.size;
-        const typedY = later !== "puts a break and undoes it";
+        const textFrom = (tokens: readonly Token[]) =>
+          tokens.map(({ letter }) => letter ?? "<hardbreak>").join("");
         const failures: string[] = [];
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
-          const text = textOf(elementById(doc, unitId));
-          const breaks = text.split("<hardbreak>").length - 1;
-          const letters = [...text.replaceAll("<hardbreak>", "")];
-          for (const letter of word) {
-            const reads = letters.filter((each) => each === letter).length;
-            if (reads !== 1) failures.push(`${text}: ${letter} reads ${reads}`);
+          const read = liveTokens(doc, unitId);
+          if (textFrom(read) !== textFrom(expected)) {
+            failures.push(`${textFrom(read)}, not ${textFrom(expected)}`);
           }
-          const ys = letters.filter((each) => each === "Y").length;
-          if (ys !== (typedY ? 1 : 0)) failures.push(`${text}: Y reads ${ys}`);
-          if (breaks !== kept)
-            failures.push(`${text}: ${breaks} breaks, not the ${kept} Alice kept`);
-          const order = letters.filter((each) => each !== "Y").join("");
-          if (order !== word) failures.push(`${text}: the word reads ${order}`);
+          for (const { letter, look } of read) {
+            if (letter === "Y" && !look.includes('"by":"human:bob"')) {
+              failures.push(`${textFrom(read)}: Y reads without Bob's authorship`);
+            }
+          }
         }
         const scenario = `${JSON.stringify(word)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}; Bob puts breaks at ${breakAts.join(", ")}, which every page has; Alice deletes ${deleted.size} of them, keeps ${kept}, and replaces the item by ${replaces}; Bob, unseen, ${later}`;
         expect(failures, scenario).toEqual([]);
@@ -3246,6 +3244,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly refusalFaults: readonly string[];
     /** Each such letter that the fit and its identity read differently as back or not. */
     readonly backDisagree: readonly string[];
+    /**
+     * In the run with nothing replaced, each seed letter its document and the checker read
+     * differently as gone or kept.
+     */
+    readonly goneDisagree: readonly string[];
     /** The looks of the letters typed by an edit y-prosemirror's diff wrote away from its caret. */
     readonly movedLooks: ReadonlySet<string>;
     /** How many letters of each character an edit the diff wrote away from its caret typed. */
@@ -4505,6 +4508,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
 
       // What each stated case let through, read from the server's document as it fits.
       const comebacks: string[] = [];
+      // The run with nothing replaced shows by its document which seed letters are gone.
+      const goneDisagree = (() => {
+        if (mode !== "no structural edit") return [];
+        const carolOf = new Map([...carolItems].map(([name, id]) => [id, name]));
+        const live = new Set(
+          liveTokens(room.server, unitId).map(
+            ({ id }) => sources.get(id) ?? carolRewriteIds.get(id) ?? carolOf.get(id) ?? id
+          )
+        );
+        return seedView.filter((each) => each.startsWith("o") && !live.has(each) !== gone(each));
+      })();
       const fitted = fits(liveTokens(room.server, unitId));
       for (const [index, slot] of slots.entries()) {
         if (fitted === undefined || slot?.named === undefined) continue;
@@ -4596,6 +4610,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         spareFaults,
         refusalFaults,
         backDisagree,
+        goneDisagree,
         movedLooks: new Set([...movedLetters].map((source) => looks.get(source) ?? "")),
         movedByLetter: tally([...movedLetters].map(letterOf)),
         fitsRead: (read) => fits(read) !== undefined,
@@ -4938,14 +4953,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   for (const run of [...runs, ...STATED.filter((each) => each > SEEDS)]) {
     test(`seed ${run}`, async () => {
       const head = await play(run, "the carry");
+      // Where the checker reads a letter gone or kept otherwise than the run with nothing
+      // replaced, the seed is judged against that run and main whatever its fit.
+      const bare = await play(run, "no structural edit");
       let verdict = "pass";
       let worse: string[] = [];
       let atMain: string[] = [];
       let familyRuns = 0;
       let familyLetters = 0;
       let damaged: string[] = [];
-      if (head.failures.length > 0) {
-        const bare = await play(run, "no structural edit");
+      if (head.failures.length > 0 || bare.goneDisagree.length > 0) {
         const main = await play(run, "main");
         atMain = asAtMain(head, main);
         // A failing look is the editor's own where the carry's run misses the trace on it by no
@@ -5069,6 +5086,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ...(familyLetters > 0 ? [`the borrowed looks excused ${familyLetters} letters`] : []),
         ...(head.backDisagree.length > 0
           ? [`the fit and identity read back differently: ${head.backDisagree.join(", ")}`]
+          : []),
+        ...(bare.goneDisagree.length > 0
+          ? [
+              `the run with nothing replaced and the checker read gone differently: ${bare.goneDisagree.join(", ")}`,
+            ]
           : []),
       ];
       expect(head.spareFaults, report.join("\n")).toEqual([]);
