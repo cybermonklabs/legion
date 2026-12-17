@@ -1417,7 +1417,7 @@ case "$transcript" in
 esac
 [ -s "$transcript" ] || fail "the implementer's transcript $transcript is missing or empty"
 pane_incarnation=$(claim_incarnation "$issue" implementer)
-cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code"
+cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code: $cc"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --session-id "$session" || fail "the implementer's claude was not started with --session-id $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 bridged "$cc" || fail "the implementer's claude (pid $cc) is not a child of legion claude-bridge; the pane's processes above it:"$'\n'"$(ancestry "$cc")"
@@ -1481,7 +1481,7 @@ pass
 # and no phase waits on them; its Stop hook is quiet for the same reason, which keeps the reminder
 # this proof measured in stop-hook-reminds-the-open-phase out of the way.
 begin claude-background-tasks
-cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code: $cc"
 declare -A background_env=()
 # read_environ fills the array in this shell, so it is called directly: a command substitution's
 # subshell would print its reason and drop the array. A read that fails prints why on this run's
@@ -1533,7 +1533,7 @@ until_true 300 "the relaunched implementer to register" issue_worker_live "$issu
 claim=$(implementer_claim)
 [ "$(jq -r .session <<<"$claim")" = "$session" ] || fail "the relaunch registered session $(jq -r .session <<<"$claim"), want $session"
 [ "$(jq -r .sessionFile <<<"$claim")" = "$transcript" ] || fail "the relaunch registered session file $(jq -r .sessionFile <<<"$claim"), want $transcript"
-cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code: $cc"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not started with --resume $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 [ "$(head -c "$size" "$transcript" | sha256sum)" = "$prefix" ] || fail "the transcript's first $size bytes changed across the relaunch"
