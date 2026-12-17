@@ -150,7 +150,7 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 func (r *WindowReconcile) readTeamMembers(ctx context.Context, repo windowRepo, team string, cost *windowPassCost) ([]string, error) {
 	org, slug, _ := strings.Cut(team, "/")
 	const query = `query($org:String!,$team:String!,$cursor:String){organization(login:$org){team(slug:$team){members(first:100,after:$cursor,membership:ALL){pageInfo{hasNextPage endCursor} nodes{login}}}}rateLimit{cost}}`
-	var members []string
+	members := []string{}
 	var cursor *string
 	for page := 1; ; page++ {
 		var data struct {
