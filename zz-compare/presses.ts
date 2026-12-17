@@ -40,9 +40,9 @@ export type Pressed<R> = { readonly result: R; readonly overrun?: undefined } | 
 
 /** The time bound of a press's own work, outside its whole-text reads, in seconds. */
 export const PRESS_SECONDS = 2;
-/** The whole-text reads a press may make: its time bound is `PRESS_SECONDS` plus this many times
- *  one read of its text. The newline key reads the text, each form it tries (at most four) and the
- *  text after a word typed at each. */
+/** The whole-text reads a press may make (`wholeReads`): a press that makes more fails, and its
+ *  time bound is `PRESS_SECONDS` plus this many times one read of its text. The newline key reads
+ *  the text, each form it tries (at most four) and the text after a word typed at each. */
 export const READS_PER_PRESS = 9;
 /** A press's child may hold this multiple of its peak during one read of the text, where that
  *  passes the script's fixed bound. A press child at rest holds about 0.3 GiB, and this multiple of
@@ -62,6 +62,94 @@ export function boundRule(mebibytes: number): string {
 /** A press's read and bounds in words, for a log line. */
 export function boundsInWords({ bound, read }: Measured): string {
   return `one read ${read.ms} ms at ${read.mebibytes} MiB, bounds ${bound.ms} ms and ${bound.mebibytes} MiB`;
+}
+
+/** micromark's `preprocess`, in its build and its `dev` build: every GFM read of a text calls it
+ *  once on that text, `fromMarkdown`'s and a read through micromark's own `parse` alike. */
+const PREPROCESS = /[\\/]micromark[\\/](?:dev[\\/])?lib[\\/]preprocess\.js$/;
+const PREPROCESS_DECLARATION = "export function preprocess()";
+/** The global through which each micromark loaded after `countWholeReads` hands over its texts. */
+const READ_HOOK = "zz-compare whole-text read";
+/** The micromark modules loaded through the hook. */
+let hooked = 0;
+/** The count of the press in flight (`wholeReads`): a read counts where its text is longer than
+ *  `over`, and its stack goes to `stacks` where they are kept. */
+let counting: { readonly over: number; reads: number; readonly stacks: string[] | undefined } | undefined;
+
+/** Makes this process count whole-text reads (`wholeReads`): each micromark loaded after this
+ *  call hands every text it reads to the count. A press child calls it before it loads the
+ *  checkout. */
+export function countWholeReads(): void {
+  (globalThis as Record<symbol, unknown>)[Symbol.for(READ_HOOK)] = (value: unknown) => {
+    if (counting === undefined || String(value).length <= counting.over) return;
+    counting.reads++;
+    counting.stacks?.push(new Error().stack ?? "");
+  };
+  Bun.plugin({
+    name: READ_HOOK,
+    setup(build) {
+      build.onLoad({ filter: PREPROCESS }, ({ path }) => {
+        const source = readFileSync(path, "utf8");
+        const at = source.indexOf(PREPROCESS_DECLARATION);
+        if (at === -1 || source.indexOf(PREPROCESS_DECLARATION, at + 1) !== -1) {
+          throw new Error(`${path}: \`${PREPROCESS_DECLARATION}\` occurs other than once`);
+        }
+        hooked++;
+        const contents = `${source.slice(0, at)}function uncounted()${source.slice(at + PREPROCESS_DECLARATION.length)}
+export function preprocess() {
+  const each = uncounted();
+  const read = globalThis[Symbol.for(${JSON.stringify(READ_HOOK)})];
+  return (value, encoding, end) => {
+    read(value);
+    return each(value, encoding, end);
+  };
+}
+`;
+        return { contents, loader: "js" };
+      });
+    },
+  });
+}
+
+/** Runs `run`, one press, and hands `counted` its whole-text GFM reads, as the application's own
+ *  count rows count them (`textarea-list-source-reading.test.ts`): each read of a text longer
+ *  than half of `text`, the pressed text; a line read alone is none. */
+export function wholeReads<T>(text: string, run: () => T, counted: (reads: number) => void): T {
+  return countReads(text, run, undefined, counted);
+}
+
+/** The stack of each whole-text GFM read `run` makes (`wholeReads`), innermost frame first. */
+export function wholeReadStacks(text: string, run: () => unknown): string[] {
+  const stacks: string[] = [];
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 100;
+  try {
+    countReads(text, run, stacks, () => {});
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+  return stacks;
+}
+
+function countReads<T>(text: string, run: () => T, stacks: string[] | undefined, counted: (reads: number) => void): T {
+  if (hooked === 0) throw new Error("no micromark was loaded through the whole-text read count (countWholeReads)");
+  if (counting !== undefined) throw new Error("a whole-text read count started inside another");
+  const count = { over: text.length / 2, reads: 0, stacks };
+  counting = count;
+  try {
+    return run();
+  } finally {
+    counting = undefined;
+    counted(count.reads);
+  }
+}
+
+/** The most whole-text reads one press made, and how many presses made each number, fewest
+ *  first. */
+export function readTally(reads: Iterable<number>): { readonly max: number; readonly distribution: Readonly<Record<string, number>> } {
+  const counts = new Map<number, number>();
+  for (const each of reads) counts.set(each, (counts.get(each) ?? 0) + 1);
+  return { distribution: Object.fromEntries([...counts].sort(([a], [b]) => a - b)), max: Math.max(0, ...counts.keys()) };
 }
 
 function tenths(value: number): number {

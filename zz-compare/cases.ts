@@ -1846,6 +1846,42 @@ export function linkCrossingTexts(): TextSpec[] {
   return texts;
 }
 
+/** The holders of `escapeScaleTexts`: the kind, the holder's name, the item's lead up to its words
+ *  and the lead of a later line of its words. */
+const ESCAPE_SCALE_HOLDERS: readonly (readonly [Kind, string, string, string])[] = [
+  ["bullet", "top", "- ", "  "],
+  ["numbered", "top", "1. ", "   "],
+  ["bullet", "quote", "> - ", ">   "],
+];
+
+/** The escape-scale family, where a split puts escapes in before lines it moves into the new
+ *  item's words: `openings-<n>`, an item's words `a b` going on over n lines that each open with a
+ *  number, `2)` and `3.` in turn, which GFM reads as words under a paragraph's first line and as a
+ *  list item opening one; and `table-<n>`, the words `a | x | y` over n table lines, a header row
+ *  `-|-` that reads as a delimiter row too, its delimiter row `-|-` and body rows `1 | 2`, which
+ *  GFM reads as a table under the words of three cells and would read as one with the new item's
+ *  `x | y`. Each at 3 lines in each holder (`ESCAPE_SCALE_HOLDERS`), and at 1,000 lines and at 300
+ *  table lines in a bullet, with Enter at every caret of the marker line's words (`exactCarets`). */
+export function escapeScaleTexts(): TextSpec[] {
+  const openings = (count: number) => Array.from({ length: count }, (_, index) => (index % 2 === 0 ? "2) x" : "3. x"));
+  const table = (count: number) => ["-|-", "-|-", ...Array.from({ length: count - 2 }, () => "1 | 2")];
+  const text = (holder: number, name: string, words: string, lines: readonly string[]): TextSpec => {
+    const [kind, place, lead, later] = ESCAPE_SCALE_HOLDERS[holder];
+    return {
+      exactCarets: Array.from({ length: words.length + 1 }, (_, index) => lead.length + index),
+      id: `${kind}/escape-scale/${place}-${name}`,
+      kind,
+      shape: "escape-scale",
+      text: `${lead}${words}${lines.map((line) => `\n${later}${line}`).join("")}`,
+    };
+  };
+  return [
+    ...ESCAPE_SCALE_HOLDERS.flatMap((_, holder) => [text(holder, "openings-3", "a b", openings(3)), text(holder, "table-3", "a | x | y", table(3))]),
+    text(0, "openings-1000", "a b", openings(1000)),
+    text(0, "table-300", "a | x | y", table(300)),
+  ];
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -2457,7 +2493,7 @@ export function generateTexts(): TextSpec[] {
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
   texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts(), ...markSplitTexts());
-  texts.push(...markFamilyTexts(), ...tabAuditTexts(), ...linkCrossingTexts());
+  texts.push(...markFamilyTexts(), ...tabAuditTexts(), ...linkCrossingTexts(), ...escapeScaleTexts());
   return texts;
 }
 
@@ -2967,7 +3003,8 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const markFamily = plans.findIndex(({ spec }) => spec.id.includes("/mark-family/"));
   const tabAudit = plans.findIndex(({ spec }) => spec.id.includes("/tab-audit/"));
   const linkCrossing = plans.findIndex(({ spec }) => spec.id.includes("/link-crossing/"));
-  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily, tabAudit, linkCrossing];
+  const escapeScale = plans.findIndex(({ spec }) => spec.id.includes("/escape-scale/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily, tabAudit, linkCrossing, escapeScale];
   if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
   const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {

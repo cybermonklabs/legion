@@ -79,6 +79,7 @@ import {
   type EditorItem,
   editorItems,
   editorPlaceOf,
+  type Helper,
   loadEditor,
   loadHelper,
   type MarksEditor,
@@ -117,7 +118,7 @@ import {
   UNNEEDED_RESPELLING,
 } from "./named.ts";
 import { boxEmptySinkColumns, type DropJudgment, dropJudgment, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, type RespellingJudgment, respellingJudgment } from "./noop.ts";
-import { boundRule, boundsInWords, type Overran, type Overrun, PRESS_CHILD, PressChild, servePresses, type TimeAndMemory } from "./presses.ts";
+import { boundRule, boundsInWords, countWholeReads, type Overran, type Overrun, PRESS_CHILD, PressChild, READS_PER_PRESS, readTally, servePresses, type TimeAndMemory, wholeReads } from "./presses.ts";
 import {
   type BoxConduct,
   holdsShapesAndPaths,
@@ -305,8 +306,16 @@ function htmlFirstOf(items: readonly EditorItem[]): number[] {
   return items.flatMap((each, index) => (each.htmlOnly ? [index] : []));
 }
 
-/** The textarea's key (`KeyPressed`) and the words typed after it. */
-interface TextareaPress extends KeyPressed {
+/** The textarea's key (`KeyPressed`) and the whole-text GFM reads of the helper's call of it
+ *  (`wholeReads`), the box's own call through its key handler left out. The box keeps its last
+ *  readings, and the press child makes a text's cases one after another, so a key can find its
+ *  text read by the press before it and count one read fewer than on a fresh text. */
+interface KeyRead extends KeyPressed {
+  readonly reads: number;
+}
+
+/** The textarea's key (`KeyRead`) and the words typed after it. */
+interface TextareaPress extends KeyRead {
   /** For Enter and a caret Tab or Shift+Tab whose key changed both the textarea's text and the
    *  editor's document (`typedStage`), `text` with the word shapes of that caret (`shapesAt`) put
    *  in there along each path (`TYPING_PATHS`), each from `text` and the caret afresh; undefined
@@ -497,7 +506,7 @@ type CollectedRecord = ValidationRecord | TextRecord | CaseRecord | HangRecord;
 /** One textarea press in collect's press child: a case's key (`textareaKey`), or one word shape
  *  typed along every path (`Typing.type`). */
 type TextareaPressing = { readonly key: Key; readonly from: number; readonly to?: number } | { readonly caret: number; readonly words: string };
-type TextareaPressed = KeyPressed | readonly PathTyped[];
+type TextareaPressed = KeyRead | readonly PathTyped[];
 
 // SHARDS=4 collections share a compare Job's 22Gi container (jobs/launch.sh), which their whole-set
 // run filled to 19.61 GiB with the presses inside them; their four press children hold about 0.3 GiB
@@ -506,13 +515,28 @@ type TextareaPressed = KeyPressed | readonly PathTyped[];
 const PRESS_MEBIBYTES = 512;
 
 /** collect's press child: the checkout's helper (with the hang control's key where HANG_PRESS
- *  named a press) and its box, pressed as collect would press them in its own process. */
+ *  named a press) and its box, pressed as collect would press them in its own process, each key's
+ *  whole-text reads counted (`KeyRead`). */
 async function textareaPress({ hang, root }: { readonly hang?: { readonly text: string; readonly caret: number }; readonly root: string }) {
   const loaded = await loadHelper(root);
   const helper = hang === undefined ? loaded : { ...loaded, listNewlineEdit: hangingKey(loaded.listNewlineEdit, hang.text, hang.caret) };
   const typing = await openTyping(Bun.resolveSync("happy-dom", join(root, "packages", "proof-editor")), helper);
-  return (text: string, each: TextareaPressing): TextareaPressed =>
-    "key" in each ? textareaKey(helper, typing, text, each.key, each.from, each.to) : typing.type(text, each.caret, each.words);
+  let reads = 0;
+  const counted = <A extends unknown[], R>(key: (text: string, ...rest: A) => R) => (text: string, ...rest: A): R =>
+    wholeReads(text, () => key(text, ...rest), (made) => {
+      reads = made;
+    });
+  const keys: Helper = {
+    ...helper,
+    listNewlineEdit: counted(helper.listNewlineEdit),
+    listSelectionTabEdit: counted(helper.listSelectionTabEdit),
+    listTabEdit: counted(helper.listTabEdit),
+  };
+  return (text: string, each: TextareaPressing): TextareaPressed => {
+    if (!("key" in each)) return typing.type(text, each.caret, each.words);
+    reads = 0;
+    return { ...textareaKey(keys, typing, text, each.key, each.from, each.to), reads };
+  };
 }
 
 const validationFiles = ["enter-blank-stored.jsonl", "enter-task-stored.jsonl"];
@@ -721,7 +745,7 @@ async function collect(args: Args) {
         records.push(overrun({ from, stage: "key", to }, keyed));
         continue;
       }
-      const key = keyed.result as KeyPressed;
+      const key = keyed.result as KeyRead;
       const caret = key.caretAfterKey;
       const above = newItemAbove(spec.text, items, each, key, readers.parse);
       // The word shapes go in only where the key changed both the textarea's text and the
@@ -838,8 +862,9 @@ async function collect(args: Args) {
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   const hangs = records.filter((record): record is HangRecord => record.type === "hang");
   const overran = hangs.map((hang) => `case ${hang.id} ${hang.class}: ${boundsInWords(hang)}`).join("; ");
+  const tally = readTally(records.flatMap((record) => (record.type === "case" ? [record.textarea.reads] : [])));
   console.log(
-    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts)${hangs.length > 0 ? `, ${hangs.length} more over a bound (${overran}; ${boundRule(PRESS_MEBIBYTES)})` : ""}, ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
+    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts)${hangs.length > 0 ? `, ${hangs.length} more over a bound (${overran}; ${boundRule(PRESS_MEBIBYTES)})` : ""}, whole-text reads of a key at most ${tally.max} ${JSON.stringify(tally.distribution)}, ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
   );
 }
 
@@ -2328,6 +2353,16 @@ async function compare(args: Args) {
     }
   }
   const unnamed = failed + uncompared + hangs.length;
+  // A key press over `READS_PER_PRESS` whole-text reads fails the gate apart from the unnamed
+  // differing cases, so a control's failing gate still needs a differing case of its own.
+  const keyReads = readTally(cases.map((each) => each.textarea.reads));
+  const overRead = cases.filter((each) => each.textarea.reads > READS_PER_PRESS);
+  say(`READS: whole-text GFM reads of a case's key press at most ${keyReads.max} ${JSON.stringify(keyReads.distribution)}; ${overRead.length} over ${READS_PER_PRESS}`);
+  for (const { id, key, place, scope, text, textId, textarea } of overRead) {
+    const [from, to] = textarea.range;
+    say(`  too-many-reads: case ${id} ${textId} ${key} ${scope} ${place}, the key ${from === to ? `at ${from}` : `over ${from}..${to}`} of ${JSON.stringify(text)}; ${textarea.reads} reads`);
+  }
+  const overReadWords = overRead.length > 0 ? [`${overRead.length} key presses over ${READS_PER_PRESS} whole-text reads`] : [];
   // And it passes only on the whole generated set, each case once (`coverage`).
   const covered = coverage(readers, texts, cases, hangs);
   say(covered.line);
@@ -2338,13 +2373,13 @@ async function compare(args: Args) {
   let gate: string;
   let status: number;
   if (covered.errors.length > 0 || (!args.partial && covered.missing.length > 0)) {
-    gate = `GATE: FAIL (${unnamed} unnamed differing cases; coverage: ${[...covered.errors, ...(args.partial ? [] : covered.missing)].join("; ")})`;
+    gate = `GATE: FAIL (${[`${unnamed} unnamed differing cases`, ...overReadWords, `coverage: ${[...covered.errors, ...(args.partial ? [] : covered.missing)].join("; ")}`].join("; ")})`;
     status = 1;
   } else if (args.partial) {
-    gate = `GATE: PARTIAL (${covered.missing.join("; ") || "no case missing, but --partial never passes"}; ${unnamed} unnamed differing cases among those compared)`;
-    status = unnamed > 0 ? 1 : 3;
-  } else if (unnamed > 0) {
-    gate = `GATE: FAIL (${unnamed} unnamed differing cases)`;
+    gate = `GATE: PARTIAL (${[covered.missing.join("; ") || "no case missing, but --partial never passes", ...overReadWords, `${unnamed} unnamed differing cases among those compared`].join("; ")})`;
+    status = unnamed > 0 || overRead.length > 0 ? 1 : 3;
+  } else if (unnamed > 0 || overRead.length > 0) {
+    gate = `GATE: FAIL (${[`${unnamed} unnamed differing cases`, ...overReadWords].join("; ")})`;
     status = 1;
   } else {
     gate = "GATE: PASS";
@@ -2478,6 +2513,7 @@ function coverage(
 }
 
 if (process.argv[2] === PRESS_CHILD) {
+  countWholeReads();
   const child: Parameters<typeof textareaPress>[0] = JSON.parse(process.argv[3]);
   await servePresses(await textareaPress(child), (await loadReaders(child.root)).parse);
 } else {

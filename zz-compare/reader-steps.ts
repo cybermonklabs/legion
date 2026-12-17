@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as TypeScript from "typescript";
-import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typescript";
+import type { Block, CallExpression, ExpressionStatement, FunctionDeclaration, IfStatement, Node, ReturnStatement, SourceFile, Statement } from "typescript";
 import { type CaseSpec, generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet, type TextPlan } from "./cases.ts";
 import { type CensusText, frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
 import { hangingKey, hangPressNamed } from "./hang-key.ts";
-import { boundRule, type Overrun, PRESS_CHILD, PressChild, servePresses, type TimeAndMemory } from "./presses.ts";
+import { boundRule, countWholeReads, type Overrun, PRESS_CHILD, PressChild, READS_PER_PRESS, readTally, servePresses, type TimeAndMemory, wholeReads, wholeReadStacks } from "./presses.ts";
 
 const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json> | --slice <i>/<n>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
@@ -14,7 +14,11 @@ const KEY = "textarea-list-newline.ts";
 const EMPTY = "textarea-list-newline-empty.ts";
 const INTENT = "textarea-list-newline-intent.ts";
 const FORMS = "textarea-list-newline-forms.ts";
-const SEAM_MODULES = [KEY, EMPTY, INTENT, FORMS] as const;
+const BOX_READING = "textarea-list-box-reading.ts";
+const BYTES = "textarea-list-newline-bytes.ts";
+const RUNS = "textarea-list-newline-runs.ts";
+const ESCAPES = "textarea-list-newline-escapes.ts";
+const SEAM_MODULES = [KEY, EMPTY, INTENT, FORMS, BOX_READING, BYTES, RUNS, ESCAPES] as const;
 const OBSERVER = "__readerCensus";
 // The own-line form is the plain form written with the new marker on a line of its own, and its
 // blank-line forms take their names after `OWN_LINE`, so each counts as the form it is.
@@ -244,6 +248,33 @@ class CopySource {
     return node;
   }
 
+  /** The seam `source` among the module's own statements. */
+  statement(source: string, name: string): Statement {
+    const signature = this.signature(source);
+    const node = this.one(this.file.statements.filter((each) => this.signature(each.getText(this.file)) === signature), name);
+    this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
+    return node;
+  }
+
+  /** The seam `source`, an expression, inside `root`. */
+  expression(root: Node, source: string, name: string): Node {
+    const expected = (this.ts.createSourceFile("seam.ts", source, this.ts.ScriptTarget.Latest, true).statements[0] as ExpressionStatement).expression;
+    const signature = this.signature(source);
+    const node = this.one(this.nodes(root).filter((each) => each.kind === expected.kind && this.signature(each.getText(this.file)) === signature), name);
+    this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
+    return node;
+  }
+
+  /** The call of `callee` inside `root`, whose arguments a seam does not pin. */
+  call(root: Node, callee: string, name: string): CallExpression {
+    const node = this.one(
+      this.nodes(root).filter((each): each is CallExpression => this.ts.isCallExpression(each) && each.expression.getText(this.file) === callee),
+      name
+    );
+    this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
+    return node;
+  }
+
   markReturn(node: Node, observation: string): void {
     const returned = this.one(this.ownReturns(node), "the observed return");
     const value = returned.expression;
@@ -251,9 +282,13 @@ class CopySource {
     this.replace(value, `(${OBSERVER}.${observation}, ${value.getText(this.file)})`);
   }
 
-  enter(fn: FunctionDeclaration, observation: string): void {
-    const at = fn.body!.getStart(this.file) + 1;
+  enter(block: Block, observation: string): void {
+    const at = block.getStart(this.file) + 1;
     this.patches.push({ end: at, start: at, text: `\n${OBSERVER}.${observation};` });
+  }
+
+  after(node: Node, text: string): void {
+    this.patches.push({ end: node.getEnd(), start: node.getEnd(), text });
   }
 
   replace(node: Node, text: string): void {
@@ -315,10 +350,80 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     formNames.push(...names(source.fn("blankForms", 2)));
     return false;
   }
+  // A person's press after typing finds no reading of its text kept, so the copy forgets what it
+  // keeps between presses before each press (`forget`) and counts its reads from none.
+  if (base === BOX_READING) {
+    const kept = [
+      source.statement("const readings = new Map<string, Reading>();", "kept readings"),
+      source.statement("let lastChainLines: ReadonlyMap<string, boolean> = new Map();", "last chain lines"),
+    ];
+    source.after(kept[0].getEnd() > kept[1].getEnd() ? kept[0] : kept[1], `\n${OBSERVER}.kept(() => {\n  readings.clear();\n  lastChainLines = new Map();\n});`);
+    return true;
+  }
+  if (base === BYTES) {
+    const words = source.statement(
+      "let lastWords: | { readonly text: string; readonly from: number; readonly to: number; readonly bytes: readonly WordByte[]; } | undefined;",
+      "last cut words"
+    );
+    source.after(words, `\n${OBSERVER}.kept(() => {\n  lastWords = undefined;\n});`);
+    return true;
+  }
+  // The check reads every mark put back that the pairing arithmetic (`mayReadAlike`) does not read
+  // otherwise in one GFM read (`readsAlikeTogether`), or one read each where that read has no
+  // paragraph to put them in; each mark the arithmetic reads alike that GFM reads otherwise is an
+  // error of the arithmetic.
+  if (base === RUNS) {
+    const pairing = source.fn("mayReadAlike", 5);
+    source.enter(pairing.body!, "pairing()");
+    const alike = source.seam(pairing, `if (now !== undefined && readsSameCells(before, cellsRead(chars, now, after), changed)) {
+      alike.add(mark);
+    }`, "the pairing reads a mark put back alike") as IfStatement;
+    source.enter(alike.thenStatement as Block, "pairedAlike(mark)");
+    const together = source.fn("readsAlikeTogether", 3);
+    const some = source.call(together.body!, "starts.some", "the judgment of each mark put back");
+    const judge = some.arguments[0];
+    if (some.arguments.length !== 1 || !source.ts.isArrowFunction(judge) || judge.parameters.map((each) => each.getText(source.file)).join(", ") !== "start, index") {
+      throw new SetupError(`${source.path}: readsAlikeTogether: the judgment of each mark put back takes other than one (start, index) callback`);
+    }
+    source.replace(judge, `${OBSERVER}.eachTogether(${judge.getText(source.file)})`);
+    const needed = source.fn("changesNeeded", 3);
+    source.seam(needed, "const confirmed = [...backs].filter(([mark]) => unsure === undefined || unsure.has(mark));", "the marks put back to read");
+    const read = source.expression(needed, "readsAlikeTogether(written, at, runs, confirmed.map(([, back]) => back))", "the one read of the marks put back");
+    source.replace(read, `${OBSERVER}.judgeTogether(written, confirmed, () => ${read.getText(source.file)})`);
+    const alone = source.seam(needed, `for (const [, back] of confirmed) {
+      const own = written
+        .split("")
+        .map((char, offset) => (back.has(offset) ? otherDelimiter(char) : char))
+        .join("");
+      if (readsAlike(own)) return false;
+    }`, "the read of each mark put back alone");
+    const each = source.seam(needed, "if (readsAlike(own)) return false;", "the read of a mark put back alone") as IfStatement;
+    if (each.getStart(source.file) < alone.getStart(source.file) || each.getEnd() > alone.getEnd()) {
+      throw new SetupError(`${source.path}: changesNeeded: the read of a mark put back alone stands outside its loop`);
+    }
+    source.replace(each.expression, `${OBSERVER}.confirmAlone(back, own, ${each.expression.getText(source.file)})`);
+    return true;
+  }
+  // The key puts the openers of the item's paragraph lines in at once where one GFM read of them
+  // agrees with its rule (`batchedOpeningEscapes`), and judges them one after another where that
+  // read disagrees, a failure, or has nothing to judge by, which is no failure.
+  if (base === ESCAPES) {
+    const batched = source.fn("batchedOpeningEscapes", 8);
+    source.enter(batched.body!, "openingBatch()");
+    source.markReturn(source.seam(batched, "if (takes !== chosen.has(plain.words)) return undefined;", "the read disagrees"), "openingsDisagree()");
+    const escapes = source.fn("paragraphOpeningEscapes", 1);
+    const order = source.seam(escapes, `return (
+      batchedOpeningEscapes(text, context, tagAt, edits, caret) ??
+      sequentialOpeningEscapes(text, context, tagAt, edits, caret)
+    );`, "the openers one after another where the batch gives none");
+    const sequential = source.call(order, "sequentialOpeningEscapes", "the openers one after another");
+    source.replace(sequential, `${OBSERVER}.openingsAlone(() => ${sequential.getText(source.file)})`);
+    return true;
+  }
   if (base !== INTENT) return false;
   const checked = source.fn("checkedNewline", 4);
   source.seam(checked, "const { intent } = plan;", "before-derived intent");
-  source.enter(checked, "intent(plan.intent)");
+  source.enter(checked.body!, "intent(plan.intent)");
   formNames.push(...names(checked));
   source.one(
     source.nodes(checked.body).filter((node) => source.ts.isTemplateExpression(node) && node.head.text === OWN_LINE),
@@ -354,12 +459,15 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
   const refusal = source.fn("refusal", 7);
-  // A plan that misplaces a block takes no refusal: the key throws `unlisted`'s error, whose own
-  // observation then names this guard.
-  source.markReturn(source.seam(refusal, "if (failed.some(({ failure }) => failure.misplaced)) return undefined;", "misplaced plan"), 'guard("misplaced plan", failed)');
+  // A plan that misplaces a block takes no refusal but a removal's held code: the key throws
+  // `unlisted`'s error, whose own observation then names this guard.
+  source.seam(refusal, "const heldCode = empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at));", "held code");
+  source.markReturn(source.seam(refusal, `if (failed.some(({ failure }) => failure.misplaced) && !(intent.kind === "remove" && heldCode)) {
+    return undefined;
+  }`, "misplaced plan"), 'guard("misplaced plan", failed)');
   for (const [guard, path] of [
     ['if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";', "X3"],
-    ['if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";', "X4"],
+    ['if (heldCode) return "heldCode";', "X4"],
     ['if (failed.every(({ failure }) => failure.keptTabBox)) return "keptTabBox";', R2_KEPT_BYTES],
     ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "laterBlock";', "X1"],
     [
@@ -378,7 +486,7 @@ function instrument(source: CopySource, formNames: string[]): boolean {
   source.last(refusal, "return undefined;", "no named refusal");
   const unlisted = source.fn("unlisted", 1);
   source.seam(unlisted, "const report = JSON.stringify({ caret, failures, intent, text });", "unlisted failure payload");
-  source.enter(unlisted, 'note("unlisted", { intent, failures })');
+  source.enter(unlisted.body!, 'note("unlisted", { intent, failures })');
   return true;
 }
 
@@ -387,13 +495,69 @@ interface Trace {
   readonly events: readonly { readonly path: string; readonly details?: unknown }[];
 }
 
+/** What a copied press's batched reads did: the marks put back that the pairing arithmetic reads
+ *  alike and GFM read (`confirmReads`), each of them that GFM reads otherwise, with the text the
+ *  mark put back writes (`confirmDisagreements`, errors of the arithmetic), the reads of the marks
+ *  put back that gave no answer, so each was read alone (`respellingBatchFallbacks`), and the
+ *  openers of paragraph lines judged one after another where one read of them disagreed with the
+ *  rule (`escapeFallbacks`, failures) or had nothing to judge by (`escapeBatchNotApplicable`). */
+interface Checks {
+  readonly confirmReads: number;
+  readonly confirmDisagreements: readonly { readonly mark: number; readonly own: string }[];
+  readonly respellingBatchFallbacks: number;
+  readonly escapeFallbacks: number;
+  readonly escapeBatchNotApplicable: number;
+}
+
 // A guard that returns no refusal is no terminal path of its own: it names itself in the next
-// observation, the throw's `unlisted`.
+// observation, the throw's `unlisted`. The batched reads of a press are its own, whichever trace
+// is current.
 const OBSERVER_SOURCE = `
 let trace: { intent?: unknown; events: { path: string; details?: unknown }[] } = { events: [] };
 let pending: { guard: string; guarded: unknown } | undefined;
-export function reset() { trace = { events: [] }; pending = undefined; }
+let paired = new Set<number>();
+let together: { written: string; marks: number[]; backs: Set<number>[] } | undefined;
+let disagreed = false;
+const fresh = () => ({ confirmReads: 0, confirmDisagreements: [] as { mark: number; own: string }[], respellingBatchFallbacks: 0, escapeFallbacks: 0, escapeBatchNotApplicable: 0 });
+let checks = fresh();
+const keeps: (() => void)[] = [];
+export function reset() { trace = { events: [] }; pending = undefined; paired = new Set(); together = undefined; checks = fresh(); }
 export function take() { return trace; }
+export function checked() { return checks; }
+export function kept(clear: () => void) { keeps.push(clear); }
+export function forget() { for (const clear of keeps) clear(); }
+export function pairing() { paired = new Set(); }
+export function pairedAlike(mark: number) { paired.add(mark); }
+function confirm(mark: number, alike: boolean, own: () => string) {
+  if (!paired.has(mark)) return;
+  checks.confirmReads++;
+  if (!alike) checks.confirmDisagreements.push({ mark, own: own() });
+}
+export function judgeTogether<T>(written: string, confirmed: [number, Set<number>][], read: () => T): T {
+  together = { backs: confirmed.map(([, back]) => back), marks: confirmed.map(([mark]) => mark), written };
+  const answer = read();
+  if (answer === undefined) checks.respellingBatchFallbacks++;
+  return answer;
+}
+export function eachTogether(judge: (start: number, index: number) => boolean) {
+  return (start: number, index: number) => {
+    const alike = judge(start, index);
+    const { backs, marks, written } = together!;
+    confirm(marks[index], alike, () => written.replace(/[*_]/g, (char, offset) => (backs[index].has(offset) ? (char === "*" ? "_" : "*") : char)));
+    return alike;
+  };
+}
+export function confirmAlone(back: Set<number>, own: string, alike: boolean) {
+  confirm(together!.marks[together!.backs.indexOf(back)], alike, () => own);
+  return alike;
+}
+export function openingBatch() { disagreed = false; }
+export function openingsDisagree() { disagreed = true; }
+export function openingsAlone<T>(run: () => T): T {
+  if (disagreed) checks.escapeFallbacks++;
+  else checks.escapeBatchNotApplicable++;
+  return run();
+}
 export function intent(value: unknown) { trace.intent = value; }
 export function guard(name: string, guarded: unknown) { pending = { guard: name, guarded }; }
 export function note(path: string, details?: unknown) {
@@ -465,11 +629,51 @@ interface SetOverrun {
   readonly bound: TimeAndMemory;
 }
 
-/** One census press: both keys' outcomes and the copy's trace. */
+/** An Enter row whose copied press made more than `READS_PER_PRESS` whole-text GFM reads, and
+ *  where it made each, the key's own calls that led to it (`readSite`). */
+interface OverRead {
+  readonly caseId: number;
+  readonly textId: string;
+  readonly text: string;
+  readonly caret: number;
+  readonly key: "Enter";
+  readonly reads: number;
+  readonly sites: readonly string[];
+}
+
+/** A mark put back that the pairing arithmetic of an Enter row's copied press reads alike and
+ *  GFM reads otherwise (`Checks`): the mark, by the check's number for it, and the text with it put
+ *  back. */
+interface Disagreement {
+  readonly caseId: number;
+  readonly textId: string;
+  readonly text: string;
+  readonly caret: number;
+  readonly key: "Enter";
+  readonly mark: number;
+  readonly own: string;
+}
+
+/** An Enter row and how many times its copied press did one of the things `Checks` counts; the
+ *  text is in the output's `texts`. */
+interface PressCount {
+  readonly caseId: number;
+  readonly textId: string;
+  readonly caret: number;
+  readonly key: "Enter";
+  readonly count: number;
+}
+
+/** One census press: both keys' outcomes, the copy's trace, its whole-text GFM reads
+ *  (`wholeReads`), where it made each where they pass `READS_PER_PRESS`, and what its batched
+ *  reads did (`Checks`). */
 interface CensusPressed {
   readonly actual: Outcome;
   readonly copied: Outcome;
   readonly trace: Trace;
+  readonly reads: number;
+  readonly sites?: readonly string[];
+  readonly checks: Checks;
 }
 
 /** The modules the press child imports, the checkout's GFM parser it reads each text with, and
@@ -498,17 +702,38 @@ function invoke(key: Key, text: string, caret: number): Outcome {
   }
 }
 
-/** The census's press, made in its press child: the real key, then the copied key, traced. */
+/** The innermost of the copied key's calls in `stack`, a read's, as `function (module) < caller
+ *  (module) < …`: the copy's line numbers are its patched source's, so they are left out. */
+function readSite(stack: string, copy: string): string {
+  const calls = stack.split("\n").flatMap((line) => {
+    const frame = /^\s*at (?:(.+?) \()?(.+?):\d+:\d+\)?$/.exec(line);
+    return frame === null || dirname(frame[2]) !== copy ? [] : [`${frame[1] ?? "<anonymous>"} (${basename(frame[2])})`];
+  });
+  return calls.slice(0, 6).join(" < ");
+}
+
+/** The census's press, made in its press child: the real key, then the copied key, traced and its
+ *  whole-text reads counted, with nothing it kept from the press before (`forget`). A press over
+ *  `READS_PER_PRESS` is made once more so, which reads the same, to find where it made each read. */
 async function censusPress({ hang, observer: observerPath, real: realPath, shadow: shadowPath }: CensusChild) {
   const real: { listNewlineEdit: Key } = await import(realPath);
   const shadow: { listNewlineEdit: Key } = await import(shadowPath);
-  const observer: { reset(): void; take(): Trace } = await import(observerPath);
+  const observer: { reset(): void; forget(): void; take(): Trace; checked(): Checks } = await import(observerPath);
   const key = hang === undefined ? real.listNewlineEdit : hangingKey(real.listNewlineEdit, hang.text, hang.caret);
   return (text: string, caret: number): CensusPressed => {
     const actual = invoke(key, text, caret);
     observer.reset();
-    const copied = invoke(shadow.listNewlineEdit, text, caret);
-    return { actual, copied, trace: observer.take() };
+    observer.forget();
+    let reads = 0;
+    const copied = wholeReads(text, () => invoke(shadow.listNewlineEdit, text, caret), (counted) => {
+      reads = counted;
+    });
+    const pressed = { actual, checks: observer.checked(), copied, reads, trace: observer.take() };
+    if (reads <= READS_PER_PRESS) return pressed;
+    observer.reset();
+    observer.forget();
+    const stacks = wholeReadStacks(text, () => invoke(shadow.listNewlineEdit, text, caret));
+    return { ...pressed, sites: stacks.map((stack) => readSite(stack, dirname(shadowPath))) };
   };
 }
 
@@ -518,6 +743,11 @@ async function censusRead({ fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfm
   const { gfm } = await import(gfmPath);
   const { gfmFromMarkdown } = await import(gfmTreePath);
   return (text: string): unknown => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+}
+
+/** How many presses `presses` holds, and how many times they did what it counts in all. */
+function total(presses: readonly PressCount[]): { readonly presses: number; readonly times: number } {
+  return { presses: presses.length, times: presses.reduce((sum, { count }) => sum + count, 0) };
 }
 
 /** A throw message keeps its fixed prefix: the key's unlisted report appends a JSON case after it. */
@@ -676,6 +906,13 @@ async function census(args: Args) {
     const errors: unknown[] = [];
     const shadowMismatches: CaseEvidence[] = [];
     const hangs: SetOverrun[] = [];
+    const pressReads: number[] = [];
+    const tooManyReads: OverRead[] = [];
+    let confirmReads = 0;
+    const confirmDisagreements: Disagreement[] = [];
+    const respellingBatchFallbacks: PressCount[] = [];
+    const escapeFallbacks: (PressCount & { readonly text: string })[] = [];
+    const escapeBatchNotApplicable: PressCount[] = [];
     const processed = { enterRows: 0, realCalls: 0, shadowCalls: 0, texts: 0 };
     const inputs = createHash("sha256");
     for (const plan of selected) {
@@ -712,7 +949,16 @@ async function census(args: Args) {
           processed.enterRows++;
           continue;
         }
-        const { actual, copied, trace } = pressed.result;
+        const { actual, checks, copied, reads, sites, trace } = pressed.result;
+        const row = { caret, caseId: spec.id, key: "Enter" as const, text: plan.spec.text, textId: plan.spec.id };
+        const counted = { caret, caseId: spec.id, key: "Enter" as const, textId: plan.spec.id };
+        pressReads.push(reads);
+        if (reads > READS_PER_PRESS) tooManyReads.push({ ...row, reads, sites: sites ?? [] });
+        confirmReads += checks.confirmReads;
+        for (const { mark, own } of checks.confirmDisagreements) confirmDisagreements.push({ ...row, mark, own });
+        if (checks.respellingBatchFallbacks > 0) respellingBatchFallbacks.push({ ...counted, count: checks.respellingBatchFallbacks });
+        if (checks.escapeFallbacks > 0) escapeFallbacks.push({ ...row, count: checks.escapeFallbacks });
+        if (checks.escapeBatchNotApplicable > 0) escapeBatchNotApplicable.push({ ...counted, count: checks.escapeBatchNotApplicable });
         processed.realCalls++;
         processed.shadowCalls++;
         const reasons: string[] = [];
@@ -758,7 +1004,12 @@ async function census(args: Args) {
       ...(unlisted.length > 0 ? ["unlisted"] : []),
       ...(shadowMismatches.length > 0 ? ["shadow-mismatch"] : []),
       ...(hangs.length > 0 ? ["hangs"] : []),
+      ...(tooManyReads.length > 0 ? ["too-many-reads"] : []),
+      ...(confirmDisagreements.length > 0 ? ["confirm-disagreements"] : []),
+      ...(escapeFallbacks.length > 0 ? ["escape-fallbacks"] : []),
     ];
+    const reads = { bound: READS_PER_PRESS, ...readTally(pressReads) };
+    const batched = { confirmDisagreements, confirmReads, escapeBatchNotApplicable, escapeFallbacks, respellingBatchFallbacks };
     const coverage = {
       all: { enterRows: enterRows(set.plans), texts: generated.length },
       errors: coverageErrors,
@@ -803,6 +1054,7 @@ async function census(args: Args) {
         }
       }
       return {
+        ...batched,
         corpus,
         counts: { enter: processed.enterRows, ...counts },
         coverage,
@@ -815,10 +1067,12 @@ async function census(args: Args) {
         mode: partial ? "PARTIAL" : "FULL",
         pathCodes: PATH_CODES,
         provenance,
+        reads,
         schema: `newline-key-census-set${args.set}-v192` as const,
         shadowMismatches,
         slice: args.slice ?? null,
         texts: textPaths,
+        tooManyReads,
         unlisted: facts,
         unlistedBySource: Object.fromEntries([...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([source, { carets, texts }]) => [source, { carets, texts: texts.size }])),
         unlistedGroups: [...groups].sort(([, a], [, b]) => b.count - a.count).map(([key, { count, example, texts }]) => ({ count, example, key, texts: texts.size })),
@@ -826,6 +1080,7 @@ async function census(args: Args) {
       };
     }
     return {
+      ...batched,
       counts: { enter: processed.enterRows, ...counts },
       coverage,
       errors,
@@ -834,10 +1089,12 @@ async function census(args: Args) {
       ...(hangs.length > 0 ? { hangs } : {}),
       mode: partial ? "PARTIAL" : "FULL",
       provenance,
+      reads,
       rows,
       schema: "newline-path-census-v177" as const,
       shadowMismatches,
       texts: selected.map(({ spec }) => ({ text: spec.text, textId: spec.id })),
+      tooManyReads,
       unlisted,
       verdict,
     };
@@ -848,6 +1105,7 @@ async function census(args: Args) {
 }
 
 if (import.meta.main && process.argv[2] === PRESS_CHILD) {
+  countWholeReads();
   const child: CensusChild = JSON.parse(process.argv[3]);
   await servePresses(await censusPress(child), await censusRead(child.parser));
 } else if (import.meta.main) {
@@ -857,19 +1115,32 @@ if (import.meta.main && process.argv[2] === PRESS_CHILD) {
     const result = await census(args);
     if (args.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
     console.log(`READER_STEPS ${JSON.stringify({
+      confirmDisagreements: result.confirmDisagreements.length,
+      confirmReads: result.confirmReads,
       counts: result.counts,
       coverage: result.coverage,
       errors: result.errors.length,
       failures: result.failures,
       ...(result.hangs === undefined ? {} : { bound: boundRule(PRESS_MEBIBYTES), hangs: result.hangs.length }),
+      escapeBatchNotApplicable: total(result.escapeBatchNotApplicable),
+      escapeFallbacks: total(result.escapeFallbacks),
       mode: result.mode,
       ...(result.schema !== "newline-path-census-v177" ?
         { idSums: result.idSums, ids: result.ids, set: args.set, slice: result.slice, unlistedGroups: result.unlistedGroups.length } : {}),
+      reads: { distribution: result.reads.distribution, max: result.reads.max },
+      respellingBatchFallbacks: total(result.respellingBatchFallbacks),
       shadowMismatches: result.shadowMismatches.length,
+      tooManyReads: result.tooManyReads.length,
       unlisted: result.unlisted.length,
       verdict: result.verdict,
     })}`);
     for (const each of result.hangs ?? []) console.log(`READER_HANG ${JSON.stringify(each)}`);
+    for (const each of result.tooManyReads) console.log(`READER_TOO_MANY_READS ${JSON.stringify(each)}`);
+    for (const each of result.escapeFallbacks) console.log(`READER_ESCAPE_FALLBACK ${JSON.stringify(each)}`);
+    for (const each of result.respellingBatchFallbacks) console.log(`READER_RESPELLING_BATCH_FALLBACK ${JSON.stringify(each)}`);
+    for (const { caret, caseId, key, mark, text, textId } of result.confirmDisagreements) {
+      console.log(`READER_CONFIRM_DISAGREEMENT ${JSON.stringify({ caret, caseId, key, mark, text, textId })}`);
+    }
     if (result.schema !== "newline-path-census-v177") {
       // The complete evidence, traces included, is in the output file; the log keeps one line per case.
       for (const { count, example, key, texts } of result.unlistedGroups) {

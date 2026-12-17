@@ -295,6 +295,7 @@ Each step must answer as stated; the first that does not ends the run.
 9. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
 10. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
     A case whose textarea press passed a bound, 2 seconds plus nine reads of its text by the checkout's GFM parser, or the larger of 512 MiB and 1.5 times its press process's peak during one such read, is a failing case of the gate, never a skip (`zz-compare/README.md`, Presses over a bound).
+    A key press that makes more than nine whole-text GFM reads fails the gate apart from its unnamed differing count (`too-many-reads`, `zz-compare/README.md`, Whole-text reads).
 
 | Name | Stem | Commit | Texts | The proof requires |
 | --- | --- | --- | --- | --- |
@@ -321,6 +322,7 @@ Each step must answer as stated; the first that does not ends the run.
    Set 1 presses Enter at every caret, 0 through the text's length, of the 37,953 texts frozen in `zz-compare/key-census-set1.json.gz` (1,757,052 carets); set 2 presses it at each candidate start of the words, inside them and at their end on every list item line of the 51,864 audit entries, the generated texts and the reviewer's 40,813 probe-data LF texts. Both press each text in its LF form, as a textarea's value holds it, and record each text that held CR; `zz-compare/README.md` defines both.
    A throw from the real key or the copied key is an unlisted result, recorded with its text, caret and error.
    A press over 2 seconds plus nine reads of its text by the checkout's GFM parser, or one during which the census's press process passes the larger of 1024 MiB and 1.5 times its peak during one such read, is a failure of its own, `hangs`, recorded with its text, caret and key; the census goes on with the presses after it, and its verdict is FAIL (`zz-compare/README.md`, Presses over a bound).
+   So is a press that makes more than nine whole-text GFM reads (`too-many-reads`, counted cold), a mark the check's pairing arithmetic reads alike where GFM reads it otherwise (`confirm-disagreements`), and an escape batch whose confirm read disagrees (`escape-fallbacks`), each listed with its text, caret and key (`zz-compare/README.md`, Whole-text reads).
    At `1/1` the slice is the whole set, which must exit 0 (`PASS`): no unlisted result, shadow mismatch or coverage gap.
    A slice of n > 1 must exit 3 (`PARTIAL`): no unlisted result, shadow mismatch or coverage gap among its texts, and the rest of the set left out.
 
