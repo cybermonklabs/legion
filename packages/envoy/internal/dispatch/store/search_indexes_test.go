@@ -219,6 +219,64 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	requireSearchIndexesReady(t, store, true, "after the leftover was dropped and built again")
 }
 
+// A bm25 index built over a search_items that holds rows can hold the pg_textsearch 1.5.1 defect
+// "Multi-term scores leave out a term after a merge when the index was built over HOT-updated
+// rows": the build numbers its documents by their HOT chains' roots, out of CTID order, and a later
+// segment merge then drops a query term from some rows' scores. So BuildSearchIndexes logs, after
+// each bm25 index it builds over rows, one ERROR (searchIndexBM25RepackLine) naming the index, the
+// defect and the README section of the repack that rebuilds every index over a rewritten heap; and
+// it logs none for an index that is not bm25, nor for any index built over an empty table.
+// Control: the same build over the empty table, first, logs no such line.
+func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
+	ctx := context.Background()
+	empty := withoutSearchIndexes(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	if _, err := empty.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("the build over an empty search_items: %v", err)
+	}
+	if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
+		t.Fatalf("the build over an empty search_items logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
+	}
+
+	held := withoutSearchIndexes(t)
+	if _, err := held.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		values ('comment', '7d1c1a4e-0000-4000-8000-000000000001', now(), 'comment', '7d1c1a4e-0000-4000-8000-000000000001',
+		        'runners queued', to_tsvector('english', 'runners queued'))`); err != nil {
+		t.Fatalf("write a row to search_items: %v", err)
+	}
+	after := &logtest.Recorder{}
+	restore := logtest.Swap(t, after)
+	defer restore()
+	if _, err := held.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("the build over a search_items that holds a row: %v", err)
+	}
+	var bm25 []string
+	for _, index := range searchIndexes {
+		if strings.Contains(index.Statement, searchBM25ConfigMarker) {
+			bm25 = append(bm25, index.Name)
+		}
+	}
+	lines := loggedLines(after, searchIndexBM25RepackLine)
+	var named []string
+	for _, line := range lines {
+		if line.Level != slog.LevelError {
+			t.Fatalf("the repack line for %s is at %s; want ERROR", loggedAttr(t, line, "index").String(), line.Level)
+		}
+		if defect := loggedAttr(t, line, "defect").String(); defect != searchBM25HOTRootDefect {
+			t.Fatalf("the repack line names the defect %q; want %q", defect, searchBM25HOTRootDefect)
+		}
+		if procedure := loggedAttr(t, line, "procedure").String(); procedure != searchBM25RepackProcedure {
+			t.Fatalf("the repack line names the procedure %q; want %q", procedure, searchBM25RepackProcedure)
+		}
+		named = append(named, loggedAttr(t, line, "index").String())
+	}
+	if !slices.Equal(named, bm25) {
+		t.Fatalf("the build over a row logged the repack line for %q; want one line for each bm25 index, in build order: %q", named, bm25)
+	}
+}
+
 // withConn runs read on one connection of store's pool.
 func withConn[T any](t *testing.T, store *Store, read func(conn *pgx.Conn) (T, error)) (T, error) {
 	t.Helper()
