@@ -321,7 +321,6 @@ func famClientForward(ctx context.Context, client *http.Client, target *identifi
 		}
 	}
 	outReq.Header.Set("Accept-Encoding", "identity")
-	identifierRecordPresentation(outReq.URL.String(), outReq.Header)
 	start := time.Now().UTC().Add(-identifierWindowMargin)
 	resp, err := client.Do(outReq)
 	if err != nil {
