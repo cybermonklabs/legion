@@ -594,9 +594,9 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const BLOCK_LEVEL = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
     const BLOCK_CONTAINER = ["block", "flow-root", "list-item"];
     const STRETCH = ["normal", "stretch", "legacy"];
-    /** A picture, an icon or a form control keeps its own width even drawn as a block: it is the
-     *  page's content, never its column. */
-    const OWN_WIDTH = `${PICTURE_OR_ICON}, iframe, input, select, textarea, button`;
+    /** A picture, an icon, a media or embedded object, or a form control keeps its own width even
+     *  drawn as a block: it is the page's content, never its column. */
+    const OWN_WIDTH = `${PICTURE_OR_ICON}, audio, embed, object, iframe, input, select, textarea, button`;
     const inFlow = (style: CSSStyleDeclaration): boolean =>
       style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
     /** The boxes `box` lays out: its children, each wrapper that draws no box

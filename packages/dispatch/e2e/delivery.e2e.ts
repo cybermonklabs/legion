@@ -656,10 +656,13 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
     // columns: it keeps the height of every other one-line field rather than the list's.
     const heightOf = async (label: string) => {
       const box = await page.getByLabel(label, { exact: true }).boundingBox();
-      if (box === null) throw new Error(`the ${label} field draws no box`);
-      return Math.round(box.height);
+      expect(box, `the ${label} field draws a box`).not.toBeNull();
+      return Math.round(box?.height ?? 0);
     };
-    expect(await heightOf("PR checks workflow")).toBe(await heightOf("Deploy repository"));
+    // Retried until the form has laid out: a one-line field's height settles with the form's.
+    await expect
+      .poll(() => heightOf("PR checks workflow"))
+      .toBe(await heightOf("Deploy repository"));
 
     // A repository the App cannot read is refused with the server's own reason, and nothing is
     // stored: the page still offers the setup form.

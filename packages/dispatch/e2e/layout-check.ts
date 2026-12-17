@@ -722,6 +722,8 @@ export async function expectColumnFills(page: Page): Promise<void> {
     for (const width of [...LAYOUT_WIDTHS.filter((layout) => layout >= 1280), ...WIDE_WIDTHS]) {
       await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
       await resizeDrawn(page, width);
+      // One reading after `resizeDrawn` is what this check reads: the page has drawn this width,
+      // and the state it reads was settled by the row before it called the check.
       const reading = await page.evaluate(measureLayout, { column: true });
       if (reading.columns === 0) found.push(`at ${width}: the column rule compared no column`);
       found.push(

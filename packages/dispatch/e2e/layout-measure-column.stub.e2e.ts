@@ -131,6 +131,10 @@ const fullColumns = [
   '<svg height="20" style="display: block" width="100"></svg>',
   `<img alt="" height="10" src="data:image/png;base64,${ONE_PIXEL_PNG}" style="display: block" width="100">`,
   '<input aria-label="A code" style="display: block; width: 100px">',
+  // Audio, an embed and an object, which Tailwind's preflight draws as blocks, keep theirs too.
+  '<audio controls style="display: block; width: 100px"></audio>',
+  '<embed style="display: block; height: 10px; width: 100px" type="text/plain">',
+  '<object aria-label="An object" style="display: block; height: 10px; width: 100px"></object>',
 ].join("");
 
 test("the layout measure holds each column to the room it is laid out in, the page's own region to the room beside navigation, and fails a reading that compared no column @pr", async ({
