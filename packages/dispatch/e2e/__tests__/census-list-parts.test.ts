@@ -336,14 +336,14 @@ const cases: {
   {
     name: "canonical helpers are allowed and their consumers are listed",
     source:
-      'import {statusGlyph, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusGlyph, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
+      'import {statusShapes, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusShapes, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
     outputHas: "consumer features/consumer/PrivateProbe.tsx takes status:",
   },
   {
     name: "aliased raw drawing tokens outside their owner fail",
     source:
-      'import {priorityBadge as tone} from "../../theme/classes"; export const Renamed = () => <span className={tone[1]}/>;',
-    hits: ["outside-the-set priority"],
+      'import {statusPill as tone} from "../../theme/classes"; export const Renamed = () => <span className={String(tone)}/>;',
+    hits: ["outside-the-set status"],
   },
   {
     name: "durationText is not an age mark",

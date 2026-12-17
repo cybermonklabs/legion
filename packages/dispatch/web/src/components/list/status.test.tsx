@@ -15,7 +15,7 @@ import { statusGlyphElement } from "./status-glyph";
  *  its check. Written out here, so a status drawn with another set's shapes fails by name. */
 const DASHED = ["circle", "r=6.25", "dash=2.45 1.83"];
 const RING = ["circle", "r=6.25", "dash=none"];
-const RINGS: Readonly<Record<string, readonly (readonly string[])[]>> = {
+const RINGS: Readonly<Record<string, string[][]>> = {
   triage: [DASHED, ["circle", "r=1.75", "dash=none"]],
   icebox: [DASHED, ["path", "d=M5 8h6"]],
   backlog: [DASHED],
@@ -60,7 +60,8 @@ function markOf(svg: Element | null | undefined) {
             `dash=${shape.getAttribute("stroke-dasharray") ?? "none"}`,
           ]
     ),
-    sized: svg?.classList.contains("size-[1em]"),
+    sized: svg?.classList.contains("size-4"),
+    testId: svg?.getAttribute("data-testid"),
     text: svg?.textContent,
     tone: [pageStatusDoneText, pageStatusIdleText, pageStatusProgressText].filter((tone) =>
       svg?.classList.contains(tone)
@@ -85,6 +86,7 @@ test("each status draws its rings icon in its colour, named by its words, in Rea
       role: "img",
       shapes: RINGS[status],
       sized: true,
+      testId: `status-icon-rings-${status}`,
       text: "",
       tone: [TONES[status]],
     };
@@ -149,6 +151,7 @@ test("a decorative icon is hidden, names nothing and takes its slot's colour", (
       role: null,
       shapes: RINGS.in_progress,
       sized: true,
+      testId: "status-icon-rings-in_progress",
       text: "",
       tone: [],
     });

@@ -15,9 +15,10 @@ import {
  * document editor's titles and the issue page's rows draw with, draw the same mark.
  *
  * The mark is a shape and not text, so it is the same on every machine and before the typeface
- * loads. It is one em square, so it takes the size of the text around it, and it is an image
- * named by the status's words (`statusText`), or, beside words that already say the status,
- * hidden from assistive technology in its slot's colour (`StatusGlyph`'s `decorative`).
+ * loads. It is 16 px square, the design language's one icon size, and it is an image named by
+ * the status's words (`statusText`), or, beside words that already say the status, hidden from
+ * assistive technology in its slot's colour (`StatusGlyph`'s `decorative`). Rows find it by its
+ * test id, `status-icon-rings-<status>` (`statusIconTestId`).
  */
 
 /** The statuses of work that moves: started, and not done. Typed by the status names, so a
@@ -124,8 +125,13 @@ export function statusShapes(status: string): readonly GlyphShape[] {
 
 export const GLYPH_VIEW_BOX = "0 0 16 16";
 
-/** The box of a mark: one em square, on the middle of the line, never squeezed by a flex line. */
-export const GLYPH_BOX = "inline-block size-[1em] shrink-0 align-middle";
+/** The box of a mark: 16 px square, on the middle of the line, never squeezed by a flex line. */
+export const GLYPH_BOX = "inline-block size-4 shrink-0 align-middle";
+
+/** The test id of `status`'s mark, which rows find each status's icon by. */
+export function statusIconTestId(status: string): string {
+  return `status-icon-rings-${status}`;
+}
 
 /** The classes of `status`'s mark: its box and its colour. */
 export function statusGlyphClassName(status: string): string {
@@ -144,6 +150,7 @@ export function statusGlyphElement(document: Document, status: string): SVGSVGEl
   svg.setAttribute("data-status-glyph", status);
   svg.setAttribute("data-list-part", "status");
   svg.setAttribute("data-list-form", "dom-glyph");
+  svg.setAttribute("data-testid", statusIconTestId(status));
   svg.setAttribute("role", "img");
   svg.setAttribute("viewBox", GLYPH_VIEW_BOX);
   for (const shape of statusShapes(status)) {

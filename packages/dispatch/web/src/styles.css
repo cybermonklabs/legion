@@ -857,6 +857,83 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The design language's controls, each marked `ds-control` (`components/design-controls.tsx`).
+   Each draws at its own classes' height at every width - 28 px from 768 px up, 36 px below - so
+   the 44 px floor above gives way to it, and a text box keeps its 14 px words under a mouse. With
+   a finger the press lands on a box of at least 44 by 44 px centred on the control, which its
+   `::after` draws and which takes no room in the layout (WCAG 2.2's 2.5.5); a text box takes it
+   from the `label` around it, which carries the class. Each selector below names the element's
+   kind beside the class and repeats the `:not()`s the floor names for that kind, so that it
+   outranks the floor's own selector: the floor reads a link as
+   `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
+   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
+   `.ds-control:is(...)`, (0,2,0). */
+@media (width < 80rem) and (any-pointer: coarse) {
+  .ds-control:is(button, select, textarea, label, [role]),
+  a.ds-control:not(.prose a):not(.dispatch-inline-link),
+  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: fine) {
+  input.ds-control {
+    font-size: revert-layer;
+  }
+}
+
+@media (any-pointer: coarse) {
+  /* A design control's square, and the box a field or a native select stands in, marked
+     `ds-press` where no label carries it: a replaced element draws no `::after`, so it takes no
+     square of its own. The square stands on that box, as a design control's label carries it for
+     the field inside it. */
+  .ds-control:is(a, button, label, [role]),
+  .ds-press {
+    position: relative;
+  }
+
+  .ds-control:is(a, button, label, [role])::after,
+  .ds-press::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* A design control drawn in a 1 px border (`border`) lays its `::after` inside that border: an
+     absolutely positioned box is placed in its containing block's padding box, so a square of
+     100% alone stops 1 px short of each edge of the box the control draws (the approval chip,
+     `components/Pill.tsx`'s `approvalPillClassName`). The square takes the border in on each
+     side, and stays 44 px where the control is smaller. */
+  .ds-control.border:is(a, button, label, [role])::after {
+    width: max(calc(100% + 2px), 44px);
+    height: max(calc(100% + 2px), 44px);
+  }
+
+  /* A field inside the box that carries its square - its design control's label, or a box marked
+     `ds-press` - stands above that square, so a press on the field lands on the field itself and
+     one beside it on the box, which hands it on to the field. A native select takes the lift in
+     a `ds-press` box, where it stands in the line; inside a label it is left alone, since the
+     select a label holds is the invisible one laid over a design control's box, and a position
+     of its own would put it back in the line and move everything beside it. */
+  label.ds-control > :is(input, textarea),
+  .ds-press > :is(input, textarea, select) {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A control the same box draws over the field - a clear control at a box's right end - is
+     positioned already, so it takes the lift alone: a position of its own would put it back in
+     the line and move the box. */
+  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
+    z-index: 1;
+  }
+}
+
 /* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
    one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
    the line. */
@@ -919,6 +996,22 @@ html:has([data-issue-page]) {
   [data-inbox-phone-bar] {
     position: relative;
     z-index: 1;
+  }
+}
+
+/* A bar button that is also a design control (`ds-control`) takes the design language's one
+   control height for the width, 28 px from 768 px and 36 px below it, whichever pointer the
+   device has, where the bar above sets its own controls' height by the primary pointer; and 8 px
+   between its glyph and its words, a step of the scale, where the bar's recipe draws 6 px (the
+   design's Part 3). */
+:is(a, button).ds-control.bar-control:not([hidden]) {
+  --bar-control-height: 28px;
+  gap: 8px;
+}
+
+@media (width < 48rem) {
+  :is(a, button).ds-control.bar-control:not([hidden]) {
+    --bar-control-height: 36px;
   }
 }
 

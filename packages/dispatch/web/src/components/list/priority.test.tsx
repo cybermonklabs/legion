@@ -26,7 +26,14 @@ import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
-import { PriorityControl, PriorityEditor } from "./priority";
+import { badgeLow } from "../../theme/classes";
+import {
+  PriorityBadge,
+  PriorityControl,
+  PriorityEditor,
+  PriorityTag,
+  type PriorityUrgentMark,
+} from "./priority";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -729,4 +736,110 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
     queryClient.clear();
     patchIssue.mockRestore();
   }
+});
+
+/** The design variant as a card's head draws it, for `priority`, with the head's options. */
+function renderDesign(
+  priority: IssuePriority | null,
+  options: { chevron?: boolean; compact?: boolean; urgentMark?: PriorityUrgentMark } = {}
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  // The issue's own priority alone, none inherited, so the control draws `priority` as it is.
+  const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
+  queryClient.setQueryData(detailKey, seed);
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PriorityControl
+          issueKey={issue.key}
+          priority={issuePriority(seed)}
+          variant="design"
+          {...options}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// The design variant is a ghost control of the one control height: P1 to P3 as the bars, P0 as
+// the owning page's mark, then the level, and the chevron that says it opens a list.
+test("the design variant draws a ghost control: the bars and the level, or P0's square, and the chevron", () => {
+  for (const [priority, mark] of [
+    [1, "bars"],
+    [3, "bars"],
+    [0, "square"],
+  ] as const) {
+    const view = renderDesign(priority);
+    try {
+      const control = trigger();
+      expect(control.className.split(" ")).toEqual(
+        expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"])
+      );
+      expect(control.textContent).toBe(`P${priority}`);
+      expect(control.querySelectorAll("rect").length).toBe(mark === "square" ? 1 : 3);
+      expect(control.querySelectorAll("svg").length).toBe(2);
+      expect(view.container.querySelector(`[data-priority-control="${priority}"]`)).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("P0 draws the bars where its page names them, and no chevron where the control asks nothing more", () => {
+  const view = renderDesign(0, { chevron: false, urgentMark: "bars" });
+  try {
+    const control = trigger();
+    expect(control.querySelectorAll("rect").length).toBe(3);
+    // The bars and nothing after the level.
+    expect(control.querySelectorAll("svg").length).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("no priority reads No priority in the muted grey, hidden with the chevron below 768 px in a compact head", () => {
+  const view = renderDesign(null, { compact: true });
+  try {
+    const control = trigger();
+    expect(control.textContent).toBe("No priority");
+    const words = within(control).getByText("No priority");
+    expect(words.className).toContain("max-md:hidden");
+    const chevron = control.querySelectorAll("svg")[1];
+    expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
+    expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+// How urgent a priority is reads by its word, never by a colour: every level is grey.
+test("every priority level's tag and badge are drawn in the one grey", () => {
+  // The colour classes each kind draws, by kind, over the four levels: one set each.
+  const drawn = { badge: new Set<string>(), tag: new Set<string>() };
+  const colours = (element: Element | null) =>
+    Array.from(element?.classList ?? [])
+      .filter((name) => /^(bg|text)-/u.test(name) && !/^text-(xs|sm|base)$/u.test(name))
+      .sort()
+      .join(" ");
+  for (const level of [0, 1, 2, 3] as const) {
+    const priority = issuePriority({ ...details, priority: level });
+    const tag = render(
+      <MemoryRouter>
+        <PriorityTag priority={priority} />
+      </MemoryRouter>
+    );
+    const badge = render(<PriorityBadge priority={priority} />);
+    try {
+      drawn.tag.add(colours(tag.container.querySelector('[data-list-part="priority"]')));
+      // The badge draws its level in a chip inside its part's box.
+      drawn.badge.add(colours(badge.container.querySelector('[data-list-part="priority"] > span')));
+    } finally {
+      tag.unmount();
+      badge.unmount();
+    }
+  }
+  const grey = [badgeLow.bg, badgeLow.text].join(" ").split(" ").sort().join(" ");
+  expect({ badge: [...drawn.badge], tag: [...drawn.tag] }).toEqual({ badge: [grey], tag: [grey] });
 });

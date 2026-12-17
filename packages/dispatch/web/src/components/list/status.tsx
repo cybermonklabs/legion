@@ -16,6 +16,7 @@ import {
   GLYPH_VIEW_BOX,
   type GlyphShape,
   statusGlyphClassName,
+  statusIconTestId,
   statusShapes,
   statusTone,
 } from "./status-glyph";
@@ -33,7 +34,7 @@ function reactAttributes(shape: GlyphShape): Readonly<Record<string, string>> {
   );
 }
 
-/** A status's rings icon (`status-glyph.ts`), one em square: the mark every issue status draws,
+/** A status's rings icon (`status-glyph.ts`), 16 px square: the mark every issue status draws,
  *  the same markup as `statusGlyphElement` builds, apart from its `data-list-form`. By default an
  *  image named by the status's words, in the status's colour. `decorative` is for a place whose
  *  words beside it say the status already - the issue page's status pill, its Details row, the
@@ -48,7 +49,6 @@ export function StatusGlyph({
 }): ReactNode {
   const shapes = statusShapes(status).map((shape, index) => {
     const Shape = shape.tag;
-    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
     return <Shape key={index} {...reactAttributes(shape)} />;
   });
   return (
@@ -59,6 +59,7 @@ export function StatusGlyph({
       data-status-glyph={status}
       data-list-part="status"
       data-list-form="glyph"
+      data-testid={statusIconTestId(status)}
       role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >

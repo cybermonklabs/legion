@@ -1158,7 +1158,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "hover:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
+  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
   "classes.ts › pageSend": [
     "bg=page-ink/slate-100",
     "focus-visible:ring=sky-600/sky-400",
@@ -1181,7 +1181,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
   "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
   "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
+  "classes.ts › pageStatusProgressText": ["text=page-in-progress/amber-400"],
   "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
   "classes.ts › pageWaitingChip": [
     "bg=page-waiting-tint/orange-950",

@@ -1,0 +1,187 @@
+/** @stack stub
+ *  The design audits' own controls (`e2e/design-audits.ts`): each audit reads small pages this
+ *  file writes into the browser with `page.setContent`, so the rows need no answer at all - no
+ *  recording, no server, no seed. A clean page passes every audit, and each seeded fault fails
+ *  its own audit and no other. An audit whose clean reading has never been seen to fail proves
+ *  nothing, and these are the failures it is seen to report. */
+import { expect, type Page } from "@playwright/test";
+
+import { type DesignAudit, designFindings } from "./design-audits";
+import { stubbed } from "./stub/stub-test";
+
+// No row takes a `scene`, so no seed ever runs and no recording is read or written.
+const test = stubbed(async () => ({}));
+
+const ROOT = "[data-audit-root]";
+
+/** The audits a page with a mouse reads: every one but `presses`, which needs a coarse pointer. */
+const MOUSE_AUDITS: readonly DesignAudit[] = [
+  "controls",
+  "spacing",
+  "type",
+  "icons",
+  "overflow",
+  "glued",
+  "dots",
+];
+
+/** The parts of the page each row changes; the clean page takes every default. */
+interface Parts {
+  /** The style of the page's one button. */
+  button?: string;
+  /** What stands after the line of controls. */
+  extra?: string;
+  /** The gap of the line of controls. */
+  gap?: number;
+  /** The icon's size, in px. */
+  icon?: number;
+  /** The words after the icon. */
+  words?: string;
+}
+
+/** A page of one root: a line of a button, an icon and words, in the design language's sizes,
+ *  as wide as a 1,000 px column. */
+function pageOf({
+  button = "height: 28px",
+  extra = "",
+  gap = 8,
+  icon = 16,
+  words = '<span style="font-size: 12px">Saved · now</span>',
+}: Parts = {}): string {
+  return `<!doctype html>
+<style>
+  body { margin: 0; font: 14px/20px sans-serif; }
+  button { padding: 0 8px; margin: 0; border: 0; font: inherit; }
+</style>
+<main data-audit-root style="width: 1000px; padding: 16px">
+  <div style="display: flex; gap: ${gap}px; align-items: center">
+    <button style="${button}" type="button">Save</button>
+    <svg height="${icon}" viewBox="0 0 16 16" width="${icon}"><circle cx="8" cy="8" r="6" /></svg>
+    ${words}
+  </div>
+  ${extra}
+</main>`;
+}
+
+/** Each audit's findings on `html`, by audit. */
+async function read(page: Page, html: string, audits: readonly DesignAudit[] = MOUSE_AUDITS) {
+  await page.setContent(html);
+  const found: Partial<Record<DesignAudit, string[]>> = {};
+  for (const audit of audits) found[audit] = await designFindings(page, ROOT, audit);
+  return found;
+}
+
+/** The audits that found anything, so a row says which fired and which stayed quiet. */
+function fired(found: Partial<Record<DesignAudit, string[]>>): DesignAudit[] {
+  return (Object.keys(found) as DesignAudit[]).filter((audit) => (found[audit] ?? []).length > 0);
+}
+
+test("a page in the design language passes every audit at 1440 px", async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  expect(await read(page, pageOf())).toEqual(
+    Object.fromEntries(MOUSE_AUDITS.map((audit) => [audit, []]))
+  );
+});
+
+test("an audit that reads nothing says so, and is no pass", async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setContent(pageOf());
+  for (const audit of MOUSE_AUDITS) {
+    expect(await designFindings(page, "[data-no-such-part]", audit)).toEqual([
+      "nothing read: no drawn element matches [data-no-such-part]",
+    ]);
+  }
+  expect(await designFindings(page, ROOT, "presses")).toEqual([
+    "nothing read: the window has no coarse pointer, so no press square stands",
+  ]);
+});
+
+// The four faults spec R4's audits are held to, and one for each of the script checks besides:
+// each page differs from the clean one in its fault alone.
+const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: string }[] = [
+  {
+    audit: "controls",
+    finds: '<button> "Save": 40 px, not 28 px',
+    name: "a 40 px control at 1440 px",
+    parts: { button: "height: 40px" },
+  },
+  {
+    audit: "spacing",
+    finds: "columnGap 13px",
+    name: "a 13 px gap",
+    parts: { gap: 13 },
+  },
+  {
+    audit: "type",
+    finds: "font-size 15px",
+    name: "15 px text",
+    parts: { words: '<span style="font-size: 15px">Saved · now</span>' },
+  },
+  {
+    audit: "overflow",
+    finds: "draws 500 px past its box 1000 px wide",
+    name: "a 1,500 px box in a 1,000 px column",
+    parts: {
+      extra: '<div style="width: 1000px"><div style="width: 1500px; height: 8px"></div></div>',
+    },
+  },
+  {
+    audit: "icons",
+    finds: "20 by 20 px",
+    name: "a 20 px icon",
+    parts: { icon: 20 },
+  },
+  {
+    audit: "glued",
+    finds: '"Saved" and "now" drawn',
+    name: "two words drawn with no space between them",
+    parts: { words: '<span style="font-size: 12px"><b>Saved</b><i>now</i></span>' },
+  },
+  {
+    audit: "dots",
+    finds: 'a line starts with "·"',
+    name: "a line that starts with a middle dot",
+    parts: { words: '<span style="font-size: 12px">Saved<br />· now</span>' },
+  },
+];
+
+for (const { audit, finds, name, parts } of FAULTS) {
+  test(`${name} fails the ${audit} audit and no other`, async ({ page }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const found = await read(page, pageOf(parts));
+    expect(fired(found)).toEqual([audit]);
+    expect((found[audit] ?? []).join("\n")).toContain(finds);
+  });
+}
+
+/** The press square a design control draws with a coarse pointer, as `styles.css` draws it. */
+const PRESS_SQUARE_STYLE = `<style>
+  .ds-control { position: relative; }
+  .ds-control::after {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+  }
+</style>`;
+
+test("with a finger at 390 px, a 36 px design control with its press square passes, and one without it fails the presses audit alone @phone", async ({
+  page,
+}) => {
+  const control = pageOf({ button: "height: 36px" }).replace(
+    "<button ",
+    '<button class="ds-control" '
+  );
+  const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
+  // The clean page's 1,000 px column is wider than the phone: the column here is the window's.
+  const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
+  const clean = await read(page, narrow(`${PRESS_SQUARE_STYLE}${control}`), audits);
+  expect(fired(clean)).toEqual([]);
+  const bare = await read(page, narrow(control), audits);
+  expect(fired(bare)).toEqual(["presses"]);
+  expect((bare.presses ?? []).join("\n")).toContain("presses on its 44 px square miss it");
+  const short = await read(
+    page,
+    narrow(`${PRESS_SQUARE_STYLE}${control.replace("height: 36px", "height: 28px")}`),
+    audits
+  );
+  expect(fired(short)).toEqual(["controls"]);
+});

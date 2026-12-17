@@ -79,7 +79,7 @@ import { RepoControl } from "../issue/RepoControl";
 import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
+import { IssuePriorityLine, PRIORITY_TRIGGER_AFTER_CHIP } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
@@ -1502,16 +1502,17 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     try {
       await settleReads();
       const trigger = triggerOf(view, surface);
-      if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
-      } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
-        expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
+      // On both surfaces the trigger is a ghost control of the design language's one height,
+      // 28 px from `md` as its siblings' `md:min-h-7` is and 36 px below, with the 44 px press
+      // square `ds-control` gives it (`styles.css`).
+      expect(classOf(trigger)).toEqual(expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"]));
+      if (surface === "outside") {
+        // Outside, it is the square its "+" needs, the `group` its hover keys, and on a phone,
+        // after a chip, it stands 8 px after it (`PRIORITY_TRIGGER_AFTER_CHIP`).
+        expect(classOf(trigger)).toEqual(
+          expect.arrayContaining(["group", "w-7", "max-md:w-9", "justify-center", "px-0"])
         );
+        expect(trigger.getAttribute("class")).toContain(PRIORITY_TRIGGER_AFTER_CHIP);
       }
     } finally {
       undraw(view);

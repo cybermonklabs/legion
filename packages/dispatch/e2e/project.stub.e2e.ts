@@ -111,7 +111,11 @@ phoneTest(
     await expectTouchTarget(flags.getByRole("button", { name: "Unread" }));
     await page.keyboard.press("Escape");
     await filterPicker(page, "Status").click();
-    await expectTouchTarget(page.getByRole("option", { name: /^Todo,/ }));
+    // An option of the compact popover is a row of the field list at the bar's height with a
+    // finger, 36 px (`components/field-list.tsx`; the panels design, 4.2), not a 44 px target:
+    // the rows stand one under the other with no gap, as a list's rows do.
+    const option = await page.getByRole("option", { name: /^Todo,/ }).boundingBox();
+    expect(Math.round(option?.height ?? 0)).toBe(36);
     await page.keyboard.press("Escape");
     await assertPageFits(page);
   }
