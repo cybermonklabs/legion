@@ -542,3 +542,33 @@ func judgeOtherDatabaseIgnored(refusals, started []Line) error {
 	}
 	return judgeAdmitted("other_database_ignored", started)
 }
+
+// judgeFreezeRuns: while the freezing guard refuses the rebuild, the freeze itself still runs.
+func judgeFreezeRuns(runs []Line) error {
+	if !slices.ContainsFunc(runs, func(l Line) bool { return l.Field("outcome") == "done" }) {
+		return failed("freeze_runs", "no freeze run completed beside the freezing guard's refusals: %q", runs)
+	}
+	return nil
+}
+
+// judgeCycleGoesOn: after a found completion, the cycle rebuilds the table's other indexes and
+// runs its cleanup.
+func judgeCycleGoesOn(rebuiltAll bool, cleanup []Line) error {
+	if !rebuiltAll || !slices.ContainsFunc(cleanup, func(l Line) bool { return l.Field("outcome") == string(indexupkeep.OutcomeCompleted) }) {
+		return failed("cycle_goes_on", "every index rebuilt %v, cleanup lines %q", rebuiltAll, cleanup)
+	}
+	return nil
+}
+
+// judgeCycleWithinLimit: on the production-shaped copy, the server's own cycle rebuilt each of the
+// table's HNSW indexes and completed its cleanup within the cycle limit of the time it became due.
+func judgeCycleWithinLimit(dueAt, ended time.Time, limit time.Duration, rebuilt, want []string, cleanup Line) error {
+	missing := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return slices.Contains(rebuilt, name) })
+	took := ended.Sub(dueAt)
+	if dueAt.IsZero() || ended.IsZero() || took > limit || len(missing) > 0 ||
+		cleanup.Field("outcome") != string(indexupkeep.OutcomeCompleted) {
+		return failed("cycle_within_limit", "due at %s, cleanup ended %s (%s of the %s limit), not rebuilt %v, cleanup %s",
+			dueAt.Format(time.RFC3339), ended.Format(time.RFC3339), took, limit, missing, cleanup)
+	}
+	return nil
+}

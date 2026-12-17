@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // Process is one actual envoy-dispatch. Stop sends SIGTERM and waits for its exit; Kill sends
@@ -36,6 +37,10 @@ type Harness struct {
 	Wait            func(context.Context, string, func() (bool, error)) error
 	Record          func(string, any) error
 	RestartPostgres func(context.Context) error
+	// GaveWays is every give-way the harness's own store's lock watch made, in order: DB is opened
+	// with the give-way as a server opens its store, so a waiter the harness runs (case g's
+	// migration and drop) cancels a maintenance backend as a release does. Nil where DB has none.
+	GaveWays func() []pgmigrate.GaveWay
 	// GaugeFile is the fixed gauge's file every server the harness starts reads at each pass.
 	GaugeFile string
 }

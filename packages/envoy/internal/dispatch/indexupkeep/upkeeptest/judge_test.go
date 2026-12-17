@@ -270,6 +270,100 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 				return judgeRunsPastDeadline([]Line{line(overdue, "due_at", "x", "held", ""), line(overdue, "due_at", "x", "held", "")}, 2,
 					line(rebuild, "outcome", "cancelled"), Line(""))
 			}},
+		{"load_at_bar",
+			func() error {
+				return judgeRefusal("load_at_bar", indexupkeep.GuardLoad, []Line{line(refused, "guard", "load", "busy_cores", 19.2, "bar", 0.6)}, nil, map[string]string{"busy_cores": "", "bar": ""})
+			},
+			func() error {
+				return judgeRefusal("load_at_bar", indexupkeep.GuardLoad, []Line{line(refused, "guard", "disk")}, nil, nil)
+			}},
+		{"load_fresh",
+			func() error {
+				return judgeRefusal("load_fresh", indexupkeep.GuardLoad, []Line{line(refused, "guard", "load", "newest_sample", "x")}, nil, map[string]string{"newest_sample": ""})
+			},
+			func() error {
+				return judgeRefusal("load_fresh", indexupkeep.GuardLoad, nil, []Line{line(started, "statement", "rebuild")}, nil)
+			}},
+		{"gauge_error_refuses",
+			func() error {
+				return judgeRefusal("gauge_error_refuses", indexupkeep.GuardGauge, []Line{line(refused, "guard", "gauge", "error", "x")}, nil, map[string]string{"error": ""})
+			},
+			func() error {
+				return judgeRefusal("gauge_error_refuses", indexupkeep.GuardGauge, []Line{line(refused, "guard", "gauge")}, nil, map[string]string{"error": ""})
+			}},
+		{"other_builds_refuses",
+			func() error {
+				return judgeRefusal("other_builds_refuses", indexupkeep.GuardOtherBuilds, []Line{line(refused, "guard", "other_builds")}, nil, nil)
+			},
+			func() error {
+				return judgeRefusal("other_builds_refuses", indexupkeep.GuardOtherBuilds, nil, []Line{line(started, "statement", "rebuild")}, nil)
+			}},
+		{"pause_refuses",
+			func() error {
+				return judgeRefusal("pause_refuses", indexupkeep.GuardPause, []Line{line(refused, "guard", "pause")}, nil, nil)
+			},
+			func() error {
+				return judgeRefusal("pause_refuses", indexupkeep.GuardPause, []Line{line(refused, "guard", "load")}, nil, nil)
+			}},
+		{"freezing_refuses",
+			func() error {
+				return judgeRefusal("freezing_refuses", indexupkeep.GuardFreezing, []Line{line(refused, "guard", "freezing", "oldest_relation", "s.t", "oldest_age", 9)}, nil, map[string]string{"oldest_relation": "", "oldest_age": ""})
+			},
+			func() error {
+				return judgeRefusal("freezing_refuses", indexupkeep.GuardFreezing, nil, []Line{line(started, "statement", "rebuild")}, nil)
+			}},
+		{"freeze_runs",
+			func() error { return judgeFreezeRuns([]Line{line("dispatch: HNSW freeze", "outcome", "done")}) },
+			func() error {
+				return judgeFreezeRuns([]Line{line("dispatch: HNSW freeze", "outcome", "lock_not_taken")})
+			}},
+		{"counters_reset_due",
+			func() error {
+				return judgeRefusal("counters_reset_due", indexupkeep.GuardGauge, []Line{line(refused, "guard", "gauge")}, nil, nil)
+			},
+			func() error {
+				return judgeRefusal("counters_reset_due", indexupkeep.GuardGauge, nil, nil, nil)
+			}},
+		{"orphan_blocks",
+			func() error { return judgeNoStart("orphan_blocks", nil, before, before) },
+			func() error {
+				return judgeNoStart("orphan_blocks", []Line{line(started, "statement", "cleanup")}, before, before)
+			}},
+		{"cycle_goes_on",
+			func() error { return judgeCycleGoesOn(true, []Line{line(cleanup, "outcome", "completed")}) },
+			func() error { return judgeCycleGoesOn(false, nil) }},
+		{"terminate_not_failure",
+			func() error {
+				return judgeEnded("terminate_not_failure", line(rebuild, "outcome", "terminated"), indexupkeep.OutcomeTerminated, true)
+			},
+			func() error {
+				return judgeEnded("terminate_not_failure", line(rebuild, "outcome", "failure"), indexupkeep.OutcomeTerminated, true)
+			}},
+		{"restart_logged",
+			func() error {
+				return judgeEnded("restart_logged", line(rebuild, "outcome", "restart"), indexupkeep.OutcomeRestart, true)
+			},
+			func() error {
+				return judgeEnded("restart_logged", line(rebuild, "outcome", "unfinished"), indexupkeep.OutcomeRestart, true)
+			}},
+		{"failure_retried",
+			func() error {
+				return judgeEnded("failure_retried", line(rebuild, "outcome", "failure"), indexupkeep.OutcomeFailure, true)
+			},
+			func() error {
+				return judgeEnded("failure_retried", line(rebuild, "outcome", "failure"), indexupkeep.OutcomeFailure, false)
+			}},
+		{"cycle_within_limit", // the cleanup before the rebuilds does not complete within the limit (cf-cycle-copy)
+			func() error {
+				due := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+				return judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, []string{"a", "b"}, []string{"a", "b"},
+					line(cleanup, "outcome", "completed"))
+			},
+			func() error {
+				due := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+				return judgeCycleWithinLimit(due, due.Add(5*time.Hour), 146*time.Minute, []string{"a"}, []string{"a", "b"},
+					line(cleanup, "outcome", "completed"))
+			}},
 	} {
 		t.Run(row.predicate, func(t *testing.T) {
 			if err := row.pass(); err != nil {

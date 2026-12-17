@@ -25,7 +25,10 @@ type CopyOptions struct {
 	LiveRows    int
 	Parts       int    // setup.py's load and update sessions
 	SetupMemory string // setup.py's own maintenance_work_mem for its builds (SETUP_MWM)
-	Output      io.Writer
+	// Migrated builds the copy in the embeddings table the server's migrations made, with every index
+	// they made (setup.py's SETUP_TABLE=migrated), rather than in schema.sql's table.
+	Migrated bool
+	Output   io.Writer
 }
 
 func (o CopyOptions) port() string { return filepath.Join(o.Root, "scripts/e2e/index-upkeep-copy") }
@@ -42,6 +45,9 @@ func (o CopyOptions) command(ctx context.Context, label string, args ...string) 
 	cmd.Dir = o.port()
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "PYTHONUNBUFFERED=1",
 		"SETUP_MWM=" + o.SetupMemory}
+	if o.Migrated {
+		cmd.Env = append(cmd.Env, "SETUP_TABLE=migrated")
+	}
 	for key, value := range o.LibPQ {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -97,7 +103,7 @@ func BuildCopy(ctx context.Context, o CopyOptions) (json.RawMessage, error) {
 		path string
 		args []string
 	}{
-		{expected, []string{"summary.py", "expect", strconv.Itoa(o.LiveRows)}},
+		{expected, []string{"summary.py", "expect", strconv.Itoa(o.LiveRows), setupJSON}},
 		{read, []string{"summary.py", "read", "", setupJSON}},
 	} {
 		if err := o.capture(ctx, step.path, step.args...); err != nil {
@@ -142,22 +148,22 @@ func (o CopyOptions) capture(ctx context.Context, path string, args ...string) e
 	return nil
 }
 
-// Writer is one run of writer.py against the copy.
-type Writer struct {
-	Dir  string
-	cmd  *exec.Cmd
-	log  *os.File
-	done chan struct{}
-	err  error
+// Background is one file of the port running beside the run, writer.py or sampler.py, which stops
+// when its stop file exists.
+type Background struct {
+	Dir      string
+	stopFile string
+	cmd      *exec.Cmd
+	log      *os.File
+	done     chan struct{}
+	err      error
 }
 
-// StartWriter starts writer.py at mix and scale, its evidence (writer.jsonl, stmts.tsv) in <Dir>/<label>.
-func StartWriter(ctx context.Context, o CopyOptions, label, mix string, scale float64) (*Writer, error) {
-	dir := filepath.Join(o.Dir, label)
+func (o CopyOptions) background(ctx context.Context, label, dir, stopFile string, args ...string) (*Background, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	cmd, log, err := o.command(ctx, label, "writer.py", "", dir, mix, strconv.FormatFloat(scale, 'f', -1, 64))
+	cmd, log, err := o.command(ctx, label, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -165,36 +171,51 @@ func StartWriter(ctx context.Context, o CopyOptions, label, mix string, scale fl
 		log.Close()
 		return nil, err
 	}
-	w := &Writer{Dir: dir, cmd: cmd, log: log, done: make(chan struct{})}
-	go func() { w.err = cmd.Wait(); close(w.done) }()
-	return w, nil
+	b := &Background{Dir: dir, stopFile: stopFile, cmd: cmd, log: log, done: make(chan struct{})}
+	go func() { b.err = cmd.Wait(); close(b.done) }()
+	return b, nil
 }
 
-// Exited reports a writer that ended before Stop asked it to, with its exit.
-func (w *Writer) Exited() (bool, error) {
+// StartWriter starts writer.py at mix and scale, its evidence (writer.jsonl, stmts.tsv) in <Dir>/<label>.
+func StartWriter(ctx context.Context, o CopyOptions, label, mix string, scale float64) (*Background, error) {
+	dir := filepath.Join(o.Dir, label)
+	return o.background(ctx, label, dir, filepath.Join(dir, "stop"), "writer.py", "", dir, mix, strconv.FormatFloat(scale, 'f', -1, 64))
+}
+
+// StartSampler starts sampler.py, which reads the database's counters, progress views and backends
+// every 5 s into <Dir>/<label>/samples.jsonl. The scratch server's data directory is not on this
+// host, so its disk and write-ahead-log readings stay empty there; the run reads those through SQL.
+func StartSampler(ctx context.Context, o CopyOptions, label string) (*Background, error) {
+	dir := filepath.Join(o.Dir, label)
+	samples := filepath.Join(dir, "samples.jsonl")
+	return o.background(ctx, label, dir, samples+".stop", "sampler.py", "", "/nonexistent-data-directory", samples)
+}
+
+// Exited reports a child that ended before Stop asked it to, with its exit.
+func (b *Background) Exited() (bool, error) {
 	select {
-	case <-w.done:
-		return true, w.err
+	case <-b.done:
+		return true, b.err
 	default:
 		return false, nil
 	}
 }
 
-// Stop asks the writer to stop through its stop file, as writer.py reads it, and waits for its
-// exit, which follows its workers' last statements.
-func (w *Writer) Stop() error {
-	err := os.WriteFile(filepath.Join(w.Dir, "stop"), nil, 0600)
+// Stop asks the child to stop through its stop file and waits for its exit, which follows its last
+// statements.
+func (b *Background) Stop() error {
+	err := os.WriteFile(b.stopFile, nil, 0600)
 	if err == nil {
 		select {
-		case <-w.done:
-			err = w.err
+		case <-b.done:
+			err = b.err
 		case <-time.After(5 * time.Minute):
-			_ = w.cmd.Cancel()
-			<-w.done
-			err = fmt.Errorf("writer.py did not stop within 5 minutes of its stop file")
+			_ = b.cmd.Cancel()
+			<-b.done
+			err = fmt.Errorf("%s did not stop within 5 minutes of its stop file", b.cmd.Args[1])
 		}
 	}
-	if closeErr := w.log.Close(); err == nil {
+	if closeErr := b.log.Close(); err == nil {
 		err = closeErr
 	}
 	return err
@@ -202,7 +223,7 @@ func (w *Writer) Stop() error {
 
 // WriterRates judges a stopped writer's last window seconds with rates.py: each class offered its
 // rate and committed every row it offered, or the run fails writer_rates.
-func WriterRates(ctx context.Context, o CopyOptions, w *Writer, mix string, scale float64, window time.Duration) (json.RawMessage, error) {
+func WriterRates(ctx context.Context, o CopyOptions, w *Background, mix string, scale float64, window time.Duration) (json.RawMessage, error) {
 	path := filepath.Join(o.Dir, filepath.Base(w.Dir)+"-rates.json")
 	err := o.capture(ctx, path, "rates.py", w.Dir, mix, strconv.FormatFloat(scale, 'f', -1, 64),
 		strconv.FormatFloat(window.Seconds(), 'f', -1, 64))
