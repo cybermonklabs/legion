@@ -376,18 +376,38 @@ async function main() {
     }
     md.push("");
   }
-  md.push(`## Conflicts with a pull request of no session on this machine: ${outside.length}`, "");
-  if (outside.length) {
+  // Only the holds are listed one by one: the notices with other sessions' pull requests run to
+  // over a thousand rows, past what one Dispatch document stores, so they are counted per session.
+  const outsideHolds = outside.filter(holds);
+  md.push(
+    `## Conflicts with a pull request of no session on this machine: ${outside.length}`,
+    "",
+    `${outsideHolds.length} of them are holds: the other pull request is ranked higher and is ` +
+      `ready or queued. The rest are notices, counted per session below.`,
+    ""
+  );
+  if (outsideHolds.length) {
     md.push(
-      "| Ranked higher | Ranked lower | Session | Holds | Files |",
-      "| --- | --- | --- | --- | --- |"
+      "| Ranked higher (holds) | Ranked lower | Session | Files |",
+      "| --- | --- | --- | --- |"
     );
-    for (const p of outside) {
+    for (const p of outsideHolds) {
       md.push(
         `| ${linkOf(p.repo, p.first)} (${p.sides.first.state}) | ` +
           `${linkOf(p.repo, p.held)} (${p.sides.held.state}) | ${nameOf(p.repo, p.held)} | ` +
-          `${holds(p) ? "yes" : "notice"} | ${p.files.length}: ${listFiles(p.files, 3)} |`
+          `${p.files.length}: ${listFiles(p.files, 3)} |`
       );
+    }
+    md.push("");
+  }
+  const noticeCounts = Map.groupBy(
+    outside.filter((p) => !holds(p)),
+    (p) => nameOf(p.repo, p.held)
+  );
+  if (noticeCounts.size) {
+    md.push("| Session | Notices with other sessions' pull requests |", "| --- | ---: |");
+    for (const [name, list] of [...noticeCounts].sort((x, y) => y[1].length - x[1].length)) {
+      md.push(`| ${name} | ${list.length} |`);
     }
     md.push("");
   }
