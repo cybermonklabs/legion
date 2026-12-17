@@ -260,15 +260,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
         content = messages[-1].get('content', '') if messages else ''
         last = json.dumps(content)
         tool_result = isinstance(content, list) and any(b.get('type') == 'tool_result' for b in content)
+        # Only the native's main loop sends its tool list; a side request (a title, a summary) gets
+        # text, so it can neither run an effect nor take the fold turn's tool call.
+        main = bool(body.get('tools'))
+        own_gate = c.own_gate
+        if own_gate is not None and main and 'task-notification' in last:
+            c.event('provider_own_turn_waiting', number=number)
+            own_gate.wait(90)
         gate = c.response_gate
         if gate is not None:
             c.event('provider_waiting', number=number)
             if not gate.wait(90):
                 c.event('provider_wait_expired', number=number)
                 return
-        # Only the native's main loop sends its tool list; a side request (a title, a summary) gets
-        # text, so it can neither run an effect nor take the fold turn's tool call.
-        main = bool(body.get('tools'))
         with LOCK:
             fold = c.fold_tool > 0 and main
             if fold:
@@ -279,11 +283,21 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if tool_result and c.hold_tool_result and not fold:
             c.event('tool_result_waiting', number=number)
             c.tool_gate.wait(90)
+        # A model answer takes time, as a real model's does, so steady traffic queues behind turns;
+        # the turn Claude Code runs for its own finished background task takes longer.
+        if main and c.answer_delay:
+            time.sleep(c.own_turn_delay if 'task-notification' in last and c.own_turn_delay else c.answer_delay)
         blocks = [{'type': 'text', 'text': 'CRASH_FIXTURE_ACK'}]
         reason = 'end_turn'
         kind = 'text' if main else ('title' if b'"output_config"' in raw else 'side')
         tools = [t.get('name') for t in body.get('tools') or []]
-        if main and 'CF_CHILD_WORK' in last and not tool_result:
+        if main and c.long_tool and c.long_tool[0] in last and not tool_result:
+            # A turn that runs a tool for long: a running turn, which holds later frames back.
+            blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
+                       'input': {'command': f"python3 -c 'import time; time.sleep({c.long_tool[1]})'; printf CF_LONG_DONE",
+                                 'description': 'Keep the turn in a long tool call'}}]
+            reason, kind = 'tool_use', 'long_tool'
+        elif main and 'CF_CHILD_WORK' in last and not tool_result:
             kind = 'child'
         elif main and c.spawn and c.spawn in last and not tool_result:
             # Claude Code names its subagent tool Task or Agent; the child's own request carries this
@@ -394,6 +408,14 @@ class Case:
         self.fold_tool = 0
         self.bg_hold = False
         self.spawn = None
+        # Seconds the provider waits before a main-loop answer, and before one of Claude Code's own
+        # background-task turn; long_tool is (words, seconds): a turn of those words runs a tool that
+        # long.
+        self.answer_delay = 0
+        self.own_turn_delay = 0
+        self.long_tool = None
+        # Holds the model request of the turn Claude Code runs for its own finished background task.
+        self.own_gate = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -1000,6 +1022,8 @@ class Case:
             self.keeper.wait(timeout=10)
         if self.response_gate is not None:
             self.response_gate.set()
+        if self.own_gate is not None:
+            self.own_gate.set()
         self.tool_gate.set()
         self.server.shutdown()
         shutil.rmtree(self.tmp)
@@ -2960,42 +2984,60 @@ def continue_native(c):
     c.event('native_sigcont', identity=identity(c.native['pid']))
 
 
-def own_background_turn(c):
-    """Starts Claude Code's own turn after a background task and holds its first model request at
-    the provider: a frame handed over meanwhile waits in Claude Code's queue."""
+def behind_own_turn(c):
+    """Hands the target over as the next step of a Send A whose turn runs a 5 s tool while a 3 s
+    background task ends: Claude Code starts the turn of its own for that task as A's turn ends, the
+    bridge hands the target over at A's result, and the target waits in Claude Code's queue behind
+    that turn, whose model request the provider holds until release_provider. A release bridge sees
+    Claude Code's own turn begin and hands nothing over while it runs, so only a step's end reaches
+    that window. Answers the target's open line."""
     c.background = True
     bg = dict(id='bg-' + uuid.uuid4().hex[:8], uuid=str(uuid.uuid4()), content='CF_START_BG')
     setup(taken(c.answer(c.send(bg))), 'background starter not taken')
     wait_for(c.idle, 'background starter turn end')
     c.background = False
-    before = len(c.requests)
-    c.response_gate = threading.Event()
-    return wait_for(lambda: next((r for r in c.requests[before:] if r['body'].get('tools')), None),
-                    "Claude Code's own turn asks its model", 60)
+    a = later_frame()
+    c.long_tool, c.own_gate = (a['content'], 5), threading.Event()
+    a_wire = c.send(a)
+    wait_for(lambda: any(r.get('kind') == 'long_tool' for r in c.responses[-3:]), "A's turn runs its tool", 60)
+    wire = c.send()
+    setup(taken(c.answer(a_wire, 60)), 'A was not taken')
+    c.long_tool = None
+    wait_for(c.appended_handovers, "the target's handover at A's end", 30)
+    wait_for(lambda: any(e.get('event') == 'provider_own_turn_waiting' for e in records(c.d / 'timeline.jsonl')[-400:]),
+             "Claude Code's own turn for its task asks its model", 30)
+    wait_for(lambda: enqueued(c), 'Claude Code queues the target behind its own turn', 30)
+    return wire
 
 
 def release_provider(c):
-    gate, c.response_gate = c.response_gate, None
-    if gate is not None:
-        gate.set()
+    for name in ('response_gate', 'own_gate'):
+        gate = getattr(c, name)
+        setattr(c, name, None)
+        if gate is not None:
+            gate.set()
 
 
-REOFFER_HOOK = '''import json, os, sys
+REOFFER_HOOK = '''import json, os, sys, time
 event = json.load(sys.stdin)
 prompt = event.get('prompt') or ''
 with open({runs!r}, 'a') as runs:
-    runs.write(json.dumps(dict(prompt=prompt[:300], pid=os.getpid())) + '\\n')
+    runs.write(json.dumps(dict(prompt=prompt[:300], pid=os.getpid(), at=time.time())) + '\\n')
 for name in os.listdir({dir!r}):
     if name.startswith('refuse-') and name[len('refuse-'):] in prompt:
         os.unlink(os.path.join({dir!r}, name))
         sys.stderr.write('CF_REFUSED_BY_HOOK\\n')
         sys.exit(2)
+deadline = time.monotonic() + 60
+while any(n.startswith('hold-') and n[len('hold-'):] in prompt for n in os.listdir({dir!r})) and time.monotonic() < deadline:
+    time.sleep(0.05)
 '''
 
 
 def install_refusing_hook(c):
     """A UserPromptSubmit hook of the person's own settings that refuses, once, a prompt holding the
-    words of a file refuse-<words> in its directory, and removes that file."""
+    words of a file refuse-<words> in its directory, and removes that file; and holds a prompt holding
+    the words of a file hold-<words> while that file exists."""
     hooks = c.d / 'hooks'
     hooks.mkdir()
     (c.d / 'reoffer-hook.py').write_text(REOFFER_HOOK.format(runs=str(c.d / 'hook-runs.jsonl'), dir=str(hooks)))
@@ -3025,15 +3067,13 @@ def sign_hook_block(c, receipts, hooks):
 
 
 def sign_hook_drop(c, receipts, hooks):
-    """The frame waits in Claude Code's queue during its own turn, and a UserPromptSubmit hook drops it
-    at that turn's next fold point: a queue-operation removal, dropped_by_hook, names it."""
-    own_background_turn(c)
-    c.fold_tool = 1
+    """The frame waits in Claude Code's queue behind its own turn (behind_own_turn), and a
+    UserPromptSubmit hook drops it at that turn's fold point: a queue-operation removal,
+    dropped_by_hook, names it."""
     refuse = hooks / ('refuse-' + c.token)
     refuse.touch()
-    wire = c.send()
-    wait_for(c.appended_handovers, "the frame's handover during Claude Code's own turn")
-    wait_for(lambda: enqueued(c), 'Claude Code queues the frame')
+    wire = behind_own_turn(c)
+    c.fold_tool = 1
     release_provider(c)
     sign = not_taken_first(c, wire, receipts)
     removal = [r for _, r in c.native_rows() if r.get('type') == 'queue-operation' and r.get('operation') == 'remove'
@@ -3044,14 +3084,12 @@ def sign_hook_drop(c, receipts, hooks):
 
 
 def sign_stop_cancel(c, receipts, hooks):
-    """The frame waits in Claude Code's queue during its own turn; a Stop's cancel and interrupt reach
-    a Claude Code stopped with SIGSTOP, so the Stop answers not_taken at its bound and gives back
-    what it took; then Claude Code reads the cancel and drops the frame unrun, cancelled true."""
-    own_background_turn(c)
+    """The frame waits in Claude Code's queue behind its own turn (behind_own_turn); a Stop's cancel
+    and interrupt reach a Claude Code stopped with SIGSTOP, so the Stop answers not_taken at its bound
+    and gives back what it took; then Claude Code reads the cancel and drops the frame unrun,
+    cancelled true."""
     turns = Turns(c)
-    wire = c.send()
-    wait_for(c.appended_handovers, "the frame's handover during Claude Code's own turn")
-    wait_for(lambda: enqueued(c), 'Claude Code queues the frame')
+    wire = behind_own_turn(c)
     turn = wait_for(lambda: turns.turn, "the bridge's turn of the frame")
     stop_native(c)
     answer = stop(c, turn, 1500)
@@ -3063,22 +3101,25 @@ def sign_stop_cancel(c, receipts, hooks):
     return dict(stop=answer, cancel=cancelled[0], wire=wire)
 
 
-def sign_stop_interrupt(c, receipts, hooks):
-    """An agent's message goes into the stdin of a Claude Code stopped with SIGSTOP, then a Stop's
-    cancel and interrupt; once it continues, the interrupt ends the message's turn before its prompt
-    is checked, or the cancel drops it unrun."""
+def sign_stop_prompt_check(c, receipts, hooks):
+    """An agent's message whose UserPromptSubmit hook the person's settings hold; a Stop during that
+    hook ends the message's turn before its prompt is checked, which Claude Code reports with a
+    result that names it with no turn and a prompt_check error."""
     turns = Turns(c)
-    stop_native(c)
+    hold = hooks / ('hold-' + c.token)
+    hold.touch()
     wire = c.send()
     wait_for(c.appended_handovers, "the message's handover")
+    wait_for(lambda: any(c.token in (r.get('prompt') or '') for r in records(c.d / 'hook-runs.jsonl')), 'the hook holds the message', 30)
     turn = wait_for(lambda: turns.turn, "the bridge's turn of the message")
     answers = []
     threading.Thread(target=lambda: answers.append(stop(c, turn, 4000)), daemon=True).start()
-    wait_for(lambda: 'stop fixture-stop-' in c.stderr() or answers, 'the Stop reaches the bridge', 10)
-    time.sleep(0.5)
-    continue_native(c)
-    sign = not_taken_first(c, wire, receipts)
+    try:
+        sign = not_taken_first(c, wire, receipts)
+    finally:
+        hold.unlink(missing_ok=True)
     wait_for(lambda: answers, 'the Stop answer', 30)
+    wait_for(c.idle, "the stopped turn ends", 60)
     turns.wire.close()
     return dict(sign, stop=answers[0])
 
@@ -3129,7 +3170,7 @@ REOFFER_SIGNS = {
     'hook-block': (sign_hook_block, True, True),
     'hook-drop': (sign_hook_drop, True, True),
     'stop-cancel': (sign_stop_cancel, True, False),
-    'stop-interrupt': (sign_stop_interrupt, False, True),
+    'stop-prompt-check': (sign_stop_prompt_check, False, True),
 }
 REOFFER_REPEATS = 3
 
@@ -3159,6 +3200,353 @@ def reoffer(c, kind):
             'the frame runs once more under a row id of its own', lambda: reoffered_once(c, receipts, sign, redeliver),
             lambda: dict(sign={k: v for k, v in sign.items() if k != 'wire'}, answer=c.last_answer, handovers=len(c.appended_handovers()),
                          own_rows=len(c.own_rows())))
+
+
+def journal_handover(c, attempt=None):
+    """The newest handover of the attempt in the generation's journal file."""
+    found = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == (attempt or c.uuid)]
+    return found[-1] if found else None
+
+
+def place_read_fault(c):
+    """Makes every later read of the transcript fail in the live session, after its first read
+    succeeded: a directory where a transcript file of the session would be."""
+    c.transcript_path()
+    path = c.config / 'projects' / 'unreadable' / (c.sid + '.jsonl')
+    path.mkdir(parents=True)
+    c.event('native_read_poison', path=str(path), live=True)
+
+
+def decision_of(answer):
+    """What a line's answer says the bridge decided: taken (a take answer, or transcript_unread on a
+    take that stands), withdrawn, not_taken, or undecided (undecided, or transcript_unread that claims
+    no take)."""
+    code = answer.get('code')
+    if taken(answer) or code == 'transcript_unread' and 'Claude Code took this' in (answer.get('error') or ''):
+        return 'taken'
+    if code == 'withdrawn':
+        return 'withdrawn'
+    if code in ('undecided', 'transcript_unread'):
+        return 'undecided'
+    if not answer.get('ok') and not code:
+        return 'not_taken'
+    return 'other ' + str(code)
+
+
+def next_request(c, before, words):
+    """The first model request after the before-th that holds words as a user text block."""
+    return wait_for(lambda: next((r for r in c.requests[before:] if words in user_texts(r['body'])), None), 'the next model request', 60)
+
+
+def later_frame():
+    tag = uuid.uuid4().hex
+    return dict(id='later-' + tag[:12], uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content='CF_LATER_' + tag,
+                take_receipts=True, rehand_uuid=True)
+
+
+def probe(c, label):
+    """A later person's Send, answered taken and run; answers its model request, the next one."""
+    frame = later_frame()
+    before = len(c.requests)
+    answer = c.answer(c.send(frame), 90)
+    require(taken(answer), f'the later Send after {label} was not answered taken: ' + repr(answer))
+    request = next_request(c, before, frame['content'])
+    wait_for(c.idle, "the later Send's turn ends", 60)
+    return request
+
+
+def stop_case(c, turns, kind, ms):
+    """One case of stop-window: a person's Send of kind, stopped ms after its handover, or not
+    stopped where ms is None, its decision compared with the next model request, a later Send's. A
+    Send answered taken is in that request once, with a take record of positive evidence, one
+    transcript row of its uuid and one handover; one withdrawn, not taken or undecided is not in it;
+    one not taken goes to Claude Code once more when Envoy delivers it again, and the next request
+    after that holds it once. Answers the case's facts and what of them breaks those rules."""
+    c.new_attempt(marked=True, rehand=True, body=None if kind == 'plain' else TAG_BODIES[kind])
+    content = c.frame['content']
+    wire = c.send()
+    handover = wait_for(lambda: journal_handover(c), "the Send's handover", 30)
+    stop_answer = stop_after = None
+    answers = []
+    if ms is not None:
+        turn = wait_for(lambda: turns.turn, "the bridge's turn of the Send", 10)
+        delay = instant(handover['at']) + ms / 1000 - time.time()
+        if delay > 0:
+            time.sleep(delay)
+        stop_after = round(time.time() - instant(handover['at']), 4)
+        threading.Thread(target=lambda: answers.append(stop(c, turn, 4000)), daemon=True).start()
+    answer = c.answer(wire, 90)
+    if ms is not None:
+        stop_answer = wait_for(lambda: answers and answers[0], 'the Stop answer', 30)
+    wait_for(c.idle, "the Send's turn ends", 60)
+    decision = decision_of(answer)
+    request = probe(c, f'{kind} stopped at {ms} ms')
+    held = user_texts(request['body']).count(content)
+    rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') == c.uuid]
+    queue = [dict(operation=r.get('operation'), reason=r.get('reason')) for _, r in c.native_rows()
+             if r.get('type') == 'queue-operation' and (r.get('commandUuid') == c.uuid or c.token in json.dumps(r))]
+    takes = [r for r in records(c.journal) if r.get('kind') == 'take' and r.get('uuid') == c.uuid]
+    handovers = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid]
+    case = dict(kind=kind, stop_ms=ms, stop_after_s=stop_after, attempt=c.uuid, answer=answer, decision=decision, stop=stop_answer,
+                next_request=request['number'], held_in_next_request=held, own_rows=len(rows), queue_rows=queue,
+                takes=[dict(seq=r['seq'], evidence=r.get('evidence')) for r in takes], handovers=len(handovers),
+                log=[l[-240:] for l in c.stderr().splitlines() if c.uuid in l or c.frame['id'] in l][-12:])
+    problems = []
+    if decision == 'taken':
+        if held != 1:
+            problems.append(f'answered taken, and the next model request holds it {held} times')
+        if not takes or takes[-1].get('evidence') not in ('echo', 'row', 'result', 'fold'):
+            problems.append('answered taken with no take record of positive evidence')
+        if len(rows) != 1 or len(handovers) != 1:
+            problems.append(f'answered taken with {len(rows)} transcript rows and {len(handovers)} handovers')
+    elif decision == 'not_taken':
+        if held:
+            problems.append(f'answered not taken, and the next model request holds it {held} times')
+        again = c.answer(c.send(), 90)
+        wait_for(c.idle, "the Send's turn ends", 60)
+        after = user_texts(probe(c, f'{kind} delivered again')['body']).count(content)
+        case.update(redelivery=again, held_after_redelivery=after)
+        if not taken(again) or after != 1:
+            problems.append(f'delivered again, it was answered {again} and the next request holds it {after} times')
+    elif held:
+        problems.append(f'answered {decision}, and the next model request holds it {held} times')
+    c.event('stop_case', problems=problems, **case)
+    return dict(case, problems=problems)
+
+
+STOP_KINDS = ('plain', 'local-command-stdout', 'bash-stdout')
+STOP_OFFSETS_MS = (0, 50, 200)
+
+
+def stop_cases_hold(cases):
+    broken = [f"{x['kind']} at {x['stop_ms']} ms: " + '; '.join(x['problems']) for x in cases if x['problems']]
+    require(not broken, 'decisions the next model request contradicts: ' + ' | '.join(broken))
+
+
+def stop_window(c):
+    """stop-window: person's Sends of plain text and of each tag-shaped body, stopped 0, 50 and 200 ms
+    after their handover, each decision compared with the next model request (stop_case). One case
+    runs with the transcript's reads working; for the rest every read fails, so only Claude Code's
+    stdout decides, and a Send of each kind that is not stopped shows its positive evidence first.
+    Then the same comparison under result-never-takes, where a result that names the Send alone
+    takes nothing."""
+    c.prepare()
+    receipts = Receipts(c, 'fixture-stop-window')
+    turns = Turns(c)
+    cases = [dict(stop_case(c, turns, 'plain', 50), reads='working')]
+    place_read_fault(c)
+    for kind in STOP_KINDS:
+        cases.append(dict(stop_case(c, turns, kind, None), reads='failing'))
+    for kind in STOP_KINDS:
+        for ms in STOP_OFFSETS_MS:
+            cases.append(dict(stop_case(c, turns, kind, ms), reads='failing'))
+    decisions = sorted({x['decision'] for x in cases if x['stop_ms'] is not None})
+    c.fact(stop_cases=cases, stopped_decisions=decisions,
+           unrun=[d for d in ('taken', 'withdrawn', 'not_taken', 'undecided') if d not in decisions], receipts=len(receipts.lines))
+    stop_cases_hold(cases)
+    c.crash()
+    c.start(control='result-never-takes')
+    receipts = Receipts(c, 'fixture-stop-window-control')
+    turns = Turns(c)
+    probe(c, 'the restart')
+    place_read_fault(c)
+    control_cases = []
+
+    def compared():
+        control_cases.append(stop_case(c, turns, 'local-command-stdout', None))
+        stop_cases_hold(control_cases)
+    refuted(c, 'result-never-takes', 'a result that names a Send alone with a turn takes nothing',
+            'each decision agrees with the next model request', compared, lambda: dict(cases=control_cases))
+
+
+def undecided_pass(c):
+    """undecided-pass: the earlier Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it
+    reports no state of it; a later Send 3 s after is answered undecided and saved, unwritten, until
+    the earlier one has been undecided for its pass bound; then it goes past it, behind it in the
+    stdin, and the earlier one is never handed over again. Once Claude Code continues, the request
+    that carries the later Send holds it once. Then the same under frame-bounds-one-second."""
+    c.prepare()
+    receipts = Receipts(c, 'fixture-undecided-pass')
+
+    def claim():
+        stop_native(c)
+        c.new_attempt(marked=True, rehand=True)
+        earlier = dict(c.frame)
+        wire = c.send()
+        first = wait_for(lambda: journal_handover(c), "the earlier Send's handover", 30)
+        line = base64.b64decode(first['line'])
+        wait_for(lambda: peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0] == line, "the earlier Send waits in the stopped Claude Code's stdin")
+        time.sleep(3)
+        later = later_frame()
+        later_wire = c.send(later)
+        later_first = c.answer(later_wire, 20)
+        require(later_first.get('code') == 'undecided', 'the later Send was not answered undecided while it waited: ' + repr(later_first))
+        answer = c.answer(wire, 45)
+        require(answer.get('code') == 'undecided', 'the earlier Send was not answered undecided at its bound: ' + repr(answer))
+        second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 80)
+        gap = instant(second['at']) - instant(first['at'])
+        require(gap >= 29, f'the later Send was handed over {gap:.1f} s after the earlier one, before its 30 s bound')
+        require(gap <= 70, f'the later Send was handed over {gap:.1f} s after the earlier one, past its pass bound')
+        both = line + base64.b64decode(second['line'])
+        stdin = wait_for(lambda: (lambda raw: raw if raw == both else None)(peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0]),
+                         "both Sends in order in the stopped Claude Code's stdin", 10)
+        before = len(c.requests)
+        continue_native(c)
+        request = next_request(c, before, later['content'])
+        wait_for(c.idle, 'the turns end', 90)
+        settled = wait_for(lambda: receipts.of('settled', later['uuid']), "the later Send's settled line", 60)
+        texts = user_texts(request['body'])
+        require(texts.count(later['content']) == 1 and texts.count(earlier['content']) <= 1,
+                'the request that carries the later Send holds it or the earlier one twice: ' + json.dumps(texts))
+        earlier_handovers = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == earlier['uuid']]
+        require(len(earlier_handovers) == 1, f'the earlier Send was handed over {len(earlier_handovers)} times')
+        return dict(earlier=earlier['uuid'], later=later['uuid'], later_first=later_first, earlier_answer=answer, gap_s=round(gap, 3),
+                    stdin_sha256=sha(stdin), request=request['number'], earlier_in_request=texts.count(earlier['content']),
+                    later_settled=settled, earlier_receipts=[l for l in receipts.lines if l.get('uuid') == earlier['uuid']])
+    c.fact(passed=claim())
+    c.crash()
+    # Under 1 s bounds a frame of a Claude Code still starting may be undecided before it reports a
+    # state, so the control's generation starts with the claim's own Send.
+    c.start(control='frame-bounds-one-second')
+    receipts = Receipts(c, 'fixture-undecided-pass-control')
+    c.last_answer = None
+    refuted(c, 'frame-bounds-one-second', "a frame's evidence and pass bounds are 1 s, so later frames go past it before its 30 s bound",
+            'the later Send waits for the earlier one 30 s at least', claim, lambda: dict(handovers=len(c.appended_handovers())))
+    continue_native(c)
+
+
+def running_turn(c):
+    """running-turn: the earlier Send's turn runs a 100 s tool, a running turn, which has no bound: a
+    later Send 3 s after waits, unrefused and unwritten, for 70 s, past the 30 s bound and its pass;
+    a Stop then stops the turn, the earlier Send is taken, and the later one goes after the turn's
+    end, its request holding the earlier one once. Then the same under started-bounded."""
+    c.prepare()
+    receipts = Receipts(c, 'fixture-running-turn')
+    turns = Turns(c)
+
+    def claim():
+        c.new_attempt(marked=True, rehand=True)
+        earlier = dict(c.frame)
+        c.long_tool = (c.token, 100)
+        wire = c.send()
+        first = wait_for(lambda: journal_handover(c), "the earlier Send's handover", 30)
+        wait_for(lambda: any(r.get('kind') == 'long_tool' for r in c.responses), "the earlier Send's turn runs its long tool", 60)
+        time.sleep(3)
+        later = later_frame()
+        later_wire = c.send(later)
+        time.sleep(max(0, instant(first['at']) + 70 - time.time()))
+        written = journal_handover(c, later['uuid'])
+        require(not written, 'the later Send was handed over during the running turn, %.1f s after the earlier one'
+                % (instant(written['at']) - instant(first['at'])) if written else '')
+        later_wire.sock.settimeout(0.2)
+        try:
+            early = json.loads(later_wire.file.readline() or b'null')
+        except socket.timeout:
+            early = None
+        require(early is None or early.get('code') == 'undecided', 'the later Send was refused while it waited: ' + repr(early))
+        turn = wait_for(lambda: turns.turn, "the bridge's turn", 10)
+        stopped = stop(c, turn, 4000)
+        require(stopped.get('outcome') == 'stopped', 'the Stop of the running turn did not stop it: ' + repr(stopped))
+        stopped_at = time.time()
+        answer = c.answer(wire, 30)
+        require(decision_of(answer) == 'taken', 'the earlier Send, whose turn ran, was not answered taken: ' + repr(answer))
+        before = len(c.requests)
+        second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 30)
+        require(instant(second['at']) >= stopped_at - 1, 'the later Send was handed over before the stopped turn ended')
+        later_answer = early or c.answer(later_wire, 60)
+        request = next_request(c, before, later['content'])
+        wait_for(c.idle, "the later Send's turn ends", 60)
+        texts = user_texts(request['body'])
+        require(texts.count(earlier['content']) == 1 and texts.count(later['content']) == 1,
+                'the request that carries the later Send does not hold each Send once: ' + json.dumps(texts))
+        c.long_tool = None
+        return dict(earlier=earlier['uuid'], later=later['uuid'], stop=stopped, earlier_answer=answer, later_answer=later_answer,
+                    later_gap_s=round(instant(second['at']) - instant(first['at']), 3), request=request['number'])
+    c.fact(waited=claim())
+    c.crash()
+    c.start(control='started-bounded')
+    receipts = Receipts(c, 'fixture-running-turn-control')
+    turns = Turns(c)
+    probe(c, 'the restart')
+    refuted(c, 'started-bounded', 'a started frame is undecided at its 30 s bound, so later frames go past its running turn',
+            'the later Send waits for the running turn', claim, lambda: dict(handovers=len(c.appended_handovers())))
+
+
+TRAFFIC_SECONDS = 60
+
+
+def traffic(c):
+    """steady-traffic: a person's Send every 1.5 s for 60 s, every fourth starting a background task,
+    so Claude Code runs turns of its own for the finished tasks while Sends wait in its queue, and
+    their results, which name no Send, come before those Sends' takes. No Send Claude Code takes is
+    answered not taken, or refused on a receipts line; each is answered taken, at once or on its
+    settled line; and none has two rows. Then the same under foreign-result-ends-step."""
+    c.prepare()
+
+    def claim():
+        receipts = Receipts(c, 'fixture-traffic-' + uuid.uuid4().hex[:6])
+        c.background, c.answer_delay, c.own_turn_delay = True, 1.0, 4.0
+        sends, answers = [], {}
+
+        def deliver(frame):
+            wire = c.send(frame)
+
+            def read():
+                try:
+                    answers[frame['id']] = c.answer(wire, 240)
+                except (OSError, AssertionError) as error:
+                    answers[frame['id']] = dict(fixture_wait=repr(error))
+            threading.Thread(target=read, daemon=True).start()
+        start = time.monotonic()
+        while time.monotonic() - start < TRAFFIC_SECONDS:
+            frame = later_frame()
+            if len(sends) % 4 == 0:
+                frame['content'] = 'CF_START_BG ' + frame['content']
+            sends.append(frame)
+            deliver(frame)
+            time.sleep(1.5)
+        wait_for(lambda: len(answers) == len(sends), 'an answer to every Send', 240)
+        wait_for(c.idle, 'the last turn ends', 120)
+        time.sleep(10)
+        rows = [r for _, r in c.native_rows()]
+        log = c.stderr().splitlines()
+        broken, facts = [], []
+        for frame in sends:
+            handed = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == frame['uuid']]
+            ids = {frame['uuid']} | {r.get('row_uuid') for r in handed if r.get('row_uuid')}
+            own = [r for r in rows if r.get('type') == 'user' and r.get('uuid') in ids]
+            folded = [r for r in rows if (r.get('attachment') or {}).get('source_uuid') in ids or ids & set(r.get('mergedSendUuids') or [])]
+            took = bool(own or folded)
+            answer = answers[frame['id']]
+            refused = receipts.of('refused', frame['uuid'])
+            settled = receipts.of('settled', frame['uuid'])
+            not_taken = 'fixture_wait' not in answer and decision_of(answer) == 'not_taken' or bool(refused)
+            foreign = any("another turn's result" in l and frame['uuid'] in l for l in log)
+            facts.append(dict(uuid=frame['uuid'], background=frame['content'].startswith('CF_START_BG'), took=took, rows=len(own),
+                              folds=len(folded), answer=answer, settled=bool(settled), refused=refused, handovers=len(handed),
+                              another_turns_result_first=foreign))
+            if took and not_taken:
+                broken.append(f"{frame['uuid']} was taken by Claude Code and answered not taken: {answer} {refused}")
+            elif took and not (taken(answer) or settled):
+                broken.append(f"{frame['uuid']} was taken by Claude Code and never answered taken: {answer}")
+            if len(own) > 1:
+                broken.append(f"{frame['uuid']} has {len(own)} rows")
+        c.background, c.answer_delay, c.own_turn_delay = False, 0, 0
+        return facts, broken
+    facts, broken = claim()
+    c.fact(traffic=facts, sends=len(facts), taken_by_claude=sum(f['took'] for f in facts),
+           another_turns_result_first=sum(f['another_turns_result_first'] for f in facts))
+    setup(any(f['another_turns_result_first'] for f in facts), "no Send waited while another turn's result came")
+    require(not broken, 'Sends answered against what Claude Code did: ' + ' | '.join(broken))
+    c.crash()
+    c.start(control='foreign-result-ends-step')
+
+    def under_control():
+        control_facts, control_broken = claim()
+        c.result.setdefault('control_traffic', control_facts)
+        require(not control_broken, 'Sends answered against what Claude Code did: ' + ' | '.join(control_broken))
+    refuted(c, 'foreign-result-ends-step', "another turn's result ends a queued Send's step, and a read that finds no row of it answers it not taken",
+            'no Send that Claude Code takes is answered not taken', under_control)
 
 
 ROWS = {
@@ -3196,7 +3584,11 @@ ROWS = {
     'reoffer-hook-block': lambda c: reoffer(c, 'hook-block'),
     'reoffer-hook-drop': lambda c: reoffer(c, 'hook-drop'),
     'reoffer-stop-cancel': lambda c: reoffer(c, 'stop-cancel'),
-    'reoffer-stop-interrupt': lambda c: reoffer(c, 'stop-interrupt'),
+    'reoffer-stop-prompt-check': lambda c: reoffer(c, 'stop-prompt-check'),
+    'stop-window': stop_window,
+    'undecided-pass': undecided_pass,
+    'running-turn': running_turn,
+    'steady-traffic': traffic,
 }
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
@@ -3229,7 +3621,11 @@ CONTROLS = {
     'reoffer-hook-block': ('rehand-same-uuid',),
     'reoffer-hook-drop': ('rehand-same-uuid',),
     'reoffer-stop-cancel': ('rehand-same-uuid',),
-    'reoffer-stop-interrupt': ('rehand-same-uuid',),
+    'reoffer-stop-prompt-check': ('rehand-same-uuid',),
+    'stop-window': ('result-never-takes',),
+    'undecided-pass': ('frame-bounds-one-second',),
+    'running-turn': ('started-bounded',),
+    'steady-traffic': ('foreign-result-ends-step',),
 }
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
