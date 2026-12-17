@@ -252,6 +252,11 @@ var removalOrders = []removalOrder{
 		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
 			handRemove(t, read, tail.Number, "alice", "MANUAL")
 		}},
+	{name: "2 a person removes E, timeline unreadable", removedBy: "unknown", reason: "unattributed",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			read.unreadable[tail.Number] = true
+		}},
 	{name: "2 a person removes E, timeline lagging", removedBy: "unknown", reason: "unattributed",
 		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
 			handRemove(t, read, tail.Number, "alice", "MANUAL")
@@ -407,6 +412,65 @@ func TestMergeBotDrainAndRollbackKeepTheirOwnEntryAfterSweepingAForeignOneJustBe
 				}
 			})
 		}
+	}
+}
+
+// Drain's removal of E reaches GitHub after a person removed E and entered the pull request again
+// at its head: GitHub's answer names the re-entry, with a new id or with E's id at a new
+// enqueuedAt, and neither is E. That removal is journalled as a foreign removal, the bot's own
+// removal of E stays unconfirmed, and E's removal is journalled as the person's; the drain still
+// ends. The control row has no re-entry.
+func TestMergeBotDrainJournalsARemovalThatTookAReentryInstead(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		reenter, reuseID bool
+	}{
+		{name: "a re-entry with a new id", reenter: true},
+		{name: "a re-entry with E's id at a new enqueuedAt", reenter: true, reuseID: true},
+		{name: "control: no re-entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			r.b.Teller = &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			members := r.group.Members
+			tail := members[len(members)-1]
+			if tc.reenter {
+				writes.reenterBeforeDequeue, writes.reenterReusesID = tail.Number, tc.reuseID
+			}
+			r.step(t)
+			var confirmed bool
+			var foreign int
+			if err := r.p.QueryRow(t.Context(), `select coalesce((select bool_or(confirmed_at is not null) from merge_bot_queue_actions where repo=$1 and number=$2 and action='dequeue'),false),
+				(select count(*) from merge_bot_foreign_dequeues where repo=$1 and number=$2 and confirmed_at is not null)`, stagingRepo, tail.Number).Scan(&confirmed, &foreign); err != nil {
+				t.Fatal(err)
+			}
+			var removed []string
+			rows, err := r.p.Query(t.Context(), `select reason || ' by ' || coalesce(response->>'actor','') from merge_bot_queue_actions where repo=$1 and number=$2 and action='removed'`, stagingRepo, tail.Number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var removal string
+				if err := rows.Scan(&removal); err != nil {
+					t.Fatal(err)
+				}
+				removed = append(removed, removal)
+			}
+			if rows.Err() != nil {
+				t.Fatal(rows.Err())
+			}
+			if wantRemoved := map[bool][]string{true: {"MANUAL by alice"}}[tc.reenter]; confirmed == tc.reenter || foreign != map[bool]int{false: 0, true: 1}[tc.reenter] || !slices.Equal(removed, wantRemoved) {
+				t.Fatalf("%s: own dequeue confirmed %t, foreign removals %d, removals of E %q; want confirmed %t, foreign %d, removals %q; dequeues %v",
+					tc.name, confirmed, foreign, removed, !tc.reenter, map[bool]int{false: 0, true: 1}[tc.reenter], wantRemoved, writes.dequeues)
+			}
+			for range len(members) + 3 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+				t.Fatalf("%s: the drain did not end: staging ended %t, queue %+v", tc.name, !s.EndedAt.IsZero(), read.queue)
+			}
+		})
 	}
 }
 

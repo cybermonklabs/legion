@@ -314,3 +314,31 @@ func TestMergeBotRemovesForeignEntryAfterEachRemovalOrder(t *testing.T) {
 		}
 	}
 }
+
+// A person removes a landing's tail entry, E, and enters the same pull request again at the same
+// head while the landing is in flight. The re-entry is another GitHub entry (its own id and
+// enqueuedAt), so the queue read that first shows it removes it and tells its issue, before the
+// landing ends (R7: at each read of the queue). In drain this also keeps the queue's tail the
+// bot's, so drain's own removal builds no new merge group.
+func TestMergeBotRemovesForeignEntryAtTheSameHeadWhileItsLandingIsInFlight(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeDrain} {
+		t.Run(mode, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Teller = teller
+			r.b.Modes[stagingRepo] = mode
+			tail := r.group.Members[len(r.group.Members)-1]
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			handEnter(t, read, tail.Number, tail.Head)
+			r.step(t)
+			for _, e := range read.queue {
+				if e.Number == tail.Number {
+					t.Fatalf("%s: one read after a same-head re-entry of #%d, the queue still holds it: %+v; dequeues %v", mode, tail.Number, read.queue, writes.dequeues)
+				}
+			}
+			if writes.dequeues[tail.Number] != 1 || teller.removalsToldOf(tail.Number) != 1 {
+				t.Fatalf("%s: removed #%d %d times and told its issue %d times, want once each", mode, tail.Number, writes.dequeues[tail.Number], teller.removalsToldOf(tail.Number))
+			}
+		})
+	}
+}

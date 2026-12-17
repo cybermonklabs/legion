@@ -5,11 +5,12 @@ body: |-
   and the foreign sweep no longer mistake a re-entry of the same pull request
   for the bot's entry, or the bot's entry for a re-entry, whatever order
   removals and re-entries come in. GitHub's timeline only names who removed a
-  journalled entry, the first removal after that entry's own add; an
-  unreadable or late timeline costs a log line and never stops a drain or a
-  rollback. A stage rollback no longer removes a person's re-entry. An unknown
-  or stalled ending no longer ends a staging that has already passed, so it
-  cannot end a landing that still has queue entries.
+  journalled entry, the first removal after that entry's own add; a removal an
+  unreadable or late timeline does not name is journalled as unattributed and
+  never stops a drain or a rollback, and the outcome watcher no longer journals
+  removals by time. A stage rollback no longer removes a person's re-entry. An
+  unknown or stalled ending no longer ends a staging that has already passed,
+  so it cannot end a landing that still has queue entries.
 time: 2026-12-17T13:37:44Z
 custom:
   Issue: merge-bot-landing

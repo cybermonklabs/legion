@@ -148,7 +148,12 @@ type landingWrites struct {
 	// reenterAfterDequeue is a pull request a person enters again at its head just after GitHub
 	// applies a removal of it.
 	reenterAfterDequeue int
-	sends, dequeues     map[int]int
+	// reenterBeforeDequeue is a pull request a person removes and enters again at its head just
+	// before GitHub applies the bot's removal, so the removal takes out and answers the new entry;
+	// with reenterReusesID the new entry has the old one's id at a new enqueuedAt.
+	reenterBeforeDequeue int
+	reenterReusesID      bool
+	sends, dequeues      map[int]int
 }
 
 func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
@@ -210,6 +215,19 @@ func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent st
 	if w.dropDequeue == number {
 		w.dropDequeue = 0
 		return mergebot.QueueEntry{}, errors.New("dequeue never reached GitHub")
+	}
+	if w.reenterBeforeDequeue == number {
+		w.reenterBeforeDequeue = 0
+		old, found, err := w.github.take(ctx, number, mergebot.QueueEvent{Actor: "alice", Reason: "MANUAL"}, false)
+		if err != nil || !found {
+			return mergebot.QueueEntry{}, fmt.Errorf("re-entry setup: found=%t %v", found, err)
+		}
+		if _, err := w.github.enter(ctx, number, head, false, "alice"); err != nil {
+			return mergebot.QueueEntry{}, err
+		}
+		if w.reenterReusesID {
+			w.github.queue[len(w.github.queue)-1].ID = old.ID
+		}
 	}
 	entry, found, err := w.github.take(ctx, number, mergebot.QueueEvent{ByApp: true, Actor: rigApp, Reason: "MANUAL"}, w.lagDequeue == number)
 	if err != nil {
@@ -495,7 +513,10 @@ func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
 	}
 }
 
-func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
+// The outcome watcher reads a merge group's removal for its departure evidence and journals no
+// removal: who removed one of the bot's entries is the landing's to name, by the first removal
+// after that entry's own add, never by the bot's enqueue nearest the event's time.
+func TestMergeBotOutcomeWatcherJournalsNoQueueRemoval(t *testing.T) {
 	r, read, _ := newLandingRig(t)
 	r.step(t)
 	if len(read.queue) != len(r.group.Members) {
@@ -522,8 +543,8 @@ func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
 	r.b.Step(t.Context())
 	var count int
 	var reason string
-	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 1 || reason != "failed_checks" {
-		t.Fatalf("automatic removal was not journalled: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
+	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 0 || !slices.Contains(gh.reads(), "removal 1 group-sha") {
+		t.Fatalf("the outcome watcher journalled a removal or read none: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
 	}
 }
 

@@ -188,7 +188,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 				// An enqueue whose answer was lost and whose entry no read can adopt is never sent again.
 				return b.failLanding(ctx, store, reads, writes, s, "an unanswered queue entry is not the merge bot's")
 			}
-			if i >= len(queue) || queue[i].ID != action.Entry || !queue[i].EnqueuedAt.Equal(action.EnqueuedAt) {
+			if i >= len(queue) || !sameEntry(queue[i], action) {
 				return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry disappeared")
 			}
 			continue
@@ -438,18 +438,21 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 	return err
 }
 
-// ownedEntry is the entry of queue that enqueue's answer named: the same GitHub entry id and
-// enqueuedAt. A re-entry of the same pull request, even at the same head, is another entry.
+// ownedEntry is the entry of queue that enqueue's answer named (sameEntry).
 func ownedEntry(queue []QueueEntry, enqueue QueueAction) (QueueEntry, bool) {
-	if enqueue.Entry == "" {
-		return QueueEntry{}, false
-	}
 	for _, entry := range queue {
-		if entry.ID == enqueue.Entry && entry.EnqueuedAt.Equal(enqueue.EnqueuedAt) {
+		if sameEntry(entry, enqueue) {
 			return entry, true
 		}
 	}
 	return QueueEntry{}, false
+}
+
+// sameEntry is whether entry is the one enqueue's answer named: the same GitHub entry id and the
+// same enqueuedAt. A re-entry of the same pull request, even at the same head or with a reused id,
+// is another entry.
+func sameEntry(entry QueueEntry, enqueue QueueAction) bool {
+	return enqueue.Entry != "" && entry.ID == enqueue.Entry && entry.EnqueuedAt.Equal(enqueue.EnqueuedAt)
 }
 
 // identifyEntry is enqueue with the identity of its entry: the one its answer named, or, for an
@@ -501,7 +504,7 @@ func (b *Bot) removeOwnEntry(ctx context.Context, store QueueStore, reads QueueR
 		}
 		return err
 	}
-	if removed.ID == enqueue.Entry {
+	if sameEntry(removed, enqueue) {
 		return store.ConfirmQueueAction(ctx, dequeue.ID, queueReceipt(removed))
 	}
 	issue := b.issueKeyOf(s.Repo, member.Number)
@@ -537,18 +540,14 @@ const unattributedRemoval = "unattributed"
 // (EntryRemoval): the App's removal confirms a dequeue pending for it, a merge confirms it as
 // observed merged, and any other removal is journalled as removed with its actor and reason. Three
 // facts stay apart: the bot asked for a removal, the entry left, and who removed it. A timeline
-// that names no removal of this entry is journalled as unattributed, which confirms nothing and
-// matches no event of GitHub's; an unreadable timeline is logged and journals nothing. Neither
+// that names no removal of this entry, or cannot be read in full, is logged and journalled as
+// unattributed, which confirms nothing, tells no issue and matches no event of GitHub's. Neither
 // holds the caller.
 func (b *Bot) settleEntryRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue, dequeue QueueAction, attempted bool) error {
 	pending := attempted && dequeue.ConfirmedAt.IsZero()
 	removal, err := reads.EntryRemoval(ctx, s.Repo, member.Number, enqueue.EnqueuedAt)
-	if err != nil {
-		b.log().Warn("dispatch: merge bot: cannot read who removed a queue entry", "repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "error", err)
-		return nil
-	}
-	if removal.State != "removed" {
-		b.log().Warn("dispatch: merge bot: a queue entry left with no removal its timeline names", "repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "timeline", removal.State)
+	if err != nil || removal.State != "removed" {
+		b.log().Warn("dispatch: merge bot: a queue entry left with no removal its timeline names", "repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "timeline", removal.State, "error", err)
 		_, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, unattributedRemoval, "unknown", time.Now().UTC())
 		return err
 	}
