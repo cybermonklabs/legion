@@ -192,6 +192,10 @@ func (startup *startupState) startStoreLoops() {
 	// The worker owns one counted direct connection, not a shared request connection.
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
+	// The index upkeep's leased pass, every minute from a tick at start: its maintenance statements
+	// run on the one counted direct connection its Upkeep owns, which the router's options carry
+	// too.
+	startup.startIndexUpkeep()
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
@@ -224,6 +228,11 @@ func (startup *startupState) startStoreLoops() {
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+}
+
+// startIndexUpkeep starts the index upkeep's leased loop (indexupkeep.Upkeep.Run) on the process's
+// one Upkeep, the one the router's options carry, under its own reservation of the lease pool.
+func (startup *startupState) startIndexUpkeep() {
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

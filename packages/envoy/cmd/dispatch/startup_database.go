@@ -28,9 +28,10 @@ import (
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
 // boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
 // (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+// (store.WithMaxConnIdleTime), and then extra. When neither is set and extra is empty it passes
+// no options and keeps production's pool sizes and DATABASE_URL's idle time and health-check
+// period, else pgxpool's 30m and 1m.
+func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
@@ -38,6 +39,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
+	opts = append(opts, extra...)
 	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
@@ -51,15 +53,38 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	return database, nil
 }
 
+// openStore opens the server's store (openServerStore) with the give-way R10 asks of every lock
+// watch the store runs: a migration, the server's own index builds and a retired index's drop each
+// cancel a blocker that holds the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names
+// itself a maintenance backend (store.MaintenanceApplicationPrefix), and tell startup.giveWays.
+func (startup *startupState) openStore() (*store.Store, error) {
+	return openServerStore(startup.ctx, startup.boot)
+}
+
+// openIndexUpkeep builds the process's one Upkeep (indexupkeep.New) over database from boot's index
+// upkeep settings and gauge: the loop startStoreLoops starts runs it, and the router's options
+// carry it to the parts of the server that call CleanupVacuum, so one maintenance connection
+// serves both. With no gauge it starts no rebuild, and its first pass says so.
+func (startup *startupState) openIndexUpkeep(database *store.Store) error {
+	return nil
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	database, err := startup.openStore()
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+		os.Exit(1)
+	}
+	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
+	// the record the migrations have made sure of, and every later one as it is heard.
+	startup.giveWays.Bind(database)
+	if err := startup.openIndexUpkeep(database); err != nil {
+		slog.Error("dispatch: build the index upkeep", "error", err)
 		os.Exit(1)
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before

@@ -850,6 +850,13 @@ const listenerConnections = 5
 // and remains one connection at every test budget.
 const HNSWFreezeConnections = 1
 
+// IndexUpkeepConnections counts the one direct connection every maintenance statement of
+// indexupkeep runs on: a rebuild, the cycle's cleanup vacuum, a leftover's drop and a CleanupVacuum
+// call alike, since the process's one Upkeep holds one slot for it (indexupkeep.New). It is
+// separate from both the lease and request pools, and remains one connection at every test
+// budget.
+const IndexUpkeepConnections = 1
+
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
 // room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
