@@ -47,6 +47,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "testdata/coverage-list/graphs.sh",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",

@@ -377,11 +377,11 @@ jobs:
   # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
   # other two test jobs, which name them by their anchors. Its matrix is the legs targets says the
   # selection needs (at most 12, at least one). Step conditions read the part, through
-  # `ci-leg.sh restores`, this job's own step: a leg whose part is empty (empty=true, a class
-  # that selected nothing) skips every restore, install and setup and runs only the leg's
-  # validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds one of
-  # that entry's two host-go readers. Where a leg's part needs nothing else a step provides, the
-  # script decides.
+  # `ci-leg.sh restores`, this job's own step: a leg whose part is empty and whose entry says no
+  # docker (empty=true, a class that selected nothing) skips every restore, install and setup and
+  # runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose
+  # part holds one of that entry's two host-go readers. Where a leg's part needs nothing else a
+  # step provides, the script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: targets
@@ -432,8 +432,9 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
-      # The leg's part, read before any restore: empty=true where it holds no test, which skips
-      # every restore, install and setup below, and the Go caches it needs.
+      # The leg's part, read before any restore: empty=true where it holds no test and its entry
+      # says no docker, which skips every restore, install and setup below, and the Go caches it
+      # needs.
       # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
       - &restores
         id: restores
@@ -573,6 +574,12 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+      # why: .github/ci-notes/ci-caches.md#the-sandbox
+      - &docker-canary
+        name: Check the test Docker's contract
+        if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
+        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
@@ -861,6 +868,7 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - *docker-canary
       - *postgres-settings
       - *postgres-ceiling
       - *validate

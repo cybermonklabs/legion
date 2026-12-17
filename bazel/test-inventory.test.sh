@@ -55,6 +55,8 @@
 #   lock input missing    for each lock input (bun.lock, the root manifest, the workspace's, its
 #                         file: tarball and the patch), a Bun test target that installs without it
 #                         fails, naming both; a target tagged bun-no-install without any passes;
+#                         a target that runs the runner from its data under with-tools.sh without
+#                         them fails, naming each, and a harness that holds the runner passes;
 #   lock input held       a Bun test target that holds the lock inputs through a filegroup, and
 #     through others      bun.lock through the output file of a rule that reads it, passes;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
@@ -619,6 +621,27 @@ echo "lock inputs missing on a target tagged bun-no-install"
 { pair; graph_rule //pkg:plain_bun_test sh_test '[]' '[]' "$(set_attr tags '"stringListValue":["bun-runner","bun-no-install"]')"; } > "$(case_dir no_install)/rules.jsonl"
 run no_install
 check "it passes" "$(is "$(cat "$work/no_install.status")" 0)"
+
+echo "lock inputs missing on a Bun target that runs the runner from its data"
+# A requires-docker bun_test (bazel/bun/defs.bzl) runs with-tools.sh, which runs the runner its
+# data holds: it installs, so it must hold the lock inputs, as //packages/envoy-client:bun_test
+# does. A harness that holds the runner in its data to test it runs harness.sh, and is no Bun test
+# target.
+{
+  pair
+  graph_rule //pkg:docker_bun_test sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/tools:with-tools.sh"]')" \
+    "$(set_attr data '"stringListValue":["//bazel/bun:runner.sh"]')" "$BUN_TAGS"
+  graph_rule //pkg:runner_harness_test sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/sh:harness.sh"]')" \
+    "$(set_attr data '"stringListValue":["//bazel/bun:runner.sh"]')"
+} > "$(case_dir wrapped_bun)/rules.jsonl"
+run wrapped_bun
+check "it fails" "$(is "$(cat "$work/wrapped_bun.status")" 1)"
+check "it names the wrapped target and the lock file" \
+  "$(contains "$(cat "$work/wrapped_bun.out")" "::error:://pkg:docker_bun_test: //:bun.lock is no input of it, and every Bun test target that installs must hold it")"
+check "it names each of the five lock inputs, and no harness" \
+  "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
 
 echo "lock inputs held through others"
 # bun.lock through the output file of a rule that reads it, the rest through a filegroup.
