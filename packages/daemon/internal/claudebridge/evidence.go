@@ -71,6 +71,10 @@ type handedFrame struct {
 	// (ownTurnStarts), which that turn's result ends (ownTurnEnds), as the end of the step does.
 	behind    bool
 	undecided bool
+	// lapsed is a started frame whose step ended and that got no final state within unreadBound
+	// (expireFrame): it runs no turn as far as the bridge can tell, so it no longer holds later
+	// frames as a running turn does (turnRuns, nativeTurnRunning).
+	lapsed bool
 	// pass is the bound, unreadBound from its becoming undecided, after which it holds later
 	// frames no more (passUndecided), and passed that this bound has passed.
 	pass   <-chan time.Time
@@ -312,15 +316,16 @@ func (b *bridge) ownTurnEnds() {
 }
 
 // turnRuns is whether Claude Code runs a turn ahead of a frame waiting queued-only in its open
-// step: a frame reported started with no final state, a slash command's block, which is agent work
-// however long it runs (commandLifecycle), or a turn of its own (ownTurnStarts). The bridge's own
-// turn of a step whose frame Claude Code never started is no such turn.
+// step: a frame reported started with no final state that has not lapsed, a slash command's block,
+// which is agent work however long it runs (commandLifecycle), or a turn of its own
+// (ownTurnStarts). The bridge's own turn of a step whose frame Claude Code never started is no such
+// turn.
 func (b *bridge) turnRuns() bool {
 	if b.command != "" {
 		return true
 	}
 	for _, h := range b.handed {
-		if h.state == "started" && !h.final || h.behind && !h.stepEnded {
+		if h.state == "started" && !h.final && !h.lapsed || h.behind && !h.stepEnded {
 			return true
 		}
 	}
@@ -377,9 +382,11 @@ func (b *bridge) expireAt(uuid string, bound <-chan time.Time) {
 
 // expireFrame applies a frame's bound: it is undecided where it has a final state or no state at
 // all, or is still queued with no turn running, after a result or, its step open, with no turn of
-// Claude Code's ahead of it (turnRuns); a started frame waits for its final state, and a queued one
-// behind a running turn waits another bound, or, its step open, for that turn's end (paceQueued).
-// The end of an undecided frame's pass bound lets later frames go past it (passUndecided).
+// Claude Code's ahead of it (turnRuns); a started frame waits for its final state while its step
+// is open, and once its step has ended is undecided and lapsed, holding later frames no more as a
+// running turn; a queued one behind a running turn waits another bound, or, its step open, for
+// that turn's end (paceQueued). The end of an undecided frame's pass bound lets later frames go
+// past it (passUndecided).
 func (b *bridge) expireFrame(e frameExpiry) {
 	h := b.handed[e.uuid]
 	if h == nil || b.claudeExited {
@@ -399,6 +406,13 @@ func (b *bridge) expireFrame(e frameExpiry) {
 	case h.state == "":
 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
 		b.endUndecidedStep(e.uuid)
+	case h.state == "started" && h.stepEnded:
+		// A Claude Code that runs a frame writes its final state with the result that ends its step;
+		// one missing past the bound shows no turn the bridge can wait on, and the transcript's read
+		// undecide starts may still decide the frame (transcriptEvidence).
+		h.lapsed = true
+		b.undecide(e.uuid, "its step ended with it started and no final state within "+unreadBound.String())
+		b.paceQueued()
 	case h.state == "queued" && !h.stepEnded:
 		if !b.turnRuns() {
 			b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
@@ -496,13 +510,13 @@ func (b *bridge) answeredUntold(d delivery) bool {
 }
 
 // nativeTurnRunning is whether Claude Code runs a turn: the bridge's own or one it started, or a
-// frame reported started with no final state.
+// frame reported started with no final state that has not lapsed.
 func (b *bridge) nativeTurnRunning() bool {
 	if b.turn != "" {
 		return true
 	}
 	for _, h := range b.handed {
-		if h.state == "started" && !h.final {
+		if h.state == "started" && !h.final && !h.lapsed {
 			return true
 		}
 	}
