@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -268,6 +269,12 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
+	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
+	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
+	pageWaits interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
@@ -521,8 +528,9 @@ func cleanupsOf(t testing.TB) func(func()) {
 // cleanups, in the order those run: the wait for the server's background work
 // (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
 // Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
-func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+// options.store, whose owner closes it once stop has returned. It answers the server itself too,
+// for a Fill whose writes wait for its detached work (awaitBackgroundWrites, safeHorizon).
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -530,11 +538,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -684,6 +692,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
 	if options.noMergeBot {
 		deps.MergeBot = nil
 	}
@@ -1547,12 +1558,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 // dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
 // reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
 // route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
+// issue. The description is the tool's generated copy (toolspec.DispatchTools), the text the
 // catalogue serves, so a change of the code in either the description or the route fails here.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
 	var description string
-	for _, tool := range contracts.DispatchTools {
+	for _, tool := range toolspec.DispatchTools {
 		for _, argument := range tool.Arguments {
 			if tool.Name == "dispatch_issue" && argument.Name == "external" {
 				description = argument.Description

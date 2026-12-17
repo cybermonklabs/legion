@@ -112,6 +112,43 @@ const TAIL_LINES = 10;
 /** How long `stopProcess` gives a process to stop on its signal before it kills it. */
 export const STOP_GRACE_MS = 10_000;
 
+/**
+ * Every Go command these TypeScript stack helpers and the suites that call them start from
+ * LEGION_ENVOY_STACK_BIN, by the name it takes there, and the main package of packages/envoy it is
+ * built from: the whole list such a caller may ask for ({@link prebuiltStackBin} and
+ * {@link checkoutBinaries} refuse any other). packages/pi-envoy/scripts/smoke-role-takeover.sh
+ * reads the directory itself, for natsd, fixturebuckets and listener. The bundle
+ * //packages/envoy:envoy_stack_binaries holds each name here, and
+ * //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when the
+ * bundle lacks a name here or holds one the list lacks.
+ */
+export const STACK_COMMANDS: Readonly<Record<string, string>> = {
+  natsd: "./internal/testnats/cmd/natsd",
+  fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
+  listener: "./cmd/listener",
+  dispatch: "./cmd/dispatch",
+  calloutd: "./internal/testnats/cmd/calloutd",
+  cipherd: "./cmd/cipherd",
+  "dev-oidc-issuer": "./cmd/dev-oidc-issuer",
+  "dev-proxy-stands": "./cmd/dev-proxy-stands",
+  // The CI results stack runs ./cmd/cipher by the name a job's step runs it by.
+  "agent-secrets": "./cmd/cipher",
+  "ci-report": "./cmd/ci-report",
+  "spec-check": "./cmd/spec-check",
+};
+
+/** Throws, naming each, for any of `entries` (`[name, package]`) STACK_COMMANDS does not list. */
+function refuseUnlisted(entries: readonly (readonly [string, string])[]): void {
+  const unlisted = entries
+    .filter(([name, pkg]) => !Object.hasOwn(STACK_COMMANDS, name) || STACK_COMMANDS[name] !== pkg)
+    .map(([, pkg]) => pkg);
+  if (unlisted.length > 0) {
+    throw new Error(
+      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to //packages/envoy:envoy_stack_binaries`
+    );
+  }
+}
+
 /** What a rig builds, and how it names itself when the build cannot run. */
 export interface GoBuild {
   /** The directory the binaries go in, one named after each package's own directory. */
@@ -161,9 +198,10 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
 /**
  * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
  * undefined when the variable is unset. A value that is no absolute directory holding them throws,
- * naming what it lacks.
+ * naming what it lacks; so does a name {@link STACK_COMMANDS} does not list, set or not.
  */
 export function prebuiltStackBin(names: readonly string[]): string | undefined {
+  refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
   if (!LEGION_ENVOY_STACK_BIN) return undefined;
   const bin = LEGION_ENVOY_STACK_BIN;
   const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
@@ -183,6 +221,7 @@ export function prebuiltStackBin(names: readonly string[]): string | undefined {
  * ({@link prebuiltStackBin}), else `build.bin`, which {@link buildGoBinaries} fills here.
  */
 export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {
+  refuseUnlisted(build.packages.map((pkg) => [path.basename(pkg), pkg] as const));
   const prebuilt = prebuiltStackBin(build.packages.map((pkg) => path.basename(pkg)));
   if (prebuilt !== undefined) return prebuilt;
   await buildGoBinaries(build);

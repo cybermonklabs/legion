@@ -131,18 +131,16 @@ func withoutCommentLines(content string) string {
 
 // gateNamesInComments is every refuse… or within… name the comments of the Go files in dir cite,
 // each with the file it is cited in. Only comment text is read: a name in code is the declaration
-// or a call, which the compiler holds to the code already.
+// or a call, which the compiler holds to the code already. It globs *.go, the only files it reads:
+// a Go test's data holds no BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func gateNamesInComments(dir string) (map[string]string, error) {
-	entries, err := os.ReadDir(dir)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		return nil, err
 	}
 	named := map[string]string{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +151,7 @@ func gateNamesInComments(dir string) (map[string]string, error) {
 			}
 			for _, match := range gateNames.FindAllStringSubmatch(text, -1) {
 				if _, cited := named[match[1]]; !cited {
-					named[match[1]] = entry.Name()
+					named[match[1]] = filepath.Base(path)
 				}
 			}
 		}

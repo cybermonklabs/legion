@@ -36,11 +36,9 @@ _TEST_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# The four files test:long runs, with its longer per-test timeout.
+# The two files test:long runs, with its longer per-test timeout.
 _LONG = [
-    "src/__tests__/askgate-record.test.ts",
     "src/__tests__/broker-credential-signins.test.ts",
-    "src/__tests__/dispatch-askgate.test.ts",
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
@@ -69,17 +67,17 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the test script's second run (`bun run test:long`), as bun_test, with the API
-# document assembled as for bun_test (GEN_API).
+# Job test-arm64: the test script's second run (`bun run test:long`), with the API document
+# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
+# sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA,
-    env = {"LEGION_E2E": "1"},
     script = "test:long",
-    tags = ["requires-network"],
     tmpdir_left_empty = True,
 )
 
@@ -105,13 +103,17 @@ bun_script_test(
 # Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
 # the leg that runs them builds the bundle before any test and names its copy in
 # LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
-# the host go. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
+# the host go. No suite reads the bundle in its own copy of the tree, so the runner copies none of
+# its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
+# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
+# test's key. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
 # loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
 # a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
 # service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
 _STALL_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
 }
@@ -257,6 +259,31 @@ bun_test(
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
     ]
 ]
+
+# Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
+# STACK_COMMANDS (test/envoy-stack.ts), the only commands the TypeScript stack helpers start from
+# LEGION_ENVOY_STACK_BIN, names one the bundle lacks, or the bundle holds an entry the list lacks;
+# its control takes a listed command out of a copy of the bundle, adds an unlisted entry, and shows
+# the check failing both ways and checkoutBinaries refusing the missing command by name. The test
+# reads the bundle at its rlocationpath (STACK_COMMANDS_BUNDLE), and the BUN_RUNNER_RUNFILE_ONLY_
+# twin keeps its binaries out of the test's copy of the tree (bazel/bun/runner.sh). --timeout 60000
+# is the command's one guard (package.json's "//"). The file's name holds no .test, so bun_test's
+# glob leaves it out and this target runs it by path.
+bun_test(
+    name = "stack_commands_bundle",
+    srcs = ["test/stack-commands-bundle.ts"],
+    bun_args = [
+        "--timeout",
+        "60000",
+        "./test/stack-commands-bundle.ts",
+    ],
+    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+        "STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    script = None,
+)
 
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
 # tsconfig.json and bunfig.toml, and the workspace packages they import.

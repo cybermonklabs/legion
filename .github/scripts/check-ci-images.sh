@@ -68,6 +68,19 @@
 #      `docker.io/golang:1.27.1-alpine` and `docker.io/library/golang:1.27.1-alpine` are one
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
+#      and a job's `services:` or `container:` image that names the package other than as
+#      ghcr.io:443/cybermonklabs/legion/ci: a GitHub-hosted runner runs `docker login` with the
+#      job's token before it pulls a job's container or service image whose registry host is
+#      exactly ghcr.io or containers.pkg.github.com, a login this public package does not need
+#      and which fails the job before its first step (actions/runner's
+#      ContainerOperationProvider.UpdateRegistryAuthForGitHubToken). test-x86_64 (2) of run
+#      49666402693 logged in for its postgres service, then failed three logins for its nats
+#      service within 80 s and ran no test; the runner shows only the login's exit code.
+#      ghcr.io:443 is the same registry at its own port, which the runner logs in for no more
+#      than for any other host, so Docker pulls the same bytes anonymously, and
+#      tools/bazelci/runtimeinputs keys an image the same under either spelling. The runner pulls
+#      a step's `docker://` image with no login, and a step's own command pulls every other
+#      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran,
 #   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
@@ -86,9 +99,9 @@
 #      the recipe hash folds in the Dockerfile's own path and not only the files of the
 #      directory it sits in; the argument for that path is .github/scripts/ci_images.py's
 #      recipe_sha256 docstring, which is where this repository makes it. This rule is that same
-#      refusal made in lint, which reads the files of this tree alone and runs on every change,
-#      so a row nothing builds is refused where it is written rather than in the one job that
-#      reads the package. Another image this repository builds is another BUILT_IMAGES entry
+#      refusal made in the tree mode, which reads the files of this tree alone and runs on every
+#      change, so a row nothing builds is refused where it is written rather than in the one job
+#      that reads the package. Another image this repository builds is another BUILT_IMAGES entry
 #      and another image-publish.yaml job that calls the shared workflow with its Dockerfile.
 #
 # IN PACKAGE MODE:
@@ -279,6 +292,7 @@ from ci_images import (
     DIGEST,
     UPSTREAM,
     built_image,
+    canonical_host,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -327,6 +341,9 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
+# The package as a job's `services:` and `container:` images name it: before it pulls such an
+# image the runner logs in to a registry host of exactly ghcr.io or containers.pkg.github.com.
+RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
@@ -385,7 +402,6 @@ REACH = (
     "packages/envoy/docker/Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
-    "packages/daemon/internal/testnats/nats.go",
     "packages/daemon/internal/ompsessions/searchpath_test.go",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -414,7 +430,7 @@ REACH = (
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
+        "(packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
@@ -466,7 +482,7 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 # nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
 # the cluster an operator runs the gate against.
 EXCEPTIONS = {
-    "docs/kubernetes.md": NO_CI_JOB,
+    "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,
     "docs/plans/2026-10-14-envoy-infra-plan.md": NO_CI_JOB,
     "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md": NO_CI_JOB,
@@ -1060,8 +1076,8 @@ for row in readable:
 # no build ever ran, and refuse it there. That holds for a file of a registered Dockerfile's
 # own directory as much as for one anywhere else, because recipe_sha256 folds the Dockerfile's
 # path in beside the files of the context; the argument for that path is written in
-# recipe_sha256's own docstring, beside the fold. This rule is that refusal made in lint: the
-# tree alone says which files the workflow builds, so the row is refused on every change
+# recipe_sha256's own docstring, beside the fold. This rule is that refusal made in the tree mode:
+# the tree alone says which files the workflow builds, so the row is refused on every change
 # rather than in the one job that reads the package. The path is compared as a path, which is
 # how the build reads the same key when it looks its own row up.
 for row in readable:
@@ -1075,7 +1091,7 @@ for row in readable:
             f"hash of a recipe no build ever ran — that hash covers the Dockerfile's own "
             f"path, so a row naming another file of a registered Dockerfile's directory is "
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
-            f"path is in it). This is that refusal in lint, which reads "
+            f"path is in it). This is that refusal in the tree mode, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
             f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
         )
@@ -1152,29 +1168,45 @@ for name in REACH:
     reach.append(path)
 reach_names = {str(path) for path in reach}
 
-references: list[tuple[str, int, str, str]] = []  # file, line, text, how
+references: list[tuple[str, int, str, str, bool]] = []  # file, line, text, how, the runner pulls it
 
 
-def note(path: Path, line: int, text: str, how: str) -> None:
-    references.append((str(path), line, text, how))
+def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> None:
+    references.append((str(path), line, text, how, runner))
 
 
-def judge(path: str, line: int, text: str, how: str) -> None:
-    """Rules 4, 5, 6 and 7: one reference, read against the rows."""
+def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
+    """Rules 4, 5, 6 and 7: one reference, read against the rows. A reference the runner pulls,
+    a job's `services:` or `container:` image, names the package as RUNNER_REGISTRY; any other
+    reference names the one package under either spelling, which ci_images.canonical_host reads,
+    and no other registry."""
+    registry = RUNNER_REGISTRY if runner else REGISTRY
     parts = split_reference(text)
     if parts is None:
         problems.append(
             f"{path}:{line}: {how} is {one_line(text)}, which this check cannot read as an image "
-            f"reference. Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+            f"reference. Write {registry}@<digest>, naming a digest {CI_IMAGES} holds."
         )
         return
     host, repository, tag, digest = parts
     named = f"{host}/{repository}" if host else repository
-    if named != REGISTRY:
+    # One package under either spelling of its host, as every other reader of a reference and
+    # tools/bazelci/runtimeinputs read it; another port is another registry.
+    package = f"{canonical_host(host)}/{repository}" if host else repository
+    if runner and package == REGISTRY and named != RUNNER_REGISTRY:
+        problems.append(
+            f"{path}:{line}: {how} names {one_line(named)}, and before the runner pulls an image "
+            f"of the registry host ghcr.io it logs in there with the job's token: a login this "
+            f"public package does not need, which fails the job before its first step when it "
+            f"fails. Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls "
+            f"with no login (rule 4 of this check's header says why)."
+        )
+        return
+    if package != REGISTRY:
         problems.append(
             f"{path}:{line}: {how} names {one_line(named)}, and every image a CI job fetches is "
             f"a copy in {REGISTRY}. Add a row for it to {CI_IMAGES}, which {MIRROR_JOB} "
-            f"copies, and name that row's digest here."
+            f"copies, and name that row's digest here as {registry}@<digest>."
         )
         return
     if not digest:
@@ -1426,10 +1458,10 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
                     f"{path}:{line}: {how} is {one_line(image)}, which this check cannot read. "
-                    f"Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+                    f"Write {RUNNER_REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
                 )
                 continue
-            note(path, line, image, how)
+            note(path, line, image, how, runner=True)
         for step in holder.get("steps", []) or []:
             if not isinstance(step, dict):
                 continue
@@ -1486,8 +1518,8 @@ for path in reach:
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
 
-for path, line, text, how in references:
-    judge(path, line, text, how)
+for path, line, text, how, runner in references:
+    judge(path, line, text, how, runner)
 
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:

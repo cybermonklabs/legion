@@ -54,6 +54,7 @@ func farPastTheLimit() int { return testLimits().LaunchFailures + 5 }
 // pod with nobody, is continued under an end from outside its pod as an issue's role is, and
 // charged the death it always was under an end read neither way.
 func TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		reading runtime.PodEndReading
@@ -92,6 +93,7 @@ func TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain(t *testi
 // outstanding wherever it still finds one, and a replacement of a live pod is the uncharged
 // displacement it always was. The reading says who ended the pod and changes neither.
 func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		displaced bool
@@ -172,6 +174,7 @@ func (h *harness) wantNothingCharged(when string) {
 // there. An eviction under pressure that names a container over its request is the pod's own use,
 // read neither way and charged as this one is (sandbox's overRequest).
 func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThird(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name+"/no disruption target", func(t *testing.T) {
@@ -213,6 +216,7 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThi
 // unconfirmed, the state a death is charged in, and the relaunch sends it again. A daemon restart
 // in the middle of the run changes nothing, since nothing is counted for it to keep.
 func TestEndsFromOutsideFarPastTheLimitNeverFailAReadyAgentHoldingItsTask(t *testing.T) {
+	t.Parallel()
 	ends := farPastTheLimit()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
@@ -239,6 +243,7 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAReadyAgentHoldingItsTask(t *tes
 // however many come: a pod the cluster repacks now and then costs the claim nothing, and it is
 // never failed for it.
 func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
+	t.Parallel()
 	ends := farPastTheLimit()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
@@ -334,6 +339,7 @@ func (h *harness) startEndedFromOutside(shim bool) {
 // at its ready (queueRelaunch), whose turn completes before the next message's turn; the
 // controller is given none.
 func TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *testing.T) {
+	t.Parallel()
 	ends := farPastTheLimit()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
@@ -386,6 +392,7 @@ func (h *harness) startEndsNeverCharged() {
 // charges a ready agent no death. The claim holds its task from before its first end, and once its
 // agent comes up the task is sent.
 func TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask(t *testing.T) {
+	t.Parallel()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
 			h := newHarnessOf(t, kind.claim())
@@ -406,6 +413,7 @@ func TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask(t *
 // relaunched with no task is an ordinary start — an architect a message woke, the controller, a
 // phase worker between assignments.
 func TestAStartWithNoTaskEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *testing.T) {
+	t.Parallel()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
 			h := newHarnessOf(t, kind.claim())
@@ -432,6 +440,7 @@ const continuedLine = "supervise: the claim's pod ended from outside it; continu
 // observation's detail, however many ends come: for a ready agent holding a task, for an idle one,
 // and for an agent still starting.
 func TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod(t *testing.T) {
+	t.Parallel()
 	ends := farPastTheLimit()
 	const detail = "the cluster marked the pod a disruption target (TerminationByKubelet)"
 	podEndedFromOutside := func(h *harness) {
@@ -501,6 +510,7 @@ func TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod(t *testing.T) {
 // the task the claim holds; sent to died over the decided process, it would be charged a launch
 // failure, which is the control.
 func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		again runtime.PodEndReading
@@ -546,6 +556,7 @@ func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T)
 // way. Left open, the cut turn would make each of those deaths a death with work outstanding, and
 // the claim would fail at the third for work that was never there.
 func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharged(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)
 	h.reach(StateIdle)
@@ -583,6 +594,7 @@ func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharge
 // cause in the prompt it is sent — the task taken back from the turn, or the record alone for a
 // claim that held nothing.
 func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplacement(t *testing.T) {
+	t.Parallel()
 	const detail = "the cluster marked the pod a disruption target (TerminationByKubelet)"
 	for _, tc := range []struct {
 		name      string
@@ -657,6 +669,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 // late acknowledgement, the held send and the compaction, and sendPending sending over a gone
 // process fails the subtests of the relaunch after the compaction, the task prompted twice.
 func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		reading    runtime.PodEndReading
