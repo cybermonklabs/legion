@@ -2213,6 +2213,18 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
+// MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
+// neither its head nor its base would owe a read of GitHub's merge state as the record stands
+// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
+// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
+// settlement decides a conflict again. A read such a fact asked for is held in memory
+// (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
+// request in its place.
+func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
+	return owed, err
+}
+
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
 // can suppress the settlement's read without losing that event.
