@@ -11,11 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Modified: measureWriteFile is nats-server v2.15.3's writeFileWithOptionalSync and
+// Modified: measureWriteFile is nats-server v2.15.4's writeFileWithOptionalSync and
 // writeAtomicallyWithTemp (server/filestore.go), with calls to the forced-order hooks added
 // between their steps.
 
-// The forced-order state writer of nats-server v2.15.3, which server.patch calls in place of the
+// The forced-order state writer of nats-server v2.15.4, which server.patch calls in place of the
 // server's own, and the hooks of its duplicate-id window, which read fields of its own (stream.ddwin,
 // v2.10.29 has none and keeps the window in the stream's config). packages/envoy/scripts/forced-order.sh
 // adds it to the server package beside the shared ../zz_measure.go.
@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-// measureWriteFile is v2.15.3's writeFileWithOptionalSync followed by writeAtomicallyWithTemp,
+// measureWriteFile is v2.15.4's writeFileWithOptionalSync followed by writeAtomicallyWithTemp,
 // unchanged except for the measure calls between their steps.
 func (o *consumerFileStore) measureWriteFile(name string, data []byte, perm fs.FileMode) error {
 	fst := o.fs

@@ -185,7 +185,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	ctx := context.Background()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
-	// The in-process server (the linked v2.15.1) refuses the stored-message get by the user's deny
+	// The in-process server (the linked v2.15.4) refuses the stored-message get by the user's deny
 	// permission as Release would: what the row reads is the refusal, not the release.
 	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["$JS.API.STREAM.MSG.GET.>"] } }`},

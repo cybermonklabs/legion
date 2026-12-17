@@ -65,12 +65,11 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The three nats-server releases a test starts by version, each in its own variable, since
+    # The two nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
-        "TESTNATS_SERVER_2_15_1": "//bazel/tools:nats_server_2_15_1",
-        "TESTNATS_SERVER_2_15_3": "//bazel/tools:nats_server_2_15_3",
+        "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
