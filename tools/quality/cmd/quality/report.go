@@ -255,7 +255,7 @@ func outputDir(out string) (string, error) {
 }
 
 // commits resolves the repository and the two commits: the head, and the base (by default the
-// head's first parent, which must be a merge commit), fetched when the clone lacks it.
+// head's first parent, which must be a merge commit), which the clone must hold.
 func commits(ctx context.Context, f reportFlags) (repo, base, head string, err error) {
 	if repo, err = repoDir(ctx, f.repo); err != nil {
 		return "", "", "", err
@@ -269,7 +269,7 @@ func commits(ctx context.Context, f reportFlags) (repo, base, head string, err e
 			return "", "", "", err
 		}
 	}
-	if err := ensureCommit(ctx, repo, base); err != nil {
+	if err := requireCommit(ctx, repo, base); err != nil {
 		return "", "", "", err
 	}
 	if base, err = gitx.Commit(ctx, repo, base); err != nil {
@@ -549,14 +549,15 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 	return parents[0], nil
 }
 
-// ensureCommit fetches rev from origin, one commit deep and without blobs, when the clone lacks
-// it, as a one-commit checkout does.
-func ensureCommit(ctx context.Context, repo, rev string) error {
-	if _, err := gitx.Run(ctx, repo, nil, "cat-file", "-e", rev+"^{commit}"); err == nil {
-		return nil
-	}
-	if _, err := gitx.Run(ctx, repo, nil, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev); err != nil {
-		return fmt.Errorf("the base %s is not in this clone, and fetching it failed: %v", rev, err)
+// requireCommit refuses rev, naming it, when the clone's own object store lacks it. The report
+// fetches nothing: the pr-title job runs .github/scripts/fetch-main-history.sh after its checkout,
+// which leaves HEAD's and main's whole history in it, and a developer's whole clone holds its own
+// history. A fetch here with a depth would make such a clone shallow, and one without a depth,
+// the lazy fetch a partial clone makes when a read names a commit it lacks among them, would hide
+// a job whose history step did not run.
+func requireCommit(ctx context.Context, repo, rev string) error {
+	if !gitx.HoldsCommit(ctx, repo, rev) {
+		return fmt.Errorf("the base %s is not in this clone, and the report fetches nothing: fetch it first (in CI, the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history)", rev)
 	}
 	return nil
 }
