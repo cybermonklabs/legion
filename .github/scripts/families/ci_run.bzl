@@ -282,15 +282,15 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and
-    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold,
-    # or holds only through a generated file, a pin, bazel-diff's go.work answer, an ignored
-    # directory, the tree aggregates, and a failed query, asked once, and one that fails after its
-    # answer, each of which fails only the cases that read the graph.
+    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
     harness_test(
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
+            "ci-targets/targets.py",
+            "go_build_tags.py",
+            "go_legs.py",
+            "go_name_lists.py",
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",

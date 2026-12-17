@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The retained graph-input checker: what the Bazel graph must hold so that a change to a file the
-surviving CI reads reaches a test, read from the graph and from ExecutedByCI, never from a catalog.
+surviving CI reads reaches a test, and that some CI unit runs each test target, read from the graph
+and from ExecutedByCI, never from a catalog.
 
 Usage: graph_inputs.py --execution FILE
 FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed -- --workspace <root>` prints:
@@ -28,6 +29,8 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
+  every-test-target-placed       some CI unit runs each test target: the full route as targets.py
+                                 selects it, or what that route leaves the test to instead.
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
@@ -41,14 +44,21 @@ import functools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
+import yaml
+
 sys.dont_write_bytecode = True
-sys.path[:0] = ["bazel"]
-from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+sys.path[:0] = ["bazel", ".github/scripts/ci-targets"]
+import go_legs  # noqa: E402
+import go_name_lists  # noqa: E402
+import targets  # noqa: E402
+from bazel_patterns import QueryFailed, RuleGraph, flag_value, path_of  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -72,6 +82,19 @@ NESTED = [
     ("d/n", True, "a package that holds a go.mod of its own"),
     ("d/n/p", True, "a package below a go.mod under the directory"),
 ]
+CI_LEG = Path(".github/scripts/ci-leg.sh")
+IMAGE_TARGET = re.compile(r"^([A-Z_]+_IMAGE_TARGET)=(//\S+)$", re.M)
+# ci-leg.sh prepare builds an image only for a test of its part that inherits the image's variable.
+BUILD_IMAGE = re.compile(r'^\s*build_image (\w+) (?:[^\n]*\\\n)*[^\n]*"\$(\w+_IMAGE_TARGET)"', re.M)
+GRAPH_CHECKS = Path(".github/scripts/graph-checks.sh")
+GRAPH_CHECK = re.compile(r'^check "[^"]*" [0-9]+ (.+)$', re.M)
+CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
+# A harness_test's src is its runner's first argument (bazel/sh/defs.bzl).
+HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
+INTERPRETERS = ("bash", "sh", "python3")
+GO_LEGS_RUN = re.compile(r"go_legs\.py\s+(\S+)\s+(\S+)")
+NAMED_TESTS = re.compile(r"^\^\(?([\w|]+)\)?\$$")
+HOLDING = ("data", "test", "service")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -249,6 +272,276 @@ def pin_inputs(execution):
     f1("go-work-go-line.txt")
 
 
+@functools.cache
+def text_of(path):
+    try:
+        return path.read_text()
+    except OSError as error:
+        problems.append(f"{path}: cannot read it, so no test it would run is accounted for: {error}")
+        return ""
+
+
+class Instead:
+    """What runs each test that the full route leaves out; each *_unrun gives why nothing does, or None."""
+
+    def __init__(self, rules, execution):
+        self.rules, self.execution = rules, execution
+
+    @functools.cached_property
+    def native(self):
+        try:
+            document = yaml.safe_load(Path(go_legs.LEGS).read_text()) or {}
+        except (OSError, yaml.YAMLError) as error:
+            problems.append(f"{go_legs.LEGS}: cannot read it, so no native-envoy-go test is accounted for: {error}")
+            return None
+        runs = defaultdict(list)
+        for path in sorted(set(self.execution.get("Files") or [])):
+            if not path.startswith(".github/workflows/") or not path.endswith((".yaml", ".yml")):
+                continue
+            try:
+                workflow = yaml.safe_load(Path(path).read_text()) or {}
+            except (OSError, yaml.YAMLError) as error:
+                problems.append(f"{path}: cannot read it, so no native leg it runs is accounted for: {error}")
+                continue
+            for job in (workflow.get("jobs") or {}).values():
+                for step in (job or {}).get("steps") or []:
+                    text = "\n".join(line for line in str((step or {}).get("run") or "").splitlines()
+                                     if not line.lstrip().startswith("#"))
+                    found = GO_LEGS_RUN.findall(text)
+                    if found:
+                        skips = self.skips(path, text)
+                        for module, leg_job in found:
+                            runs[(module, leg_job)].append(skips)
+        return {module: entry for module, entry in document.items() if isinstance(entry, dict)}, runs
+
+    @staticmethod
+    def skips(path, text):
+        """The --skip patterns that skip top-level tests. A shell variable adds names on a pull request
+        alone, and a pattern with subtest levels skips only subtests."""
+        try:
+            words = shlex.split(text, comments=True)
+        except ValueError:
+            return []
+        found = []
+        for at, word in enumerate(words[:-1]):
+            if word == "--skip":
+                pattern = re.sub(r"\$\{?\w+\}?", "", words[at + 1])
+                for levels in go_alternatives(pattern):
+                    if len(levels) > 1:
+                        continue
+                    try:
+                        found.append(re.compile(levels[0]))
+                    except re.error as error:
+                        problems.append(f"{path}: a native step's --skip {pattern!r} is no regular expression: {error}")
+        return found
+
+    def runs_go(self, name):
+        rules = self.rules.rules
+        return rules[name].kind == "go_test" or any(
+            label in rules and rules[label].kind == "go_test"
+            for attribute in HOLDING for label in self.rules.values(name, attribute))
+
+    def selected(self, name):
+        """The top-level tests the target's go test runs, read as go test reads -test.run and
+        -test.skip: each level against its own level of test and subtest."""
+        rules = self.rules.rules
+        go_rule = name if rules[name].kind == "go_test" else next(
+            (label for attribute in HOLDING for label in self.rules.values(name, attribute)
+             if label in rules and rules[label].kind == "go_test"), name)
+        declared = set()
+        for source in self.rules.values(go_rule, "srcs"):
+            path = path_of(source)
+            if path and path.endswith("_test.go") and Path(path).is_file():
+                declared.update(test for _, test in go_name_lists.tests_of(go_name_lists.go_code_only(Path(path).read_text())))
+        args = list(self.rules.values(name, "args"))
+        run, skip = flag_value(args, "-test.run"), flag_value(args, "-test.skip")
+        if not declared:
+            named = NAMED_TESTS.match(run or "")
+            return set(named.group(1).split("|")) if named else set()
+
+        def matches(pattern, test):
+            try:
+                return re.search(pattern, test) is not None
+            except re.error:
+                return True
+        runs = None if run is None else [levels[0] for levels in go_alternatives(run)]
+        skips = [] if skip is None else [levels[0] for levels in go_alternatives(skip) if len(levels) == 1]
+        return {test for test in declared
+                if (runs is None or any(matches(level, test) for level in runs))
+                and not any(matches(level, test) for level in skips)}
+
+    def native_unrun(self, name):
+        read = self.native
+        if read is None:
+            return f"{go_legs.LEGS} cannot be read"
+        modules, runs = read
+        package = name[2:].partition(":")[0]
+        module = max((each for each in modules if package == each or package.startswith(each + "/")), key=len,
+                     default=None)
+        if module is None:
+            return f"its package {package} is in no module of {go_legs.LEGS}"
+        entry = modules[module]
+        relative = package[len(module) + 1:] or "."
+        held = [place for place in go_legs.places(entry)[0] if place.package == relative]
+        jobs = {place.job for place in held} if held else {entry.get(go_legs.UNLISTED)}
+        steps = [skips for job in sorted(jobs, key=str) for skips in runs.get((module, job), [])]
+        if not steps:
+            where = (", ".join(place.shown() for place in held) if held
+                     else f"no place, so to its {go_legs.UNLISTED} job {entry.get(go_legs.UNLISTED)}")
+            return (f"{go_legs.LEGS} gives {module}/{relative} to {where}, and no run: step of a workflow CI executes "
+                    "runs that through go_legs.py")
+        if not self.runs_go(name):
+            return f"it is a {self.rules.rules[name].kind} that holds no go_test, and a native leg runs only go test"
+        selected = sorted(self.selected(name))
+        if selected and all(any(skip.search(test) for skip in skips) for skips in steps for test in selected):
+            shown = ", ".join(selected[:5]) + (f" and {len(selected) - 5} more" if len(selected) > 5 else "")
+            return f"each test it selects ({shown}) is in the --skip of the native step that runs {module}/{relative}"
+        return None
+
+    @functools.cached_property
+    def images(self):
+        text = text_of(CI_LEG)
+        labels = dict(IMAGE_TARGET.findall(text))
+        return {labels[target]: variable for variable, target in BUILD_IMAGE.findall(text) if target in labels}
+
+    def image_unrun(self, name, placed):
+        variable = self.images.get(name)
+        if variable is None:
+            return f"no build_image call of {CI_LEG} builds it"
+        if any(variable in self.rules.values(test, "env_inherit") for test in placed):
+            return None
+        return f"{CI_LEG} builds it only for a test that inherits {variable}, and the full route places none"
+
+    @functools.cached_property
+    def audit_programs(self):
+        return {word for command in GRAPH_CHECK.findall(text_of(GRAPH_CHECKS))
+                for word in CHECK_PROGRAM.findall(command) if word in tracked}
+
+    def audit_unrun(self, name):
+        """checkout.sh runs a `-- <interpreter> <script>` command from its --in directory."""
+        srcs = self.rules.values(name, "srcs")
+        program = path_of(srcs[0]) if srcs else None
+        if program in HARNESS_RUNNERS:
+            args = list(self.rules.values(name, "args"))
+            directory = "."
+            if args[:1] == ["--in"]:
+                directory, args = (args[1] if len(args) > 1 else "."), args[2:]
+            if args[:1] == ["--"]:
+                args = args[1:]
+                while args and args[0] in INTERPRETERS:
+                    args = args[1:]
+                program = os.path.normpath(os.path.join(directory, args[0])) if args else None
+            else:
+                program = args[0] if args else None
+        if program in self.audit_programs:
+            return None
+        return f"its program {program} is none that a check line there runs"
+
+
+def go_alternatives(pattern):
+    """A go test -run or -skip pattern split as testing's splitRegexp splits it: alternatives, each
+    a list of levels."""
+    alternatives, levels, current, depth, bracket, at = [], [], "", 0, False, 0
+    while at < len(pattern):
+        char = pattern[at]
+        if char == "\\" and at + 1 < len(pattern):
+            current += pattern[at:at + 2]
+            at += 2
+            continue
+        if bracket:
+            bracket = char != "]"
+        elif char == "[":
+            bracket = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char in "/|" and depth == 0:
+            levels.append(current)
+            current, at = "", at + 1
+            if char == "|":
+                alternatives.append(levels)
+                levels = []
+            continue
+        current += char
+        at += 1
+    return alternatives + [levels + [current]]
+
+
+LEFT_TO = {targets.NATIVE_TAG: "the native Go legs", targets.SHARED_IMAGE_TAG: "the image leg's prepare",
+           targets.AUDIT_TAG: str(GRAPH_CHECKS)}
+
+
+def every_test_target_placed(execution):
+    rules = graph()
+    if rules is None:
+        return
+    tests = set(rules.tests())
+    if not tests:
+        problems.append("the graph holds no test target, so this checks nothing")
+        return
+    tags_held = {name: [tag for tag in targets.HELD_TAGS if rules.listed(name, "tags", rf"\b{re.escape(tag)}\b")]
+                 for name in tests}
+    held = {name for name, tags in tags_held.items() if tags}
+    collectors = defaultdict(set)
+    for name, rule in rules.rules.items():
+        if rule.kind == targets.RIG_RULE:
+            for label in rules.values(name, "binaries"):
+                if label in tests:
+                    collectors[label].add(name)
+    instead = Instead(rules, execution)
+    # A graph check and an image build run no Bazel test, so no test they hold runs; a native leg's
+    # go test runs only the Go tests its target holds.
+    run, native, unrun, images = set(), set(), {}, []
+    for name in tests - held - set(collectors):
+        reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
+        if reason is None:
+            run.add(name)
+        elif reason == targets.SHARED_IMAGE_TAG:
+            images.append(name)
+        elif reason in LEFT_TO:
+            why = instead.native_unrun(name) if reason == targets.NATIVE_TAG else instead.audit_unrun(name)
+            if why is not None:
+                unrun[name] = f"tagged {reason}, which every route leaves to {LEFT_TO[reason]}, and {why}"
+            elif reason == targets.NATIVE_TAG:
+                native.add(name)
+        else:
+            unrun[name] = f"the full route leaves it out ({reason}), and nothing here says what runs it instead"
+    placed = set(run)
+    for name in images:
+        why = instead.image_unrun(name, placed)
+        if why is not None:
+            unrun[name] = (f"tagged {targets.SHARED_IMAGE_TAG}, which every route leaves to "
+                           f"{LEFT_TO[targets.SHARED_IMAGE_TAG]}, and {why}")
+    holders = defaultdict(set)
+    for name in tests:
+        for attribute in HOLDING:
+            for label in rules.values(name, attribute):
+                holders[label].add(name)
+    waiting = (held | set(collectors)) - run
+    while waiting:
+        reached = rules.deps(run) if waiting & set(collectors) else set()
+        found = {name for name in waiting if holders.get(name, set()) & run or collectors.get(name, set()) & reached}
+        found_native = {name for name in waiting - found if name in held and holders.get(name, set()) & native
+                        and instead.runs_go(name)}
+        if not found and not found_native:
+            break
+        run |= found
+        native |= found_native
+        waiting -= found | found_native
+    for name in waiting:
+        if name in collectors:
+            unrun[name] = (f"an executable of {', '.join(sorted(collectors[name]))}, which no route selects since the "
+                           "skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector")
+            continue
+        by = sorted(holders.get(name, ()))
+        unrun[name] = (f"tagged {' and '.join(tags_held[name])}, so no route selects it and only a test that holds it "
+                       "runs it, and no test Bazel runs in a CI leg holds it in its data, test or service"
+                       + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
+    for name in sorted(unrun):
+        problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
+
+
 def tree_aggregates_complete():
     with tempfile.TemporaryDirectory() as root:
         for directory in ("d/a/b", "d/n/p"):
@@ -282,6 +575,7 @@ def main(argv):
         ("step-directories-declared", step_directories_declared),
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
+        ("every-test-target-placed", lambda: every_test_target_placed(execution)),
         ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False
