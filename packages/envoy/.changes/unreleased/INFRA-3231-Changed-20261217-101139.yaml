@@ -10,7 +10,10 @@ body: |-
   one line, `msg="dispatch: model aid run"`, with its times, outcome, build and token counts and no
   text. Migration `20261217084804_model_aid_times` adds the nullable `ask_rewrites.first_text_at`,
   `refined_at`, `applied_edited_at` and `refined_edited_at`, and `definitions.started_at` and
-  `finished_at`; the release before inserts without naming them.
+  `finished_at`; the release before inserts without naming them. The page sends one RUM action,
+  `dispatch.model-aid`, for each press of Rewrite or Define: `shown` with the milliseconds from the
+  press to the render of its words, `failed` when its failure rendered, or `abandoned` when the
+  person left it first.
 time: 2026-12-17T10:11:39Z
 custom:
   Issue: INFRA-3231

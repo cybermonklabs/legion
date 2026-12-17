@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
+import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -249,6 +250,12 @@ export function DefinePopover({
   // When the Define shown was pressed, and what it came to: nothing while it is out.
   const [pressedAt, setPressedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<Answered | undefined>(undefined);
+  // The page's measure of this press (`useModelAidMark`), stamped as the press draws its box.
+  const [press, setPress] = useState<ModelAidPress & { readonly rect: DOMRect }>(() => ({
+    at: performance.now(),
+    rect,
+  }));
+  if (press.rect !== rect) setPress({ at: performance.now(), rect });
   // One Define for each press: the press is what draws a new box. A press of words a Define of
   // which is still out shows that one, and so does a render of the same press - React's second
   // run of an effect in development among them - and the popover opened again on them.
@@ -360,6 +367,17 @@ export function DefinePopover({
       : meaning === undefined
         ? definition.failure
         : undefined;
+  useModelAidMark(
+    "define",
+    press.rect === rect ? press : undefined,
+    definition === undefined
+      ? failure === undefined
+        ? "running"
+        : "failure"
+      : meaning === undefined
+        ? "failure"
+        : "words"
+  );
   const defining = `Defining “${words}”…`;
   return createPortal(
     <div
