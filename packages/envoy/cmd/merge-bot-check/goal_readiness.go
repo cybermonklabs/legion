@@ -16,11 +16,12 @@ import (
 // is ready when the latest recorded group at or before T lists it as a member, or leaves it out for
 // a reason that keeps it ready (goalLeftOutState), or when it is a member of a staging in flight at
 // T: started at or before T and not ended by then. A staging with no start time makes nothing
-// ready. The latest group at or before T is the one Dispatch's own lookup takes
-// (GroupAtOrBefore): of the groups whose pass_at is at or before T, the highest in judgement order
-// (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can disagree. Where no
-// staging in flight holds it and that group leaves it out without reading a fact of it or without
-// judging it, its readiness at T is unknown.
+// ready. The latest group at or before T is, in the order Dispatch's own lookup orders groups
+// (GroupAtOrBefore's judgement, then pass_at, then id), the highest of the groups whose pass_at is
+// at or before T (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can
+// disagree. Where no staging in flight holds it and that group leaves it out without reading a
+// fact of it or without judging it, the group made no readiness judgement of it, so its readiness
+// at T is unknown.
 type goalReadiness struct {
 	// groups are the groups that are the latest at some time, by pass time: each is above every
 	// group whose pass_at is at or before its own in judgement order. The others are never the
@@ -42,8 +43,8 @@ const (
 	goalIsReady
 	// goalReadyUnknown is the readiness of a pull request the latest group left out for a fact it
 	// did not read (fact_not_read) or without judging it (not_judged), which no staging in flight
-	// holds. Dispatch's own lookup skips such a judgement (GroupAtOrBefore), so it is unknown
-	// whether the pull request was ready then, never "not ready".
+	// holds. That group made no readiness judgement of the pull request, so it is unknown whether
+	// the pull request was ready then, never "not ready".
 	goalReadyUnknown
 )
 

@@ -201,9 +201,9 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 // stack_not_proven (a stacked layer whose stack is not yet proved, a reason the bot gains later):
 // backlog-grew.json's #4, left out at the window's last group, is ready and not merged at the end
 // for each of those, and for check_not_passed it is not ready, so nothing is waiting at the end.
-// Left out fact_not_read or not_judged, its readiness is unknown, as Dispatch's own lookup skips
-// such a judgement (GroupAtOrBefore): never "not ready". #4 is in no other record, so whether it is
-// in the population at all is unknown, and the check is UNKNOWN naming it.
+// Left out fact_not_read or not_judged, its readiness is unknown, since the group made no readiness
+// judgement of it: never "not ready". #4 is in no other record, so whether it is in the population
+// at all is unknown, and the check is UNKNOWN naming it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -53,14 +53,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
   request is ready at a time when the latest recorded group at or before it lists the pull
   request as a member or leaves it out `beyond_size`, `waits_for_cap` or `stack_not_proven`, or
-  when it is a member of a staging in flight then. The latest group at or before a time is the
-  one Dispatch's own lookup takes: of the groups whose `pass_at` is at or before it, the highest
-  `judgement`, then the latest `pass_at` and the highest id, since `pass_at` is a pod's clock; a
-  group with no judgement gives UNKNOWN. Where no staging in flight holds a pull request and the
-  latest group leaves it out `fact_not_read` or `not_judged`, its readiness then is unknown, never
-  "not ready", as Dispatch's own lookup skips such a judgement. A pull request ready at no time in
-  the window whose readiness is unknown at one gives UNKNOWN, and so does one with a record of
-  unknown readiness before its first ready record. An hourly reading is UNKNOWN when one of the
+  when it is a member of a staging in flight then. The latest group at or before a time is, in the
+  order Dispatch's own lookup orders groups, the highest of the groups whose `pass_at` is at or
+  before it: the highest `judgement`, then the latest `pass_at` and the highest id, since `pass_at`
+  is a pod's clock; a group with no judgement gives UNKNOWN. Where no staging in flight holds a pull
+  request and the latest group leaves it out `fact_not_read` or `not_judged`, that group made no
+  readiness judgement of the pull request, so its readiness then is unknown, never "not ready". A
+  pull request ready at no time in the window whose readiness is unknown at one gives UNKNOWN, and
+  so does one with a record of unknown readiness before its first ready record. An hourly reading
+  is UNKNOWN when one of the
   top-ranked 10% whose readiness there is unknown has waited over 4 hours and none that is ready
   has; the backlog rule is UNKNOWN when the unknown readiness at the start or the end could change
   its answer. The population is every pull request ready
