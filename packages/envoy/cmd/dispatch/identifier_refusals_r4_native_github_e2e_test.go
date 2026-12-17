@@ -2048,7 +2048,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		}
 		r4NativeObservePass(t, &out.obs, pass, passWire, "delivery_settings", "github_read_attempts", r4NativePassLogStream, r4NativeBackfillLogStream)
 		r4NativeObserveWindow(t, &out.obs, "pass", passEffects, eph.Stack)
-		identifierObservePassWindow(t, &out.obs, "window:pass", pass, nil)
 		return out
 	}
 
