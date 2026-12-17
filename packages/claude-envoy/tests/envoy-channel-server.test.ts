@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, setSystemTime, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -204,13 +204,21 @@ test("writes each Envoy envelope into the session as the rendered card that name
     stderr: (line) => void process.stderr.write(line),
   })
 
-  await delivery.enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
+  // The card names when the person's wait began: the moment the channel took the frame.
+  const takenAt = new Date("2026-01-02T03:04:05.000Z")
+  setSystemTime(takenAt)
+  try {
+    await delivery.enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
+  } finally {
+    setSystemTime()
+  }
 
   expect(notifier.notifications).toEqual([
     {
       content:
         'envoy:\n  to: you (ses_claude)\n  from: ses_sender\n  at: "2025-10-09T08:53:20Z"\n  id: evt-42\n  urgency: high\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: ses_sender\n      in_reply_to: evt-42\n      message: ...\n  summary: Use the channel',
       eventId: "evt-42",
+      waitStart: takenAt.toISOString(),
     },
   ])
 })
@@ -629,8 +637,8 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const stateFile = userTurnStateFile(rig.stateDirectory, recipient)
       // What reaches the host for a Send is Dispatch's stored body, under the person's Dispatch
       // message as its event id. A Claude Code pane line also names that message, which a Stop
-      // withdraws by, the attempt, which the bridge's row id of the line names, and the time of
-      // the frame's envelope.
+      // withdraws by, the attempt, which the bridge's row id of the line names, the time of the
+      // frame's envelope, and when the person's wait for it began, which these rows do not pin.
       const written = (messageId: string) => ({
         content: `stored ${messageId}`,
         eventId: messageId,
@@ -639,6 +647,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
               messageId,
               nativeAttempt: { messageId, attempt: 1 },
               publishedAt: "2025-10-09T08:53:20Z",
+              waitStart: expect.any(String),
             }
           : {}),
       })
