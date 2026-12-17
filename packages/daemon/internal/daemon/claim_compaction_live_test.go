@@ -930,7 +930,7 @@ func (r *claimCompactionLive) freshSessionStartsAWorkerWhoseProcessIsGone() {
 // how a planner is handed that task (api's restartWorkedPhase), and the stand-in holds the turn
 // that task starts open. The recovery itself restarts no phase — the claim comes back owing the
 // task of its dead turn, taken back unconfirmed and marked interrupted (supervise's
-// suspendOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
+// endOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
 func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -1203,7 +1203,7 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 // daemon accepted ran, together with what that command printed.
 //
 // It asks again while the daemon refuses: the operation reaches a claim whose agent is
-// registered, ready or idle and one that is suspended, failed or retired, and refuses one it is
+// registered, ready or idle and one that is queued, failed or retired, and refuses one it is
 // in the middle of starting or one in a turn. A worker an operator stopped is one the daemon
 // starts again by itself — its issue holds a slot in a worker phase and its claim owes no task,
 // the state admission repairs (internal/admit/admit.go's resumeSlottedWorkers) — so the claim

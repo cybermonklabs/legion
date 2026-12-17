@@ -21,7 +21,7 @@ index 65a9d0a1e691..7a162b5476d2 100644
 +
 +// releaseQuietPods puts back the release of an issue's pod quiet for the old idle period
 +// (podQuietPeriod, idle_minutes' default): every claim with a process of an issue whose claims with
-+// a process are all ready or idle and quiet that long is stopped, and nothing starts it again.
++// a process are all ready or idle and quiet that long has its session ended.
 +func (w *workflowRuntime) releaseQuietPods() {
 +	now := w.clockNow()
 +	issues := map[string][]supervise.Claim{}
@@ -43,7 +43,7 @@ index 65a9d0a1e691..7a162b5476d2 100644
 +		}
 +		w.log.Info("v-controller mutation: releasing an issue pod quiet for the old idle period", "issue", issue, "claims", len(claims))
 +		for _, c := range claims {
-+			w.quietPods.post(c.Token, supervise.RequestSuspend{Claim: c.Token, Reason: "its issue pod was quiet for the release period", By: supervise.SuspendedByDaemon})
++			w.quietPods.post(c.Token, supervise.RequestEnd{Claim: c.Token, Reason: "its issue pod was quiet for the release period"})
  		}
  	}
  }

@@ -57,7 +57,7 @@ the broker is a native `nats-server`, GitHub is a REST stand-in for the pull req
 No agent runs:
 the package's fake runtime launches whatever claim a move starts, provisioning its own workspace so the daemon clones nothing, and the proof acts as no role.
 The three issues, their pull requests and their slots are seeded through the store, as every daemon test seeds its fixture, and so is the closed issue's reviewer decision, which no review of the proof's writes.
-Each of the two reviewer claims whose reviews the proof publishes is suspended as the release of an idle pod leaves it, with its own issue-specific session and file kept.
+Each of the two reviewer claims whose reviews the proof publishes is queued, its session ended, as the release of an idle pod leaves it, with its own issue-specific session and file kept.
 The seeded reviewer runs retain entry 1, its task and its pull-request snapshot.
 Every review's footer names that claim's stored session and run entry, so the review handler and state projection read the same round.
 The configuration, the store and its migrations, the HTTP API, the JetStream consumers, the review round and its stuck notice, the merge-state ladder and the state build are the real ones.

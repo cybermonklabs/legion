@@ -89,10 +89,9 @@ The transition from 4 to 5 instead keeps the same store and pods and resumes the
 The base comparison omits only pod names, pod UIDs and the agents' independently allocated host sessions; their shared credentials prove no session, and all seven credential fields are compared literally.
 The base binary is built from the base revision with this checkout's `controller_exchange_live_test.go` and `automatic_upgrade_world_live_test.go`, so both arms run one driver and one GitHub stand-in.
 
-In configuration 3, suspend/resume must preserve the controller's actual recorded session and its credential must prove that session again.
-Fresh replacement uses suspend, waits for the suspended state, forgets exactly the recorded session and resumes.
+In configuration 3, an operator's stop and retry must start the controller again in its actual recorded session, and its credential must prove that session again.
+Fresh replacement is an operator's stop and then `retry --fresh-session`, which leaves the recorded session behind and starts the controller in a new one.
 The new credential must prove a different actual session.
-The controller's `retry --fresh-session` route is not used because it refuses controller claims.
 The driver separately loads files missing `controller_service_account` and `exchange_audience` and requires each refusal to name both the controller-only setting and the missing key.
 
 ## Four behavior controls

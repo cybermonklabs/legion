@@ -366,7 +366,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 	if !configured {
 		if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateQueued}); err != nil {
-			r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
+			r.t.Fatalf("record the queued implementer of %s: %v", issue, err)
 		}
 	}
 	writePrompt(r.t, r.cfg, token)
