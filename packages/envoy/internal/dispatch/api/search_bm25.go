@@ -921,29 +921,37 @@ type searchBM25Read struct {
 	engine            searchEngine
 }
 
-// searchBM25Listed is a candidate of the read as its scores are found: its list, kind and id.
+// searchBM25Listed is a candidate of a list as its score is found: its list, kind and id.
 type searchBM25Listed struct{ list, kind, id string }
 
 // scoreLists sets the body and title scores of each of results, a page a statement of the present
 // answered over read (scanSearchRows): the BM25 score the read gave the hit in that list, where the
-// fusion placed the hit in it. A hit the fusion placed in a list where the read holds no score of
-// it keeps no score there: an issue the query names by key that the read did not find, and a
-// candidate of the body list of a query of conditions alone.
+// fusion placed the hit in it. It keys the page's placed lists, at most two of each of its results,
+// and walks the read's candidates once against them. A hit the fusion placed in a list where the
+// read holds no score of it keeps no score there: a candidate of the body list of a query of
+// conditions alone, and an issue the query names by key, which the fusion places in the body list
+// alone, whatever lists the read found it in (searchBM25Legs), and which has a body score only
+// where the read found it in the body list.
 func (read searchBM25Read) scoreLists(results []displaymodel.SearchResult) {
 	if len(results) == 0 || len(read.scores) == 0 {
 		return
 	}
-	scores := make(map[searchBM25Listed]*float64, len(read.scores))
-	for at, score := range read.scores {
-		scores[searchBM25Listed{read.lists[at], read.kinds[at], read.ids[at]}] = score
-	}
+	placed := make(map[searchBM25Listed]*displaymodel.SearchListPlace, 2*len(results))
 	for index := range results {
-		result := &results[index]
-		if result.Lists.Body.Place != nil {
-			result.Lists.Body.Score = scores[searchBM25Listed{searchListKeyword, result.Kind, result.ID}]
+		lists := &results[index].Lists
+		if lists.Body.Place != nil {
+			placed[searchBM25Listed{searchListKeyword, results[index].Kind, results[index].ID}] = &lists.Body
 		}
-		if result.Lists.Title.Place != nil {
-			result.Lists.Title.Score = scores[searchBM25Listed{searchListTitle, result.Kind, result.ID}]
+		if lists.Title.Place != nil {
+			placed[searchBM25Listed{searchListTitle, results[index].Kind, results[index].ID}] = &lists.Title
+		}
+	}
+	if len(placed) == 0 {
+		return
+	}
+	for at, score := range read.scores {
+		if list, found := placed[searchBM25Listed{read.lists[at], read.kinds[at], read.ids[at]}]; found {
+			list.Score = score
 		}
 	}
 }

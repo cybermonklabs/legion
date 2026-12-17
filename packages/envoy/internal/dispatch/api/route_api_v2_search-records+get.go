@@ -46,8 +46,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"hold it, and that list's own score of it (its BM25 score in the body and title lists, its best " +
 			"window's cosine similarity with the query in the meaning list, as a real), each null where that " +
 			"list does not hold it or holds it with no score; every list is null for a search at a past time, the " +
-			"meaning list for a keyword-only search, and each for a record stored before Dispatch kept them. Any " +
-			"other result or opened hit, one gone since the search, a post its author " +
+			"meaning list for a keyword-only search, and each for a record stored before Dispatch kept them. A " +
+			"caller who may see a record and its item so reads the searcher's exact cosine of the item, taken " +
+			"over the windows the searcher could see. Any other result or opened hit, one gone since the search, a post its author " +
 			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
