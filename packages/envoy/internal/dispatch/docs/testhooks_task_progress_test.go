@@ -198,16 +198,18 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 // that has fired (the service's clock is a fake, which fires a timer armed for a moment it has
 // reached at once) and the waiting signal, and takes them in an order Go's select picks at random.
 // When it takes the timer first, the round it runs counts the issue and the signal is left for the
-// pass after it, whose round would read nothing new. The test runs this ten times and then holds the
-// real clock for a span: the loop must have ended exactly one round for each, and make no statement
-// in the span.
+// pass after it, whose round would read nothing new. Each turn waits for the loop's first rest after
+// the round that counted its issue: RunWoken reports a rest only once no wake waits, so the pass a
+// left signal earns runs before that rest, and the worker must read one round for each turn there.
 //
-// Control: with every pass after the boot running a round, a timer taken before its signal leaves a
-// round more for that signal, which one of the ten turns shows with all but a 1 in 1,024 chance.
+// Control: with every pass after the boot running a round, the first turn whose timer is taken
+// before its signal ends a round more, and the test fails at that turn.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, counter, _ := tracedTaskProgressService(t, database)
+	waits := make(chan loopWait, 1024)
+	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the loop to end its boot round")
 	const turns = 10
@@ -219,17 +221,22 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 			return len(loop.owed), len(loop.owed) == 0
 		})
 		resumeWorker(t, service)
-		awaitCounted(t, database, key, 1, 2, 1)
+		what := fmt.Sprintf("the loop to rest after the round of turn %d", turn)
+		rested := awaitRest(t, waits, what)
+		for rested.rounds < 1+turn {
+			rested = awaitRest(t, waits, what)
+		}
+		if rested.rounds != 1+turn {
+			t.Fatalf("at rest after turn %d the worker had ended %d rounds, want %d: its boot round and one for each wake", turn, rested.rounds, 1+turn)
+		}
+		requireCounted(t, database, key, 1, 2, 1)
 	}
 	before := counter.Count()
 	testwait.Span(t, 2*time.Second,
-		"a round a stale signal ran starts at once after the round before it, and the worker records "+
-			"it only once it ends; the span holds the real clock long past its first statement")
+		"a round a left signal ran starts at once, before the rest the turns wait for; the span holds "+
+			"the real clock long past the first statement of any round after the last rest")
 	if made := counter.Count() - before; made != 0 {
-		t.Errorf("the loop made %d statements after its last round, with nothing owed, want none", made)
-	}
-	if rounds := readWorker(t, service).Rounds; rounds != 1+turns {
-		t.Errorf("the worker has ended %d rounds, want %d: its boot round and one for each wake", rounds, 1+turns)
+		t.Errorf("the loop made %d statements after its last rest, with nothing owed, want none", made)
 	}
 }
 

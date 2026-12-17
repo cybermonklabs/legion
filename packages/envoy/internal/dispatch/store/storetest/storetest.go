@@ -585,29 +585,7 @@ func (g *hubGate) pass(ctx context.Context) error {
 // the pool has been signalled once. The hold is released at t's end at the latest.
 func DropListenerHub(t testing.TB, database *store.Store) (release func()) {
 	t.Helper()
-	value, ok := hubGates.Load(database.Pool)
-	if !ok {
-		t.Fatalf("storetest: DropListenerHub on a store storetest did not open")
-	}
-	gate := value.(*hubGate)
-	gate.mu.Lock()
-	if gate.held != nil {
-		gate.mu.Unlock()
-		t.Fatalf("storetest: DropListenerHub while the hub's dial is already held")
-	}
-	held, waiting := make(chan struct{}), make(chan struct{}, 1)
-	gate.held, gate.waiting = held, waiting
-	gate.mu.Unlock()
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			gate.mu.Lock()
-			gate.held, gate.waiting = nil, nil
-			gate.mu.Unlock()
-			close(held)
-		})
-	}
-	t.Cleanup(release)
+	release, waiting := holdHubDial(t, database, "DropListenerHub")
 	var ended int
 	if err := database.Pool.QueryRow(testwait.Context(t), `
 		select count(*) from (
@@ -621,6 +599,46 @@ func DropListenerHub(t testing.TB, database *store.Store) (release func()) {
 	}
 	testwait.Receive(t, "the listener hub to wait on its held dial", waiting)
 	return release
+}
+
+// HoldListenerHubDial holds the next dial of database's listener hub until the returned release is
+// called, so a loop the test starts runs its boot pass before the hub has listened and signalled
+// its wakes: the hub dials once a wake is first taken from the pool. The hold is released at t's
+// end at the latest.
+func HoldListenerHubDial(t testing.TB, database *store.Store) (release func()) {
+	t.Helper()
+	release, _ = holdHubDial(t, database, "HoldListenerHubDial")
+	return release
+}
+
+// holdHubDial holds the next dial of database's listener hub, and answers its release and the
+// channel the hub signals once it waits on the hold. caller names the helper in a refusal.
+func holdHubDial(t testing.TB, database *store.Store, caller string) (release func(), waiting <-chan struct{}) {
+	t.Helper()
+	value, ok := hubGates.Load(database.Pool)
+	if !ok {
+		t.Fatalf("storetest: %s on a store storetest did not open", caller)
+	}
+	gate := value.(*hubGate)
+	gate.mu.Lock()
+	if gate.held != nil {
+		gate.mu.Unlock()
+		t.Fatalf("storetest: %s while the hub's dial is already held", caller)
+	}
+	held, signal := make(chan struct{}), make(chan struct{}, 1)
+	gate.held, gate.waiting = held, signal
+	gate.mu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			gate.mu.Lock()
+			gate.held, gate.waiting = nil, nil
+			gate.mu.Unlock()
+			close(held)
+		})
+	}
+	t.Cleanup(release)
+	return release, signal
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its

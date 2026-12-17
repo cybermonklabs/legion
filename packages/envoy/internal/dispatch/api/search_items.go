@@ -48,8 +48,8 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	duty.RunWoken(ctx, searchItemsWorker(database, searchItemsWake(database), clock.Real()))
 }
 
-// searchItemsWake is the worker's wake. RunSearchItemsWorker and the tests that run its loop on the
-// hub take it here, so those tests read the channel the worker listens on.
+// RunSearchItemsWorker and the tests that run its loop on the hub take the worker's wake here, so
+// those tests read the channel the worker listens on.
 func searchItemsWake(database *store.Store) <-chan struct{} {
 	return database.Pool.Wake(EventsChannel)
 }

@@ -182,18 +182,15 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 }
 
 // runTaskProgressReconciliation is the loop on owed, the wake of TaskProgressOwedChannel, and
-// membership, that of processes.MembershipChannel: the boot round first, which owes the stamps of
-// other rules at the boot and on the pass after a membership signal. worked records a signal of
-// either channel until a round begins, so a pass runs a round only at boot, for such a signal, or
-// at the due time the last round asked for. A signal that reached the merged wake while a round
-// already ran after it earns a pass with worked clear, which runs none: that round's snapshot read
-// whatever the signal reported. Under the test hooks (taskProgressWorker) the loop records each
-// round it ends with what started it, and a pause a test asks of it wakes it to rest under the
-// pause between two rounds; without them each of those seams does nothing. A pass that rested under
-// a pause runs no round and keeps its due time, unless it took a signal of either channel with the
-// pause, for a pause and a notification that arrive together are one signal of the merged wake:
-// that work runs at once when the pause ends. changed also stays set after a failed owe step, for
-// the round its retry runs at its due time, which a pause does not bring forward.
+// membership, that of processes.MembershipChannel. worked is fresh work: a signal of either channel
+// that no round has begun after; changed is an owe step owed, by a membership signal or by a failed
+// owe step's retry. A pass runs a round at boot, for fresh work, or at the due time the last round
+// asked for. A signal still in transit to the merged wake when a round begins arrives after that
+// round cleared worked, and the pass it earns runs none: that round either served its work or kept
+// a due time for the retry. Under the test hooks (taskProgressWorker) the loop records each round
+// it ends, and a pause a test asks of it holds it between two rounds; a pause and a notification
+// that arrive together are one signal of the merged wake, so fresh work taken with a pause runs at
+// once when the pause ends, while a retry keeps its due time.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()
@@ -222,7 +219,7 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membe
 			}
 			worked.Store(false)
 			driftLeft := false
-			if (cause == TaskProgressBoot || changed.Swap(false)) && !s.oweOtherRules(ctx) {
+			if (changed.Swap(false) || cause == TaskProgressBoot) && !s.oweOtherRules(ctx) {
 				changed.Store(true)
 				driftLeft = true
 			}

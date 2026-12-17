@@ -1376,11 +1376,12 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 
 // A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
 // process leaves the registry, as a process of another build, which stamps by its own rule, leaves
-// it at the end of a roll. The loop runs as the server runs it (RunTaskProgressReconciliation), and
-// the test waits until it has owed the other rules' stamps twice - at its boot, and on the signal
-// its membership wake takes after its LISTEN - before it writes the stamp, so only a change of
-// membership after that can owe it. The delete of a registry row notifies
-// processes.MembershipChannel at its commit (migration 20261217042200).
+// it at the end of a roll. The loop runs as the server runs it (RunTaskProgressReconciliation). The
+// test holds the listener hub's first dial until the boot round has ended, so the signal the
+// membership wake takes after the hub's LISTEN comes after the boot and owes the stamps once more;
+// once the loop has owed them twice, the test writes the stamp, so only a change of membership
+// after that can owe it. The delete of a registry row notifies processes.MembershipChannel at its
+// commit (migration 20261217042200).
 func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1397,9 +1398,18 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	var owed atomic.Int64
 	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }}
+	listen := storetest.HoldListenerHubDial(t, database)
 	runServedTaskProgress(t, service)
 	awaitCounted(t, database, key, 1, 2, 1)
-	testwait.Until(t, "the loop to owe the other rules' stamps at its boot and on its membership wake's first signal", func() (int64, bool) {
+	loop := testwait.Until(t, "the loop to end its boot round", func() (TaskProgressWorkerState, bool) {
+		state := readWorker(t, service)
+		return state, state.Rounds >= 1
+	})
+	if steps := owed.Load(); steps != 1 || loop.Rounds != 1 {
+		t.Fatalf("before the hub listened the loop had ended %d rounds and owed the other rules' stamps %d times, want its boot round and its one owe step", loop.Rounds, steps)
+	}
+	listen()
+	testwait.Until(t, "the loop to owe the other rules' stamps on its membership wake's signal after the hub's LISTEN", func() (int64, bool) {
 		steps := owed.Load()
 		return steps, steps >= 2
 	})
@@ -1540,10 +1550,10 @@ func (p explainedPlan) scansTable(table string) bool {
 // explainPage runs statement, with the arguments it was sent with, prepared and under `explain
 // (analyze, format json)`, in a transaction of database's pool that it rolls back, under
 // plan_cache_mode mode and each of settings: force_custom_plan plans it for those arguments,
-// force_generic_plan for no value, as a prepared statement may run from its sixth call on. The
-// arguments are written into the EXECUTE as literals, since Postgres binds no parameter of a
-// utility statement such as EXPLAIN. The prepared statement outlives the transaction, so it is
-// deallocated before the rollback.
+// force_generic_plan for no value, as a prepared statement may run from its sixth call on. EXPLAIN
+// EXECUTE takes its EXECUTE arguments as SQL expressions, not as bind parameters of the outer
+// statement, so they are written in as literals. The prepared statement outlives the transaction,
+// so it is deallocated before the rollback.
 func explainPage(t *testing.T, database *store.Store, mode string, statement loopStatement, settings ...string) explainedPlan {
 	t.Helper()
 	ctx := context.Background()
