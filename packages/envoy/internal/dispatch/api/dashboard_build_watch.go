@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // dashboardBuildWatchRetry is how long the build watch waits before it reads the live builds again
@@ -99,11 +98,11 @@ func (s *server) tellOpenedSocket(ctx context.Context, socket *liveSocket) {
 // that build is past buildRetiredAfter (retiresIn zero or less), where its page names another
 // build's entry chunk; any other socket it leaves as it is.
 func (s *server) tellOrRetire(socket *liveSocket, live string, retiresIn time.Duration) {
-	if socket.build == live || len(socket.build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(socket.build) {
+	if socket.build == live || !namesEntryChunk(socket.build) {
 		return
 	}
 	if retiresIn <= 0 {
-		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(socket.build))
+		s.logRetiredSocket(live, socket.build)
 		socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}

@@ -1308,10 +1308,10 @@ export class Writes {
       keptRefusalOf.status === 410 &&
       keptRefusalOf.code === DISPATCH_BUILD_RETIRED;
     const refused =
-      kept.state.status === "refused" &&
+      keptRefusalOf !== undefined &&
       !retired &&
-      kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
-        ? kept.state.refusal
+      kind.refusalOfAnotherBuild?.(detail, keptRefusalOf) !== true
+        ? keptRefusalOf
         : undefined;
     const out = refused === undefined;
     // A write that only reads what became of it (`WriteKind.checksOnTakeUp`) is made again at

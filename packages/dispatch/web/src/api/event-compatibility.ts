@@ -13,6 +13,11 @@
 // live process serves turns the next navigation into a full load (`DeploymentRouter`).
 export type ReloadReason = "unknown-event" | "newer-build" | "build-retired" | "press-retired";
 
+/** Whether `reason` says Dispatch retired this tab's build, by a request or a refused press. */
+export function isRetirement(reason: ReloadReason): boolean {
+  return reason === "build-retired" || reason === "press-retired";
+}
+
 const listeners = new Set<(reason: ReloadReason) => void>();
 
 function notify(reason: ReloadReason): void {

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -535,23 +534,25 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
-		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
-		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
-		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
+		s.logRetiredSocket(live, build)
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
+	}
+	if s.liveSocketBeforeAdd != nil {
+		s.liveSocketBeforeAdd(socket)
 	}
 	if !s.liveSockets.add(socket) {
 		socket.closeUnserved(gws.CloseServiceRestart, "")
 		return
 	}
 	defer s.liveSockets.remove(socket)
-	if live != "" && live != build {
-		// The fleet serves one build that is not the page's, not yet retired: the page is told
-		// at once, as the build watch told the pages open when it came to serve it. The registry
-		// is read again now the socket is in the set: a watch pass that ran since the read above
-		// passed this socket by, and the build may have retired meanwhile. The watch's timer for
-		// the retirement closes the socket then.
+	if build != s.deps.DashboardEntry && namesEntryChunk(build) {
+		// A page of another build is told of the one live build the fleet serves, not yet retired,
+		// at once, as the build watch told the pages open when it came to serve it. The registry is
+		// read again now the socket is in the set, whatever the read above saw: a watch pass that
+		// ran since it passed this socket by - the roll's last old process leaving after that read
+		// saw two builds, or the build retiring - and this read catches what that pass did. The
+		// watch's timer for the retirement closes the socket then.
 		s.tellOpenedSocket(r.Context(), socket)
 	}
 	defer conn.Close()

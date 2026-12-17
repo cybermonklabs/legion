@@ -965,9 +965,12 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
 // Once Dispatch retires the page's build it answers every request of the page 410 BUILD_RETIRED,
 // so nothing asks on its own again: a read polled every second whose third ask is so refused - the
 // client tells the shell as it reads the refusal (`requireBuildReload`) - asks no more at any
-// interval, nor on focus or reconnect.
+// interval, nor on focus or reconnect. The client is mounted as the provider mounts it under
+// React's StrictMode in development - mount, unmount, mount - and hears the retirement all the same.
 test("a polled read refused 410 BUILD_RETIRED asks no more at any interval, nor on focus or reconnect", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.mount();
+  queryClient.unmount();
   queryClient.mount();
   let asked = 0;
   const observer = new QueryObserver(queryClient, {

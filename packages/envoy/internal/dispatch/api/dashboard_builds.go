@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -108,9 +109,10 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 }
 
 // oneLiveBuild answers the entry chunk of the one dashboard build the live server processes serve
-// (LiveDashboardBuilds), and how long until that build is past buildRetiredAfter: zero or less once
-// it is. It answers ok false while two builds or none are live, as during a rolling update or a
-// rollback, when a reload could land on either, and for a live build whose page names no entry
+// (the processes whose heartbeat is within processes.LiveWindow, as processes.Live reads them, and
+// that serve a dashboard), and how long until that build is past buildRetiredAfter: zero or less
+// once it is. It answers ok false while two builds or none are live, as during a rolling update or
+// a rollback, when a reload could land on either, and for a live build whose page names no entry
 // chunk. The time runs from the latest of the build's first start (dashboard_builds.
 // first_started_at) and the last moment any other build was served, every time on the database's
 // clock. A build was served at its last start (last_started_at, which a process's boot writes before
@@ -120,12 +122,9 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 // live (a process gone that the prune has not yet deleted). So the bound counts from when the fleet
 // last served two builds: the end of a rollout however long it took, a rollback however long ago its
 // build first served, and the undo of a rollout stopped halfway, whose pages loaded the build it
-// took back.
+// took back. It is one statement, so every request of a page of another build pays one round trip
+// and reads the registry and the builds in one snapshot.
 func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time.Duration, ok bool, err error) {
-	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
-	if err != nil || len(builds) != 1 {
-		return "", 0, false, err
-	}
 	var seconds float64
 	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select b.entry, extract(epoch from greatest(
@@ -134,7 +133,11 @@ func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time
 			(select max(p.heartbeat_at) from server_processes p where p.dashboard_build <> b.build and p.dashboard_build <> '')
 		) + make_interval(secs => $2) - now())::float8
 		from dashboard_builds b
-		where b.build = $1`, builds[0], buildRetiredAfter.Seconds()).Scan(&entry, &seconds)
+		where b.build = (
+			select min(dashboard_build) from server_processes
+			where heartbeat_at > now() - make_interval(secs => $1) and dashboard_build <> ''
+			having count(distinct dashboard_build) = 1)`,
+		processes.LiveWindow.Seconds(), buildRetiredAfter.Seconds()).Scan(&entry, &seconds)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && entry == "") {
 		return "", 0, false, nil
 	}
@@ -144,15 +147,21 @@ func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time
 	return entry, time.Duration(seconds * float64(time.Second)), true, nil
 }
 
+// namesEntryChunk reports whether build, the value a page names its build by, names a dashboard
+// build's entry chunk (contracts.DashboardEntryChunkPattern) within pageBuildMaxBytes: none, an
+// agent's, Vite's dev server's build id, and anything longer is never told of or retired.
+func namesEntryChunk(build string) bool {
+	return len(build) <= pageBuildMaxBytes && dashboardEntryChunk.MatchString(build)
+}
+
 // retiredBuild reports whether a page of build, the entry chunk its live socket or its request
 // names (contracts.LiveSocketWebBuildParam, contracts.DispatchWebBuildHeader), runs a retired build,
 // and answers the entry chunk of the one live build whenever one is (oneLiveBuild). A build is
 // retired when the one live build's entry chunk is another and that build is past
-// buildRetiredAfter. A value that names no entry chunk - none, an agent's, Vite's dev server's build
-// id - or one longer than pageBuildMaxBytes is never retired, and neither is any build while two are
-// live.
+// buildRetiredAfter. A value that names no entry chunk (namesEntryChunk) is never retired, and
+// neither is any build while two are live.
 func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
-	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
+	if !namesEntryChunk(build) {
 		return "", false, nil
 	}
 	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
@@ -160,4 +169,11 @@ func (s *server) retiredBuild(ctx context.Context, build string) (live string, r
 		return "", false, err
 	}
 	return live, live != build && retiresIn <= 0, nil
+}
+
+// logRetiredSocket writes the line of a live socket closed because its page's build, build, is
+// retired beside the one live build, live: web_build is cut as the request's own line cuts it
+// (accesslog.Clip), so the line's bound does not rest on retiredBuild's.
+func (s *server) logRetiredSocket(live, build string) {
+	s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 }

@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import {
+  isRetirement,
   requireBuildReload,
   requireNewerBuild,
   subscribeReload,
@@ -370,7 +371,7 @@ export function DeploymentResilience(): ReactNode {
   useEffect(
     () =>
       subscribeReload((reason) => {
-        const retired = reason === "build-retired" || reason === "press-retired";
+        const retired = isRetirement(reason);
         if (
           retired &&
           (reason === "press-retired" || document.visibilityState === "hidden") &&

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +177,31 @@ func TestAnOpenSocketOfAnotherBuildIsClosedAsRetiredOnceItsBuildRetires(t *testi
 			contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 	}
 	current.probeNothingBefore(t, "the page of the live build once build-old retired")
+}
+
+// A socket whose open path read the registry while two builds were live - the roll's last old
+// process not yet gone - and that joins the set only after that process left and the watch passed
+// is told of the one live build all the same: the open path reads the registry again once the
+// socket is in the set, whatever its first read saw.
+func TestASocketOpeningAsTheRollEndsIsToldOfTheOneLiveBuild(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	old := rolling(t, rig.database)
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	rig.served.liveSocketBeforeAdd = func(*liveSocket) {
+		once.Do(func() { close(held) })
+		<-release
+	}
+	page := rig.dialBuild(t, "/assets/index-old.js", asUser("alice"))
+	testwait.Receive(t, "the open path to stop between its read of the registry and its add", held)
+
+	deregister(t, rig.database, old)
+	if _, err := rig.served.tellPagesOfTheLiveBuild(t.Context()); err != nil {
+		t.Fatalf("a pass while the socket was not yet in the set: %v", err)
+	}
+	close(release)
+	page.updateAvailable(t, "/assets/index-new.js", "the page whose socket joined the set after the roll ended")
 }
 
 // A pass that finds the fleet's one build not yet past buildRetiredAfter answers how long until

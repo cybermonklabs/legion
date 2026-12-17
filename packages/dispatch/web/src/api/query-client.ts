@@ -28,7 +28,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
-import { subscribeReload } from "./event-compatibility";
+import { isRetirement, subscribeReload } from "./event-compatibility";
 import { firstAttemptFunction } from "./first-attempt-function";
 import type { DispatchEvent } from "./types";
 
@@ -163,19 +163,6 @@ function isMeaningTimeoutResult(data: unknown): boolean {
   );
 }
 
-/** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
- *  `defaultQueryOptions` hands it to every query, but `false` while the search is held
- *  (`heldAfterSearchTimeout`) or once `retired` says the page's build is retired. */
-function unlessHeldOrRetired<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
-  option: V | ((query: Q) => V),
-  retired: () => boolean
-): (query: Q) => V | false {
-  return (query) => {
-    if (retired() || heldAfterSearchTimeout(query)) return false;
-    return typeof option === "function" ? (option as (query: Q) => V)(query) : option;
-  };
-}
-
 /**
  * Dispatch's query client: TanStack's, except that no read ever has two requests in flight.
  * `refetchQueries` - and through it `invalidateQueries` and `resetQueries`, which TanStack routes
@@ -211,14 +198,35 @@ export class DispatchQueryClient extends QueryClient {
    *  query fetches on its own again - no interval, focus or reconnect fetch - and the page waits
    *  for its reload. */
   #retired = false;
-  readonly #stopHearingRetirement = subscribeReload((reason) => {
-    if (reason === "build-retired" || reason === "press-retired") this.#retired = true;
-  });
+  /** Stops hearing the page's retirement; set while the client is mounted. */
+  #stopHearingRetirement: (() => void) | undefined;
+
+  /** TanStack's mount, and this client hears the page's retirement until it unmounts. The two
+   *  stay paired, as React's StrictMode mounts a provider's client, unmounts and mounts it again. */
+  override mount(): void {
+    super.mount();
+    this.#stopHearingRetirement ??= subscribeReload((reason) => {
+      if (isRetirement(reason)) this.#retired = true;
+    });
+  }
+
+  /** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
+   *  `defaultQueryOptions` hands it to every query, but `false` while the search is held
+   *  (`heldAfterSearchTimeout`) or once the page's build is retired (`#retired`). */
+  #unlessHeldOrRetired<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
+    option: V | ((query: Q) => V)
+  ): (query: Q) => V | false {
+    return (query) => {
+      if (this.#retired || heldAfterSearchTimeout(query)) return false;
+      return typeof option === "function" ? (option as (query: Q) => V)(query) : option;
+    };
+  }
 
   /** TanStack's unmount, and this client hears no more of the page's retirement. */
   override unmount(): void {
     super.unmount();
-    this.#stopHearingRetirement();
+    this.#stopHearingRetirement?.();
+    this.#stopHearingRetirement = undefined;
   }
 
   /** Tells `listener` the hash of a query each time the query calls its function from now on:
@@ -254,14 +262,12 @@ export class DispatchQueryClient extends QueryClient {
     // An object already defaulted is this method's own, held when it was made.
     if (defaulted !== options) {
       // TanStack fetches on focus where it was given no `refetchOnWindowFocus` (`shouldFetchOn`).
-      const retired = () => this.#retired;
-      defaulted.refetchOnWindowFocus = unlessHeldOrRetired(
-        defaulted.refetchOnWindowFocus ?? true,
-        retired
+      defaulted.refetchOnWindowFocus = this.#unlessHeldOrRetired(
+        defaulted.refetchOnWindowFocus ?? true
       );
-      defaulted.refetchOnReconnect = unlessHeldOrRetired(defaulted.refetchOnReconnect, retired);
+      defaulted.refetchOnReconnect = this.#unlessHeldOrRetired(defaulted.refetchOnReconnect);
       if (defaulted.refetchInterval) {
-        defaulted.refetchInterval = unlessHeldOrRetired(defaulted.refetchInterval, retired);
+        defaulted.refetchInterval = this.#unlessHeldOrRetired(defaulted.refetchInterval);
       }
     }
     const { queryFn, queryHash } = defaulted;
