@@ -121,9 +121,10 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store never opened its provisioned bucket")
-	}
+	testwait.Until(t, "the store to open its provisioned bucket", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	ctx := context.Background()
 	admission, err := known.AdmitRegistration(ctx, "ses_before_delete", "principal-a")
 	if err != nil {
@@ -148,9 +149,16 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool { w := known.watch(); return w != nil && w.Err() != nil }) {
-		t.Fatal("the store's watcher never ended after its bucket was deleted")
-	}
+	testwait.Until(t, "the store's watcher to end after its bucket was deleted", func() (string, bool) {
+		w := known.watch()
+		if w == nil {
+			return "no watcher", false
+		}
+		if err := w.Err(); err != nil {
+			return err.Error(), true
+		}
+		return "the watcher is still running", false
+	})
 	admission, err = known.AdmitRegistration(ctx, "ses_after_delete", "principal-a")
 	if !errors.Is(err, ErrKnownSessionsUnavailable) || !admission.notOpen {
 		t.Fatalf("a registration's admission over the deleted bucket = %+v, %v; want a not-open admission and %v", admission, err, ErrKnownSessionsUnavailable)

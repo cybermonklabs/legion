@@ -20,18 +20,28 @@ import { RowApprovalMark, RowKindIcon, RowPriorityTag } from "./RowMarks";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
 
+/** A card's **Open**: the page its row names, which `o` follows on the card
+ *  (`data-inbox-owner`). */
+export function CardOpenLink({ to }: { to: string }): ReactNode {
+  return (
+    <WorkspaceLink
+      className={`font-medium ${linkText} ${linkHoverText}`}
+      data-inbox-owner=""
+      to={to}
+    >
+      Open
+    </WorkspaceLink>
+  );
+}
+
 /**
- * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
- * drawer shows at every width.
- *
- * It draws the title and the time of the last write, then the approval mark, priority and owner.
- * The thread itself is drawn as in the reading pane (`ThreadBody`), followed by the row's controls:
- * **Open**, **Mark read**, and the **Dismiss** that takes the row out of the Inbox - **Move to
- * Inbox** in the Dismissed view - which the list it is drawn in provides (`DismissControl`). A
- * thread anchored in a document shows the text it is anchored to rather than the document: a card
- * is no place to open one. Mark read is held while its write is out (`heldPress`).
+ * The three controls a thread row's card offers under its thread: **Open**, **Mark read**, and
+ * the **Dismiss** that takes the row out of the Inbox - **Move to Inbox** in Done - which the
+ * list it is drawn in provides (`DismissControl`). Mark read is held while its write is out
+ * (`heldPress`). A thread's card draws them (`ThreadRowCard`), and so does Done's card of an
+ * answered ask whose thread the reader dismissed (`AnsweredCard`).
  */
-export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
+export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
@@ -59,32 +69,12 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
   });
-  const row = { kind: "thread", thread } as const;
   return (
-    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <RowKindIcon type={rowType(row)} />
-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-          <Timestamp at={thread.reply.created_at} />
-        </span>
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
-        <RowApprovalMark gate={rowApprovalGate(row)} />
-        <RowPriorityTag priority={rowPriority(row)} />
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
-      </div>
-      <ThreadBody quote thread={thread} />
+    <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
-        <WorkspaceLink
-          className={`font-medium ${linkText} ${linkHoverText}`}
-          data-inbox-owner=""
-          to={thread.ref}
-        >
-          Open
-        </WorkspaceLink>
+        <CardOpenLink to={thread.ref} />
         <button
           className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
@@ -106,6 +96,38 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
           />
         </div>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
+ * drawer shows at every width.
+ *
+ * It draws the head - the kind icon, the title and the time of the last write, then the priority
+ * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
+ * draws it and collapsed the same way (`ThreadBody`), and the three controls a thread row offers
+ * (`ThreadCardControls`). A thread anchored in a document shows the text it is anchored to rather
+ * than the document: a card is no place to open one.
+ */
+export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
+  const row = { kind: "thread", thread } as const;
+  return (
+    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <RowKindIcon type={rowType(row)} />
+        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+          <Timestamp at={thread.reply.created_at} />
+        </span>
+      </div>
+      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
+        <RowApprovalMark gate={rowApprovalGate(row)} />
+        <RowPriorityTag priority={rowPriority(row)} />
+        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
+      </div>
+      <ThreadBody quote thread={thread} />
+      <ThreadCardControls thread={thread} />
     </div>
   );
 }

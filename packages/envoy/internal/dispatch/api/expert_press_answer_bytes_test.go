@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"flag"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	rig := newExpertPressRig(t, database, agentSessions)
 	issueKey, askID := seedSmallExpertPress(t, rig, expertPressBaselineComment)
 	reads, writes := smallExpertPressCases(issueKey, askID)
-	if want := len(reads) + len(writes) + 1 + len(expertPressPreparedWrites); len(baseline.Cases) != want || len(baseline.Heads) != want {
+	if want := len(reads) + len(writes) + 2 + len(expertPressPreparedWrites); len(baseline.Cases) != want || len(baseline.Heads) != want {
 		t.Fatalf("baseline has %d cases and %d heads, want %d of each", len(baseline.Cases), len(baseline.Heads), want)
 	}
 
@@ -125,6 +126,45 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, target.issueKey, target.askID)),
 		)
 	})
+	// Read once the writes above changed it, the comment list builds from the list its cold read
+	// kept, and answers the baseline's bytes, which the whole build answers.
+	t.Run(expertPressKeptComments, func(t *testing.T) {
+		got := rig.readKeptComments(t, issueKey).Body.Bytes()
+		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
+	})
+}
+
+// expertPressListFields is the generated fields of issueKey's comment list, row by row in the
+// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, and its
+// creation time.
+func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select id::text, ask_id::text, created_at from comments where issue_key = $1 order by created_at, id
+	`, issueKey)
+	if err != nil {
+		t.Fatalf("read the list's comments: %v", err)
+	}
+	defer rows.Close()
+	var fields []expertPressGenerated
+	for index := 0; rows.Next(); index++ {
+		var id string
+		var askID *string
+		var created time.Time
+		if err := rows.Scan(&id, &askID, &created); err != nil {
+			t.Fatalf("read the list's comments: %v", err)
+		}
+		prefix := strconv.Itoa(index) + "."
+		fields = append(fields, expertPressUUID(t, prefix+"id", id))
+		if askID != nil {
+			fields = append(fields, expertPressUUID(t, prefix+"ask_id", *askID))
+		}
+		fields = append(fields, expertPressTime(t, prefix+"created_at", created))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the list's comments: %v", err)
+	}
+	return fields
 }
 
 // expertPressAnsweredAt is the time of the ask's newest answer, as the committed ask.answered event

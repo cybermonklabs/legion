@@ -34,13 +34,13 @@ var (
 	acceptingGrandchild = wakeChild{key: "LEGION-210", parent: "LEGION-209", generation: 5, rank: "W", pr: 44, head: "grandchild1"}
 )
 
-// seed records child in the rig's tree, standing in p with status, and its pull request open at
-// its head.
+// seed records child in the rig's tree, standing in p (seedAt) with status, and its pull request
+// open at its head.
 func (child wakeChild) seed(t *testing.T, pool *pgxpool.Pool, p phase.Phase, status string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: child.key, Parent: new(child.parent), Repo: "sjawhar/legion", DefaultBranch: "main",
+	seedAt(t, pool, record.Issue{Key: child.key, Parent: new(child.parent), Repo: "sjawhar/legion", DefaultBranch: "main",
 		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: child.key, Phase: p,
-		Generation: child.generation, Status: status, Rank: child.rank, LastDispatchSeq: 1})
+		Generation: child.generation, Status: status, Rank: child.rank, LastDispatchSeq: 1}, p)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child.key, Repo: "sjawhar/legion",
 		Number: child.pr, Branch: "legion/" + child.key, HeadSHA: child.head, Failing: []string{}})
 }
@@ -211,17 +211,18 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 
 // An issue in accepting that has left the workflow (record.InWorkflow: it stands in triage,
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
-// request wakes no architect. The row is a child in backlog with no architect of its own, whose
-// acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWakeRoles's own check is what
-// keeps the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
+// request wakes no architect. The child has its own released architect, so a missing claim cannot
+// mask the rule. The settlement still applies, but queues no wake and records no resume.
 //
-// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
-// root's architect.
+// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakeRoles
+// assertions therefore isolate its InWorkflow guard: backlog acceptance gives no role, while the
+// same acceptance in the workflow gives the architect. Removing that guard fails the first
+// assertion; never returning an architect fails the positive control.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	acceptingChild.seed(t, rig.pool, phase.Accepting, "backlog")
+	acceptingChild.releasedArchitect(t, rig.pool)
 	rig.apply("settled", acceptingChild.settlement())
 
 	if pr := recordedPR(t, rig.pool, acceptingChild.key); pr.CheckedHead != acceptingChild.head {
@@ -230,6 +231,14 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 	noWake(t, rig, "a settlement of an issue in accepting that stands in backlog")
 	if resumes := podResumesOf(t, rig.pool, acceptingChild.key); len(resumes) != 0 {
 		t.Fatalf("pod resumes of %s = %v, want none", acceptingChild.key, resumes)
+	}
+	child := issueOf(t, rig.pool, rig.engine, acceptingChild.key)
+	if got := settlementWakeRoles(child, child.Hold, child.Running); len(got) != 0 {
+		t.Fatalf("the settlement wake roles of a backlog acceptance = %v, want none", got)
+	}
+	child.Status = PhaseStatus(phase.Accepting)
+	if got, want := settlementWakeRoles(child, child.Hold, child.Running), []claim.Role{claim.RoleArchitect}; !slices.Equal(got, want) {
+		t.Fatalf("the settlement wake roles of an accepting issue in the workflow = %v, want %v", got, want)
 	}
 }
 
@@ -247,11 +256,12 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 // alone wherever one does, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
-	rig := newWakeRig(t)
-	seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
-		planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+		seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
+			planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	})
 
 	var woke []claim.Token
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -582,7 +582,8 @@ func v2QuerySchemaFor(typ reflect.Type) (v2QuerySchema, error) {
 // compileV2Query reads a row's Query into the schema the decoder reads requests by, and refuses a
 // declaration it cannot read: among them a `renders` tag on two fields, or on a query that takes
 // no limit (compileQueryField refuses one on a field that is no list, or naming a member its enum
-// does not hold).
+// does not hold). Its answer for a type is read once (v2QuerySchemas) and shared by every caller,
+// so no caller writes to the schema it answers.
 func compileV2Query(query any) (v2QuerySchema, error) {
 	return v2QuerySchemaFor(reflect.TypeOf(query))
 }
