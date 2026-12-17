@@ -155,6 +155,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the daemon's preparation fence for an actual pod replacement; it is neither an observed process end nor work a role or operator is asked to decide"},
 	{Field: "MessageMarkAt", Column: ColumnWithheld,
 		Reason: "the wake pacing's own reading of a role with an Envoy message waiting, which sorts its paced wake into the first queue; the message itself is Envoy's, and a reader decides nothing on when the daemon saw it"},
+	{Field: "RetiredAt", Column: ColumnWithheld,
+		Reason: "the moment the claim's machine last retired it, kept only so the store refuses a message mark of the run that retired; the claim's state and its stop time already say it retired, and a reader decides nothing on the machine's own clock reading"},
 	{Field: "SignOffMarkRow", Column: ColumnWithheld,
 		Reason: "the outbox start row the wake pacing's sign-off mark is tied to, which ends the mark at the claim's next start row; it is the daemon's own bookkeeping of that mark, and a reader decides nothing on which row wrote it"},
 	{Field: "SignOffMarkAt", Column: ColumnWithheld,

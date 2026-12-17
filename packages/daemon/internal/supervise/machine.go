@@ -699,16 +699,26 @@ type Claim struct {
 	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
-	// package's reaches it there but the clear of a retirement: the daemon stores the mark in the
-	// transaction of the listener's report, or before it runs a start row whose wake carried a
-	// message, and then tells this machine (MessageMarked), which reads the mark the store holds
-	// then (markMessage), so the copy here is the store's, or the event's mark where that read
-	// fails. The mark stands only while it is later than LastTurnStart (Claim.MessageMarked): the
-	// role's next turn, which is the turn that reads the message, clears it. A paced wake of a claim
-	// whose mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
-	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke its
-	// role to nothing (dispatch://INFRA-5682 R1).
+	// package's sets it there: the daemon stores the mark in the transaction of the listener's
+	// report, or before it runs a start row whose wake carried a message, and then tells this
+	// machine (MessageMarked), which reads the mark the store holds then (markMessage), so the copy
+	// here is the store's, or the event's mark where that read fails. The store also keeps the time
+	// of every report later than the turn start it holds (claims.message_reports_at), and the write
+	// of a newer turn start makes the earliest of those later than it the mark (the store's
+	// PutClaim), so a message reported while that write was on its way keeps its mark; the machine
+	// reads the mark again once such a write lands (followStoredMark). The mark stands only while
+	// it is later than LastTurnStart (Claim.MessageMarked): the role's next turn, which is the turn
+	// that reads the message, clears it. A paced wake of a claim whose mark stands waits in the
+	// pacing's first queue (WakeQueue), because Envoy keeps a role's message an hour and then drops
+	// it, and a wake that waited behind a restart's backlog woke its role to nothing
+	// (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
+	// RetiredAt is the moment the machine last retired the claim, on its own clock, the clock of
+	// LastTurnStart, and the zero time for never. It stays through the start that brings the claim
+	// back (claims.retired_at, which the store only ever raises), and the store refuses the mark of
+	// a message reported at or before it (store.MarkClaimMessageTx): that message is the run's that
+	// retired, and the token's next run is another run's.
+	RetiredAt time.Time
 	// SignOffMarkRow and SignOffMarkAt are the sign-off mark: the outbox start row of the merger's
 	// start that the move into merging owes after the owner's sign-off, and that row's own creation
 	// time, and 0 and the zero time for none. A row with the zero time is a mark that has ended
@@ -2202,6 +2212,13 @@ type Machine struct {
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
 
+	// markTurnStart is the turn start of the claim's last landed write after which the machine
+	// read the store's message mark (followStoredMark), and the claim's own turn start as the
+	// machine was built over its row, whose mark it holds. A landed write of a later turn start is
+	// the one whose write may have moved the store's mark to a message reported while it was on
+	// its way, so the machine reads the mark once more then.
+	markTurnStart time.Time
+
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
 	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
@@ -3026,6 +3043,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // (resultPending is false), so settle retires it.
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
+	m.markTurnStart = c.LastTurnStart
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
@@ -6945,6 +6963,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	m.claim.RetiredAt = m.deps.Clock.Now()
 	// A retired claim leaves its step suspension: it is no longer suspended for a step's own agent,
 	// so a start that names no agent acts on it (Claim.StepSuspended).
 	m.claim.StepSuspended = false
@@ -7874,6 +7893,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
+		m.followStoredMark(ctx, c)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -7982,6 +8002,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
+	m.followStoredMark(ctx, c)
 	m.rowState = c.State
 	return nil
 }

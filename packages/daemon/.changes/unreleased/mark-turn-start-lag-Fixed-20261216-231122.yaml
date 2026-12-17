@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A message reported to a worker after its turn began no longer loses its message mark when the
+  daemon's write of that turn start reaches the database after the report. The database kept the
+  older mark the turn had worked past, and once the turn start landed no mark stood. This held
+  whether the write was still on its way or owed after a failed write, and whether or not the
+  report's event ever reached the claim. The database now keeps the time of each report later
+  than the turn start it holds. The write of a newer turn start makes the earliest such time
+  later than it the mark, and the claim's machine reads the mark again after that write lands. A
+  new migration adds the kept report times and the moment of the claim's last retirement. A
+  message reported at or before that retirement no longer marks the claim, also after a start has
+  brought it back.
+time: 2026-12-16T23:11:22Z
+custom:
+    Issue: mark-turn-start-lag

@@ -383,6 +383,7 @@ func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
+	m.followStoredMark(ctx, c)
 	m.rowState = c.State
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil

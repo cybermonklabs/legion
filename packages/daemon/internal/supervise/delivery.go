@@ -2482,6 +2482,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	if err == nil {
 		m.confirmWork(writtenWork)
+		m.followStoredMark(ctx, retired)
 	}
 	m.completedTask = ""
 	m.forgetOutstanding()

@@ -566,7 +566,7 @@ func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
 			h.mustPostTo(second, RequestRetry{Claim: secondToken})
 			h.wantStarts(secondToken, 0)
 			if row.fresh {
-				made := h.clock.Now()
+				made := h.clock.Now().Add(time.Millisecond)
 				h.markMessage(second, made)
 				if c := second.Claim(); !c.MessageMarkAt.Equal(made) || !c.MessageMarked() {
 					t.Fatalf("the brought-back claim holds message mark %s, standing %t; want the mark the store took after the retry, %s, standing",
@@ -662,6 +662,73 @@ func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
 	}
 	if place := waitingPlace(t, second); place.Queue() != wakepace.First {
 		t.Fatalf("the marked launch waits in %s, want the first queue", place.Queue())
+	}
+}
+
+// A claim takes the mark its turn start's write moved the store to (followStoredMark). The turn
+// start's write is owed: the store took none of it, so a message reported after the turn began
+// meets the older mark the store still sees standing, which the report keeps and answers, while
+// the store keeps the report's time (claims.message_reports_at). The report's event reaches the
+// machine while the write is still owed, or never does. Then the store takes writes again, the
+// claim's next decision makes the owed write (repair), and that write makes the report's time the
+// mark. The claim then holds it, standing, in memory as in the store, though no MessageMarked
+// carried it.
+//
+// The negative control is a machine that reads the store's mark only when a MessageMarked comes:
+// the claim holds the older mark, which its turn worked past, and the message waits with none.
+func TestAClaimTakesTheMarkItsOwedTurnStartMovesTheStoreTo(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		event bool
+	}{
+		{name: "the report's event decided while the write is owed", event: true},
+		{name: "the report's event never reaching the claim"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			older := h.clock.Now()
+			h.markMessage(h.m, older)
+			if c := h.claim(); !c.MessageMarkAt.Equal(older) || !c.MessageMarked() {
+				t.Fatalf("fixture: the claim holds mark %s, standing %t; want the older mark %s, standing", c.MessageMarkAt, c.MessageMarked(), older)
+			}
+
+			h.advance(time.Second)
+			h.store.fail("PutClaim", brokenConnection())
+			_ = h.handle(StreamTurnStart{Claim: h.token})
+			turn := h.claim().LastTurnStart
+			h.m.mu.Lock()
+			owing := h.m.owedWrite != nil
+			h.m.mu.Unlock()
+			if !owing || !turn.After(older) {
+				t.Fatalf("control: the turn started at %s, its write owed %t; want it after %s and owed", turn, owing, older)
+			}
+			if stored := h.store.load(h.token); !stored.LastTurnStart.Before(turn) {
+				t.Fatalf("control: the store holds turn start %s; want the one before %s", stored.LastTurnStart, turn)
+			}
+
+			reported := turn.Add(time.Second)
+			if answered := h.store.markMessage(h.token, reported); !answered.Equal(older) {
+				t.Fatalf("control: the report at %s answers %s; want the older mark %s the store still sees standing", reported, answered, older)
+			}
+			if row.event {
+				_ = h.handle(MessageMarked{Claim: h.token, At: older})
+				if c := h.claim(); c.MessageMarked() {
+					t.Fatalf("control: with the write still owed the claim holds mark %s, standing; want the older mark, worked past", c.MessageMarkAt)
+				}
+			}
+
+			h.store.fail("PutClaim", nil)
+			h.must(StreamTurnEnd{Claim: h.token})
+			if stored := h.store.load(h.token); !stored.LastTurnStart.Equal(turn) || !stored.MessageMarkAt.Equal(reported) {
+				t.Fatalf("control: the store holds turn start %s and mark %s; want %s and the report's %s", stored.LastTurnStart, stored.MessageMarkAt, turn, reported)
+			}
+			if c := h.claim(); !c.MessageMarkAt.Equal(reported) || !c.MessageMarked() {
+				t.Fatalf("the claim holds mark %s, standing %t, after its turn at %s; want the report's %s, standing",
+					c.MessageMarkAt, c.MessageMarked(), turn, reported)
+			}
+		})
 	}
 }
 

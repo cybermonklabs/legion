@@ -303,6 +303,10 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
+	// reports is each claim's kept report times (claims.message_reports_at): those markMessage
+	// took later than the turn start the store held, which PutClaim moves to the turn start it
+	// writes.
+	reports map[claim.Token][]time.Time
 }
 
 func newMemStore() *memStore {
@@ -484,11 +488,33 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
-	// So is the message mark the store's own (markMessage), which a write never sets and a move
-	// into retired clears, as the store's putClaim keeps it.
+	// So is the message mark the store's own (markMessage), which a write never sets from the
+	// claim: the write moves it to the earliest kept report later than the turn start it writes,
+	// where one is, drops the kept reports that turn start has worked past, and a move into retired
+	// clears both, as the store's putClaim does. The retirement's moment is only ever raised.
 	c.MessageMarkAt = time.Time{}
 	if stored && c.State != StateRetired {
 		c.MessageMarkAt = held.MessageMarkAt
+	}
+	var kept []time.Time
+	for _, at := range s.reports[c.Token] {
+		if c.State != StateRetired && at.After(c.LastTurnStart) {
+			kept = append(kept, at)
+		}
+	}
+	candidates := kept
+	if c.MessageMarkAt.After(c.LastTurnStart) {
+		candidates = append(slices.Clone(kept), c.MessageMarkAt)
+	}
+	if len(candidates) > 0 {
+		c.MessageMarkAt = slices.MinFunc(candidates, time.Time.Compare)
+	}
+	if s.reports == nil {
+		s.reports = map[claim.Token][]time.Time{}
+	}
+	s.reports[c.Token] = kept
+	if stored && held.RetiredAt.After(c.RetiredAt) {
+		c.RetiredAt = held.RetiredAt
 	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
@@ -497,14 +523,27 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 
 // markMessage is the store's mark of token's claim for a message that has waited since at, by the
 // rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
-// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
-// has worked past and never an earlier one that stands.
+// that stands. A retired claim, a token of no claim and a message at or before the claim's last
+// retirement take none, and at replaces a mark the role has worked past and never an earlier one
+// that stands. at is kept where it is later than the turn start the store holds.
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.claims[token]
 	if !ok || c.State == StateRetired {
 		return time.Time{}
+	}
+	if !at.After(c.RetiredAt) {
+		if c.MessageMarked() {
+			return c.MessageMarkAt
+		}
+		return time.Time{}
+	}
+	if at.After(c.LastTurnStart) && !slices.ContainsFunc(s.reports[token], at.Equal) {
+		if s.reports == nil {
+			s.reports = map[claim.Token][]time.Time{}
+		}
+		s.reports[token] = append(s.reports[token], at)
 	}
 	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
 		return c.MessageMarkAt

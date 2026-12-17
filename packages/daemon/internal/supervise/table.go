@@ -1876,7 +1876,7 @@ func fillTable(t *builder) {
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
-	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
+	// A wake for a waiting Envoy message reaches the claim (MessageMarked). The mark decides nothing
 	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and
 	// none moves: a wake that waits in the pacing's second queue moves to the first, and nothing else
 	// changes. The claim takes the mark the store holds, and a retired claim takes none
