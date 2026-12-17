@@ -3195,20 +3195,25 @@ func TestDispatchRefusesAnOidcIssuerWithNoAudience(t *testing.T) {
 
 // oidcIssuer takes Dispatch's named entries, each URL held to an https issuer URL as one bare
 // oidcIssuer is. The resolver refuses, naming oidcIssuer and before the component registers
-// anything, the lists Dispatch would refuse at boot, quoting the entry's own refusal: a name
-// Dispatch refuses and a bare URL beside named entries; and an entry whose URL is not https, which
-// Dispatch would read but the component holds to the hub listener's shape.
+// anything, the lists Dispatch would refuse at boot, by the entry's own refusal and without the
+// value, where a credential could be pasted: a name Dispatch refuses, a bare URL beside named
+// entries, and an entry whose URL holds a made-up token in its query, which the refusal does not
+// print. An entry whose URL is not https, which Dispatch would read but the component holds to the
+// hub listener's shape, is refused by its place and name, without its URL.
 func TestDispatchRefusesAnOidcIssuerListDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
+	const token = "madeUpIssuerToken0123456789"
 	for value, want := range map[string]string{
-		"Other=" + dispatchOidcIssuer + ",own=" + azureIssuer:   "(oidcIssuer entry 1 must be <name>=<issuer URL>",
-		dispatchOidcIssuer + ",own=" + azureIssuer:              "(oidcIssuer entry 1 gives its issuer no name beside other entries",
-		"other=http://oidc.internal.example,own=" + azureIssuer: `oidcIssuer "other=http://oidc.internal.example,own=` + azureIssuer + `" must be an https URL with a host and no user, query or fragment`,
+		"Other=" + dispatchOidcIssuer + ",own=" + azureIssuer:                     "oidcIssuer entry 1 must be <name>=<issuer URL>",
+		dispatchOidcIssuer + ",own=" + azureIssuer:                                "oidcIssuer entry 1 gives its issuer no name beside other entries",
+		"other=" + dispatchOidcIssuer + "?token=" + token + ",own=" + azureIssuer: "oidcIssuer entry 1 cannot be read: it holds a query or a fragment",
+		"other=http://oidc.internal.example,own=" + azureIssuer:                   "oidcIssuer entry 1, other, must be an https URL with a host and no user, query or fragment",
 	} {
 		args := dispatchArgs()
 		args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, value
 		m, err := runDispatch(t, args, true)
 		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), token, "the refusal prints the token in the entry's query")
 		requireInputError(t, err, "oidcIssuer")
 		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
 	}

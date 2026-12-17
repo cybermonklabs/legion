@@ -10,14 +10,11 @@ import (
 )
 
 // serviceSubjects reads entries, the entries of setting, a list of the verified service-account
-// tokens a route admits, each bound to one issuer of issuers, DISPATCH_OIDC_ISSUER's. Beside one
-// bare issuer URL, or none, an entry is a subject (`sub`) and names no issuer, and that issuer's
-// token of the subject matches it. Beside named issuers, an entry is <subject>=<issuer name>, and
-// only that issuer's token of that subject matches it: two trusted clusters can each run a service
-// account of one name. It refuses, naming setting and the entry: an empty subject; an issuer name
-// beside one bare issuer URL or none, which no issuer has; no issuer name beside named issuers,
-// which would leave the entry's issuer to the order of DISPATCH_OIDC_ISSUER; and a name issuers
-// does not hold. No entries answer none.
+// tokens a route admits, each bound to one issuer of issuers, DISPATCH_OIDC_ISSUER's: a subject
+// beside one bare issuer URL or none, and <subject>=<issuer name> beside named issuers, since two
+// trusted clusters can each run a service account of one name. An entry naming no issuer beside
+// named issuers is refused rather than given one, so no entry's issuer rests on the order of
+// DISPATCH_OIDC_ISSUER. No entries answer none.
 func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]api.ServiceSubject, error) {
 	named := len(issuers) > 0 && issuers[0].Name != ""
 	var subjects []api.ServiceSubject

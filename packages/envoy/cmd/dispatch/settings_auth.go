@@ -50,7 +50,9 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
 				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
 				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
-				"service-account token."},
+				"token of one bare issuer URL; beside named issuers, a token is admitted only as a listed entry, " +
+				"so with no entry listed no token of them is: an actor a write records names its subject " +
+				"alone, and two trusted clusters can each run a service account of one name."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

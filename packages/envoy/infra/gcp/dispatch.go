@@ -464,13 +464,14 @@ type DispatchArgs struct {
 	// one), so the component renders both or neither, and an oidcIssuer with no oidcAudience is
 	// refused.
 	//
-	// Turning this on opens Dispatch to every workload that can get a token for that audience
-	// under those issuers: while no subject list names any entry, such a caller reaches every one
-	// of Dispatch's authAny routes, the writes among them (an issue's create and status, a
-	// message), as a service actor, and a service actor holds no scope, so Dispatch admits
-	// whatever subject the token names (serviceTokenActor, internal/dispatch/api/server.go). Only
-	// the audience bounds it. Pick one no other workload of the cluster asks the kubelet for, and
-	// leave it unset where no caller needs it.
+	// Turning this on with one issuer URL opens Dispatch to every workload that can get a token
+	// for that audience under that issuer: while no subject list names any entry, such a caller
+	// reaches every one of Dispatch's authAny routes, the writes among them (an issue's create and
+	// status, a message), as a service actor, and a service actor holds no scope, so Dispatch
+	// admits whatever subject the token names (serviceTokenActor, internal/dispatch/api/server.go).
+	// Only the audience bounds it. Beside named entries Dispatch admits a token only as an entry of
+	// a subject list (servesServiceToken). Pick an audience no other workload of the cluster asks
+	// the kubelet for, and leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
@@ -2230,21 +2231,30 @@ func refuseDispatchRegion(region string) error {
 // DISPATCH_OIDC_ISSUER takes in the shape the hub listener's issuer is held to, or nil: one https
 // issuer URL (issuerURL: an empty query or fragment, which url.Parse reads as none, is not the
 // issuer a token names), or Dispatch's comma-separated <name>=<issuer URL> entries
-// (oidc.ParseNamedIssuers), each URL of which is one. The refusal quotes value, as
-// dispatchSeededInput has refused a seed in it already, and carries the entry's refusal where the
-// value is no list Dispatch reads.
+// (oidc.ParseNamedIssuers), each URL of which is one. A value the reader refuses is named by the
+// reader's refusal alone, which prints no URL, since a credential pasted into a user, a query or a
+// fragment would print with it. Of a value the reader takes, an issuer URL that is not https is
+// refused by its entry's place and name, or, for one bare URL, quoting it, as the component always
+// has.
 func oidcIssuerRefusal(value string) error {
 	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", value)
-	if err == nil && !slices.ContainsFunc(issuers, func(issuer oidc.NamedIssuer) bool { return !issuerURL(issuer.URL) }) {
-		return nil
-	}
-	why := ""
 	if err != nil {
-		why = " (" + err.Error() + ")"
+		return core.InputErrorf("oidcIssuer", "%v: oidcIssuer is one https issuer URL, such as "+
+			"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>, or comma-separated "+
+			"<name>=<such a URL> entries, one for each cluster Dispatch trusts", err)
 	}
-	return core.InputErrorf("oidcIssuer", "oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as "+
-		"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>, or comma-separated "+
-		"<name>=<such a URL> entries, one for each cluster Dispatch trusts%s", value, why)
+	for i, issuer := range issuers {
+		switch {
+		case issuerURL(issuer.URL):
+		case issuer.Name == "":
+			return core.InputErrorf("oidcIssuer", "oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", value)
+		default:
+			return core.InputErrorf("oidcIssuer", "oidcIssuer entry %d, %s, must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", i+1, issuer.Name)
+		}
+	}
+	return nil
 }
 
 // refuseSharedAudiences keeps natsAudience, the audience the NATS auth service admits each pod's

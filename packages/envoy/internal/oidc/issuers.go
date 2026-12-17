@@ -262,17 +262,23 @@ func (s *IssuerSet) Run(ctx context.Context, read func(NamedIssuer)) {
 // (UnverifiedIssuer), so a token of one issuer never makes another issuer's verifier read its
 // issuer; that verifier still checks the issuer with everything else.
 type VerifierSet struct {
-	issuers   []NamedIssuer
-	verifiers []*LazyVerifier
+	entries []verifierEntry
+}
+
+// verifierEntry is one issuer of a VerifierSet: the name a token of it is answered with, and its
+// verifier, which holds its URL.
+type verifierEntry struct {
+	name     string
+	verifier *LazyVerifier
 }
 
 // NewVerifierSet returns a set verifying the tokens each of issuers issues to audience, and reads
 // nothing. The issuers' URLs are distinct, as ParseNamedIssuers refuses a repeated one. options are
 // each issuer's verifier's (NewLazyVerifier).
 func NewVerifierSet(issuers []NamedIssuer, audience string, options ...LazyOption) *VerifierSet {
-	set := &VerifierSet{issuers: issuers, verifiers: make([]*LazyVerifier, len(issuers))}
+	set := &VerifierSet{entries: make([]verifierEntry, len(issuers))}
 	for i, issuer := range issuers {
-		set.verifiers[i] = NewLazyVerifier(issuer.URL, audience, options...)
+		set.entries[i] = verifierEntry{name: issuer.Name, verifier: NewLazyVerifier(issuer.URL, audience, options...)}
 	}
 	return set
 }
@@ -287,10 +293,10 @@ func (s *VerifierSet) Verify(ctx context.Context, raw string) (string, Claims, e
 	if err != nil {
 		return "", Claims{}, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
-	for i, verifier := range s.verifiers {
-		if issuerNamed(verifier.discovery.issuer, iss) {
-			claims, err := verifier.Verify(ctx, raw)
-			return s.issuers[i].Name, claims, err
+	for _, entry := range s.entries {
+		if issuerNamed(entry.verifier.discovery.issuer, iss) {
+			claims, err := entry.verifier.Verify(ctx, raw)
+			return entry.name, claims, err
 		}
 	}
 	return "", Claims{}, fmt.Errorf("%w: its iss names no issuer of the set", ErrIssuer)
@@ -299,10 +305,10 @@ func (s *VerifierSet) Verify(ctx context.Context, raw string) (string, Claims, e
 // Discover reads the discovery document of each issuer not yet read, all at once; its error joins
 // each issuer's that failed, each matching ErrIssuerUnavailable.
 func (s *VerifierSet) Discover(ctx context.Context) error {
-	errs := make([]error, len(s.verifiers))
+	errs := make([]error, len(s.entries))
 	var wg sync.WaitGroup
-	for i, verifier := range s.verifiers {
-		wg.Go(func() { errs[i] = verifier.Discover(ctx) })
+	for i, entry := range s.entries {
+		wg.Go(func() { errs[i] = entry.verifier.Discover(ctx) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)
@@ -310,15 +316,15 @@ func (s *VerifierSet) Discover(ctx context.Context) error {
 
 // Discovered reports whether every issuer's discovery document has been read.
 func (s *VerifierSet) Discovered() bool {
-	return !slices.ContainsFunc(s.verifiers, func(verifier *LazyVerifier) bool { return !verifier.Discovered() })
+	return !slices.ContainsFunc(s.entries, func(entry verifierEntry) bool { return !entry.verifier.Discovered() })
 }
 
 // Run discovers each issuer in the background, each in a goroutine of its own, until each succeeds
 // or ctx ends (LazyVerifier.Run).
 func (s *VerifierSet) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, verifier := range s.verifiers {
-		wg.Go(func() { verifier.Run(ctx) })
+	for _, entry := range s.entries {
+		wg.Go(func() { entry.verifier.Run(ctx) })
 	}
 	wg.Wait()
 }

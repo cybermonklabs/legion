@@ -81,4 +81,32 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			}
 		})
 	}
+
+	// Beside named issuers a token is admitted only as an entry of a subject list, so with none
+	// listed neither cluster's token is a caller anywhere: an unscoped caller of two clusters would
+	// let a service account of one name in either act as the other's, since an actor a write
+	// records names its subject alone. The control: one bare issuer URL and no list keeps today's
+	// unscoped caller.
+	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
+		t.Helper()
+		boot := resolveWith(t, settings)
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+		return response.Code, errorCode(response)
+	}
+	t.Run("two issuers and no list", func(t *testing.T) {
+		settings := map[string]string{"DISPATCH_OIDC_ISSUER": "cipher=" + cipher.URL() + ",dispatch=" + dispatch.URL(), "DISPATCH_OIDC_AUDIENCE": audience}
+		for name, token := range map[string]string{"the cipher cluster's": fromCipher, "the dispatch cluster's": fromDispatch} {
+			if status, code := whoami(t, settings, token); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+				t.Errorf("GET /api/v1/whoami with %s token answered %d %s, want 401 UNAUTHORIZED", name, status, code)
+			}
+		}
+	})
+	t.Run("the control: one bare issuer URL and no list", func(t *testing.T) {
+		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusOK {
+			t.Errorf("GET /api/v1/whoami answered %d %s, want 200, the unscoped caller of one issuer", status, code)
+		}
+	})
 }

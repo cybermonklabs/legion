@@ -49,12 +49,17 @@ type ServiceSubject struct {
 }
 
 // servesServiceToken reports whether a verified service-account token of subject, which issuer
-// signed, is accepted on ctx's request under readers: every one where none is listed, as before the
-// setting; and, where one is, a listed entry's at projectRepositoriesRoute alone. A request no mount
+// signed, is accepted on ctx's request under readers. Where none is listed, a token of the one bare
+// issuer URL is accepted on every route, as before the setting, and a token of a named issuer on
+// none: an actor a write records names its subject alone, so an unscoped caller of two trusted
+// clusters would let a service account of one name in either act as the other's. Where one is
+// listed, a listed entry's token is accepted at projectRepositoriesRoute alone. A request no mount
 // served, a websocket's, is at no route.
 func servesServiceToken(ctx context.Context, readers []ServiceSubject, issuer, subject string) bool {
-	return len(readers) == 0 ||
-		slices.Contains(readers, ServiceSubject{Issuer: issuer, Subject: subject}) && routeName(ctx) == projectRepositoriesRoute
+	if len(readers) == 0 {
+		return issuer == ""
+	}
+	return slices.Contains(readers, ServiceSubject{Issuer: issuer, Subject: subject}) && routeName(ctx) == projectRepositoriesRoute
 }
 
 // decideServiceToken resolves a request's service-account token before its route does anything,

@@ -35,6 +35,7 @@ A verified caller acts as the `session` it names in the request body, and every 
 — set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 Two trusted clusters can each run a service account of one name, so beside named issuers each entry of a subject list (`DISPATCH_PROJECT_REPOSITORY_READERS`) is `<subject>=<issuer name>` and matches only that issuer's token, and the access-log line names such a caller `<issuer name>/<subject>`.
+An actor a write records names its subject alone, so beside named issuers a token is admitted only as a listed entry: with no entry listed, no token of a named issuer is a caller.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, an access token the secrets broker issued is a fifth credential, and the only one that proves a session of its own.
 It is presented under RFC 9449's DPoP scheme
