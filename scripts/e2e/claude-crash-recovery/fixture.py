@@ -3183,6 +3183,9 @@ REOFFER_SIGNS = {
     'stop-prompt-check': (sign_stop_prompt_check, False, True),
 }
 REOFFER_REPEATS = 3
+# The longest a row runs: steady-traffic's 60 s of Sends, its drain and its control's are the
+# longest, about 15 minutes.
+ROW_SECONDS = 1800
 
 
 def reoffer(c, kind):
