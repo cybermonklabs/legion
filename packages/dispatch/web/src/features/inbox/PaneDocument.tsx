@@ -6,7 +6,8 @@
  * a document beside the list are one `DocumentPane` over `useDocumentAtBlock`: a question
  * written as a decision block and a comment thread anchored to text of a document are the same
  * placement problem, and the same pane. The column's `DocumentOwner` draws that pane for every
- * flow in one place, so the document stays built while the reader moves between them.
+ * flow in one place, so the document stays built while the reader moves between them; Done's
+ * answered ask draws its pane under an owner of its own (`DonePane.tsx`).
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
@@ -863,6 +864,9 @@ interface PaneDecision {
 }
 
 export interface DocumentPaneProps {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   artifactId: string;
   blockId: string;
   /** The decision block's ask; a comment thread has none. */
@@ -954,7 +958,8 @@ function sameFields(left: object, right: object, deeper: readonly string[] = [])
  * and `thread` are built at each render, so they are compared field by field; every field of
  * theirs is replaced, never written in place, whenever what it says changes: the ask, its thread
  * and the row's document are cache data, the open is one object per press, and the functions
- * and elements a host hands are kept while what they draw is (`ReadingPane`, `ThreadPane`).
+ * and elements a host hands are kept while what they draw is (`ReadingPane`, `ThreadPane`,
+ * `DonePane`).
  */
 export function DocumentPane(pane: DocumentPaneProps): ReactNode {
   const hand = useContext(DocumentOwnerContext);
@@ -1102,6 +1107,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
  * the pane last handed, which `DocumentPane` keeps while it draws the same.
  */
 const DocumentPaneBody = memo(function DocumentPaneBody({
+  after,
   artifactId,
   blockId,
   decision,
@@ -1840,6 +1846,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       sectionBar={fallsBack ? undefined : document.sectionBar}
     >
       {body}
+      {after}
     </PaneFrame>
   );
 });

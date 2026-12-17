@@ -42,6 +42,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -81,7 +82,8 @@ export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
   onAnswered: AskAnswered;
   openTiming?: InboxOpenTiming | undefined;
-  /** The selected row: an open ask, or a thread of the reader's own. */
+  /** The selected row: an open ask, a thread of the reader's own, or in Done an ask they
+   *  answered. */
   row: InboxListRow;
   viewer: string | undefined;
 }
@@ -687,6 +689,9 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
 function ReadingFlow({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
     return <ThreadPane thread={row.thread} />;
+  }
+  if (row.kind === "answered") {
+    return <AnsweredPane answered={row.answered} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);
