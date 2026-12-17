@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    The checks settlement carries `pending_statuses`, a list in the form of `statuses` of each
+    context whose newest commit status is pending, left out where there is none; `statuses` still
+    names success, failure and error alone. `fixtures/checks-settlement/listener-rules.json` holds
+    one. A consumer that reads both orders a context's statuses across them by `created_at`, and a
+    consumer of an earlier release ignores the field.
+time: 2026-12-17T07:42:33Z
+custom:
+    Issue: ci-counted-runs

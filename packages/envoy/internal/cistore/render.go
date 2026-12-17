@@ -116,15 +116,20 @@ type Summary struct {
 	// Statuses names each commit status the record holds in success, failure or error with its
 	// state and GitHub's created_at, in context order, and is left out when the record holds none of
 	// them, so a head with no status settles in the same bytes as before the record held statuses. A
-	// context whose newest status is pending is named nowhere: the record keeps that status so a
-	// reader of the record does not take the earlier one, and the settlement's consumers read no
-	// pending state. A status is no check run: check_runs, the groups from failed to skipped and
+	// context whose newest status is pending is named in PendingStatuses instead: the record keeps
+	// that status so a reader of the record does not take the earlier one, and a reader of this
+	// field from before the record held pending statuses refuses a pending state (the daemon's
+	// rawStatuses). A status is no check run: check_runs, the groups from failed to skipped and
 	// failing_checks name check runs alone, and a check run and a status of one name are two
 	// entries. A status has no id, and a record the bucket's TTL removed numbers its settlements
 	// afresh when it is written again, so the generation does not order two statuses of one context
 	// across such a record: each entry's created_at does, as it orders them in the record
 	// (statusMayReplace).
 	Statuses []StatusRef `json:"statuses,omitempty"`
+	// PendingStatuses holds each context whose newest status is pending apart from Statuses, since
+	// the daemon refuses a pending state there (its rawStatuses). A consumer that orders statuses by
+	// created_at reads both as one list, so a newer pending status replaces the success it keeps.
+	PendingStatuses []StatusRef `json:"pending_statuses,omitempty"`
 	// ConcludedRuns names each check whose own run concluded skipped while its record keeps an
 	// older run of its name that concluded otherwise (State.concluded), sorted by name. It is left
 	// out when no check keeps one, so every other head settles in the bytes of the release before
@@ -174,11 +179,11 @@ func checkAppID(check Check) uint64 {
 	return id
 }
 
-// StatusRef names one commit status, its state (success, failure or error) and GitHub's
-// created_at as the record keeps it (Status.CreatedAt), GitHub's RFC 3339 text. The snapshot
-// (State.Hash) takes a status's context, its state and, where the status names a creator id, that
-// id and the creator's lower-cased login, never its created_at, so a new created_at alone settles
-// nothing.
+// StatusRef names one commit status, its state (success, failure or error, or pending in
+// Summary.PendingStatuses) and GitHub's created_at as the record keeps it (Status.CreatedAt),
+// GitHub's RFC 3339 text. The snapshot (State.Hash) takes a status's context, its state and, where
+// the status names a creator id, that id and the creator's lower-cased login, never its created_at,
+// so a new created_at alone settles nothing.
 type StatusRef struct {
 	Context   string `json:"context"`
 	State     string `json:"state"`
@@ -191,7 +196,7 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
-// statusSettled reports whether a commit status in state is one a settlement names: success, or
+// statusSettled reports whether a commit status in state is one Summary.Statuses names: success, or
 // one that failed. A pending status is not.
 func statusSettled(state string) bool {
 	return state == "success" || statusFailed(state)
@@ -254,8 +259,13 @@ func SummaryOf(s State) Summary {
 		ConcludedRuns: concludedRuns,
 	}
 	for _, name := range statusContexts(s.Statuses) {
-		if status := s.Statuses[name]; statusSettled(status.State) {
-			sum.Statuses = append(sum.Statuses, StatusRef{Context: name, State: status.State, CreatedAt: status.CreatedAt})
+		status := s.Statuses[name]
+		ref := StatusRef{Context: name, State: status.State, CreatedAt: status.CreatedAt}
+		switch {
+		case statusSettled(status.State):
+			sum.Statuses = append(sum.Statuses, ref)
+		case status.State == "pending":
+			sum.PendingStatuses = append(sum.PendingStatuses, ref)
 		}
 	}
 	if s.EmittedCount > 0 {

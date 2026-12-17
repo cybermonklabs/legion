@@ -13,7 +13,9 @@ body: |-
   `.dispatch/ci-checks.yaml` names under `status_creator` (a login and an account id); the CI
   record keeps the newest status of each context with its creator, pending statuses included.
   Where the last read of a head's statuses did not take them all, that check reads unknown instead
-  of reusing a status the record kept.
+  of reusing a status the record kept. The checks settlement names a context whose newest status
+  is pending in `pending_statuses`, and the merge window reads it, so a newer pending status takes
+  the place of the success the window held of that context and the merge bot leaves the head out.
 time: 2026-12-16T09:12:53Z
 custom:
   Issue: ci-counted-runs

@@ -93,13 +93,14 @@ type settlementFixture struct {
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
 	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
-		CheckRuns     []fixtureRun          `json:"check_runs"`
-		Failed        []fixtureName         `json:"failed"`
-		Cancelled     []fixtureName         `json:"cancelled"`
-		Skipped       []fixtureName         `json:"skipped"`
-		Passed        *[]fixtureName        `json:"passed"`
-		Statuses      []fixtureStatus       `json:"statuses"`
-		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRuns       []fixtureRun          `json:"check_runs"`
+		Failed          []fixtureName         `json:"failed"`
+		Cancelled       []fixtureName         `json:"cancelled"`
+		Skipped         []fixtureName         `json:"skipped"`
+		Passed          *[]fixtureName        `json:"passed"`
+		Statuses        []fixtureStatus       `json:"statuses"`
+		PendingStatuses []fixtureStatus       `json:"pending_statuses"`
+		ConcludedRuns   []fixtureConcludedRun `json:"concluded_runs"`
 	} `json:"settlement"`
 }
 
@@ -128,9 +129,9 @@ type fixtureHead struct {
 // unknown future word passed on as it is, its name cut as the store keys it, the failed, cancelled
 // and skipped checks, a tester or architect run only from the verdict App, and each status in
 // success, failure or error with its state and its created_at, apart from the check runs. The
-// record keeps the fixture's pending status, and the settlement names it nowhere. The Legion
-// daemon keeps no half of these rules, so a rule changed here and not in the listener fails this
-// test.
+// record keeps the fixture's pending status, and the settlement names it in pending_statuses
+// alone. The Legion daemon keeps no half of these rules, so a rule changed here and not in the
+// listener fails this test.
 func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
 	fixture := readSettlementFixture(t, "listener-rules.json")
 	if len(fixture.Settlement.Statuses) == 0 {
@@ -296,21 +297,22 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	// cistore.CheckRunRef, cistore.StatusRef and cistore.ConcludedRunRef (fixtureRun, fixtureStatus,
 	// fixtureConcludedRun).
 	var settled struct {
-		CheckRuns     []fixtureRun          `json:"check_runs"`
-		Statuses      []fixtureStatus       `json:"statuses"`
-		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRuns       []fixtureRun          `json:"check_runs"`
+		Statuses        []fixtureStatus       `json:"statuses"`
+		PendingStatuses []fixtureStatus       `json:"pending_statuses"`
+		ConcludedRuns   []fixtureConcludedRun `json:"concluded_runs"`
 	}
 	if err := json.Unmarshal([]byte(env.Payload), &settled); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	wantConcluded := fixture.Settlement.ConcludedRuns
+	wantConcluded, wantPending := fixture.Settlement.ConcludedRuns, fixture.Settlement.PendingStatuses
 	passedDiffers := fixture.Settlement.Passed != nil && !slices.Equal(last.Passed.Checks, wantPassed)
 	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
 		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
-		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
-		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
-			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
-			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
-			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
+		!slices.Equal(settled.PendingStatuses, wantPending) || !slices.Equal(settled.ConcludedRuns, wantConcluded) {
+		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\npending statuses %v\nconcluded runs %v\n"+
+			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\npending statuses %v\nconcluded runs %v",
+			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.PendingStatuses, settled.ConcludedRuns,
+			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantPending, wantConcluded)
 	}
 }

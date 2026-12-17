@@ -130,12 +130,13 @@ func (n *fixtureName) UnmarshalJSON(data []byte) error {
 
 // The settlement of the shared fixture (packages/contracts/fixtures/checks-settlement), which
 // Envoy's listener test publishes from the fixture's check runs and statuses, names three statuses,
-// one of them `test` failing beside the passed check run `test`, each with its created_at. The
-// daemon reads its check runs, its failing names and its cancelled names as it reads the same
-// settlement without the field, which is the settlement an earlier listener publishes, and as the
-// fixture gives them: the field adds the statuses, each with its created_at, as the fixture writes
-// them, and takes nothing from the rest, and the failing status named test is in no list of check
-// runs.
+// one of them `test` failing beside the passed check run `test`, each with its created_at, and its
+// pending status in pending_statuses. The daemon reads its check runs, its failing names and its
+// cancelled names as it reads the same settlement without the fields, which is the settlement an
+// earlier listener publishes, and as the fixture gives them: statuses adds the statuses, each with
+// its created_at, as the fixture writes them, and takes nothing from the rest, the failing status
+// named test is in no list of check runs, and pending_statuses, which the daemon does not read,
+// changes nothing and marks nothing unread.
 func TestDecodeChecksReadsTheNewSettlementsCheckRunsAsToday(t *testing.T) {
 	t.Parallel()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "listener-rules.json"))
@@ -148,9 +149,10 @@ func TestDecodeChecksReadsTheNewSettlementsCheckRunsAsToday(t *testing.T) {
 				Name fixtureName `json:"name"`
 				ID   int64       `json:"id"`
 			} `json:"check_runs"`
-			Failed    []fixtureName   `json:"failed"`
-			Cancelled []fixtureName   `json:"cancelled"`
-			Statuses  json.RawMessage `json:"statuses"`
+			Failed          []fixtureName   `json:"failed"`
+			Cancelled       []fixtureName   `json:"cancelled"`
+			Statuses        json.RawMessage `json:"statuses"`
+			PendingStatuses json.RawMessage `json:"pending_statuses"`
 		} `json:"settlement"`
 	}
 	if err := json.Unmarshal(encoded, &fixture); err != nil {
@@ -172,16 +174,15 @@ func TestDecodeChecksReadsTheNewSettlementsCheckRunsAsToday(t *testing.T) {
 	if err := json.Unmarshal(fixture.Settlement.Statuses, &statuses); err != nil {
 		t.Fatalf("decode the shared fixture's statuses: %v", err)
 	}
-	if len(runs) == 0 || len(failed) == 0 || len(cancelled) == 0 || len(statuses) != 3 ||
+	if len(runs) == 0 || len(failed) == 0 || len(cancelled) == 0 || len(statuses) != 3 || len(fixture.Settlement.PendingStatuses) == 0 ||
 		slices.ContainsFunc(statuses, func(status record.CommitStatus) bool { return status.CreatedAt.IsZero() }) {
-		t.Fatalf("the fixture's settlement holds %d runs, %d failed, %d cancelled and statuses %+v; want some of each and its three statuses, each with its created_at",
-			len(runs), len(failed), len(cancelled), statuses)
+		t.Fatalf("the fixture's settlement holds %d runs, %d failed, %d cancelled, statuses %+v and pending statuses %s; want some of each, its three statuses, each with its created_at, and a pending one",
+			len(runs), len(failed), len(cancelled), statuses, fixture.Settlement.PendingStatuses)
 	}
 
 	without := settlementPayload(runs, failed, cancelled)
 	with := settlementPayload(runs, failed, cancelled)
-	// The fixture's statuses, byte for byte as the fixture writes them, as the listener does.
-	with["statuses"] = fixture.Settlement.Statuses
+	with["statuses"], with["pending_statuses"] = fixture.Settlement.Statuses, fixture.Settlement.PendingStatuses
 	today, withStatuses := decodeSettlement(t, without), decodeSettlement(t, with)
 	before, after := settledChecks(t, today), settledChecks(t, withStatuses)
 

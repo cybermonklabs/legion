@@ -27,9 +27,14 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
 - A head publishes only when at least one check has a positive run id.
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
 
-- `statuses`: each commit status the record holds, as `{context, state, created_at}`.
+- `statuses`: each commit status the record holds in `success`, `failure` or `error`, as `{context, state, created_at}`.
   Dispatch's CI reconcile records them from GitHub, where its App token holds the Commit statuses permission; the listener drops GitHub's `status` event.
   A status alone never makes a head publish.
+
+- `pending_statuses`, left out where there is none: each context whose newest status is `pending`, in the same form.
+  A context is in one of the two lists at most.
+  Read both as one list, so a newer pending status replaces the success or failure you keep of its context, and that context has not passed.
+  A listener of an earlier release sends none, and the Legion daemon does not read it.
 
 ## Order settlements of one commit
 
@@ -53,7 +58,7 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
   An equal `generation` with the same `snapshot` is a duplicate;
   with a different `snapshot`, drop it as a conflict, since only a recreated record reuses a generation.
 
-- Order two statuses of one context by `created_at`, and keep the later.
+- Order two statuses of one context by `created_at`, and keep the later, whichever of `statuses` and `pending_statuses` names each.
   A settlement that is otherwise stale, a duplicate or a conflict still applies a status entry with a later `created_at`, and changes nothing else.
 
 ## Apply a live settlement

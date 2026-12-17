@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -217,6 +218,62 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 				t.Fatalf("check lists = %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+// The listener's settlement names a context whose newest status is pending in pending_statuses,
+// never in statuses, whose readers of earlier releases refuse a pending state. The window decodes
+// both and orders them with the statuses it holds by created_at, so a newer pending status takes
+// the place of the success it holds and the name runs again, until a newer status settles it.
+func TestAPendingStatusTakesThePlaceOfTheSuccessTheWindowHolds(t *testing.T) {
+	t.Parallel()
+	state := cistore.State{Owner: "o", Repo: "r", Number: "1", SHA: strings.Repeat("a", 40),
+		Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
+	observe := func(held *cistore.Summary, status, createdAt string) cistore.Summary {
+		t.Helper()
+		state.Generation++
+		state.Statuses = map[string]cistore.Status{"ci-ok": {Context: "ci-ok", State: status, CreatedAt: createdAt}}
+		payload, err := json.Marshal(cistore.SummaryOf(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, named := fields["statuses"]; named == (status == "pending") {
+			t.Fatalf("the settlement of a %s status names statuses %v: %s", status, named, payload)
+		}
+		in, err := decodeWindowSettlement(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reduceWindowChecks(held, in)
+	}
+	results := func(view cistore.Summary) [2][]string {
+		_, passed, running, _ := windowCheckResults(view)
+		return [2][]string{passed, running}
+	}
+	passed, running := [2][]string{{"ci-ok"}, nil}, [2][]string{nil, {"ci-ok"}}
+
+	if first := observe(nil, "pending", "2026-12-17T08:00:00Z"); !reflect.DeepEqual(results(first), running) {
+		t.Fatalf("a first settlement with a pending ci-ok status gives passed and running %v, want %v", results(first), running)
+	}
+	view := observe(nil, "success", "2026-12-17T08:01:00Z")
+	for _, step := range []struct {
+		status, createdAt string
+		want              [2][]string
+	}{
+		{"pending", "2026-12-17T08:02:00Z", running},
+		{"success", "2026-12-17T08:03:00Z", passed},
+	} {
+		if got := results(view); reflect.DeepEqual(got, step.want) {
+			t.Fatalf("before the %s status the view already gives passed and running %v", step.status, got)
+		}
+		view = observe(&view, step.status, step.createdAt)
+		if got := results(view); !reflect.DeepEqual(got, step.want) {
+			t.Fatalf("after a newer %s status the view gives passed and running %v, want %v (statuses %+v)", step.status, got, step.want, view.Statuses)
+		}
 	}
 }
 

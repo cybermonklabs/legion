@@ -226,8 +226,8 @@ func createdBy(status contracts.StatusObservation, login string, id int64) contr
 // status with its creator, and a newer pending status, or a newer status in the same state of
 // another creator or of the same id under another login, moves the snapshot and re-arms the head.
 // A login that differs in case alone is the same login, as GitHub compares them. An older status
-// changes nothing. The settlement still names a status in success, failure or error alone, so a
-// context whose newest status is pending is named in no settlement.
+// changes nothing. The settlement's statuses still name a status in success, failure or error
+// alone, so a context whose newest status is pending is named in its pending_statuses instead.
 func TestAPendingStatusOrAnotherCreatorsStatusMovesTheSnapshot(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -277,6 +277,13 @@ func TestAPendingStatusOrAnotherCreatorsStatusMovesTheSnapshot(t *testing.T) {
 		}
 		if got := SummaryOf(st).Statuses; !slices.Equal(got, step.summaryStates) {
 			t.Fatalf("%s: the settlement names statuses %+v, want %+v", step.what, got, step.summaryStates)
+		}
+		var pending []StatusRef
+		if kept := st.Statuses["ci"]; kept.State == "pending" {
+			pending = []StatusRef{{"ci", "pending", kept.CreatedAt}}
+		}
+		if got := SummaryOf(st).PendingStatuses; !slices.Equal(got, pending) {
+			t.Fatalf("%s: the settlement names pending statuses %+v, want %+v", step.what, got, pending)
 		}
 	}
 }
