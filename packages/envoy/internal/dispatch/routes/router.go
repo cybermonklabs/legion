@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -237,6 +238,10 @@ type AppContextOptions struct {
 	// MeaningVectors is the meaning vector residency main prewarms (api.RunMeaningVectorPrewarm).
 	// See api.Deps.MeaningVectors.
 	MeaningVectors *api.MeaningVectorResidency
+	// IndexUpkeep is the process's one index upkeep (indexupkeep.New), whose CleanupVacuum the
+	// meaning vector prewarm cleans a dirty partition through (api.MeaningVectorUpkeepVacuum); nil
+	// cleans none, and every dirty partition stays out of search.
+	IndexUpkeep *indexupkeep.Upkeep
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,7 +199,7 @@ func TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh(t *testing.T) {
 	residency := NewMeaningVectorResidency()
 	pass := func(want ...string) {
 		t.Helper()
-		residency.Prewarm(ctx, limited, time.Minute)
+		residency.Prewarm(ctx, limited, nil, time.Minute)
 		if got := residency.Warm(); !slices.Equal(got, want) {
 			t.Fatalf("the pass holds %v warm, want %v", got, want)
 		}
@@ -314,7 +315,7 @@ func TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt(t *t
 		t.Fatalf("take the other login's xid: %v", err)
 	}
 	started := time.Now()
-	w.residency.Prewarm(ctx, w.database, 40*time.Second)
+	w.residency.Prewarm(ctx, w.database, w.vacuum, 40*time.Second)
 	took := time.Since(started)
 	if got := w.residency.Warm(); !slices.Equal(got, []string{"VWOC"}) {
 		t.Errorf("with the horizon held by xid %s the pass took %s and holds %v warm; want VWOC alone, read after the four held partitions", xid, took, got)
@@ -325,16 +326,17 @@ func TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt(t *t
 	if err := inFlight.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	w.residency.Prewarm(ctx, w.database, time.Minute)
+	w.residency.Prewarm(ctx, w.database, w.vacuum, time.Minute)
 	if got, want := w.residency.Warm(), append(slices.Clone(dirty), "VWOC"); !slices.Equal(got, want) {
 		t.Fatalf("control: once the other login's transaction ended the next pass holds %v warm, want %v", got, want)
 	}
 }
 
 // TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned holds a pass's lines for a
-// dirty partition it leaves unclean to their levels. A partition another process is cleaning
-// (store.MeaningVectorCleanBusy), and one held (store.MeaningVectorCleanHeld) by another login's
-// transaction that took its xid before the pass read the dirty rows, while the oldest dirty row is
+// dirty partition it leaves unclean to their levels. A partition whose VACUUM the index upkeep
+// answers busy (store.MeaningVectorCleanBusy: another session holds its key), and one held
+// (store.MeaningVectorCleanHeld) by another login's transaction that took its xid before the pass
+// read the dirty rows, while the oldest dirty row is
 // younger than meaningVectorHeldWarnAfter, are logged at INFO: both are what a pass meets while
 // transactions are in flight, about once a minute for each partition and process. Held with its
 // oldest dirty row 11 minutes old, the partition is warned of (meaningVectorCleanHeldLongLine). The
@@ -355,7 +357,7 @@ func TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned(t *testi
 	pass := func(line string) string {
 		t.Helper()
 		from := len(logs.String())
-		w.residency.Prewarm(ctx, w.database, time.Minute)
+		w.residency.Prewarm(ctx, w.database, w.vacuum, time.Minute)
 		for _, logged := range strings.Split(logs.String()[from:], "\n") {
 			if strings.Contains(logged, line) {
 				_, level, _ := strings.Cut(logged, "level=")
@@ -370,15 +372,15 @@ func TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned(t *testi
 		t.Fatal(err)
 	}
 	defer other.Release()
-	// 8556 is store.meaningVectorCleanLock, the first key of the lock a process holds on a partition
-	// it cleans; were it another, the pass would clean VLOG here and log no busy line.
-	if _, err := other.Exec(ctx, `select pg_advisory_lock(8556, $1::oid::int)`, int64(read[0].Graph.PartitionOID)); err != nil {
+	// The index upkeep's key (indexupkeep.KeyNamespace, 0) held by another session: its
+	// CleanupVacuum answers busy at once, and the pass leaves VLOG with the busy line.
+	if _, err := other.Exec(ctx, `select pg_advisory_lock($1::int, 0)`, indexupkeep.KeyNamespace); err != nil {
 		t.Fatal(err)
 	}
 	if level := pass(meaningVectorCleanBusyLine); level != "INFO" {
-		t.Errorf("with VLOG's clean lock held elsewhere the pass logged the busy line at %q, want INFO", level)
+		t.Errorf("with the index upkeep's key held elsewhere the pass logged the busy line at %q, want INFO", level)
 	}
-	if _, err := other.Exec(ctx, `select pg_advisory_unlock(8556, $1::oid::int)`, int64(read[0].Graph.PartitionOID)); err != nil {
+	if _, err := other.Exec(ctx, `select pg_advisory_unlock($1::int, 0)`, indexupkeep.KeyNamespace); err != nil {
 		t.Fatal(err)
 	}
 	inFlight := otherLoginSnapshot(t, w.database)
@@ -396,7 +398,7 @@ func TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned(t *testi
 	if err := inFlight.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	w.residency.Prewarm(ctx, w.database, time.Minute)
+	w.residency.Prewarm(ctx, w.database, w.vacuum, time.Minute)
 	if warm := w.residency.Warm(); !slices.Equal(warm, []string{"VLOG"}) {
 		t.Fatalf("control: once the other login's transaction ended the next pass holds %v warm, want VLOG", warm)
 	}

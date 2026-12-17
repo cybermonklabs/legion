@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,9 +32,12 @@ import (
 type vectorArmWorld struct {
 	*searchAtCutWorld
 	residency *MeaningVectorResidency
-	project   string
-	comment   string
-	document  string
+	// vacuum is the partition VACUUM a pass cleans a dirty partition through: an index upkeep of the
+	// world's database, as the server's own (MeaningVectorUpkeepVacuum).
+	vacuum   store.MeaningVectorPartitionVacuum
+	project  string
+	comment  string
+	document string
 }
 
 // newVectorArmWorld writes project's issue, a comment and an issue document on it, each embedded
@@ -45,6 +49,11 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 	const title, spec = "Rig the schooner", "The rigging plan."
 	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, testServerOptions{meaningVectors: residency}, project, title, spec),
 		residency: residency, project: project}
+	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: w.database})
+	if err != nil {
+		t.Fatalf("build the world's index upkeep: %v", err)
+	}
+	w.vacuum = MeaningVectorUpkeepVacuum(upkeep)
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	w.comment = w.searchAtCutWorld.comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", w.comment, angledVector(0.95, 3))
@@ -85,7 +94,7 @@ func (r *MeaningVectorResidency) Warm() []string {
 // holds warm.
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
-	w.residency.Prewarm(context.Background(), w.database, time.Minute)
+	w.residency.Prewarm(context.Background(), w.database, w.vacuum, time.Minute)
 	if got := w.residency.Warm(); !slices.Equal(got, want) {
 		t.Fatalf("the prewarm holds %v warm, want %v", got, want)
 	}
@@ -532,7 +541,7 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 					t.Errorf("control: with the copies' dead entries in the graph the walk answered the exact answer %v, so this cannot tell the VACUUM", truth.items)
 				}
 				if row.held {
-					w.residency.Prewarm(ctx, w.database, time.Minute)
+					w.residency.Prewarm(ctx, w.database, w.vacuum, time.Minute)
 					if slices.Contains(w.residency.Warm(), project) {
 						t.Errorf("with another login's snapshot open the pass published %s warm", project)
 					}

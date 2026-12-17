@@ -311,7 +311,7 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 			if len(index.Dirty) == 0 || index.Resident {
 				t.Fatalf("after the migration LABL reads dirty rows %v, resident %t; want it dirty", index.Dirty, index.Resident)
 			}
-			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 			if err != nil || clean.Outcome != MeaningVectorCleaned {
 				t.Fatalf("the clean after the migration answered %+v, %v; want MeaningVectorCleaned", clean, err)
 			}

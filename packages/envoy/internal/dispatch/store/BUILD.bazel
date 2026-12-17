@@ -78,6 +78,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/vacuumreport",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",

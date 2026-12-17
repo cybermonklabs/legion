@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -136,7 +139,7 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 			if index.Resident || len(index.Dirty) != 1 || index.DirtyThrough == 0 {
 				t.Fatalf("after the delete LABL reads resident %t, dirty rows %v through xid %d; want one dirty row", index.Resident, index.Dirty, index.DirtyThrough)
 			}
-			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 			if err != nil || clean.Outcome != MeaningVectorCleanHeld || clean.Cutoff > index.DirtyThrough {
 				t.Fatalf("with %s's snapshot open the clean answered %+v, %v; want MeaningVectorCleanHeld with a cutoff no newer than xid %d", login, clean, err, index.DirtyThrough)
 			}
@@ -146,7 +149,7 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 			if err := old.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			clean, err = db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+			clean, err = db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 			if err != nil || clean.Outcome != MeaningVectorCleaned || clean.Cutoff <= index.DirtyThrough {
 				t.Fatalf("control: once the snapshot ended the clean answered %+v, %v; want MeaningVectorCleaned past xid %d", clean, err, index.DirtyThrough)
 			}
@@ -157,68 +160,96 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 	}
 }
 
-// TestACleanLeavesAPartitionAnotherProcessIsCleaning holds CleanMeaningVectorPartition to the
-// advisory lock a process holds on a partition while it cleans it: with that lock held on another
-// connection, the call answers MeaningVectorCleanBusy and runs no VACUUM. The control is the same
-// call once the lock is released, which VACUUMs.
-func TestACleanLeavesAPartitionAnotherProcessIsCleaning(t *testing.T) {
+// directVacuum stands in, in the store's own tests, for the partition VACUUM api runs through
+// indexupkeep's CleanupVacuum (api.MeaningVectorUpkeepVacuum), which imports this package, so its
+// tests cannot: VACUUM (VERBOSE, INDEX_CLEANUP ON, PARALLEL 0) of the table on a connection of its
+// own, every notice of it in order, and the next transaction id read after it on that session.
+// api's tests run the clean through a real Upkeep.
+func directVacuum(t *testing.T, db *Store) MeaningVectorPartitionVacuum {
+	t.Helper()
+	return func(ctx context.Context, table string) (MeaningVectorPartitionVacuumResult, error) {
+		var mu sync.Mutex
+		var reports []string
+		config := db.Pool.Config().ConnConfig.Copy()
+		config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			mu.Lock()
+			defer mu.Unlock()
+			reports = append(reports, notice.Message)
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			return MeaningVectorPartitionVacuumResult{}, err
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		if _, err := conn.Exec(ctx, `vacuum (verbose, index_cleanup on, parallel 0) `+table); err != nil {
+			return MeaningVectorPartitionVacuumResult{}, err
+		}
+		var next uint64
+		if err := conn.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text::numeric::bigint`).Scan(&next); err != nil {
+			return MeaningVectorPartitionVacuumResult{}, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return MeaningVectorPartitionVacuumResult{Outcome: MeaningVectorPartitionVacuumRan, Reports: reports, NextXID: next}, nil
+	}
+}
+
+// TestACleanLeavesAPartitionItsVacuumDidNotClean holds CleanMeaningVectorPartition to what the
+// maintenance owner answers: with no owner, an answer of busy or of gave way, the clean answers
+// MeaningVectorCleanBusy; with a guard's refusal, MeaningVectorCleanRefused naming the guard; with a
+// failure, an error; in each the partition keeps its dead row, since no VACUUM ran. The control is
+// the same clean through a VACUUM that runs, which answers MeaningVectorCleaned and leaves no dead
+// row.
+func TestACleanLeavesAPartitionItsVacuumDidNotClean(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	index := labelGraph(t, db, nil)
-	other, err := db.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
+	answering := func(result MeaningVectorPartitionVacuumResult) MeaningVectorPartitionVacuum {
+		return func(context.Context, string) (MeaningVectorPartitionVacuumResult, error) { return result, nil }
 	}
-	defer other.Release()
-	if _, err := other.Exec(ctx, `select pg_advisory_lock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID)); err != nil {
-		t.Fatalf("take the partition's clean lock: %v", err)
+	for _, tc := range []struct {
+		name   string
+		vacuum MeaningVectorPartitionVacuum
+		want   MeaningVectorClean
+		err    bool
+	}{
+		{"no owner", nil, MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, false},
+		{"busy", answering(MeaningVectorPartitionVacuumResult{Outcome: MeaningVectorPartitionVacuumBusy}), MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, false},
+		{"gave way", answering(MeaningVectorPartitionVacuumResult{Outcome: MeaningVectorPartitionVacuumGaveWay}), MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, false},
+		{"refused", answering(MeaningVectorPartitionVacuumResult{Outcome: MeaningVectorPartitionVacuumRefused, Guard: "load busy_cores=15"}),
+			MeaningVectorClean{Outcome: MeaningVectorCleanRefused, Guard: "load busy_cores=15"}, false},
+		{"failed", answering(MeaningVectorPartitionVacuumResult{Outcome: MeaningVectorPartitionVacuumFailed}), MeaningVectorClean{}, true},
+	} {
+		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, tc.vacuum)
+		if (err != nil) != tc.err || clean != tc.want {
+			t.Errorf("%s: the clean answered %+v, %v; want %+v with an error %t", tc.name, clean, err, tc.want, tc.err)
+		}
+		if dead := deadRows(t, db); dead == 0 {
+			t.Errorf("%s: the partition counts no dead row, so a VACUUM ran", tc.name)
+		}
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
-	if err != nil || clean.Outcome != MeaningVectorCleanBusy {
-		t.Fatalf("with the partition's clean lock held elsewhere the clean answered %+v, %v; want MeaningVectorCleanBusy", clean, err)
-	}
-	if dead := deadRows(t, db); dead == 0 {
-		t.Errorf("with the lock held elsewhere the partition counts no dead row, so a VACUUM ran")
-	}
-	if _, err := other.Exec(ctx, `select pg_advisory_unlock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID)); err != nil {
-		t.Fatal(err)
-	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 	if err != nil || clean.Outcome != MeaningVectorCleaned {
-		t.Fatalf("control: once the lock was released the clean answered %+v, %v; want MeaningVectorCleaned", clean, err)
+		t.Fatalf("control: through a VACUUM that runs the clean answered %+v, %v; want MeaningVectorCleaned", clean, err)
 	}
 	if dead := deadRows(t, db); dead != 0 {
 		t.Errorf("control: after the clean the partition counts %d dead rows, want none", dead)
 	}
 }
 
-// TestACleanHoldsNoConnectionOutsideItsPool holds CleanMeaningVectorPartition to a connection of
-// the shared pool, so a clean adds none to ConnectionsPerProcess however long its VACUUM runs. The
-// store's pool has two connections, the test holds one, and another login holds LABL's partition
-// against VACUUM, so the clean's partition VACUUM waits. While it waits, the pool has nothing to
-// lend (an acquire bounded at 500 ms fails), and pg_stat_activity, read on a connection of the
-// test's own, lists two of the store's connections. Once the lock is released the clean answers
-// MeaningVectorCleaned, which it can read only from its connection's notices; no session named for
-// the pass is left in the database, so the clean's connection did not go back to the pool with its
-// name; and the pool lends a connection again: the control that the clean worked on the connection
-// it took.
-func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
+// TestACleanHoldsNoConnectionWhileItsPartitionIsVacuumed holds CleanMeaningVectorPartition to
+// giving back its precheck's connection of the shared pool before the partition's VACUUM, which
+// runs on the maintenance owner's connection for as long as it takes: the store's pool has two
+// connections, and while the partition's VACUUM is held, the test takes both, and no session named
+// for the pass is in the database, so the precheck's connection, named for the pass, did not go back
+// to the pool either. Once the VACUUM goes on, the clean answers MeaningVectorCleaned.
+func TestACleanHoldsNoConnectionWhileItsPartitionIsVacuumed(t *testing.T) {
 	t.Parallel()
 	const budget = 2
 	db := seedLabelProject(t, openTestStoreWithPool(t, poolOf(budget)))
 	ctx := context.Background()
 	index := labelGraph(t, db, nil)
-	other := otherLogin(t, db)
-	execFixture(t, ctx, db, "let the other login lock LABL's partition", `grant all on meaning_vectors_p_labl to `+other.Config().User)
-	blocker, err := other.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = blocker.Rollback(ctx) }()
-	if _, err := blocker.Exec(ctx, `lock table meaning_vectors_p_labl in share update exclusive mode`); err != nil {
-		t.Fatalf("hold LABL's partition against VACUUM: %v", err)
-	}
 	own := db.Pool.Config().ConnConfig
 	own.RuntimeParams["application_name"] = testOwnConnections
 	reader, err := pgx.ConnectConfig(ctx, own)
@@ -226,62 +257,33 @@ func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		t.Fatalf("connect a connection of the test's own: %v", err)
 	}
 	defer func() { _ = reader.Close(context.Background()) }()
-	listed := func() int {
-		t.Helper()
-		var n int
-		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and backend_type = 'client backend' and usename = current_user and application_name <> $1`,
-			testOwnConnections).Scan(&n); err != nil {
-			t.Fatalf("count the store's connections: %v", err)
-		}
-		return n
+	started, goOn := make(chan struct{}), make(chan struct{})
+	held := func(ctx context.Context, table string) (MeaningVectorPartitionVacuumResult, error) {
+		close(started)
+		<-goOn
+		return directVacuum(t, db)(ctx, table)
 	}
-	held, err := db.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Release()
 	type outcome struct {
 		clean MeaningVectorClean
 		err   error
 	}
 	cleaned := make(chan outcome, 1)
 	go func() {
-		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, held)
 		cleaned <- outcome{clean, err}
 	}()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		var waiting int
-		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where application_name = $1 and `+lockwaittest.WaitingOn("relation")+` and query ilike 'vacuum%meaning_vectors_p_labl%'`,
-			MeaningVectorPassApplicationName).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting == 1 {
+	<-started
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var taken []*pgxpool.Conn
+	for range budget {
+		conn, err := db.Pool.Acquire(bounded)
+		if err != nil {
+			t.Errorf("while the partition's VACUUM ran the pool lent %d of its %d connections: the clean still holds one (%v)", len(taken), budget, err)
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the clean's VACUUM of LABL's partition never waited on the other login's lock")
-		}
+		taken = append(taken, conn)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	extra, err := db.Pool.Acquire(bounded)
-	cancel()
-	if err == nil {
-		t.Errorf("while the clean's VACUUM waited, the pool lent a connection beside the test's, and pg_stat_activity listed %d of the store's connections: the clean holds one outside the pool", listed())
-		extra.Release()
-	} else if n := listed(); n != budget {
-		t.Errorf("while the clean's VACUUM waited, pg_stat_activity listed %d of the store's connections, want the pool's %d", n, budget)
-	}
-	if err := blocker.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-cleaned; got.err != nil || got.clean.Outcome != MeaningVectorCleaned {
-		t.Fatalf("control: once the lock was released the clean answered %+v, %v; want MeaningVectorCleaned", got.clean, got.err)
-	}
-	// The clean's connection carries the pass's session name, which the owner repair's wait leaves
-	// out, so it must not go back to the pool: once its backend ends, no session of that name is
-	// left in the database.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		var named int
 		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
@@ -292,16 +294,16 @@ func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("after the clean %d sessions named %q are left in the database: its connection went back to the pool", named, MeaningVectorPassApplicationName)
+			t.Fatalf("while the partition's VACUUM ran, %d sessions named %q were in the database: the precheck's connection was not closed", named, MeaningVectorPassApplicationName)
 		}
 	}
-	bounded, cancel = context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	again, err := db.Pool.Acquire(bounded)
-	if err != nil {
-		t.Fatalf("control: after the clean the pool lent no connection: %v", err)
+	for _, conn := range taken {
+		conn.Release()
 	}
-	again.Release()
+	close(goOn)
+	if got := <-cleaned; got.err != nil || got.clean.Outcome != MeaningVectorCleaned {
+		t.Fatalf("control: once its VACUUM went on the clean answered %+v, %v; want MeaningVectorCleaned", got.clean, got.err)
+	}
 }
 
 // TestVacuumRemovableCutoffReadsOnlyAReportThatShowsTheCopiesGone holds the reading of VACUUM
@@ -340,26 +342,6 @@ removable cutoff: 9999, which was 0 XIDs old when operation ended`
 		cutoff, ok := vacuumRemovableCutoff(tc.reports, "meaning_vectors_p_labl")
 		if cutoff != tc.cutoff || ok != tc.ok {
 			t.Errorf("%s: read cutoff %d, %t; want %d, %t", tc.name, cutoff, ok, tc.cutoff, tc.ok)
-		}
-	}
-}
-
-// TestFullTransactionIDWidensAcrossTheEpoch holds the widening of VACUUM's 32-bit cutoff to the
-// full id the dirty rows' xids are compared with: in next's epoch, and in the epoch before it
-// where next's low 32 bits wrapped past the cutoff.
-func TestFullTransactionIDWidensAcrossTheEpoch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		next uint64
-		xid  uint32
-		want uint64
-	}{
-		{next: 5<<32 | 1000, xid: 900, want: 5<<32 | 900},
-		{next: 5<<32 | 1000, xid: 1000, want: 5<<32 | 1000},
-		{next: 5<<32 | 10, xid: 4294967200, want: 4<<32 | 4294967200},
-	} {
-		if got := fullTransactionID(tc.next, tc.xid); got != tc.want {
-			t.Errorf("fullTransactionID(%d, %d) = %d, want %d", tc.next, tc.xid, got, tc.want)
 		}
 	}
 }
@@ -412,7 +394,7 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 	if index.RepairsPending {
 		t.Fatalf("LABL still waits on a repair: %+v", index)
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 	if err != nil || clean.Outcome != MeaningVectorCleanHeld {
 		t.Errorf("with the other login's snapshot still seeing the deleted copy, LABL (dirty rows %v through xid %d) cleaned to %+v, %v with %d dead rows; want MeaningVectorCleanHeld",
 			index.Dirty, index.DirtyThrough, clean, err, deadRows(t, db))
@@ -420,7 +402,7 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait)
+	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait, directVacuum(t, db))
 	if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
 		t.Fatalf("control: once the snapshot ended the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
 	}
@@ -583,7 +565,7 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 	if index.RepairsPending || len(index.Dirty) == 0 {
 		t.Fatalf("LABL reads %+v; want dirty rows and no repair pending", index)
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
 	if err != nil || clean.Outcome != MeaningVectorCleanHeld {
 		t.Errorf("with a transaction in flight that took its xid between the hide's and the copy delete's (%s), LABL (dirty rows %v through xid %d, read at xmax %d) cleaned to %+v, %v with %d dead rows; want MeaningVectorCleanHeld",
 			xids, index.Dirty, index.DirtyThrough, index.SnapshotXmax, clean, err, deadRows(t, db))
@@ -591,7 +573,7 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 	if err := inFlight.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait)
+	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait, directVacuum(t, db))
 	if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
 		t.Fatalf("control: once the transaction in flight ended the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
 	}
@@ -819,7 +801,7 @@ func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
 				if after.SnapshotXmax <= written {
 					t.Errorf("after the write committed the read's xmax is %d, not past the write's xid %d", after.SnapshotXmax, written)
 				}
-				clean, err := db.CleanMeaningVectorPartition(ctx, after, MeaningVectorCleanWait)
+				clean, err := db.CleanMeaningVectorPartition(ctx, after, MeaningVectorCleanWait, directVacuum(t, db))
 				if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
 					t.Fatalf("control: after the write committed and the repair swept, the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
 				}
@@ -906,7 +888,7 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 				}
 			}
 			index := labelIndex(t, db)
-			if clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait); err != nil || clean.Outcome != MeaningVectorCleaned {
+			if clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db)); err != nil || clean.Outcome != MeaningVectorCleaned {
 				t.Fatalf("the clean after the sweep answered %+v, %v; want MeaningVectorCleaned", clean, err)
 			}
 			if err := db.ForgetMeaningVectorDirtyRows(ctx, index); err != nil {
@@ -939,50 +921,27 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 
 // TestThePassesOwnSessionsHoldNoRepair holds the owner repair's wait for older transactions of the
 // dispatch login to leaving out the prewarm pass's own sessions (MeaningVectorPassApplicationName):
-// LABL is dirty, and its clean (CleanMeaningVectorPartition) reaches the partition's VACUUM, which
-// waits on a lock another login holds, so the VACUUM's backend stays in its transaction of the
-// dispatch login. A repair queued and observed while it waits is claimed and done. The control, in
-// the same run: an ordinary transaction of the dispatch login, older than a second repair's
-// observation, still holds that repair until it ends.
+// a transaction named for the pass, as each transaction of the partition and rows prewarms is
+// (SetMeaningVectorPassApplicationName), stays open, and a repair queued and observed while it is
+// open is claimed and done. The control, in the same run: an ordinary transaction of the dispatch
+// login, older than a second repair's observation, still holds that repair until it ends. The
+// partition's VACUUM is the index upkeep's, whose backend the wait leaves out by the command it runs
+// (TestVacuumsAndConcurrentIndexBuildsHoldNoRepair).
 func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	comment, _ := commentWithAWindow(t, db, "1")
-	execFixture(t, ctx, db, "mark LABL dirty", `insert into meaning_vectors_dirty (project_key) values ('LABL')`)
-	other := otherLogin(t, db)
-	execFixture(t, ctx, db, "let the other login lock LABL's partition", `grant all on all tables in schema public to `+other.Config().User)
-	blocker, err := other.Begin(ctx)
+	pass, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = blocker.Rollback(ctx) }()
-	if _, err := blocker.Exec(ctx, `lock table meaning_vectors_p_labl in share update exclusive mode`); err != nil {
-		t.Fatalf("hold LABL's partition against VACUUM: %v", err)
+	defer func() { _ = pass.Rollback(ctx) }()
+	if err := SetMeaningVectorPassApplicationName(ctx, pass); err != nil {
+		t.Fatal(err)
 	}
-	type outcome struct {
-		clean MeaningVectorClean
-		err   error
-	}
-	cleaned := make(chan outcome, 1)
-	index := labelIndex(t, db)
-	go func() {
-		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
-		cleaned <- outcome{clean, err}
-	}()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		var waiting int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where application_name = $1 and `+lockwaittest.WaitingOn("relation")+` and query ilike 'vacuum%meaning_vectors_p_labl%'`,
-			MeaningVectorPassApplicationName).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the clean's VACUUM of LABL's partition never waited on the other login's lock")
-		}
+	if _, err := pass.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
 	}
 	queued := func() bool {
 		t.Helper()
@@ -999,9 +958,9 @@ func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	repair("queue a repair while the pass's VACUUM waits")
+	repair("queue a repair while the pass's transaction is open")
 	if queued() {
-		t.Error("a repair observed while the pass's own VACUUM ran is still queued: the pass's session held it")
+		t.Error("a repair observed while the pass's own transaction was open is still queued: the pass's session held it")
 	}
 	older, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -1024,10 +983,7 @@ func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 	if queued() {
 		t.Error("control: once the ordinary transaction ended the repair is still queued")
 	}
-	if err := blocker.Rollback(ctx); err != nil {
+	if err := pass.Rollback(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if got := <-cleaned; got.err != nil {
-		t.Fatalf("the clean once the lock was released: %v", got.err)
 	}
 }

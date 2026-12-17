@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/vacuumreport"
 )
 
 // MeaningVectorGraph names a partition's files and its graph's: the partition's and the HNSW
@@ -174,16 +176,11 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 	return tag.RowsAffected() == 1, nil
 }
 
-// meaningVectorCleanLock is the first key of the session advisory lock a process holds on a
-// partition while it cleans it (CleanMeaningVectorPartition), the partition's OID the second, so
-// two processes' passes never VACUUM one partition at once.
-const meaningVectorCleanLock = 8556
-
 // MeaningVectorPassApplicationName is the application_name of the prewarm pass's own sessions:
-// the clean's connection (CleanMeaningVectorPartition), whose VACUUMs run for minutes on a large
-// partition, and the transactions of the partition and rows prewarms. None of them writes an
-// embeddings row or a copy, so the owner repair's wait for older transactions of the dispatch
-// login leaves them out (repairOneMeaningVectorOwner); no other session of Dispatch sets it.
+// the clean's precheck connection (CleanMeaningVectorPartition) and the transactions of the
+// partition and rows prewarms. None of them writes an embeddings row or a copy, so the owner
+// repair's wait for older transactions of the dispatch login leaves them out
+// (repairOneMeaningVectorOwner); no other session of Dispatch sets it.
 const MeaningVectorPassApplicationName = "dispatch meaning vector pass"
 
 // SetMeaningVectorPassApplicationName names the transaction tx as one of the prewarm pass's own
@@ -205,16 +202,47 @@ const (
 	meaningVectorCleanPoll = 500 * time.Millisecond
 )
 
-// meaningVectorCleanSession names the clean's session ($1) and bounds it. Its VACUUM waits for the
-// partition's lock at most 30 s, so a clean behind another VACUUM or a rebuild of the partition
-// gives back its connection and leaves the partition for a later pass rather than hold a
-// shared-pool connection for as long as they run. Its VACUUMs take no statement or transaction
-// bound: a role's or the database's default must not end a VACUUM part way through its index pass,
-// and the clean runs under its caller's context, which ends it.
+// meaningVectorCleanSession names the clean's precheck session ($1) and bounds it: its VACUUMs of
+// meaning_vectors_dirty, a few pages that skip locked ones, take at most a minute, whatever a role's
+// or the database's default says.
 const meaningVectorCleanSession = `select set_config('application_name', $1, false),
-	set_config('lock_timeout', '30s', false),
-	set_config('statement_timeout', '0', false),
+	set_config('statement_timeout', '60s', false),
 	set_config('transaction_timeout', '0', false)`
+
+// MeaningVectorPartitionVacuumOutcome is how the partition VACUUM a clean asked for ended.
+type MeaningVectorPartitionVacuumOutcome int
+
+const (
+	// MeaningVectorPartitionVacuumRan: the VACUUM ran to its end; Reports and NextXID hold its report.
+	MeaningVectorPartitionVacuumRan MeaningVectorPartitionVacuumOutcome = iota
+	// MeaningVectorPartitionVacuumBusy: nothing was sent, since another maintenance statement runs or
+	// is owed; a later pass asks again.
+	MeaningVectorPartitionVacuumBusy
+	// MeaningVectorPartitionVacuumRefused: a guard of the maintenance owner refused the start (Guard).
+	MeaningVectorPartitionVacuumRefused
+	// MeaningVectorPartitionVacuumGaveWay: the VACUUM was cancelled so a release, the freeze or an
+	// operator goes first.
+	MeaningVectorPartitionVacuumGaveWay
+	// MeaningVectorPartitionVacuumFailed: any other end.
+	MeaningVectorPartitionVacuumFailed
+)
+
+// MeaningVectorPartitionVacuumResult is what a MeaningVectorPartitionVacuum answers: its outcome,
+// the guard and its reading where one refused it, every notice message of the VACUUM in order, and
+// pg_snapshot_xmax(pg_current_snapshot()) read on its session right after it, by which the 32-bit
+// removable cutoff of the report widens to a full transaction id.
+type MeaningVectorPartitionVacuumResult struct {
+	Outcome MeaningVectorPartitionVacuumOutcome
+	Guard   string
+	Reports []string
+	NextXID uint64
+}
+
+// MeaningVectorPartitionVacuum runs one VACUUM (VERBOSE, INDEX_CLEANUP ON) of table, written
+// <schema>.<table>, through the server's one owner of maintenance on the meaning vector partitions
+// (api.MeaningVectorUpkeepVacuum over indexupkeep's CleanupVacuum), under its key, its guards and
+// its bounds, on its own connection.
+type MeaningVectorPartitionVacuum func(ctx context.Context, table string) (MeaningVectorPartitionVacuumResult, error)
 
 // MeaningVectorCleanOutcome is what CleanMeaningVectorPartition found.
 type MeaningVectorCleanOutcome int
@@ -224,9 +252,9 @@ const (
 	// xmax of the snapshot the dirty rows were read in, so it removed every copy deleted by a
 	// transaction that committed before that read, and their graph entries.
 	MeaningVectorCleaned MeaningVectorCleanOutcome = iota
-	// MeaningVectorCleanBusy: another session holds the partition's clean lock, or its VACUUM
-	// waited past the session's lock_timeout for the partition, which a freeze, a rebuild or
-	// another VACUUM of it holds.
+	// MeaningVectorCleanBusy: the partition's VACUUM was not run, or was cancelled before its end:
+	// another maintenance statement held the owner's key or was owed, or a release, the freeze or an
+	// operator went first.
 	MeaningVectorCleanBusy
 	// MeaningVectorCleanHeld: the removable cutoff was not past every dirty row's xid and the
 	// reading snapshot's xmax. A transaction that started before the read is still running, or a
@@ -237,13 +265,18 @@ const (
 	// said it left dead rows on pages it could not lock, or that the failsafe skipped its index
 	// pass, so it does not show the copies gone.
 	MeaningVectorCleanUnread
+	// MeaningVectorCleanRefused: a guard of the maintenance owner refused the partition's VACUUM
+	// (MeaningVectorClean.Guard names it and its reading).
+	MeaningVectorCleanRefused
 )
 
-// MeaningVectorClean is CleanMeaningVectorPartition's answer: its outcome and the removable cutoff
-// the VACUUM it last ran reported, as a full transaction id (0 where it read none).
+// MeaningVectorClean is CleanMeaningVectorPartition's answer: its outcome, the removable cutoff
+// the VACUUM it last ran reported, as a full transaction id (0 where it read none), and, where a
+// guard refused the partition's VACUUM, that guard and its reading.
 type MeaningVectorClean struct {
 	Outcome MeaningVectorCleanOutcome
 	Cutoff  uint64
+	Guard   string
 }
 
 // CleanMeaningVectorPartition VACUUMs index's partition with index cleanup on and answers whether
@@ -265,61 +298,85 @@ type MeaningVectorClean struct {
 // horizon, again every meaningVectorCleanPoll for up to wait while that cutoff is short, so brief
 // transactions that were in flight at the read can end; where it stays short it answers
 // MeaningVectorCleanHeld without the partition's VACUUM, a pass over its whole graph, which could
-// not remove the copies either. A wait of 0 reads the cutoff once.
+// not remove the copies either. A wait of 0 reads the cutoff once. That precheck runs on one
+// connection of the shared pool, which it names MeaningVectorPassApplicationName and bounds
+// (meaningVectorCleanSession) and whose notices it reads (routeNotices); the name and the bounds
+// outlive it in the session, so it closes the connection and the pool drops it (closeAndDrop)
+// before the partition's VACUUM, and a clean holds no connection of the pool while that runs.
 //
-// It runs on one connection of the shared pool, as the search index build does, so a clean adds no
-// connection to ConnectionsPerProcess however long its VACUUM runs. It first tries the partition's
-// session advisory lock: where another session holds it, the connection goes back to the pool as
-// it came, and the clean answers MeaningVectorCleanBusy. Otherwise it names the session
-// MeaningVectorPassApplicationName, bounds it (meaningVectorCleanSession), and reads VACUUM's
-// report from the connection's notices (routeNotices). The name and the bounds outlive the clean in
-// the session, so the connection never goes back to the pool: the clean frees the lock, then
-// closes the connection and the pool drops it (closeAndDrop). The unlock is what has the lock free
-// when the clean returns, since pgx's close does not wait for Postgres to end the session; where it
-// fails, the session's end frees the lock. A partition VACUUM that waits past the session's
-// lock_timeout for the table's lock, which a freeze, a rebuild or another VACUUM of the partition
-// holds, answers MeaningVectorCleanBusy too.
-func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVectorIndex, wait time.Duration) (MeaningVectorClean, error) {
+// The partition's VACUUM runs through vacuum, the server's one owner of maintenance on the
+// partitions, which answers busy, refused or gave way without the VACUUM's end: the clean answers
+// MeaningVectorCleanBusy or MeaningVectorCleanRefused, and a later pass asks again. A nil vacuum
+// answers MeaningVectorCleanBusy at once, so a process with no owner leaves every dirty partition
+// out of search.
+func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVectorIndex, wait time.Duration, vacuum MeaningVectorPartitionVacuum) (MeaningVectorClean, error) {
+	if vacuum == nil {
+		return MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, nil
+	}
+	// The cutoff must be past every dirty row's xid and at or past the reading snapshot's xmax:
+	// a row deleted by transaction X is removable where X is below the cutoff.
+	need := max(index.DirtyThrough+1, index.SnapshotXmax)
+	cutoff, held, err := s.meaningVectorCleanPrecheck(ctx, need, wait)
+	if err != nil {
+		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
+	}
+	if held {
+		return MeaningVectorClean{Outcome: MeaningVectorCleanHeld, Cutoff: cutoff}, nil
+	}
+	result, err := vacuum(ctx, "public."+index.Table)
+	if err != nil {
+		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
+	}
+	switch result.Outcome {
+	case MeaningVectorPartitionVacuumRan:
+	case MeaningVectorPartitionVacuumBusy, MeaningVectorPartitionVacuumGaveWay:
+		return MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, nil
+	case MeaningVectorPartitionVacuumRefused:
+		return MeaningVectorClean{Outcome: MeaningVectorCleanRefused, Guard: result.Guard}, nil
+	default:
+		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: its VACUUM failed", index.Table)
+	}
+	reported, ok := vacuumRemovableCutoff(result.Reports, index.Table)
+	if !ok {
+		return MeaningVectorClean{Outcome: MeaningVectorCleanUnread}, nil
+	}
+	if cutoff = vacuumreport.FullXID(reported, result.NextXID); cutoff < need {
+		return MeaningVectorClean{Outcome: MeaningVectorCleanHeld, Cutoff: cutoff}, nil
+	}
+	return MeaningVectorClean{Outcome: MeaningVectorCleaned, Cutoff: cutoff}, nil
+}
+
+// meaningVectorCleanPrecheck VACUUMs meaning_vectors_dirty until the removable cutoff it reports
+// reaches need or wait passes, on one connection of the shared pool that it then closes, and
+// answers the last cutoff, as a full transaction id, and whether it stayed short of need. A report
+// it cannot read counts as not short: the partition's own report decides then.
+func (s *Store) meaningVectorCleanPrecheck(ctx context.Context, need uint64, wait time.Duration) (uint64, bool, error) {
 	var mu sync.Mutex
 	var reports []string
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
-		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
-	}
-	conn := pooled.Conn()
-	var locked bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2::oid::int)`,
-		meaningVectorCleanLock, int64(index.Graph.PartitionOID)).Scan(&locked); err != nil {
-		s.closeAndDrop(ctx, pooled)
-		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
-	}
-	if !locked {
-		pooled.Release()
-		return MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, nil
+		return 0, false, err
 	}
 	defer s.closeAndDrop(ctx, pooled)
-	defer func() {
-		unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
-		defer cancel()
-		_, _ = conn.Exec(unlock, `select pg_advisory_unlock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID))
-	}()
+	conn := pooled.Conn()
 	defer routeNotices(conn.PgConn(), func(notice *pgconn.Notice) {
 		mu.Lock()
 		defer mu.Unlock()
 		reports = append(reports, notice.Message)
 	})()
 	if _, err := conn.Exec(ctx, meaningVectorCleanSession, MeaningVectorPassApplicationName); err != nil {
-		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: set up the session: %w", index.Table, err)
+		return 0, false, fmt.Errorf("set up the session: %w", err)
 	}
-	vacuum := func(table, options string) (uint64, bool, error) {
+	deadline := time.Now().Add(wait)
+	for {
 		mu.Lock()
 		reports = nil
 		mu.Unlock()
-		if _, err := conn.Exec(ctx, `vacuum (`+options+`) `+pgx.Identifier{"public", table}.Sanitize()); err != nil {
-			return 0, false, fmt.Errorf("vacuum %s: %w", table, err)
+		if _, err := conn.Exec(ctx, `vacuum (verbose, skip_locked) public.meaning_vectors_dirty`); err != nil {
+			return 0, false, fmt.Errorf("vacuum meaning_vectors_dirty: %w", err)
 		}
 		mu.Lock()
-		cutoff, ok := vacuumRemovableCutoff(reports, table)
+		reported, ok := vacuumRemovableCutoff(reports, "meaning_vectors_dirty")
 		mu.Unlock()
 		if !ok {
 			return 0, false, nil
@@ -332,41 +389,19 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 		if err != nil {
 			return 0, false, fmt.Errorf("read the next transaction id %q: %w", next, err)
 		}
-		return fullTransactionID(full, cutoff), true, nil
-	}
-	// The cutoff must be past every dirty row's xid and at or past the reading snapshot's xmax:
-	// a row deleted by transaction X is removable where X is below the cutoff.
-	need := max(index.DirtyThrough+1, index.SnapshotXmax)
-	deadline := time.Now().Add(wait)
-	for {
-		cutoff, ok, err := vacuum("meaning_vectors_dirty", "verbose, skip_locked")
-		if err != nil {
-			return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
-		}
-		if !ok || cutoff >= need {
-			break
+		cutoff := vacuumreport.FullXID(reported, full)
+		if cutoff >= need {
+			return cutoff, false, nil
 		}
 		if !time.Now().Add(meaningVectorCleanPoll).Before(deadline) {
-			return MeaningVectorClean{Outcome: MeaningVectorCleanHeld, Cutoff: cutoff}, nil
+			return cutoff, true, nil
 		}
 		select {
 		case <-ctx.Done():
-			return MeaningVectorClean{}, ctx.Err()
+			return 0, false, ctx.Err()
 		case <-time.After(meaningVectorCleanPoll):
 		}
 	}
-	cutoff, ok, err := vacuum(index.Table, "verbose, index_cleanup on")
-	switch {
-	case isLockNotAvailable(err):
-		return MeaningVectorClean{Outcome: MeaningVectorCleanBusy}, nil
-	case err != nil:
-		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
-	case !ok:
-		return MeaningVectorClean{Outcome: MeaningVectorCleanUnread}, nil
-	case cutoff < need:
-		return MeaningVectorClean{Outcome: MeaningVectorCleanHeld, Cutoff: cutoff}, nil
-	}
-	return MeaningVectorClean{Outcome: MeaningVectorCleaned, Cutoff: cutoff}, nil
 }
 
 var (
@@ -409,12 +444,6 @@ func vacuumRemovableCutoff(reports []string, table string) (uint32, bool) {
 		cutoff, found = uint32(value), true
 	}
 	return cutoff, found
-}
-
-// fullTransactionID widens xid, a 32-bit transaction id no newer than next and less than 2^31
-// older, to the full id of next's epoch or the one before it.
-func fullTransactionID(next uint64, xid uint32) uint64 {
-	return next - uint64(uint32(next)-xid)
 }
 
 // ForgetMeaningVectorDirtyRows deletes index's dirty rows, the ones its read named
