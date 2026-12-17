@@ -509,7 +509,7 @@ func TestAClaudeLaunchInstallsThePinnedClaudeCode(t *testing.T) {
 		// stderr is what the role's log must carry for a failing case: the line that names it.
 		stderr func(run claudeCodeRun) []string
 	}{
-		"an install of the pinned version on x86_64": {machine: "x86_64", npm: claudeCodeStub("linux-x64", pinned) + "exit 0\n", platform: "linux-x64"},
+		"an install of the pinned version on x86_64":  {machine: "x86_64", npm: claudeCodeStub("linux-x64", pinned) + "exit 0\n", platform: "linux-x64"},
 		"an install of the pinned version on aarch64": {machine: "aarch64", npm: claudeCodeStub("linux-arm64", pinned) + "exit 0\n", platform: "linux-arm64"},
 		"an install that fails": {machine: "x86_64", npm: "echo 'npm error code EINTEGRITY' >&2\nexit 1\n",
 			stderr: func(run claudeCodeRun) []string {
