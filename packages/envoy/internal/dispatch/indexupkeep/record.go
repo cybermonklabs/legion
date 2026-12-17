@@ -272,26 +272,36 @@ func (i rebuildIdentity) identityArgs() (*string, *uint32) {
 
 // rebaseline writes index's baseline after a completed rebuild of its table's due cycle, observed or
 // found: its OID, size, population and counters now, due no longer, and the rebuild's identity;
-// clears its start; and adds it to its table's rebuilt.
-func (u *Upkeep) rebaseline(ctx context.Context, index, table string, oid uint32, size int64, population float64, upd, del int64, identity rebuildIdentity) error {
+// clears its start; and adds it to its table's rebuilt. It writes only where the record still holds
+// the start at started, and answers whether it did.
+func (u *Upkeep) rebaseline(ctx context.Context, index, table string, started time.Time, oid uint32, size int64, population float64, upd, del int64, identity rebuildIdentity) (bool, error) {
 	horizon, filenode := identity.identityArgs()
-	if err := u.exec(ctx, "record the rebuild of "+index, `update public.index_upkeep set index_oid = $2, size_bytes = $3, population = $4,
+	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep set index_oid = $2, size_bytes = $3, population = $4,
 		tup_upd = $5, tup_del = $6, due_now = false, baseline_at = now(), rebuild_horizon = $7::text::xid8, rebuild_filenode = $8,
-		`+clearRebuild+` where index_name = $1`, index, oid, size, population, upd, del, horizon, filenode); err != nil {
-		return err
+		`+clearRebuild+` where index_name = $1 and rebuild_started_at = $9`, index, oid, size, population, upd, del, horizon, filenode, started)
+	if err != nil {
+		return false, fmt.Errorf("record the rebuild of %s: %w", index, err)
 	}
-	return u.exec(ctx, "record the rebuild of "+index+" in its cycle", `update public.index_upkeep_tables
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, u.exec(ctx, "record the rebuild of "+index+" in its cycle", `update public.index_upkeep_tables
 		set rebuilt = case when $2 = any(rebuilt) then rebuilt else array_append(rebuilt, $2) end, last_rebuild_at = now()
 		where table_name = $1`, table, index)
 }
 
 // recordRebuild writes a completed rebuild outside a due cycle, as a want's, observed or found: the
 // index's OID and the rebuild's identity, and clears its start. It keeps the index's baseline, from
-// which its cycle falls due, and adds nothing to its table's cycle.
-func (u *Upkeep) recordRebuild(ctx context.Context, index string, oid uint32, identity rebuildIdentity) error {
+// which its cycle falls due, and adds nothing to its table's cycle. It writes only where the record
+// still holds the start at started, and answers whether it did.
+func (u *Upkeep) recordRebuild(ctx context.Context, index string, started time.Time, oid uint32, identity rebuildIdentity) (bool, error) {
 	horizon, filenode := identity.identityArgs()
-	return u.exec(ctx, "record the rebuild of "+index, `update public.index_upkeep set index_oid = $2, rebuild_horizon = $3::text::xid8,
-		rebuild_filenode = $4, `+clearRebuild+` where index_name = $1`, index, oid, horizon, filenode)
+	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep set index_oid = $2, rebuild_horizon = $3::text::xid8,
+		rebuild_filenode = $4, `+clearRebuild+` where index_name = $1 and rebuild_started_at = $5`, index, oid, horizon, filenode, started)
+	if err != nil {
+		return false, fmt.Errorf("record the rebuild of %s: %w", index, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // claimRebuildEnd clears index's start where the record still holds it at started, and answers
@@ -309,10 +319,15 @@ func (u *Upkeep) claimRebuildEnd(ctx context.Context, index string, started time
 }
 
 // completeCycle ends table's cycle with its completed cleanup, observed or found: no cycle due, no
-// graph rebuilt, nothing holding it, no start.
-func (u *Upkeep) completeCycle(ctx context.Context, table string) error {
-	return u.exec(ctx, "record the cleanup of "+table, `update public.index_upkeep_tables set cycle_due_at = null, rebuilt = '{}',
-		held = null, last_rebuild_at = null, `+clearCleanup+` where table_name = $1`, table)
+// graph rebuilt, nothing holding it, no start. It writes only where the record still holds the
+// cleanup's start at started, and answers whether it did.
+func (u *Upkeep) completeCycle(ctx context.Context, table string, started time.Time) (bool, error) {
+	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep_tables set cycle_due_at = null, rebuilt = '{}',
+		held = null, last_rebuild_at = null, `+clearCleanup+` where table_name = $1 and cleanup_started_at = $2`, table, started)
+	if err != nil {
+		return false, fmt.Errorf("record the cleanup of %s: %w", table, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // clearCleanup is the assignments that clear a cycle cleanup's start and samples, its backend kept

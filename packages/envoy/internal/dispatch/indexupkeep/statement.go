@@ -183,36 +183,46 @@ type rebuildEnd struct {
 	newOID, newFilenode uint32
 }
 
-// endRebuild records a rebuild's end and logs its line, once: where the record no longer holds the
-// start at end.started, another decided this end first (claimRebuildEnd), and it does nothing. Every
-// line names the OID the rebuild started from and, where the index's name now names another, the
-// OID it produced; an end that swapped nothing names none. A completed rebuild, observed or found,
-// is recorded by recordCompletion, with its duration (recordedSeconds). A failure holds the cycle as
-// a failure; a cancel, a termination or a restart holds it as a cancel, unless a give-way or the
-// near-limit cancel recorded since the start says more; none of them changes the index's horizon or
-// its duration.
+// endRebuild records a rebuild's end and logs its line, once. Its first write clears the start only
+// where the record still holds it at end.started: for a completion, the write of the completion
+// itself (recordCompletion), after every read it needs; for any other end, claimRebuildEnd. Where
+// that write finds the start gone, another decided this end first, and it does nothing more; where
+// it fails, it logs the error and leaves the start to a later pass. Every line names the OID the
+// rebuild started from and, where the index's name now names another, the OID it produced; an end
+// that swapped nothing names none. A completed rebuild records its duration (recordedSeconds). A
+// failure holds the cycle as a failure; a cancel, a termination or a restart holds it as a cancel,
+// unless a give-way or the near-limit cancel recorded since the start says more; none of them
+// changes the index's horizon or its duration.
 func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
-	claimed, recordErr := u.claimRebuildEnd(ctx, end.index, end.started)
-	if recordErr == nil && !claimed {
-		return
-	}
 	oidAfter, sizeAfter, readErr := u.indexNow(ctx, end.index)
 	var produced any = ""
 	if oidAfter != 0 && oidAfter != end.oid {
 		produced = oidAfter
 	}
+	var claimed bool
+	var err error
+	if end.outcome == OutcomeCompleted || end.outcome == OutcomeCompletedFound {
+		claimed, err = u.recordCompletion(ctx, end, oidAfter, sizeAfter)
+	} else {
+		claimed, err = u.claimRebuildEnd(ctx, end.index, end.started)
+	}
+	if err != nil {
+		u.log().Error(LinePass, "error", fmt.Errorf("record the %s end of %s's rebuild, which a later pass decides: %w", end.outcome, end.index, err))
+		return
+	}
+	if !claimed {
+		return
+	}
+	var recordErr error
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
-		recordErr = errors.Join(recordErr, u.recordCompletion(ctx, end, oidAfter, sizeAfter))
-		if recordErr == nil {
-			recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = `+recordedSeconds+`
-				where index_name = $1`, end.index, tookSeconds(end.took), end.started)
-		}
+		recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = `+recordedSeconds+`
+			where index_name = $1`, end.index, tookSeconds(end.took), end.started)
 	case OutcomeFailure:
-		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err)))
+		recordErr = u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err))
 	case OutcomeCancelled, OutcomeTerminated, OutcomeRestart:
-		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
-			map[string]any{"statement": StatementRebuild, "index": end.index, "outcome": end.outcome}))
+		recordErr = u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
+			map[string]any{"statement": StatementRebuild, "index": end.index, "outcome": end.outcome})
 	}
 	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)
@@ -236,13 +246,15 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 // index the name now names is the one the rebuild produced. While the table's cycle is due, the
 // rebuild also takes a new baseline and joins the cycle's rebuilt graphs (rebaselineIndex); outside
 // a due cycle, as a want's rebuild, it keeps the index's baseline (recordRebuild), so wants hold back
-// no cycle.
-func (u *Upkeep) recordCompletion(ctx context.Context, end rebuildEnd, oid uint32, size int64) error {
+// no cycle. It makes every read first and then one write, which clears the start only where the
+// record still holds it at end.started, and answers whether it did: a read that fails leaves the
+// start, so a later pass finds the completion from the index's OID.
+func (u *Upkeep) recordCompletion(ctx context.Context, end rebuildEnd, oid uint32, size int64) (bool, error) {
 	var identity rebuildIdentity
 	if end.horizon != 0 && (end.outcome == OutcomeCompleted || end.newOID != 0 && end.newOID == oid) {
 		var filenode uint32
 		if err := u.store.Pool.QueryRow(ctx, `select relfilenode from pg_catalog.pg_class where oid = $1`, oid).Scan(&filenode); err != nil {
-			return fmt.Errorf("read the file node of %s: %w", end.index, err)
+			return false, fmt.Errorf("read the file node of %s: %w", end.index, err)
 		}
 		if end.outcome == OutcomeCompleted || filenode == end.newFilenode {
 			identity = rebuildIdentity{horizon: end.horizon, filenode: filenode}
@@ -251,34 +263,34 @@ func (u *Upkeep) recordCompletion(ctx context.Context, end rebuildEnd, oid uint3
 	var due bool
 	if err := u.store.Pool.QueryRow(ctx, `select coalesce((select cycle_due_at is not null from public.index_upkeep_tables
 		where table_name = $1), false)`, end.table).Scan(&due); err != nil {
-		return fmt.Errorf("read whether the cycle of %s is due: %w", end.table, err)
+		return false, fmt.Errorf("read whether the cycle of %s is due: %w", end.table, err)
 	}
 	if !due {
-		return u.recordRebuild(ctx, end.index, oid, identity)
+		return u.recordRebuild(ctx, end.index, end.started, oid, identity)
 	}
 	return u.rebaselineIndex(ctx, end, oid, size, identity)
 }
 
 // rebaselineIndex writes a completed rebuild's baseline from the index and its table now.
-func (u *Upkeep) rebaselineIndex(ctx context.Context, end rebuildEnd, oid uint32, size int64, identity rebuildIdentity) error {
+func (u *Upkeep) rebaselineIndex(ctx context.Context, end rebuildEnd, oid uint32, size int64, identity rebuildIdentity) (bool, error) {
 	schema, name, _ := splitTable(end.table)
 	table := &catalogTable{schema: schema, name: name}
 	if err := u.store.Pool.QueryRow(ctx, `select coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0) from pg_catalog.pg_class c
 		left join pg_catalog.pg_stat_all_tables s on s.relid = c.oid where c.oid = $1::regclass`,
 		pgx.Identifier{schema, name}.Sanitize()).Scan(&table.upd, &table.del); err != nil {
-		return fmt.Errorf("read the counters of %s: %w", end.table, err)
+		return false, fmt.Errorf("read the counters of %s: %w", end.table, err)
 	}
 	var predicate string
 	if err := u.store.Pool.QueryRow(ctx, `select coalesce(pg_catalog.pg_get_expr(indpred, indrelid), '') from pg_catalog.pg_index
 		where indexrelid = $1`, oid).Scan(&predicate); err != nil {
-		return fmt.Errorf("read the predicate of %s: %w", end.index, err)
+		return false, fmt.Errorf("read the predicate of %s: %w", end.index, err)
 	}
 	indexSchema, indexName, _ := splitTable(end.index)
 	population, err := u.population(ctx, table, catalogIndex{schema: indexSchema, name: indexName, predicate: predicate})
 	if err != nil {
-		return err
+		return false, err
 	}
-	return u.rebaseline(ctx, end.index, end.table, oid, size, population, table.upd, table.del, identity)
+	return u.rebaseline(ctx, end.index, end.table, end.started, oid, size, population, table.upd, table.del, identity)
 }
 
 // failureFields is what the record keeps of a failure that held a cycle.
@@ -433,29 +445,39 @@ type cleanupEnd struct {
 	sampledAt *time.Time
 }
 
-// endCleanup records a cycle cleanup's end and logs its line, once, as endRebuild does
-// (claimCleanupEnd). A completed cleanup, observed or found, completes the cycle and records its
-// duration (recordedSeconds); any other end leaves the cleanup owed, so it runs again at the next
-// pass that admits it, a failure holding the cycle as a failure and a cancel, a termination or a
-// restart as a cancel, unless a give-way recorded since the start says more. Its index scans are
-// the last progress sample's where that sample followed the index phase, and unknown otherwise.
+// endCleanup records a cycle cleanup's end and logs its line, once, as endRebuild does: its first
+// write, completeCycle for a completion and claimCleanupEnd for any other end, clears the start only
+// where the record still holds it at end.started. A completed cleanup, observed or found, completes
+// the cycle and records its duration (recordedSeconds); any other end leaves the cleanup owed, so it
+// runs again at the next pass that admits it, a failure holding the cycle as a failure and a cancel,
+// a termination or a restart as a cancel, unless a give-way recorded since the start says more. Its
+// index scans are the last progress sample's where that sample followed the index phase, and
+// unknown otherwise.
 func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
-	claimed, recordErr := u.claimCleanupEnd(ctx, end.table, end.started)
-	if recordErr == nil && !claimed {
+	var claimed bool
+	var err error
+	if end.outcome == OutcomeCompleted || end.outcome == OutcomeCompletedFound {
+		claimed, err = u.completeCycle(ctx, end.table, end.started)
+	} else {
+		claimed, err = u.claimCleanupEnd(ctx, end.table, end.started)
+	}
+	if err != nil {
+		u.log().Error(LinePass, "error", fmt.Errorf("record the %s end of %s's cleanup, which a later pass decides: %w", end.outcome, end.table, err))
 		return
 	}
+	if !claimed {
+		return
+	}
+	var recordErr error
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
-		recordErr = errors.Join(recordErr, u.completeCycle(ctx, end.table))
-		if recordErr == nil {
-			recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = `+
-				recordedSeconds+` where table_name = $1`, end.table, tookSeconds(end.took), end.started)
-		}
+		recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = `+
+			recordedSeconds+` where table_name = $1`, end.table, tookSeconds(end.took), end.started)
 	case OutcomeFailure:
-		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementCleanup, end.table, end.err)))
+		recordErr = u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementCleanup, end.table, end.err))
 	case OutcomeCancelled, OutcomeTerminated, OutcomeRestart:
-		recordErr = errors.Join(recordErr, u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
-			map[string]any{"statement": StatementCleanup, "outcome": end.outcome}))
+		recordErr = u.hold(ctx, end.table, "cancelled", time.Now(), &end.started,
+			map[string]any{"statement": StatementCleanup, "outcome": end.outcome})
 	}
 	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)
