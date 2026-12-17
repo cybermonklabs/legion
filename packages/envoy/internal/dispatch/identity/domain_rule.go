@@ -83,9 +83,10 @@ func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, e
 
 // End ends email's sign-in only while the address's row still records subject and tokenRead, the
 // Google account and the stored token this refresh read (auth.PeopleStore.EndSubject), writing what
-// mode says; when the address has signed in since, by another account or by the same one, the
-// failure was the old token's, so it writes nothing and the old token's request is simply not
-// signed in.
+// mode says. Whenever the row has changed since the refresh read it, it writes nothing: the address
+// has signed in again, by another account or by the same one; another process has already ended
+// the person; or another process's confirmation has sealed the token again. The failure was then
+// the old read's, and the old token's request is simply not signed in.
 func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
 	ended, err := people.EndSubject(ctx, email, subject, tokenRead, mode)
 	if err != nil {
