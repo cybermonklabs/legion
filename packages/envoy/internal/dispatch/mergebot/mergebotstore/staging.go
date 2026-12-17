@@ -97,28 +97,58 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
+
+// StartStaging starts staging under the repository's chain depth: it refuses while the repository
+// already has depth unended stagings. A staging with no Ahead starts on main only while no live
+// staging (one not discarded) is unended; a follower names the newest live staging as Ahead and that
+// staging's recorded commit as its base.
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, depth int) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
+	}
+	if depth < 1 {
+		return false, errors.New("staging needs a chain depth of at least 1")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
+	// Serialize starts even when a preceding unended row ends between reads.
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
 	}
-	// An ending active row may publish a unit hold. Observe that ending before
-	// checking holds, rather than waiting on the unique index after stale reads.
-	var active uuid.UUID
-	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	// An ending unended row may publish a unit hold: observe that ending before checking holds. A
+	// discarded follower whose run has not ended keeps its slot, so replacement builds cannot grow
+	// an unbounded discarded tail.
+	rows, err := tx.Query(ctx, `select id,discarded_at is not null,coalesce(sha,'') from merge_bot_stagings
+ where repo=$1 and ended_at is null order by started_at,id for update`, staging.Repo)
+	if err != nil {
 		return false, err
+	}
+	type unendedRow struct {
+		id        uuid.UUID
+		discarded bool
+		sha       string
+	}
+	unended, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unendedRow, error) {
+		var u unendedRow
+		err := row.Scan(&u.id, &u.discarded, &u.sha)
+		return u, err
+	})
+	if err != nil || len(unended) >= depth {
+		return false, err
+	}
+	live := slices.DeleteFunc(unended, func(u unendedRow) bool { return u.discarded })
+	switch {
+	case staging.Ahead == uuid.Nil && len(live) > 0:
+		return false, nil
+	case staging.Ahead != uuid.Nil && len(live) == 0:
+		return false, nil
+	case staging.Ahead != uuid.Nil:
+		if tail := live[len(live)-1]; tail.id != staging.Ahead || tail.sha == "" || tail.sha != staging.BaseSHA {
+			return false, nil
+		}
 	}
 	var half any
 	if staging.HalfOf != uuid.Nil {
