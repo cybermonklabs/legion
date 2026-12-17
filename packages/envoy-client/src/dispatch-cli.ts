@@ -17,8 +17,9 @@ import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
-  type HostedDispatch,
-  type HostSessionDirectory,
+  callDispatch,
+  callSession,
+  dryRunDispatch,
   hostedDispatch,
   hostSessionDirectory,
   unhostedDispatch,
@@ -32,7 +33,6 @@ import {
   uploadedFile,
 } from "./dispatch-commands/stored-text";
 import { type DispatchToolName, dispatchCommands, hostlessTools } from "./dispatch-commands/table";
-import type { ActiveDispatchConfig, DispatchEnvironment } from "./dispatch-config";
 import { ENVOY_CREDENTIAL_COMMAND } from "./dispatch-envoy-credential-command";
 import {
   checkDispatchCall,
@@ -67,11 +67,10 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import type { SectionOff } from "./envoy-config";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
-import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
+import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
 
@@ -210,61 +209,6 @@ export function cliRefusals(text: string): CliRefusal[] {
 /** How long a result waits on the listener for the session's subscriptions, after the write
  *  itself has landed: one attempt, no retry, since the read is best effort. */
 const SUBSCRIPTIONS_TIMEOUT_MS = 1_500;
-
-/** Why the session's Dispatch is off, in the words the call is refused with after `dispatch: `. */
-function dispatchOffText(off: SectionOff): string {
-  return off.error === null ? off.notice : `dispatch config: ${off.error}`;
-}
-
-/**
- * The session a call acts as. Under a host it is that host's session, with its state directory
- * and the envoy.json the host's plugin chose (`hostSessionDirectory`). Where no host runs a
- * command that also runs with none (`DispatchCommand.hostless`), it is the session
- * `DISPATCH_SESSION_ID` names, if any, which its broker trade names too, with no state directory
- * and no envoy.json: Dispatch is read from the environment alone and no session's state is kept.
- */
-type CallSession =
-  | Exclude<HostSessionDirectory, { readonly problem: string }>
-  | {
-      readonly host: undefined;
-      readonly sessionId: string | undefined;
-      readonly file: undefined;
-      readonly dir: undefined;
-    };
-
-/** Dispatch as a dry run's step asks it, where `session` runs the call: its configuration, or
- *  why it is off, with the lines its read prints first, each `dispatch: ` and a file the read found
- *  and did not read. `command` is the name the command is called by, which the refusal of a
- *  missing Dispatch or credential names where no host runs it (`unhostedDispatch`). */
-async function dryRunDispatch(
-  session: CallSession,
-  env: DispatchEnvironment,
-  cwd: string,
-  command: string
-): Promise<
-  { readonly warnings: readonly string[] } & (
-    | { readonly config: ActiveDispatchConfig }
-    | { readonly off: string }
-  )
-> {
-  if (session.file === undefined) {
-    const resolved = await unhostedDispatch(env, command);
-    return "problem" in resolved
-      ? { warnings: [], off: resolved.problem }
-      : { warnings: [], config: resolved.config };
-  }
-  const { file } = session;
-  const resolved = await sessionDispatchSettings(file, env, {
-    cwd,
-    session: session.sessionId,
-    tokenFiles: true,
-  });
-  const settings = resolved.dispatch;
-  const warnings = resolved.warnings.map((warning) => `dispatch: ${warning}`);
-  return settings.enabled
-    ? { warnings, config: settings }
-    : { warnings, off: file.path === null ? file.error : dispatchOffText(settings) };
-}
 
 /** The CLI's line beside a result that shows `count` pictures, where no host runs the command:
  *  no session's directory holds them, and the result's text names each picture's address. */
@@ -638,9 +582,10 @@ export async function runDispatchCli(
   // a GitHub Actions job or a program a systemd timer starts, runs there like `dispatch login`: it
   // reads Dispatch from the environment alone (`unhostedDispatch`), keeps no session's state, and
   // runs every check of its own as it does under a host. No session runs it, so there is no
-  // session ledger: only the refusals made before a credential is resolved and its usage errors
-  // go to the ledger of the session the environment names, if any, under its tool; a failure of
-  // the credential, the broker's refusal of a trade among them, or of the request records nothing.
+  // session ledger: only a refusal made before a credential is resolved, a usage error the flags
+  // or the missing credential make, goes to the ledger of the session the environment names, if
+  // any, under its tool; a refusal made after it, by the call's own checks, a failure of the
+  // credential, the broker's refusal of a trade among them, or of the request records nothing.
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   // `dispatch api` runs the call as the contract's command does (`sendApiCall`,
   // dispatch-commands/api.ts) once the check every call has passed.
@@ -679,16 +624,8 @@ export async function runDispatchCli(
 
   // Every other command acts as a session (`CallSession`): under a host, that host's session;
   // with none, the session DISPATCH_SESSION_ID names, if any.
-  const hosted = hostless ? undefined : hostSessionDirectory(ledgerHost(), env);
-  if (hosted !== undefined && "problem" in hosted) {
-    return refuse(hosted.problem, USAGE, parsed.tool);
-  }
-  const session: CallSession = hosted ?? {
-    host: undefined,
-    sessionId: env.DISPATCH_SESSION_ID,
-    file: undefined,
-    dir: undefined,
-  };
+  const session = callSession(hostless, ledgerHost(), env);
+  if ("problem" in session) return refuse(session.problem, USAGE, parsed.tool);
   const { host, sessionId, dir } = session;
   // With no host a write names the session DISPATCH_SESSION_ID names as its actor, and Dispatch
   // refuses an actor that names another session than the one the credential proves, so a write
@@ -700,7 +637,7 @@ export async function runDispatchCli(
     (sessionId === undefined || goTrimSpace(sessionId) === "")
   ) {
     return refuse(
-      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.`,
+      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names.`,
       USAGE,
       parsed.tool
     );
@@ -711,7 +648,20 @@ export async function runDispatchCli(
     // with Dispatch off too, reading a dashboard-URL ref only against a server it knows. A call
     // whose dry run Dispatch answers (`dryRunAsksDispatch`: a `dispatch result` record) goes on
     // below, as the call itself does.
-    const resolved = await dryRunDispatch(session, env, io.cwd, commandName(parsed.tool));
+    const resolved = await dryRunDispatch(session, env, {
+      cwd: io.cwd,
+      command: commandName(parsed.tool),
+    });
+    // With no host, a refusal made once a credential is resolved goes to no ledger, as the call's
+    // own refusal goes to none; one made where none is set goes to the ledger, as every refusal
+    // before a credential does.
+    const refuseDryRun = (text: string, code: number): number => {
+      if (session.dir === undefined && "config" in resolved) {
+        print(text);
+        return code;
+      }
+      return refuse(text, code, parsed.tool);
+    };
     const checked = await checkDispatchCall({
       tool: parsed.tool,
       args: parsed.args,
@@ -720,7 +670,7 @@ export async function runDispatchCli(
       serverUrls: "config" in resolved ? dispatchServerUrls(resolved.config) : [],
     });
     if (checked.problems.length > 0) {
-      return refuse(new ToolInputError(parsed.tool, checked.problems).message, USAGE, parsed.tool);
+      return refuseDryRun(new ToolInputError(parsed.tool, checked.problems).message, USAGE);
     }
     // A command whose call asks Dispatch a question before it writes asks it here too, from the
     // session's Dispatch as the call resolves it, and is refused as the call is, with its output
@@ -756,15 +706,10 @@ export async function runDispatchCli(
       // The call prints what it throws as `messageFor` prints it, and exits 2 on a
       // `ToolInputError` and 1 on any other error, and so does its dry run.
       if (verdict.kind === "refused") {
-        const text = messageFor(verdict.refusal);
-        const code = verdict.refusal instanceof ToolInputError ? USAGE : REFUSED;
-        // With no host, a refusal made once a credential is resolved, Dispatch's among them, goes
-        // to no ledger, as the call's own refusal goes to none.
-        if (session.dir === undefined && "config" in resolved) {
-          print(text);
-          return code;
-        }
-        return refuse(text, code, parsed.tool);
+        return refuseDryRun(
+          messageFor(verdict.refusal),
+          verdict.refusal instanceof ToolInputError ? USAGE : REFUSED
+        );
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
     }
@@ -772,11 +717,11 @@ export async function runDispatchCli(
     return OK;
   }
   // The session this call acts as is the session a broker trade writes under, and the command
-  // takes the token files (hostedDispatch, unhostedDispatch).
-  const resolved: HostedDispatch =
-    session.file === undefined
-      ? { warnings: [], ...(await unhostedDispatch(env, commandName(parsed.tool))) }
-      : await hostedDispatch(session.file, env, { cwd: io.cwd, session: session.sessionId });
+  // takes the token files (callDispatch).
+  const resolved = await callDispatch(session, env, {
+    cwd: io.cwd,
+    command: commandName(parsed.tool),
+  });
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).

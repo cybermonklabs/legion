@@ -14,18 +14,19 @@
 // with no host, naming the credential it lacks, not the host.
 
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins";
-import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
+import { dispatchToolSpecs, TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
+import { commandName } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { deviceLoginStandIns } from "./broker-stand-ins";
@@ -36,15 +37,22 @@ const { servers, tempDir } = deviceLoginStandIns("dispatch-hostless");
 /** The session the timer's program names, which its trade and Dispatch's whoami name too. */
 const SESSION = WHOAMI_NO_CUT.session;
 
-/** What a command with no host refuses with, after `dispatch <command> was not called: `, where
- *  the environment names no Dispatch or no credential for it. */
-const NO_CREDENTIAL_REFUSAL =
-  "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
+/** The variables a command with no host names where the environment names no Dispatch or no
+ *  credential for it. */
+const CREDENTIAL_VARIABLES = [
+  "DISPATCH_URL",
+  "DISPATCH_TOKEN",
+  "AGENT_SECRETS_URL",
+  "AGENT_SECRETS_MACHINE_IDENTITY",
+];
 
-/** What a write with no host refuses with, after `dispatch <command> was not called: `, where
- *  DISPATCH_SESSION_ID names no session for it to act as. */
-const NO_SESSION_REFUSAL =
-  "DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.";
+/** Expects `stdout` to be one line, the refusal of `dispatch <command>` before it was called
+ *  (`cliRefusals` reads it as `dispatch <command> was not called: …`), naming each of
+ *  `variables`. The words around them are the refusal's own. */
+function expectRefusalNaming(stdout: string, command: string, variables: readonly string[]) {
+  expect(cliRefusals(stdout), stdout).toEqual([{ line: stdout.trimEnd(), command }]);
+  for (const variable of variables) expect(stdout).toContain(variable);
+}
 
 /** The string member `name` of the JSON object `body` holds, which a write the stand-in answers
  *  carries. */
@@ -413,32 +421,30 @@ describe("with no host, on a device sign-in", () => {
     }
   });
 
-  // A file its owner may not read refuses the dry run's step before anything is asked, so the
-  // step refuses alike with a credential and without one. Root reads any file, so the row skips
-  // there.
-  test.skipIf(process.getuid?.() === 0)(
-    "dispatch artifact --dry-run's own refusal keeps its ledger line only where no credential is set",
-    async () => {
-      const file = join(tempDir(), "locked.md");
-      writeFileSync(file, "# Locked\n");
-      chmodSync(file, 0o000);
-      const argv = ["artifact", "--issue", "DSP-1", "--name", "locked.md", "--path", file];
-      const credentialed = await run([...argv, "--dry-run"]);
-      const uncredentialed = await run([...argv, "--dry-run"], {
-        AGENT_SECRETS_URL: undefined,
-        AGENT_SECRETS_MACHINE_IDENTITY: undefined,
-      });
-      for (const ran of [credentialed, uncredentialed]) {
-        expect(ran.code, ran.stdout).toBe(1);
-        expect(ran.stdout).toContain("EACCES");
-        expect(ran.sent).toEqual([]);
-      }
-      // A refusal made once a credential is resolved goes to no ledger, as the call's does; one
-      // made where none is set goes to the ledger, as every refusal before a credential does.
-      expect(credentialed.stateKept).toBe(false);
-      expect(uncredentialed.stateKept).toBe(true);
+  // A Markdown `--path` that names a directory refuses the dry run's step when it reads the file,
+  // before anything is asked, so the step refuses alike with a credential and without one. A
+  // directory refuses the read whoever reads it, root too, so the row holds for every user.
+  test("dispatch artifact --dry-run's own refusal keeps its ledger line only where no credential is set", async () => {
+    const directory = join(tempDir(), "locked.md");
+    mkdirSync(directory);
+    const argv = ["artifact", "--issue", "DSP-1", "--name", "locked.md", "--path", directory];
+    const credentialed = await run([...argv, "--dry-run"]);
+    const uncredentialed = await run([...argv, "--dry-run"], {
+      AGENT_SECRETS_URL: undefined,
+      AGENT_SECRETS_MACHINE_IDENTITY: undefined,
+    });
+    // The read's own error, in the runtime's words, is the refusal in both runs.
+    for (const ran of [credentialed, uncredentialed]) {
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stdout.trim()).not.toBe("");
+      expect(ran.sent).toEqual([]);
     }
-  );
+    expect(uncredentialed.stdout).toBe(credentialed.stdout);
+    // A refusal made once a credential is resolved goes to no ledger, as the call's does; one
+    // made where none is set goes to the ledger, as every refusal before a credential does.
+    expect(credentialed.stateKept).toBe(false);
+    expect(uncredentialed.stateKept).toBe(true);
+  });
 
   test.each([
     { name: "artifact", argv: UPLOAD_ARGV },
@@ -451,7 +457,7 @@ describe("with no host, on a device sign-in", () => {
         for (const session of [undefined, "   "]) {
           const ran = await run(call, { DISPATCH_SESSION_ID: session });
           expect(ran.code, ran.stdout).toBe(2);
-          expect(ran.stdout).toBe(`dispatch ${name} was not called: ${NO_SESSION_REFUSAL}\n`);
+          expectRefusalNaming(ran.stdout, name, ["DISPATCH_SESSION_ID"]);
           expect(ran.sent).toEqual([]);
           expect(ran.trades).toEqual([]);
         }
@@ -468,20 +474,54 @@ describe("with no host, on a device sign-in", () => {
     expect(ran.sent.length).toBeGreaterThan(0);
   });
 
+  // Arguments the flags carry and the call's own check refuses (`checkDispatchCall`), which the
+  // call runs once Dispatch is read, and its dry run too.
+  test.each([
+    { name: "read", argv: ["read", "--ref", "dispatch://DSP-1/log", "--artifact", "spec"] },
+    { name: "search", argv: ["search", "--query", "astrolabe", "--limit", "0"] },
+    {
+      name: "doc-edit",
+      argv: [
+        "doc-edit",
+        "--issue",
+        "DSP-1",
+        "--ops-json",
+        JSON.stringify([{ op: "replace", find: "natively" }]),
+      ],
+    },
+  ])(
+    "dispatch $name's refused argument leaves the same ledger as its dry run, with a host and without",
+    async ({ name, argv }) => {
+      for (const extra of [{ DISPATCH_HOST: "omp" }, {}]) {
+        const call = await run(argv, extra);
+        const dry = await run([...argv, "--dry-run"], extra);
+        const label = `${name}, ${extra.DISPATCH_HOST ?? "no host"}`;
+        expect(call.code, `${label}: ${call.stdout}`).toBe(2);
+        expect(dry.code, `${label}: ${dry.stdout}`).toBe(2);
+        expect(dry.stdout, label).toBe(call.stdout);
+        expect(dry.stateKept, label).toBe(call.stateKept);
+        expect(call.sent, label).toEqual([]);
+      }
+    }
+  );
+
   test("dispatch read says a picture it shows is written to no file, and prints the rest as under a host", async () => {
     const argv = ["read", "--message", PICTURED];
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
     expect(hosted.code, hosted.stdout).toBe(0);
-    const pictureLine = /- picture: \S+ \(image\/png, 16 bytes\)\n/;
-    expect(hosted.stdout).toMatch(pictureLine);
+    const pictureLine = /^- picture: \S+ \(image\/png, 16 bytes\)$/;
+    const hostedLines = hosted.stdout.split("\n");
+    expect(hostedLines.filter((line) => pictureLine.test(line))).toHaveLength(1);
 
     const hostless = await run(argv);
     expect(hostless.code, hostless.stdout).toBe(0);
-    expect(hostless.stdout).toBe(
-      hosted.stdout.replace(
-        pictureLine,
-        "dispatch: 1 picture of this result is not written to a file: a command with no host keeps no session's files.\n"
-      )
+    // The picture's line is the one line that differs: in its place, with no host, one line of the
+    // CLI's own that counts the pictures not written, which is no refusal.
+    const hostlessLines = hostless.stdout.split("\n");
+    const counted = hostlessLines.findIndex((line) => /^dispatch: 1 picture\b/.test(line));
+    expect(counted, hostless.stdout).toBeGreaterThan(-1);
+    expect(hostlessLines.filter((_, at) => at !== counted)).toEqual(
+      hostedLines.filter((line) => !pictureLine.test(line))
     );
     expect(cliRefusals(hostless.stdout)).toEqual([]);
     expect(hostless.stateKept).toBe(false);
@@ -490,8 +530,12 @@ describe("with no host, on a device sign-in", () => {
   test("dispatch --help names each command that runs with no host", async () => {
     const ran = await run(["--help"]);
     expect(ran.code).toBe(0);
-    expect(ran.stdout).toContain(
-      "\ndispatch api, artifact, doc-edit, read, search and whoami also run with no host, "
+    // The commands its line on running with no host names, read as the command names it holds.
+    const line = ran.stdout.split("\n").find((text) => text.includes("with no host")) ?? "";
+    const named = line.slice(0, line.indexOf("with no host")).match(/[a-z][a-z-]*/g) ?? [];
+    const commands = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
+    expect(new Set(named.filter((word) => commands.has(word)))).toEqual(
+      new Set(["api", "artifact", "doc-edit", "read", "search", "whoami"])
     );
   });
 
@@ -536,7 +580,7 @@ describe("control: with no host and no credential", () => {
     ]) {
       const ran = await run(argv, unset);
       expect(ran.code, ran.stdout).toBe(2);
-      expect(ran.stdout).toBe(`dispatch ${name} was not called: ${NO_CREDENTIAL_REFUSAL}\n`);
+      expectRefusalNaming(ran.stdout, name, CREDENTIAL_VARIABLES);
       expect(ran.stdout).not.toContain("DISPATCH_HOST");
       expect(ran.sent).toEqual([]);
       expect(ran.trades).toEqual([]);

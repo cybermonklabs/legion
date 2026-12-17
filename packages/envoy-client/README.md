@@ -2138,8 +2138,8 @@ steps:
 A program a systemd timer starts runs them so, on a device login of its own
 (`dispatch login --device`, then `AGENT_SECRETS_MACHINE_IDENTITY=device-login`) or any other
 credential above. Each reads Dispatch from the environment alone and no envoy.json
-(`unhostedDispatch`), and acts as the session `DISPATCH_SESSION_ID` names, which its trade names
-too; its writes name that session and no host. `dispatch artifact` and `dispatch doc-edit` write,
+(`unhostedDispatch`), and acts as the session `DISPATCH_SESSION_ID` names, which a broker trade
+names too; its writes name that session and no host. `dispatch artifact` and `dispatch doc-edit` write,
 and Dispatch refuses a write whose actor names another session than the credential proves
 (`ACTOR_SESSION_MISMATCH`), so where `DISPATCH_SESSION_ID` is unset, or blank as Go's `TrimSpace`
 reads it, each exits 2 before anything is sent, its dry run too:
@@ -2152,8 +2152,10 @@ an ask it followed, and no file. With no host the output is never cut, so
 no long output is written to a file, and a result that shows pictures writes none of them: in place
 of their `- picture:` lines, one line says how many are not written to a file, and the result's
 `Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
-credential is resolved, or a usage error, goes to the ledger of the session the environment names;
-a refusal made after it, Dispatch's in a dry run among them, goes to none.
+credential is resolved goes to the ledger of the session the environment names: a usage error the
+flags or the missing credential make. A refusal made after it goes to none, the same in a call and
+in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
+Dispatch's refusals.
 Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
