@@ -142,9 +142,10 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
+		want := ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != want ||
+			delivered[0].key != heldKey(id, want) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the ask once to %s under its row's key for its text", delivered, topic)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
@@ -206,9 +207,10 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
+		want := told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != want ||
+			delivered[0].key != heldKey(id, want) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the landed once to %s under its row's key for its text", delivered, tester)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
@@ -441,10 +443,10 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger ||
-			delivered[0].message != supervise.MergingTask(toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208") ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
+		want := supervise.MergingTask(toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208")
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want ||
+			delivered[0].key != heldKey(id, want) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the ask once to %s under its row's key for its text", delivered, merger)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleMerger) || lines[0]["head"] != "sha-1" {

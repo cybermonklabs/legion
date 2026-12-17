@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -234,17 +236,19 @@ type heldMessage struct {
 // reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
-// the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The message a reviewer
-// is then told ends with the rules of a deciding round and a footer for each pull request its task
-// names: its own at that process's head, and each it links at the head the record holds for it
-// (reviewLinked, supervise's Claim.ReviewContract), since a reviewer down while the head moved can
-// read this message before any task. A message that sets mergeRules ends with the merger's rules
-// before a merge or an enqueue (supervise.MergingTask), as its task of merging does, since a
-// repository role file in `mode: replace` takes the place of the merger's own text. The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A message to a claim
+// whose role is the reviewer ends with the rules of a deciding round and a footer for each pull
+// request its task names: its own at that process's head, and each it links at the head the record
+// holds for it (reviewLinked, supervise's Claim.ReviewContract), since a reviewer down while the
+// head moved can read this message before any task. It is the claim's role that says so, as it is
+// for each send of the claim's machine (supervise's Delivery.message), not m.role, which a row an
+// older release stored can name apart from the claim it goes to. A message that sets mergeRules
+// ends with the merger's rules before a merge or an enqueue (supervise.MergingTask), as its task of
+// merging does, since a repository role file in `mode: replace` takes the place of the merger's
+// own text. The three other answers of the confirmed publish route keep the ordinary retry, as they
+// do for a hook prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that
+// does not advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's
+// own NATS grant denies (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -254,10 +258,12 @@ type heldMessage struct {
 // so the message waits while the launch has not registered its session, and once it has, it is
 // delivered unless the listener names a session other than the one the claim records, as the
 // daemon's forget reads the listener's holder (supervise's mayForget). A copy stored for
-// another session tells this launch nothing: the row waits, and its next attempt under the same
-// key is answered from the listener's record while that session still holds the role, and
-// forwarded to this launch's session once it claims the role (the listener's
-// settledBeforeForward).
+// another session tells this launch nothing: the row waits, and its next attempt that composes the
+// same text goes under the same key (heldKey), so it is answered from the listener's record while
+// that session still holds the role, and forwarded to this launch's session once it claims the
+// role (the listener's settledBeforeForward). An attempt that composes another text, a footer
+// filled in again for a head that moved while the row waited among them, goes under a key of its
+// own, so the listener and the plugin do not drop the corrected copy as the one they hold.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -334,17 +340,17 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	if m.role == claim.RoleReviewer {
-		linked, err := r.reviewLinked(ctx, m.issue.Key, m.role, m.token)
+	if contracted := r.supervisedClaim(m.token); contracted.Role == claim.RoleReviewer {
+		linked, err := r.reviewLinked(ctx, m.issue.Key, contracted.Role, m.token)
 		if err != nil {
 			return err
 		}
-		message += r.supervisedClaim(m.token).ReviewContract(linked)
+		message += contracted.ReviewContract(linked)
 	}
 	if m.mergeRules {
 		message = supervise.MergingTask(message, m.issue.Key)
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, heldKey(row.ID, message))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -403,6 +409,15 @@ func (r *outbox) reviewLinked(ctx context.Context, issue string, role claim.Role
 		return nil, nil
 	}
 	return r.supervisor.deps.ReviewLinked(ctx, issue, role, token)
+}
+
+// heldKey is the dedupe key a held message is published under: its row's key (record.OutboxKey),
+// a colon, and the first 12 hexadecimal characters of the SHA-256 of message, the text the attempt
+// composed (deliverHeld). An attempt that composes the same text repeats the key, and one whose
+// text changed has a key of its own.
+func heldKey(row int64, message string) string {
+	sum := sha256.Sum256([]byte(message))
+	return record.OutboxKey(row) + ":" + hex.EncodeToString(sum[:6])
 }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read

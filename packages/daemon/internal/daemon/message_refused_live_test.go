@@ -153,12 +153,23 @@ type refusalProof struct {
 }
 
 // refusedRow is one large row the proof put on the outbox: its id, its kind, its producer's dedupe
-// key and the topic its publish goes to.
+// key and the topic its publish goes to. held is whether the daemon holds the row's message for
+// the role's session (deliverHeld: a merge-queue removal, a merge forward's message, a conflict
+// notice), whose publish goes under key followed by the hash of the text it composed (heldKey).
 type refusedRow struct {
 	id    int64
 	kind  record.OutboxKind
 	topic string
 	key   string
+	held  bool
+}
+
+// publishedUnder says whether a publish under key is one of the row's.
+func (row refusedRow) publishedUnder(key string) bool {
+	if row.held {
+		return strings.HasPrefix(key, row.key+":")
+	}
+	return key == row.key
 }
 
 // supervising keeps the supervisor a boot hands the proof (rigOptions.supervising), and not the
@@ -340,17 +351,22 @@ func (p *refusalProof) setUp() {
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
-		key := record.OutboxKey(ids[at])
-		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
-			key = record.UpdateAskKey(ask.Claim, ids[at])
+		key, held := record.OutboxKey(ids[at]), false
+		switch payload := large[at].payload.(type) {
+		case record.UpdateAsk:
+			key = record.UpdateAskKey(payload.Claim, ids[at])
+		case record.MergeQueueRemoval, record.MergeForwardMessage:
+			held = true
+		case record.RoleMessage:
+			held = payload.Conflict != nil
 		}
-		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
+		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key, held: held})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
 	}
 }
 
 // refusedOnce reads the front's record of each large row's publishes (rigPublishes, by the
-// producer's dedupe key, refusedRow.key): within refusedWithin every row has one, which went to the topic of the
+// producer's dedupe key, refusedRow.publishedUnder): within refusedWithin every row has one, which went to the topic of the
 // role the row is for, as a request under the listener's body bound, and the listener answered it
 // 413 with NATS's refusal, whose text the note quotes. It then waits refusedSettle past the last
 // of those answers and reads that each row was published once: a row the daemon retried would
@@ -362,7 +378,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	testwait.Holds(refusedWithin, time.Second, func() bool {
 		for _, row := range p.rows {
-			if len(p.publishes.of(row.key)) == 0 {
+			if len(p.publishes.of(row.publishedUnder)) == 0 {
 				return false
 			}
 		}
@@ -370,7 +386,7 @@ func (p *refusalProof) refusedOnce() {
 	})
 	var missing []string
 	for _, row := range p.rows {
-		if len(p.publishes.of(row.key)) == 0 {
+		if len(p.publishes.of(row.publishedUnder)) == 0 {
 			missing = append(missing, p.rowState(row))
 		}
 	}
@@ -380,7 +396,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	var last time.Time
 	for _, row := range p.rows {
-		first := p.publishes.of(row.key)[0]
+		first := p.publishes.of(row.publishedUnder)[0]
 		switch {
 		case first.topic != row.topic:
 			p.fails("topic", "row %d (%s) was published to %s, want %s", row.id, row.kind, first.topic, row.topic)
@@ -402,7 +418,7 @@ func (p *refusalProof) refusedOnce() {
 	p.keepPublishes()
 	var again []string
 	for _, row := range p.rows {
-		seen := p.publishes.of(row.key)
+		seen := p.publishes.of(row.publishedUnder)
 		if len(seen) == 1 {
 			continue
 		}
@@ -512,7 +528,7 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("session", "%s names session %s now, not %s, the session whose transcript the step read", p.merger, now, held.Session)
 	}
 	p.note("the transcript of %s's session %s holds the message once:\n%s", p.merger, held.Session, indentOutput(cards[0]))
-	for _, seen := range p.publishes.of(record.OutboxKey(id)) {
+	for _, seen := range p.publishes.of(refusedRow{key: record.OutboxKey(id)}.publishedUnder) {
 		p.note("its publish to %s was answered %d at %s", seen.topic, seen.status, clockAt(seen.at))
 	}
 }
@@ -547,7 +563,7 @@ func (p *refusalProof) keepPublishes() {
 	}
 	var all []kept
 	for _, row := range p.rows {
-		for _, seen := range p.publishes.of(row.key) {
+		for _, seen := range p.publishes.of(row.publishedUnder) {
 			all = append(all, kept{Row: row.id, Kind: string(row.kind), Topic: seen.topic, At: seen.at.UTC().Format(time.RFC3339Nano),
 				RequestBytes: seen.size, Status: seen.status, Answer: seen.answer})
 		}
@@ -628,13 +644,13 @@ func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) 
 	return response, nil
 }
 
-// of is every publish the front carried under key, oldest first.
-func (f *rigPublishes) of(key string) []rigPublish {
+// of is every publish the front carried under a key under accepts, oldest first.
+func (f *rigPublishes) of(under func(key string) bool) []rigPublish {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []rigPublish
 	for _, seen := range f.seen {
-		if seen.key == key {
+		if under(seen.key) {
 			out = append(out, seen)
 		}
 	}
