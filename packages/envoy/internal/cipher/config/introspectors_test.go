@@ -93,7 +93,7 @@ func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[identity.Account][]identity.Account{worker: {dispatch, NATSAuthReader}}
+	want := map[identity.Account][]identity.Account{worker: {dispatch, NATSAuthReader()}}
 	if !reflect.DeepEqual(cfg.Introspectors, want) {
 		t.Errorf("Introspectors = %v, want %v", cfg.Introspectors, want)
 	}

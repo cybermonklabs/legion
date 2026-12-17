@@ -42,7 +42,8 @@ An issued token carries these claims and no others:
 - `as_of` — the cut a token whose trade asked for `read` reads at, the trade's `as_of` form parameter, in UTC to the microsecond.
   Every other token, and such a token whose trade named no cut, carries none.
 
-- `introspectors` — the listed callers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`: introspection answers the token live to them alone, and answers this claim to nobody.
+- `introspectors` — the readers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`: listed callers, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`, and `nats:auth`, the broker's NATS auth service, where the entry names `nats`.
+  Introspection and the NATS auth service answer the token live to them alone, and answer this claim to nobody.
   The token of an entry that setting binds to no account carries none, and neither does a workflow run's token, a person's sign-in or a machine login's token.
 
 - `person_pod` — `true` on the token of a person's pod, which no exchange entry lists and which acts as the person its cluster says it acts for (the kubernetes provider's `personPod`), and introspection answers it as the member `person_pod`.

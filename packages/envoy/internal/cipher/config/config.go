@@ -2054,8 +2054,9 @@ func apiAccountForm(setting, text string) error {
 // reads the kind nats, so no listed caller's account spells the same reader.
 const NATSAuthReaderWord = "nats"
 
-// NATSAuthReader is the reader NATSAuthReaderWord stands for.
-var NATSAuthReader = identity.Account{Kind: "nats", Address: "auth"}
+// NATSAuthReader is the reader NATSAuthReaderWord stands for. It is a function, not a variable, so
+// no package can change the reader the NATS auth service is held to.
+func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
 
 // parseIntrospectors reads setting's whitespace-separated <account>=<API account>[,<API account>…]
 // entries, BROKER_EXCHANGE_INTROSPECTORS, keyed by the account whose tokens each binds, each
@@ -2095,7 +2096,7 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 			}
 			var reader identity.Account
 			if name == NATSAuthReaderWord {
-				reader = NATSAuthReader
+				reader = NATSAuthReader()
 			} else {
 				reader, err = introspectorAccount(setting, text, name)
 				if err != nil {
@@ -2131,7 +2132,7 @@ func natsAuthBindingRefusal(setting string, bindings map[identity.Account][]iden
 		return nil
 	}
 	for _, account := range slices.SortedFunc(maps.Keys(bindings), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
-		if slices.Contains(bindings[account], NATSAuthReader) {
+		if slices.Contains(bindings[account], NATSAuthReader()) {
 			return fmt.Errorf("%s binds the tokens of %s to %s, the NATS auth service, and this broker runs none (BROKER_NATS_URLS is unset): set the auth service's settings, or take %s out of the entry", setting, account.Address, NATSAuthReaderWord, NATSAuthReaderWord)
 		}
 	}

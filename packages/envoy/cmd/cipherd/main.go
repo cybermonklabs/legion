@@ -633,8 +633,8 @@ func main() {
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one. The
-	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens the listed callers it names alone
-	// read back.
+	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
+	// back: listed callers, and the NATS auth service where an entry names nats.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
 	logIntrospectors(cfg)
@@ -2047,7 +2047,7 @@ func logIntrospectors(cfg config.Config) {
 		readers := make([]string, len(cfg.Introspectors[account]))
 		for i, reader := range cfg.Introspectors[account] {
 			readers[i] = reader.Address
-			if reader == config.NATSAuthReader {
+			if reader == config.NATSAuthReader() {
 				readers[i] = config.NATSAuthReaderWord
 			}
 		}
@@ -2056,12 +2056,12 @@ func logIntrospectors(cfg config.Config) {
 }
 
 // natsIntrospect is the NATS auth service's read of a session's token: provider's introspection
-// as the reader config.NATSAuthReader, so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
+// as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
 // it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
 // listed caller its entry does not name. A token bound to none is read as before.
 func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		return provider.IntrospectAs(ctx, token, config.NATSAuthReader)
+		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
 	}
 }
 
