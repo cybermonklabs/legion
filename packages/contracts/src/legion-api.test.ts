@@ -1124,21 +1124,29 @@ test("the build's table serves no answer on a route an entry removed", () => {
   const served = build.answers.find((row) => row.id === "agent-action")?.routes;
   expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
   for (const route of removed) {
-    expect(build.requests.filter((request) => request.contract === build.contract).map((request) => request.route)).not.toContain(route);
+    expect(
+      build.requests
+        .filter((request) => request.contract === build.contract)
+        .map((request) => request.route)
+    ).not.toContain(route);
   }
   const base: ContractRecords = {
     contract: build.last,
     records: build.records.filter((record) => record.contract === build.last),
     requests: build.requests.filter((request) => request.contract === build.last),
     answers: JSON.parse(readFileSync(path.join(fixtureDir, "answers.json"), "utf8")),
-    enumeratedFields: JSON.parse(readFileSync(path.join(fixtureDir, "enumerated-fields.json"), "utf8")),
+    enumeratedFields: JSON.parse(
+      readFileSync(path.join(fixtureDir, "enumerated-fields.json"), "utf8")
+    ),
   };
   const entries = entryFixtures(path.join(fixtureDir, "contracts"), true).map((file, rank) => ({
     name: file.name,
     number: build.last + rank + 1,
     fixture: file.fixture,
   }));
-  const composedRow = composeEntries(base, entries).at(-1)?.answers.find((row) => row.id === "agent-action");
+  const composedRow = composeEntries(base, entries)
+    .at(-1)
+    ?.answers.find((row) => row.id === "agent-action");
   for (const route of removed) {
     expect(composedRow?.routes).toContain(route);
   }
