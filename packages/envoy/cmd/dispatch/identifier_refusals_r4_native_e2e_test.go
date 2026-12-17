@@ -3254,7 +3254,7 @@ const (
 // or missed.
 func r4NativeMovedRoleCutLanded(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) bool {
 	n := len(landing.Answered)
-	if !landing.Fired || len(landing.InFlight) != 0 || n < 2 {
+	if !landing.Fired || n < 2 {
 		return false
 	}
 	claims := 0
