@@ -420,6 +420,16 @@ export function marksKey(marks: Marks): string {
   return stableJson(marks);
 }
 
+/**
+ * Whether `marks` name who typed the text: the editor's authorship mark, under its own format key
+ * or y-prosemirror's hashed one for an overlapping mark.
+ */
+function authored(marks: Marks): boolean {
+  return Object.keys(marks).some(
+    (key) => key === "proofAuthored" || key.startsWith("proofAuthored--")
+  );
+}
+
 /** A character or inline node of a unit as it stood before the transaction, with what it is. */
 interface UnitCharacter extends UnitToken {
   readonly node: CarriedNode;
@@ -1433,6 +1443,10 @@ class Carry {
    * A character the page's Undo put back where it had deleted a logged one is not carried where
    * the update holds a spare equal one, in content and marks, that no token matched and no
    * delete takes: the replacer's copy of the one it puts back, which the Undo placed elsewhere.
+   * Nor is a character whose marks name its author, where such a spare stands anywhere in the
+   * update: the replacer copied it, and the alignment paired the letters around it otherwise.
+   * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
+   * carried.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
@@ -1466,13 +1480,14 @@ class Carry {
       if (!token.own || token.clock <= this.boundary(unit.replacer, unit.copyClock, token.client)) {
         return;
       }
-      if (token.node.kind === "text" && this.log.restored(token) && takeSpare(token)) return;
+      const { node } = token;
+      const copied = node.kind === "text" && (this.log.restored(token) || authored(node.marks));
+      if (copied && takeSpare(token)) return;
       let run = runs.at(-1);
       if (run?.offset !== anchor) {
         run = { content: [], offset: anchor };
         runs.push(run);
       }
-      const { node } = token;
       if (node.kind === "text") appendNode(run.content, node.text, node.marks);
       else run.content.push(node);
     });

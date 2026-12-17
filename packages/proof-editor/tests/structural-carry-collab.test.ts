@@ -922,6 +922,7 @@ describe("a run another page carries into a text stays where the page's carry of
         const unitId = textblockId(bob.view.state.doc, "abcd");
         alicePresses("Tab")(room, unitId);
         bobEdits(["break", 4], ["break", 0])(bob.view, unitId);
+        caretAt(bob.view, positionIn(bob.view.state.doc, unitId, 1));
         caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 2));
         typeText(carol.view, "Z");
         room.send(bob);
@@ -932,6 +933,39 @@ describe("a run another page carries into a text stays where the page's carry of
       });
     });
   }
+});
+
+describe("the carry's write finds each part's block on the state the parts before it left", () => {
+  // The table's body row lacks a cell, so the carry's first part, the first local edit of the
+  // table, appends the repair that fills it, which moves the text after the table.
+  test("a run into a header cell of a table missing a cell, and a run into the text after it: H1X, afterY text", async () => {
+    await withRoom(
+      "| H1 | H2 |\n| --- | --- |\n| a |\n\nafter text\n",
+      { relay: "room" },
+      async (room) => {
+        const { bob } = room;
+        const carry = structuralCarryOf(bob.view);
+        if (carry === undefined) throw new Error("the editor installed no structural carry");
+        const { doc, schema } = bob.view.state;
+        const run = (text: string, offset: number) => ({
+          runs: [{ anchor: undefined, nodes: [schema.text(text)], offset }],
+          targetBlockId: textblockId(doc, text === "X" ? "H1" : "after text"),
+        });
+        const write = (carry as unknown as { write(work: unknown): void }).write.bind(carry);
+        write({ attributes: [], blocks: [], caret: undefined, units: [run("X", 2), run("Y", 5)] });
+        await room.settle();
+        expectConverged(room);
+        for (const page of room.pages) {
+          const texts: string[] = [];
+          page.view.state.doc.descendants((node) => {
+            if (node.isTextblock) texts.push(node.textContent);
+            return !node.isTextblock;
+          });
+          expect(texts).toEqual(["H1X", "H2", "a", "", "afterY text"]);
+        }
+      }
+    );
+  });
 });
 
 /** Enough paragraphs after a document's first blocks for its build to take several batches. */
@@ -2180,12 +2214,15 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
 });
 
 describe("a hard break Bob deletes and another he inserts are told apart by nothing", () => {
+  /** Each row: the steps, the seed, the unit's text, Bob's edits, Alice's writes, and what every
+   * surface reads with the seed text unauthored and with it authored. */
   const ROWS: readonly (readonly [
     string,
     string,
     string,
     (view: EditorView, unitId: string) => void,
     readonly Replace[],
+    string,
     string,
   ])[] = [
     // The alignment matches Bob's new break, at the start, to Alice's copy of the one he deleted
@@ -2197,10 +2234,13 @@ describe("a hard break Bob deletes and another he inserts are told apart by noth
       bobEdits(1, 0, ["break", 0]),
       [alicePresses("Tab")],
       "b<hardbreak>cdf",
+      "b<hardbreak>cdf",
     ],
     // Bob's break after b writes c and d again with his ids, and Alice's copy holds the c after b
     // and before her copy of the deleted break: the alignment cannot match Bob's c to it, so his
-    // c is carried and c reads twice.
+    // c is carried and c reads twice. Where the seed text names its author, Bob's c carries that
+    // authorship, and the c of Alice's copy that nothing matched is one of its look: the carry
+    // leaves his c out, and c reads once.
     [
       "in bc<hard break>d Bob deletes the break, puts one after b, then deletes d, then b; Alice, stale, types Z at the start and Tabs",
       "- first\n- bc\\\n  d\n",
@@ -2208,27 +2248,33 @@ describe("a hard break Bob deletes and another he inserts are told apart by noth
       bobEdits(2, ["break", 1], 3, 0),
       [aliceTypes(0, "Z"), alicePresses("Tab")],
       "Zc<hardbreak>c",
+      "Zc<hardbreak>",
     ],
   ];
-  for (const [steps, markdown, unitText, remove, writes, text] of ROWS) {
-    for (const relay of ["sender", "room"] as const) {
-      for (const via of VIAS) {
-        for (const order of ORDERS) {
-          const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
-          test(`${steps}; ${which} first, through the ${relay} relay, ${via}: ${text}`, async () => {
-            await withRoom(markdown, { relay }, async (room) => {
-              const unitId = await deleteBesideATab(
-                room,
-                remove,
-                unitText,
-                relay,
-                via,
-                order,
-                writes
-              );
-              expectHeld(room, unitId, { text });
+  for (const [steps, markdown, unitText, remove, writes, unauthored, authoredText] of ROWS) {
+    for (const authored of [false, true]) {
+      const text = authored ? authoredText : unauthored;
+      const seed = authored ? ", the seed text authored" : "";
+      const options = authored ? { author: "human:seed" } : {};
+      for (const relay of ["sender", "room"] as const) {
+        for (const via of VIAS) {
+          for (const order of ORDERS) {
+            const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
+            test(`${steps}${seed}; ${which} first, through the ${relay} relay, ${via}: ${text}`, async () => {
+              await withRoom(markdown, { ...options, relay }, async (room) => {
+                const unitId = await deleteBesideATab(
+                  room,
+                  remove,
+                  unitText,
+                  relay,
+                  via,
+                  order,
+                  writes
+                );
+                expectHeld(room, unitId, { text });
+              });
             });
-          });
+          }
         }
       }
     }
@@ -3653,31 +3699,29 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const breakPlaces = (at: number) => {
         const narrow = between(bobView, at);
         if (!twoWriters) return narrow;
-        let { hi, lo } = narrow;
-        const left = bobView[at - 1];
-        if (left !== undefined && letters.has(left)) {
-          let first = at - 1;
-          while (
-            letters.has(bobView[first - 1] ?? "") &&
-            letterOf(bobView[first - 1]) === letterOf(left)
-          )
-            first--;
-          const from = aliceModel.indexOf(bobView[first]);
-          while (from >= 0 && lo - 1 >= from && letterOf(aliceModel[lo - 1]) === letterOf(left))
-            lo--;
-        }
-        const right = bobView[at + 1];
-        if (right !== undefined && letters.has(right)) {
-          let last = at + 1;
-          while (
-            letters.has(bobView[last + 1] ?? "") &&
-            letterOf(bobView[last + 1]) === letterOf(right)
-          )
-            last++;
-          const to = aliceModel.indexOf(bobView[last]);
-          while (hi <= to && letterOf(aliceModel[hi] ?? "") === letterOf(right)) hi++;
-        }
-        return { hi, lo, narrow };
+        // One end of the place, moved over the letters equal to the break's neighbour on that
+        // side, up to the end of that neighbour's run in his view.
+        const widen = (end: number, step: -1 | 1): number => {
+          const neighbour = bobView[at + step];
+          if (neighbour === undefined || !letters.has(neighbour)) return end;
+          const equal = (source: string | undefined) =>
+            source !== undefined && letters.has(source) && letterOf(source) === letterOf(neighbour);
+          let last = at + step;
+          while (equal(bobView[last + step])) last += step;
+          const bound = aliceModel.indexOf(bobView[last]);
+          if (bound < 0) return end;
+          let moved = end;
+          for (
+            let slot = step < 0 ? end - 1 : end;
+            step < 0 ? slot >= bound : slot <= bound;
+            slot += step
+          ) {
+            if (letterOf(aliceModel[slot] ?? "") !== letterOf(neighbour)) break;
+            moved += step;
+          }
+          return moved;
+        };
+        return { hi: widen(narrow.hi, 1), lo: widen(narrow.lo, -1), narrow };
       };
       const floating: {
         readonly look: string;
@@ -4468,13 +4512,20 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const head = await play(332, "the carry");
     const bare = await play(332, "no structural edit");
     const main = await play(332, "main");
+    expect(head.outlived.size).toBeGreaterThan(0);
     expect(pastOutlived(head, bare, main)).toEqual([]);
-    // One copy more of the letter beside one of its look, on every surface.
-    const [look] = head.outlived.keys();
+    // On every surface, copies of the letter beside one of its look, up to one more than the run
+    // with nothing replaced and the case's copies allow.
+    const [[look, copies]] = head.outlived;
+    const count = (read: readonly Token[]) =>
+      read.filter((token) => bareLook(token.look) === bareLook(look)).length;
     const reads = new Map(
       [...head.reads].map(([surface, read]) => {
         const at = read.findIndex((token) => token.look === look);
-        return [surface, [...read.slice(0, at + 1), read[at], ...read.slice(at + 1)]] as const;
+        expect(at).toBeGreaterThanOrEqual(0);
+        const more = count(bare.reads.get(surface) ?? []) + copies - count(read) + 1;
+        const added = Array.from({ length: Math.max(1, more) }, () => read[at]);
+        return [surface, [...read.slice(0, at + 1), ...added, ...read.slice(at + 1)]] as const;
       })
     );
     expect(pastOutlived({ ...head, reads }, bare, main)).toHaveLength(head.reads.size);
@@ -5349,7 +5400,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     );
   });
 
-  test('with no evidence, all Bob\'s own text in a fallback element reads twice on every page and the server: Alice saw "Note: " and " (see above)", added 1,000 b\'s and Tabbed it', async () => {
+  test('with no evidence, Bob\'s own text in a fallback element reads once on every page and the server, since its letters carry his authorship and Alice\'s copy holds them: Alice saw "Note: " and " (see above)", added 1,000 b\'s and Tabbed it', async () => {
     const base = "a".repeat(1_000);
     const half = "a".repeat(500);
     const added = "b".repeat(1_000);
@@ -5370,15 +5421,13 @@ describe("an element above the alignment's size bound keeps the page's typed tex
         await room.settle();
         expectConverged(room);
         for (const doc of [alice.doc, bob.doc, room.server]) {
-          expect(textOf(elementById(doc, unit))).toBe(
-            `Note:  (see above)Note: ${half} (see above)${half}${added}`
-          );
+          expect(textOf(elementById(doc, unit))).toBe(`Note: ${half} (see above)${half}${added}`);
         }
       }
     );
   });
 
-  test("Bob types w and v after an item's first character; Alice saw both, deleted w and the item's first and last characters, typed 1,000 b's at its end and Tabbed it, in one merged frame: the element takes the fallback, reported once, so w comes back and v reads twice on every page and the server", async () => {
+  test("Bob types w and v after an item's first character; Alice saw both, deleted w and the item's first and last characters, typed 1,000 b's at its end and Tabbed it, in one merged frame: the element takes the fallback, reported once, so w comes back and v, which carries Bob's authorship, reads once on every page and the server", async () => {
     const text = `P${"a".repeat(999)}Q`;
     const spy = spyReporter();
     await withRoom(
@@ -5404,7 +5453,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
         await room.settle();
         expectConverged(room);
         for (const doc of [alice.doc, bob.doc, room.server]) {
-          expect(textOf(elementById(doc, v))).toBe(`wvv${"a".repeat(999)}${"b".repeat(1_000)}`);
+          expect(textOf(elementById(doc, v))).toBe(`wv${"a".repeat(999)}${"b".repeat(1_000)}`);
         }
       }
     );
@@ -5516,7 +5565,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     });
   }
 
-  test("Bob checks a task item nested in an item, adds an item after it and types v after the item's first character; Alice saw all three, dropped the item's first and last characters, typed 1,000 b's at its end, Tabbed it, then unchecked her copy of the task item and deleted her copy of the added item, in one merged frame: the element takes the fallback, reported once, and Bob's page writes back the task item's checked state and the added item with its block id, and v reads twice; Alice's page, whose delete of her copy of the added item is within its 60 s, then deletes it again (decision D8)", async () => {
+  test("Bob checks a task item nested in an item, adds an item after it and types v after the item's first character; Alice saw all three, dropped the item's first and last characters, typed 1,000 b's at its end, Tabbed it, then unchecked her copy of the task item and deleted her copy of the added item, in one merged frame: the element takes the fallback, reported once, and Bob's page writes back the task item's checked state and the added item with its block id, and v, which carries Bob's authorship, reads once; Alice's page, whose delete of her copy of the added item is within its 60 s, then deletes it again (decision D8)", async () => {
     const text = `P${"a".repeat(999)}Q`;
     const spy = spyReporter();
     await withRoom(
@@ -5570,7 +5619,7 @@ describe("an element above the alignment's size bound keeps the page's typed tex
         });
         expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_002, 2_000]]]);
         const alices = recordWrites(alice.doc);
-        const paragraph = `vv${"a".repeat(999)}${"b".repeat(1_000)}`;
+        const paragraph = `v${"a".repeat(999)}${"b".repeat(1_000)}`;
         // The carry's write, in the microtask after the transaction.
         await Promise.resolve();
         expect(read(bob.doc)).toEqual({
