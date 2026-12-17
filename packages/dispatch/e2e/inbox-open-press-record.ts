@@ -542,11 +542,10 @@ function installMarkEnd(
   const markEnd = (): MarkEndEntry[] => {
     take(observer.takeRecords());
     kept = kept.filter(({ element }) => element.isConnected);
-    return kept.flatMap(({ element, identifier, painted, renderTime }) =>
-      painted &&
-      element.getAttribute("elementtiming") === identifier &&
-      shown(element) &&
-      demanded(element)
+    return kept.flatMap(({ element, identifier, painted, renderTime }) => {
+      // The ending element's own attribute at this instant is what the mark is judged on.
+      const tagged = element.getAttribute("elementtiming") === identifier;
+      return painted && tagged && shown(element) && demanded(element)
         ? [
             {
               header: element.closest("header") !== null,
@@ -557,8 +556,8 @@ function installMarkEnd(
               words: (element.textContent ?? "").trim().slice(0, 40),
             },
           ]
-        : []
-    );
+        : [];
+    });
   };
   Object.assign(page, { __markEnd: markEnd });
 }

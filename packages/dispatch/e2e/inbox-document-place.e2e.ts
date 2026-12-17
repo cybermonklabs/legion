@@ -2381,6 +2381,7 @@ async function pressWithMarks(
  *  which no second one may come. */
 async function onlyMark(marks: () => Promise<OpenMark[]>): Promise<OpenMark> {
   await expect.poll(async () => (await marks()).length, { message: "the open's mark" }).toBe(1);
+  // A second mark of the same open must not come in this half second.
   await pause(500);
   const sent = await marks();
   expect(sent, "a second mark of the same open").toHaveLength(1);
@@ -2464,6 +2465,7 @@ for (const answered of [false, true]) {
           answered && last === askRead ? [] : first.map((fact) => page.waitForResponse(fact));
         for (const fact of first) releases.get(fact)?.();
         await Promise.all(answers);
+        // Past the early form's read grace, a form drawn without the held fact would show here.
         await pause(PAST_EARLY_GRACE_MS);
         await expect(earlyDecision(pane), `${last} held last`).toHaveCount(0);
         await expect(pane.getByRole("radio")).toHaveCount(0);
@@ -2564,6 +2566,7 @@ test("a retired decision whose readiness is held while its refused room is tried
         message: "SETUP: the page tries the retired document's room while its readiness is held",
       })
       .toBeGreaterThan(0);
+    // Past the settle timer and the read grace, a fallback built over the held readiness would show.
     await pause(PAST_SETTLE_AND_GRACE_MS);
     await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
     await expectNothingToActOn(pane);
@@ -2617,6 +2620,7 @@ test("a decision in a retired document offers nothing to act on and sends no mar
       const answers = held === askRead ? [] : first.map((fact) => page.waitForResponse(fact));
       for (const fact of first) releases.get(fact)?.();
       await Promise.all(answers);
+      // Past the early form's read grace, a form or mark sent with the fact held would show.
       if (past) await pause(PAST_EARLY_GRACE_MS);
       await expectNothingToActOn(pane);
       expect(await marks(), `a mark sent with ${last} held`).toEqual([]);
@@ -3623,6 +3627,7 @@ for (const failure of [
         await expect
           .poll(closed, { message: "SETUP: the page tries the document's room" })
           .toBeGreaterThan(0);
+        // Past the settle timer and the read grace, a refused room taken as retirement would replace the form.
         await pause(PAST_SETTLE_AND_GRACE_MS);
         await expect(
           earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
@@ -3665,6 +3670,7 @@ test("an anchored thread whose document socket closes abnormally is not taken fo
     await expect
       .poll(closed, { message: "SETUP: the page tries the document's room" })
       .toBeGreaterThan(0);
+    // Past the settle timer and the read grace, a refused room taken as retirement would replace the thread.
     await pause(PAST_SETTLE_AND_GRACE_MS);
     await expect(earlyThread(pane, seeded.root.id)).toContainText("One hour, then it gives up.");
     await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
@@ -4324,14 +4330,17 @@ for (const [kind, row] of [
         await pause(DWELL_MS + 150);
         expect(marks, "a mark of the hidden, mounted stage").toEqual([]);
         await expose(true);
+        // Shown for a third of the dwell only, which must send no mark.
         await pause(Math.floor(DWELL_MS / 3));
         await expose(false);
         expect(marks, "a mark of a third of the dwell").toEqual([]);
+        // Hidden again for a whole dwell and more, in which hidden content must send no mark.
         await pause(DWELL_MS + 150);
         expect(marks, "a mark of hidden content").toEqual([]);
 
         const shownAt = Date.now();
         await expose(true);
+        // Half a dwell shown before the placement lands, which the mark's dwell must not count short.
         await pause(Math.floor(DWELL_MS / 2));
         release();
         await expect(target.placed(pane)).toBeVisible();
@@ -4343,9 +4352,11 @@ for (const [kind, row] of [
           await expect.poll(() => marks.length, { timeout: 10_000 }).toBe(1);
           expect(marks[0].at - shownAt).toBeGreaterThanOrEqual(DWELL_MS);
           expect(marks[0].readThrough).toBe(target.newest.created_at);
+          // Two dwells more, in which the same reading must send no second mark.
           await pause(2 * DWELL_MS);
           expect(marks, "a second mark of the same reading").toHaveLength(1);
         } else {
+          // Two dwells, in which a reply below the fold must send no mark.
           await pause(2 * DWELL_MS);
           expect(marks, "a mark of a reply below the fold").toEqual([]);
           expect((await exposure()).longest).toBeLessThan(DWELL_MS);
