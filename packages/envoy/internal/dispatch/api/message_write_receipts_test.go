@@ -76,6 +76,10 @@ func (world *writeReceiptWorld) accept(t *testing.T, receipt string) acceptedDel
 		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
 	case "required":
 		path += "?write_receipt=required"
+	case "handoff":
+		path += "?write_receipt=required&handoff=required"
+	case "handoffs":
+		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/handoffs", world.message.ID)
 	}
 	response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": world.message.Deliveries[0].SessionID},
@@ -1580,5 +1584,143 @@ func TestWriteReceiptReschedulingRechecksTheLockedDeadlineAndOutcome(t *testing.
 				t.Fatalf("rescheduling appended a receipt: %+v", receipts)
 			}
 		})
+	}
+}
+
+// A gone session's attempt whose handoff the session recorded may still be held by that session,
+// so the deadline leaves it unfailed, with its pending receipt and no deadline; one whose handoff
+// the session records but never recorded was never handed over, and fails unconfirmed as an
+// attempt of a session that records no handoff does.
+func TestWriteReceiptDeadlineFailsOnlyAGoneAttemptWhoseHandoffIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []bool{true, false} {
+		t.Run(map[bool]string{true: "recorded", false: "never recorded"}[recorded], func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			if accepted := world.accept(t, "handoff"); deref(accepted.Handoff) != model.HandoffPending || accepted.HandedOverAt != nil {
+				t.Fatalf("handoff-recording accept = %+v", accepted)
+			}
+			if recorded {
+				world.accept(t, "handoffs")
+			}
+			world.listener.Store(0)
+			if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+				t.Fatal(err)
+			}
+			got := world.read(t)
+			var due *time.Time
+			if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at from message_deliveries
+				where message_id = $1 and attempt = 1`, world.message.ID).Scan(&due); err != nil {
+				t.Fatal(err)
+			}
+			if recorded {
+				if deref(got.WriteReceipt) != model.WriteReceiptPending || got.State == model.DeliveryStateFailed ||
+					got.WriteReceiptExpiredAt != nil || got.Error != nil || due != nil || deref(got.Handoff) != model.HandoffRecorded {
+					t.Fatalf("a gone session's recorded handoff = %+v, deadline %v; want it pending, unfailed and with no deadline", got, due)
+				}
+				return
+			}
+			if deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || got.State != model.DeliveryStateFailed ||
+				got.WriteReceiptExpiredAt == nil || deref(got.Error) != unconfirmedWriteError {
+				t.Fatalf("a gone session's handoff never recorded = %+v, want it failed unconfirmed", got)
+			}
+		})
+	}
+}
+
+// The handoffs route records the accepting session's handoff once; another session, a cookie
+// caller and an attempt nobody accepted are refused, a repeat keeps the first time, and a settled
+// attempt is answered as it stands. handoff=required on an accept needs write_receipt=required.
+func TestTheHandoffRouteRecordsTheAcceptingSessionsHandoffOnce(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/handoffs", world.message.ID)
+	session := world.message.Deliveries[0].SessionID
+	if early := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session},
+	}); early.Code != http.StatusForbidden || decodeBody[map[string]any](t, early)["code"] != "ACCEPT_FORBIDDEN" {
+		t.Fatalf("handoff of an attempt nobody accepted: %d %s", early.Code, early.Body.String())
+	}
+	alone := bearerRequest(t, world.handler, http.MethodPost,
+		fmt.Sprintf("/api/v1/messages/%s/deliveries/1/accept?handoff=required", world.message.ID),
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}})
+	if alone.Code != http.StatusBadRequest || decodeBody[map[string]any](t, alone)["code"] != "MESSAGE_INPUT" {
+		t.Fatalf("handoff=required without write_receipt=required: %d %s", alone.Code, alone.Body.String())
+	}
+	world.accept(t, "handoff")
+	if other := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "another-session"},
+	}); other.Code != http.StatusForbidden {
+		t.Fatalf("handoff by another session: %d %s", other.Code, other.Body.String())
+	}
+	if cookie := dispatchRequest(t, world.handler, http.MethodPost, path, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session},
+	}, "alice"); cookie.Code != http.StatusForbidden {
+		t.Fatalf("handoff by a cookie caller: %d %s", cookie.Code, cookie.Body.String())
+	}
+	first := world.accept(t, "handoffs")
+	if deref(first.Handoff) != model.HandoffRecorded || first.HandedOverAt == nil || first.Answered {
+		t.Fatalf("recorded handoff = %+v", first)
+	}
+	again := world.accept(t, "handoffs")
+	if again.HandedOverAt == nil || !again.HandedOverAt.Equal(*first.HandedOverAt) {
+		t.Fatalf("a repeated handoff moved its time: first %+v, again %+v", first, again)
+	}
+	if got := world.read(t); deref(got.Handoff) != model.HandoffRecorded || got.HandedOverAt == nil || !got.HandedOverAt.Equal(*first.HandedOverAt) {
+		t.Fatalf("stored handoff = %+v", got)
+	}
+}
+
+// A taken report stores write_receipt taken with what the session knows of its take; a malformed
+// report is refused and changes nothing; a written receipt replaces the taken one, and a later
+// taken report never replaces a written one.
+func TestWriteReceiptTakenReportIsReplacedByWrittenAndNeverReplacesIt(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "handoff")
+	path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
+	actor := map[string]any{"kind": "session", "id": world.message.Deliveries[0].SessionID}
+	post := func(taken map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{"actor": actor, "taken": taken})
+	}
+	for _, bad := range []map[string]any{
+		{"reason": "guessed"},
+		{"reason": "row_unsaved", "tools": []string{"Bash"}},
+		{"reason": "turn_incomplete"},
+		{"reason": "turn_incomplete", "tool_record": "named"},
+		{"reason": "turn_incomplete", "tool_record": "none", "tools": []string{"Bash"}},
+		{"reason": "turn_incomplete", "tool_record": "named", "tools": []string{""}},
+	} {
+		if response := post(bad); response.Code != http.StatusBadRequest {
+			t.Fatalf("malformed taken %v: %d %s", bad, response.Code, response.Body.String())
+		}
+	}
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.Taken != nil {
+		t.Fatalf("a refused taken report changed the attempt: %+v", got)
+	}
+	incomplete := map[string]any{"reason": "turn_incomplete", "tool_record": "named", "tools": []string{"Bash", "Read"},
+		"turn_ended": true, "history_lost": true}
+	reported := post(incomplete)
+	if reported.Code != http.StatusOK {
+		t.Fatalf("taken report: %d %s", reported.Code, reported.Body.String())
+	}
+	want := model.DeliveryTake{Reason: model.TakenTurnIncomplete, ToolRecord: model.TakenToolsNamed, Tools: []string{"Bash", "Read"},
+		TurnEnded: true, HistoryLost: true}
+	if got := decodeBody[acceptedDelivery](t, reported); deref(got.WriteReceipt) != model.WriteReceiptTaken ||
+		got.WrittenAt != nil || got.Taken == nil || !reflect.DeepEqual(*got.Taken, want) || got.Answered {
+		t.Fatalf("taken report answer = %+v", got)
+	}
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptTaken || got.Taken == nil || !reflect.DeepEqual(*got.Taken, want) {
+		t.Fatalf("stored taken report = %+v", got)
+	}
+	written := world.accept(t, "written")
+	if deref(written.WriteReceipt) != model.WriteReceiptWritten || written.WrittenAt == nil || written.Taken != nil {
+		t.Fatalf("a written receipt after a taken one = %+v", written)
+	}
+	if late := post(map[string]any{"reason": "row_unsaved"}); late.Code != http.StatusOK {
+		t.Fatalf("taken report after written: %d %s", late.Code, late.Body.String())
+	}
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptWritten || got.Taken != nil || got.WrittenAt == nil {
+		t.Fatalf("a taken report replaced a written receipt: %+v", got)
 	}
 }

@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  A session that records its handoffs accepts a Send with handoff=required beside
+  write_receipt=required, and records each handoff with POST
+  /api/v2/messages/{id}/deliveries/{attempt}/handoffs before it hands the Send to its host. The
+  attempt then carries handoff=recorded and handed_over_at; a repeat keeps the first time. Once the
+  session is gone, the deadline never fails such an attempt for want of a write receipt: it keeps
+  its state and its pending receipt, since the session may still hold the Send. An attempt whose
+  session records handoffs and never recorded one still fails unconfirmed.
+  The write-receipts route takes a taken report, {reason: row_unsaved} or {reason:
+  turn_incomplete, tool_record, tools, turn_ended, history_lost}, for a take whose transcript
+  record is missing: the attempt carries write_receipt=taken with the report as taken, a written
+  receipt replaces it, and it never replaces a written one. A migration adds the nullable handoff,
+  handed_over_at and taken columns with not-valid checks and widens the receipt check to taken,
+  rewriting no row.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: pr7226

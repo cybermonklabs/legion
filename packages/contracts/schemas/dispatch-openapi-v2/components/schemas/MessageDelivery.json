@@ -39,6 +39,17 @@
         "string"
       ]
     },
+    "handed_over_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "handoff": {
+      "enum": [
+        "pending",
+        "recorded"
+      ],
+      "type": "string"
+    },
     "held_at": {
       "format": "date-time",
       "type": [
@@ -90,6 +101,9 @@
     "state": {
       "type": "string"
     },
+    "taken": {
+      "$ref": "#/components/schemas/DeliveryTake"
+    },
     "withdrawn_at": {
       "format": "date-time",
       "type": "string"
@@ -98,7 +112,8 @@
       "enum": [
         "pending",
         "written",
-        "unconfirmed"
+        "unconfirmed",
+        "taken"
       ],
       "type": "string"
     },
