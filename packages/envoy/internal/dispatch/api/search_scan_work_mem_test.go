@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,16 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A search of the present that names a project, or several, gives its transaction 16 MB of
-// work_mem (searchCountWorkMem, searchParameters.countScan), so the capped count's bitmap of the
-// GIN index stays exact, and nothing else the scans open does: read with `show` inside the
+// A search of the present that names a project, or several, gives its transaction
+// searchCountWorkMemSize of work_mem (searchParameters.readScan), so the capped count's bitmap of
+// the GIN index stays exact, and nothing else the scans open does: read with `show` inside the
 // keyword and the meaning read of such a search, and again after its bm25 read, which sets its own
 // plan settings back (readBM25), since the statement that counts runs after it; and inside the
-// same reads of a search of every project, whose count keeps most rows it fetches and whose
-// meaning arms' HNSW walks a larger work_mem would lengthen, of a search at a cut, and of the
-// meaning scan a related-item check opens, which keep the pool's default. That default must differ
-// from 16 MB, or the test reads nothing. The setting is written `set local`, so it ends with the
-// transaction rather than following a pooled connection to the next request.
+// same reads of a search of every project, of a search at a cut, and of the meaning scan a
+// related-item check opens, which keep the pool's default. That default must differ from
+// searchCountWorkMemSize, or the test reads nothing. The setting is written `set local`, so it ends
+// with the transaction rather than following a pooled connection to the next request.
 func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
 	if !strings.HasPrefix(searchCountWorkMem, "set local ") {
@@ -29,7 +29,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 	}
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	server := directServer(deps)
+	served := directServer(deps)
 	showWorkMem := func(t *testing.T, q queryer, where string) string {
 		t.Helper()
 		var memory string
@@ -39,7 +39,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		return memory
 	}
 	pooled := showWorkMem(t, database.Pool, "before any scan")
-	if pooled == "16MB" {
+	if pooled == searchCountWorkMemSize {
 		t.Fatalf("work_mem = %q on the pool before any scan, want a default other than a scoped search's, or this test reads nothing", pooled)
 	}
 	cut := databaseCut(t, database)
@@ -51,27 +51,31 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
 	cutOfOneProject := search("ORRERY")
 	cutOfOneProject.versions = &store.TextVersions{Cut: cut.Time()}
+	keywordRead, meaningRead := (*server).beginKeywordRead, (*server).beginMeaningRead
+	relatedCheck := func(served *server, ctx context.Context, _ searchParameters, _ time.Duration) (pgx.Tx, error) {
+		return served.beginMeaningScan(ctx)
+	}
 	for _, scan := range []struct {
 		name       string
 		ctx        context.Context
 		parameters searchParameters
-		begin      func(context.Context, searchParameters) (pgx.Tx, error)
-		want       string
+		begin      func(*server, context.Context, searchParameters, time.Duration) (pgx.Tx, error)
+		// bm25Read is whether the transaction runs a BM25 read before the statement that counts.
+		bm25Read bool
+		want     string
 	}{
-		{"keyword search of the present of one project", ctx, oneProject, keywordRead(server), "16MB"},
-		{"meaning search of the present of one project", ctx, oneProject, meaningRead(server), "16MB"},
-		{"keyword search of the present of several projects", ctx, severalProjects, keywordRead(server), "16MB"},
-		{"meaning search of the present of several projects", ctx, severalProjects, meaningRead(server), "16MB"},
-		{"keyword search of the present of every project", ctx, everyProject, keywordRead(server), pooled},
-		{"meaning search of the present of every project", ctx, everyProject, meaningRead(server), pooled},
-		{"keyword search at a cut", atCut, cutOfOneProject, keywordRead(server), pooled},
-		{"meaning search at a cut", atCut, cutOfOneProject, meaningRead(server), pooled},
-		{"related-item check", ctx, oneProject, func(ctx context.Context, _ searchParameters) (pgx.Tx, error) {
-			return server.beginMeaningScan(ctx)
-		}, pooled},
+		{"keyword search of the present of one project", ctx, oneProject, keywordRead, true, searchCountWorkMemSize},
+		{"meaning search of the present of one project", ctx, oneProject, meaningRead, true, searchCountWorkMemSize},
+		{"keyword search of the present of several projects", ctx, severalProjects, keywordRead, true, searchCountWorkMemSize},
+		{"meaning search of the present of several projects", ctx, severalProjects, meaningRead, true, searchCountWorkMemSize},
+		{"keyword search of the present of every project", ctx, everyProject, keywordRead, true, pooled},
+		{"meaning search of the present of every project", ctx, everyProject, meaningRead, true, pooled},
+		{"keyword search at a cut", atCut, cutOfOneProject, keywordRead, false, pooled},
+		{"meaning search at a cut", atCut, cutOfOneProject, meaningRead, false, pooled},
+		{"related-item check", ctx, searchParameters{}, relatedCheck, false, pooled},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
-			tx, err := scan.begin(scan.ctx, scan.parameters)
+			tx, err := scan.begin(served, scan.ctx, scan.parameters, searchStatementBound)
 			if err != nil {
 				t.Fatalf("begin the scan: %v", err)
 			}
@@ -79,7 +83,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 			if memory := showWorkMem(t, tx, "inside the scan"); memory != scan.want {
 				t.Errorf("work_mem = %q in the scan's transaction, want %s", memory, scan.want)
 			}
-			if scan.parameters.versions == nil && scan.name != "related-item check" {
+			if scan.bm25Read {
 				if _, err := readBM25(ctx, tx, scan.parameters, searchStatementBound); err != nil {
 					t.Fatalf("run the bm25 read: %v", err)
 				}
@@ -88,19 +92,5 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 				}
 			}
 		})
-	}
-}
-
-// keywordRead and meaningRead open a search's keyword and meaning reads as runKeywordSearch and
-// runMeaningSearch do.
-func keywordRead(server *server) func(context.Context, searchParameters) (pgx.Tx, error) {
-	return func(ctx context.Context, parameters searchParameters) (pgx.Tx, error) {
-		return server.beginKeywordRead(ctx, parameters, searchStatementBound)
-	}
-}
-
-func meaningRead(server *server) func(context.Context, searchParameters) (pgx.Tx, error) {
-	return func(ctx context.Context, parameters searchParameters) (pgx.Tx, error) {
-		return server.beginMeaningRead(ctx, parameters, searchStatementBound)
 	}
 }

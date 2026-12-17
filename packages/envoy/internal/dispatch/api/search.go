@@ -1149,9 +1149,8 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     costing after a pooled statement is cached. A generic plan can replace an
 //     ordered HNSW walk with a project scan and sort from its sixth execution.
 //
-// A meaning search of the present adds the bm25 read's plan settings, and searchCountWorkMem where
-// it names projects (beginMeaningRead). Related-item checks open their transactions through
-// beginMeaningScan.
+// A meaning search opens its transaction through beginMeaningRead, which adds what
+// searchParameters.readScan says; a related-item check opens its own through beginMeaningScan.
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
@@ -1160,13 +1159,12 @@ var searchMeaningScan = []string{
 }
 
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
-// (beginSearchRead), after the same bound: the same connection check as searchMeaningScan, for
-// the same reasons, and neither index setting, since the keyword statement of the present
-// (searchKinds.statements, searchBM25QueryBody) reads no vector. A keyword search of the present
-// adds the bm25 read's plan settings, and searchCountWorkMem where it names projects
-// (beginKeywordRead). The keyword statement serves the bar's keystroke request (keywords_only) and
-// every search whose query embedding could not be had, so a deployment under load runs it as often
-// as the meaning ones.
+// (beginKeywordRead, with what searchParameters.readScan adds), after the same bound: the same
+// connection check as searchMeaningScan, for the same reasons, and neither index setting, since
+// the keyword statement of the present (searchKinds.statements, searchBM25QueryBody) reads no
+// vector. The keyword statement serves the bar's keystroke request (keywords_only) and every
+// search whose query embedding could not be had, so a deployment under load runs it as often as
+// the meaning ones.
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
 }
@@ -1315,81 +1313,52 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
-// beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan,
-// with neither the BM25 read's plan settings nor searchCountWorkMem, since a check runs no BM25
-// read and holds no count. A search opens its own through beginMeaningRead.
+// beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan
+// alone, since a check runs no BM25 read and holds no count. A search opens its own through
+// beginMeaningRead.
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchRead(ctx, searchMeaningScan, bound, false)
+	return s.beginSearchScan(ctx, searchMeaningScan, bound)
 }
 
-// beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
-// project-scoped meaning search they also cover the fill-progress read before the BM25 read.
-func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
-	if present {
-		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
-	}
-	return s.beginSearchScan(ctx, scan, bound)
-}
-
-// beginKeywordRead opens the keyword statement's transaction of parameters (runKeywordSearch), and
-// beginMeaningRead the meaning statement's (runMeaningSearch): beginSearchRead, under bound, with
-// searchCountWorkMem where the search's count needs it (searchParameters.countScan).
+// beginKeywordRead opens the keyword statement's transaction of a search (runKeywordSearch), and
+// beginMeaningRead the meaning statement's (runMeaningSearch), under bound, with the settings
+// searchParameters.readScan adds to scan.
 func (s *server) beginKeywordRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchRead(ctx, parameters.countScan(searchKeywordScan), bound, parameters.versions == nil)
+	return s.beginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchRead(ctx, parameters.countScan(searchMeaningScan), bound, parameters.versions == nil)
+	return s.beginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
 }
 
-// countScan is scan with searchCountWorkMem added where parameters is a search of the present that
-// names a project or several: its capped count (searchBM25Totals) fetches every project's rows
-// that hold a word of the query through the GIN index's bitmap and keeps its own project's, so a
-// lossy bitmap makes it test the words again on every row of each lossy block. A search of every
-// project keeps the default. An unfiltered one by a viewer who sees most projects keeps most of
-// the rows its count fetches and stops at searchTotalCap after the first blocks, lossy or not; one
-// with an author, status, date or kind filter, or by a member who sees few projects, keeps few and
-// could gain, but stays at the default until a measurement of its meaning arms' HNSW walks, whose
-// cap work_mem also raises (searchCountWorkMem says how), shows that harmless.
-func (p searchParameters) countScan(scan []string) []string {
-	if p.versions != nil || (p.project == "" && p.projectScope() != searchSeveralProjects) {
+// readScan is scan with what a search adds to it. A search of the present adds the BM25 read's
+// plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
+// search also cover the fill-progress read before the BM25 read; one that names a project or
+// several also adds searchCountWorkMem. A search at a cut adds neither: it runs no BM25 read and
+// counts with a statement of its own. cmd/dispatch/README.md's keyword search section says why a
+// search of every project keeps the default work_mem.
+func (p searchParameters) readScan(scan []string) []string {
+	if p.versions != nil {
 		return scan
 	}
-	return append(slices.Clip(scan), searchCountWorkMem)
+	scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
+	if p.namesProjects() {
+		scan = append(scan, searchCountWorkMem)
+	}
+	return scan
 }
 
-// searchCountWorkMem is the work_mem a project-scoped search of the present sets
-// (searchParameters.countScan), 16 MB, so the capped count's bitmap of the GIN index
-// (searchBM25Totals) stays exact. At production's default of 4 MB the bitmap of every project's
-// rows that hold a word of the query goes lossy, and the count tests the words again on every row
-// of each lossy block: on production on 2026-12-17
-// (dispatch://INFRA-8556/artifact/infra8556-workmem-explain-production-txt), the label-first count
-// of eight searches of two small projects read 59,082 to 80,999 lossy heap blocks and took 1.63 to
-// 2.24 s at 4 MB, and read every block exactly and took 0.17 to 0.31 s at 16 MB, with the same
-// answers. 32 and 64 MB were no faster; 16 MB is the least value measured that keeps every bitmap
-// exact, and 8 MB was not measured. A bitmap's exact page entry takes about 64 bytes, so 16 MB
-// holds about 262,000 pages, against 118,177 in the largest bitmap measured: about twice that
-// many matching pages goes lossy again.
-//
-// The setting lasts the statement's whole transaction, so it also raises the memory cap of the
-// meaning arms' HNSW walks of that search: pgvector 0.8.5, production's, stops resuming an
-// iterative scan once its scan memory passes work_mem times hnsw.scan_mem_multiplier (least value
-// 1) or its tuples pass hnsw.max_scan_tuples (20,000), whichever comes first. On the load-test
-// corpus neither cap ended a walk (searchMeaningScan's hnsw.iterative_scan note: work_mem 256MB
-// moved nothing), and dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-sql compares
-// the pages and times of production's scoped meaning statements at 4 and 16 MB.
-// work_mem bounds each sort, bitmap and HNSW scan of a statement, and each hash at
-// hash_mem_multiplier times it (2 by default), not the statement. A meaning statement's plan holds
-// about 30 sorts and window aggregates and 15 hashes and memoizes, so its ceiling at 16 MB is
-// about 1 GB, and production ran at most 36 searches at once (13 of them meaning searches; p99 13
-// and 5) between 2026-12-17 01:29Z and 14:18Z
-// (dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt): about 36 GB of its 208 GB if
-// every node of every one filled. A node takes only what it needs: in production's plans they took
-// 25 to 64 kB each, so the growth that counts is the count's bitmap, about 7.5 MB at 118,177
-// pages, and any HNSW scan that reached 4 MB. A search at a cut counts with a statement of its own
-// and a related-item check holds no count, so neither sets it.
-const searchCountWorkMem = `set local work_mem = '16MB'`
+// searchCountWorkMemSize is the work_mem a project-scoped search of the present sets, so the
+// capped count's bitmap of the GIN index (searchBM25Totals) of every project's rows that hold a
+// word of the query stays exact: lossy, it makes the count test the words again on every row of
+// each lossy block. The setting lasts the statement's whole transaction, so it also raises the
+// scan-memory cap of the meaning arms' HNSW walks. cmd/dispatch/README.md's keyword search section
+// holds the measurement, the choice of 16 MB and the memory it can take.
+const searchCountWorkMemSize = "16MB"
+
+// searchCountWorkMem is the setting of searchCountWorkMemSize (searchParameters.readScan).
+const searchCountWorkMem = `set local work_mem = '` + searchCountWorkMemSize + `'`
 
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
@@ -1424,7 +1393,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // (an issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the
 // page statement can see a write the read did not, and answer an issue of a status the search
 // leaves out. The transaction writes nothing, so it meets no serialization failure. Its scan holds
-// the read's plan settings after its own (beginSearchRead), made in this same Exec. A
+// the read's plan settings after its own (searchParameters.readScan), made in this same Exec. A
 // search at a cut runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
@@ -3282,7 +3251,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
