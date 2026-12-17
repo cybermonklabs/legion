@@ -147,20 +147,11 @@
     },
     {
       "at": "2026-12-17T10:01:08Z",
-      "entries": [
-        1,
-        2,
-        3
-      ]
+      "entries": [1, 2, 3]
     },
     {
       "at": "2026-12-17T10:01:14Z",
-      "entries": [
-        1,
-        2,
-        3,
-        4
-      ]
+      "entries": [1, 2, 3, 4]
     }
   ],
   "plain_entered_at": "2026-12-17T10:01:09Z",
@@ -168,42 +159,28 @@
     {
       "head_sha": "group-1",
       "tree": "part-1",
-      "members": [
-        1
-      ],
+      "members": [1],
       "check_conclusion": "failure",
       "check_at": "2026-12-17T10:01:20Z"
     },
     {
       "head_sha": "group-2",
       "tree": "part-2",
-      "members": [
-        1,
-        2
-      ],
+      "members": [1, 2],
       "check_conclusion": "failure",
       "check_at": "2026-12-17T10:01:21Z"
     },
     {
       "head_sha": "group-3",
       "tree": "part-3",
-      "members": [
-        1,
-        2,
-        3
-      ],
+      "members": [1, 2, 3],
       "check_conclusion": "failure",
       "check_at": "2026-12-17T10:01:22Z"
     },
     {
       "head_sha": "group-4",
       "tree": "tested-tree",
-      "members": [
-        1,
-        2,
-        3,
-        4
-      ],
+      "members": [1, 2, 3, 4],
       "check_conclusion": "success",
       "check_at": "2026-12-17T10:01:23Z"
     }
@@ -242,27 +219,19 @@
   "merge_commits": [
     {
       "sha": "squash-1",
-      "parents": [
-        "base"
-      ]
+      "parents": ["base"]
     },
     {
       "sha": "squash-2",
-      "parents": [
-        "squash-1"
-      ]
+      "parents": ["squash-1"]
     },
     {
       "sha": "squash-3",
-      "parents": [
-        "squash-2"
-      ]
+      "parents": ["squash-2"]
     },
     {
       "sha": "squash-4",
-      "parents": [
-        "squash-3"
-      ]
+      "parents": ["squash-3"]
     }
   ],
   "pushed": {
