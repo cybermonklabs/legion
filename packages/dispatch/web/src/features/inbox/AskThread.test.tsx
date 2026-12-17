@@ -18,6 +18,7 @@ import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -919,6 +920,81 @@ test("a reply a link names in a thread of long replies is drawn with the few aft
   } finally {
     view.unmount();
     frames.mockRestore();
+  }
+});
+
+test("each later frame of a thread of long replies draws only the few more that fill two screens", () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let requested = 0;
+  const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    requested += 1;
+    frames.set(requested, callback);
+    return requested;
+  });
+  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const frame = () =>
+    act(() => {
+      const due = [...frames.values()];
+      frames.clear();
+      for (const callback of due) callback(performance.now());
+    });
+  const view = render(drawLong(longThread(60, 1, longBody)));
+  try {
+    expect(drawnReplies(view.container)).toBe(3);
+    const first = view.container.querySelector("[data-reply]");
+    frame();
+    expect(drawnReplies(view.container)).toBe(6);
+    frame();
+    const drawn = [...view.container.querySelectorAll("[data-reply]")];
+    expect(drawn).toHaveLength(9);
+    expect(drawn[0]).toBe(first);
+    for (const [index, drawnReply] of drawn.entries()) {
+      expect(drawnReply.textContent).toContain(`Reply ${index} ends.`);
+    }
+  } finally {
+    view.unmount();
+    request.mockRestore();
+    cancel.mockRestore();
+  }
+});
+
+/** A long thread as the Inbox draws it in generation `generation`: its selected result, or a
+ *  thread the pane draws beside the selected one. */
+function drawInInbox(
+  view: { thread: AskThreadQuery; unread: Set<string> },
+  generation: string,
+  selected: boolean
+) {
+  return (
+    <InboxOpenGenerationContext value={generation}>
+      <InboxOpenPaintScope threadId={selected ? answeredAsk.id : undefined}>
+        {drawLong(view)}
+      </InboxOpenPaintScope>
+    </InboxOpenGenerationContext>
+  );
+}
+
+// A long thread drawn whole beside the selected result, as a decision block's card beside the
+// selected decision in one document, builds every body again once it is selected: it draws from
+// its first screens again instead, and the rest frame by frame.
+test("a long thread drawn whole draws from its first screens again when selected anew, and nothing again when left", async () => {
+  const thread = longThread(200);
+  const view = render(drawInInbox(thread, "1", true));
+  try {
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    const first = view.container.querySelector("[data-reply]");
+    view.rerender(drawInInbox(thread, "2", false));
+    expect(drawnReplies(view.container)).toBe(200);
+    view.rerender(drawInInbox(thread, "3", true));
+    expect(drawnReplies(view.container)).toBe(40);
+    expect(laterPlace(view.container)).not.toBeNull();
+    expect(view.container.querySelector("[data-reply]")).toBe(first);
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    expect(laterPlace(view.container)).toBeNull();
+  } finally {
+    view.unmount();
   }
 });
 

@@ -1,0 +1,2 @@
+gate	HEAD	pass	OUT=/work/out/press MODE=gate LAYOUTS=intermediate KINDS=decision-reply,decision SAMPLES=20 SEED=production RUNNER_CLASS=build-nosandbox-spot NODE_OPTIONS=--max-old-space-size=6144 bash e2e/acceptance/inbox-open-press.sh
+moves	HEAD	pass	INBOX_ASK_MOVES=on DISPATCH_E2E_PROCESSES=2 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 --output /work/out/moves e2e/inbox-ask-view-moves.multiprocess.e2e.ts
