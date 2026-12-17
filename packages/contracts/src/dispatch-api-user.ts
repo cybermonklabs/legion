@@ -21,6 +21,10 @@ export interface AuthenticatedUser {
    *  address (`DISPATCH_SERVED_ORIGINS`) and each former address (`DISPATCH_FORMER_ORIGINS`).
    *  Absent where the server is configured with neither list. */
   readonly origins?: readonly string[];
+  /** Opaque key of the verified browser principal. Absent without one, including older servers.
+   * A signing-key rotation changes this key, which only discards answers the browser kept.
+   * It reveals neither issuer nor subject and grants no authority. */
+  readonly principal_key?: string;
   /** The decimal id at or below which every event is final (committed or rolled back for good)
    *  when Dispatch answered. Every read the page makes after this answer holds every event at or
    *  below it, so the event feed resumes from it on its first

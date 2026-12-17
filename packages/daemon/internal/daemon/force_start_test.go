@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,7 +28,7 @@ func TestForceStartPublicationKeepsAnEarlierDecisionAfterExpiryPauseAndGeneratio
 		Actor: dispatch.ForceStartActor{Kind: "user", ID: "owner@example.test"}, CredentialKind: "cookie", Scopes: []string{"force-start"}, CreatedAt: now.Add(-time.Hour), Deadline: now.Add(-time.Minute)}
 	result := dispatch.ForceStartResult{RequestID: request.RequestID, Issue: request.Issue, State: "started", Generation: new(uint64(1))}
 	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: request.Issue, Project: "LEGION", Tree: request.Issue, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 2, Phase: "admitted", Status: "backlog"}); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: request.Issue, Project: "LEGION", Tree: request.Issue, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 2, Phase: "admitted", Status: "backlog"}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION',$1,'operator','pause after decision')`, now); err != nil {

@@ -1,6 +1,6 @@
 package api
 
-// 20261208094720 retired-p0-bound: dispatch://INFRA-8575 -- a run the daemon started keeps its
+// 20261208094720 retired-p0-bound: a run the daemon started keeps its
 // permission until it ends, the admission ceiling and the signals stop only new runs, and no
 // priority level starts a run outside the ceiling, so the P0 bound and the P0 split of the cap go.
 // The controller's `POST /legion/v1/project/p0-bound` and `POST /legion/v1/project/p0-bound/clear`

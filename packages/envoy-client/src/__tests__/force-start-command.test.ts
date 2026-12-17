@@ -13,7 +13,6 @@ import {
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
-import { gatedWrite } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -293,12 +292,4 @@ test("the command waits through the server window without an early silence retry
   } finally {
     jest.useRealTimers();
   }
-});
-
-test("AskGate reviews the create and keyed retry, but not the request recovery read", () => {
-  expect(gatedWrite("dispatch_force_start", { issue: "CORE-1" }, "/workspace")).toBe(true);
-  expect(gatedWrite("dispatch_force_start", { issue: "CORE-1", key: ID }, "/workspace")).toBe(true);
-  expect(gatedWrite("dispatch_force_start", { issue: "CORE-1", request: ID }, "/workspace")).toBe(
-    false
-  );
 });

@@ -17,6 +17,50 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// readerSite is one function of the daemon's source: the file it is in, relative to the module
+// root, and its name, a method's prefixed with its receiver type (functionName).
+type readerSite struct{ file, fn string }
+
+// functionName is fn's name, a method's prefixed with its receiver type.
+func functionName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return fn.Name.Name
+	}
+	receiver := fn.Recv.List[0].Type
+	if pointer, ok := receiver.(*ast.StarExpr); ok {
+		receiver = pointer.X
+	}
+	if named, ok := receiver.(*ast.Ident); ok {
+		return named.Name + "." + fn.Name.Name
+	}
+	return fn.Name.Name
+}
+
+// loadRecordPackage loads record's non-test package with its types from the checkout (moduleDir),
+// and answers it with the module's root as an absolute path, which each site's file is relative to.
+func loadRecordPackage(t *testing.T) (*packages.Package, string) {
+	t.Helper()
+	root := moduleDir(t)
+	loaded, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:  root,
+	}, "./internal/record")
+	if err != nil {
+		t.Fatalf("UNKNOWN: load %s/internal/record: %v", modulePath, err)
+	}
+	if len(loaded) != 1 || loaded[0].PkgPath != modulePath+"/internal/record" {
+		t.Fatalf("UNKNOWN: loading %s/internal/record gave %d packages", modulePath, len(loaded))
+	}
+	for _, loadErr := range loaded[0].Errors {
+		t.Fatalf("UNKNOWN: load %s: %v", loaded[0].PkgPath, loadErr)
+	}
+	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loaded[0], absoluteRoot
+}
+
 // issueRecordWrite is a statement that inserts into, updates or deletes from a table an issue's
 // record is read from (record's issueColumns): its row of issues, its hold's row of issue_holds and
 // its plan's rows of issue_plans, plan_tasks and plan_steps. PostgreSQL takes a table name right
@@ -53,12 +97,8 @@ type recordFunction struct {
 // of each exported function of record that reaches it through its callers.
 func TestEveryWriterOfAnIssueRecordIsACaseOfItsNamingTest(t *testing.T) {
 	t.Parallel()
-	loaded, absoluteRoot, _ := loadDaemonModule(t)
-	at := slices.IndexFunc(loaded, func(pkg *packages.Package) bool { return pkg.PkgPath == modulePath+"/internal/record" })
-	if at < 0 {
-		t.Fatalf("the daemon's packages hold no %s/internal/record", modulePath)
-	}
-	functions := readRecordFunctions(t, loaded[at], absoluteRoot)
+	pkg, absoluteRoot := loadRecordPackage(t)
+	functions := readRecordFunctions(t, pkg, absoluteRoot)
 	cases := writerCases(t, filepath.Join(absoluteRoot, "internal", "record"))
 
 	writers := 0

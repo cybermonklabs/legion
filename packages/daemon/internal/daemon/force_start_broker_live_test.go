@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -66,7 +67,7 @@ func TestForceStartBrokerPublishesTheDurableDecision(t *testing.T) {
 			{Key: holder, Project: rigP, Tree: holder, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, Phase: phase.Implementing, Status: "in_progress", Priority: record.P2},
 			{Key: r.pDaemon, Project: rigP, Tree: r.pDaemon, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: current.Title, Generation: 1, Phase: phase.Admitted, Status: "todo", DispatchStatus: "todo", HandedOver: true, LastDispatchSeq: current.LastSeq, Priority: record.P2, Rank: current.Rank},
 		} {
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, w.records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}

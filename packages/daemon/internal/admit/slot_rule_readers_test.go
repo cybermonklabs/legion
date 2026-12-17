@@ -57,10 +57,15 @@ type slotRuleReader struct {
 // would give the main outcome under both rules, and its row fails.
 //
 // The choice of which phases keep a slot is read once for each phase of phase.All, taken as data,
-// each row under a rule that flips the phase's membership in KeepsSlotIn alone. Its outcome is
-// whether the seeded issue keeps its slot (KeepsSlotAt), provided it is in the workflow
-// (record.InWorkflow). The three phases past the review start with a live approval binding so
-// the list decides whether the issue keeps its slot; a done issue is out of the workflow either way.
+// each row under a rule that flips the membership in KeepsSlotIn of the phase the seeded issue
+// stands at (record.StandsAt) alone: the phase itself, and for held the phase its hold is from,
+// implementing, a hold whose origin the record knows. Its outcome is whether the seeded issue keeps
+// its slot (KeepsSlotAt), provided it is in the workflow (record.InWorkflow). The three phases past
+// the review start with a live approval binding so the list decides whether the issue keeps its
+// slot; a done issue is out of the workflow either way. The entry held of the list, read where an
+// issue stands at held itself, a hold of no known origin that only the step-run upgrade leaves, is
+// read on the upgrade's own data by workflow's
+// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 	t.Parallel()
 	for _, row := range slotRuleReaders() {
@@ -258,11 +263,17 @@ func statusIn(stands phase.Phase) string {
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
-		rule := flippingSlotIn(stands)
+		// The phase the seeded issue stands at (record.StandsAt), whose choice the row flips: a held
+		// issue stands at the phase its hold is from.
+		effective := stands
+		if stands == phase.Held {
+			effective = phase.Implementing
+		}
+		rule := flippingSlotIn(effective)
 		const key = "ACME-10"
 		seed := slotPhaseIssue(key, stands)
 		keeps := func(rule record.SlotRule) string {
-			if rule.KeepsSlotAt(seed, stands) && record.InWorkflow(seed) {
+			if rule.KeepsSlotAt(seed, effective) && record.InWorkflow(seed) {
 				return key + " holds a slot"
 			}
 			return key + " holds no slot"
@@ -275,6 +286,14 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				var waiting func(*record.Issue)
+				if stands == phase.Step {
+					runAtCheckerStep(t, pool, key, 1)
+				}
+				if stands == phase.Held {
+					waiting = func(issue *record.Issue) {
+						issue.Hold = &record.Hold{From: effective}
+					}
+				}
 				if stands == phase.AwaitingChildren {
 					// The phase's shape check holds its held start beside it, and an open child
 					// keeps the parent waiting through the pass, which would otherwise take it back.
@@ -425,7 +444,7 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)

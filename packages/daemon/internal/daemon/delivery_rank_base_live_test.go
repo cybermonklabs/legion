@@ -3,18 +3,10 @@
 package daemon
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"debug/buildinfo"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -33,7 +25,8 @@ import (
 )
 
 // buildBase takes explicit prebuilt inputs when supplied. The standalone proof keeps its
-// source-build route; prepared bounded runs never archive or compile inside the driver.
+// source-build route (buildBaseAt); prepared bounded runs never archive or compile inside the
+// driver.
 func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
 	t := p.t
 	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
@@ -72,7 +65,13 @@ func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
 		}
 		return
 	}
+	p.buildBaseAt(rev)
+}
 
+// buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
+// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
+func (p *deliveryRankProof) buildBaseAt(rev string) {
+	t := p.t
 	started := time.Now()
 	if rev == "" {
 		main := "refs/remotes/origin/main"
@@ -153,16 +152,8 @@ func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
 // additional API records. It answers the CONNECT proxy's URL and the certificate's file.
 func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"api.github.com", "github.com"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := rankWriteFile(t, "github-fixture.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	cert, pem := githubFixtureCert(t)
+	ca := rankWriteFile(t, "github-fixture.pem", string(pem))
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +211,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "fixture does not serve "+r.URL.Path, http.StatusNotFound)
 		}
 	}))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -228,25 +219,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-		if err != nil {
-			http.Error(w, "fixture GitHub did not answer", http.StatusBadGateway)
-			return
-		}
-		defer upstream.Close()
-		downstream, rw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		defer downstream.Close()
-		if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
-			return
-		}
-		done := make(chan struct{})
-		go func() { _, _ = io.Copy(upstream, rw); _ = upstream.Close(); close(done) }()
-		_, _ = io.Copy(downstream, upstream)
-		_ = downstream.Close()
-		<-done
+		relayConnect(w, server.Listener.Addr().String(), "fixture GitHub did not answer")
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL, ca

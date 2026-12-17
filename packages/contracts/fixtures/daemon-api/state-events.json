@@ -114,6 +114,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.016667222222222222
           },
@@ -482,6 +483,7 @@
               "state": "idle",
               "since": "2026-11-18T16:01:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 5.555555555555555e-7
           },
@@ -518,6 +520,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.03333388888888889
           },
@@ -892,6 +895,7 @@
               "state": "working",
               "since": "2026-11-18T16:02:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.016667222222222222
           },
@@ -928,6 +932,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.050000555555555555
           },
@@ -1303,6 +1308,7 @@
               "state": "working",
               "since": "2026-11-18T16:03:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.03333388888888889
           },
@@ -1339,6 +1345,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.06666722222222222
           },
@@ -1715,6 +1722,7 @@
               "state": "idle",
               "since": "2026-11-18T16:04:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.050000555555555555
           },
@@ -1751,6 +1759,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.08333388888888889
           },
@@ -2168,6 +2177,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.10000055555555555
           },
@@ -2601,6 +2611,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.11666722222222223
           },
@@ -3034,6 +3045,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.1333338888888889
           },
@@ -3467,6 +3479,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.15000055555555555
           },
@@ -3890,6 +3903,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.16666722222222222
           },
@@ -4327,6 +4341,7 @@
               "state": "waiting",
               "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.18333388888888888
           },

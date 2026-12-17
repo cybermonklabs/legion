@@ -131,7 +131,7 @@ func admissionContinuation(t *testing.T, board *scratchDispatch, broker string, 
 	r.github.open(claim.IssueBranch(a.Key), r.number)
 	r.finish(imp, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.snapshot("testing counts once", a.Key, b.Key)
-	r.finishStep(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.finishStep(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	r.reviewStep(phase.Accepting)
 	r.snapshot("acceptance counts once", a.Key, b.Key)
 
@@ -147,7 +147,7 @@ func admissionContinuation(t *testing.T, board *scratchDispatch, broker string, 
 	r.unchangedHolder(b.Key, held, calls)
 	r.forbidden(c.Key)
 	r.finishStep(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "revised", Commit: stepRecordsHead}, phase.Testing)
-	r.finishStep(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.finishStep(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	r.reviewStep(phase.Accepting)
 	r.accept()
 	if retro := r.snapshot("retro counts once", a.Key, b.Key); retro.Issues[a.Key].Phase != phase.Retro {

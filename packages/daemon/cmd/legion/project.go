@@ -16,8 +16,7 @@ import (
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
 // operator project route (internal/api/pause.go). pause stops every role of the project but the
 // controller and holds every launch, task and admission until resume lets the held work out
-// through the wake pacing (dispatch://INFRA-3759). The daemon acts on its own project, so none
-// names one.
+// through the wake pacing. The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),

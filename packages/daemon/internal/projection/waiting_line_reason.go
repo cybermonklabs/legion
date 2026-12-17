@@ -13,11 +13,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingForRank is the reason for a member without a current decision.
+// waitingForRank is the reason for a member of a line that no decision ranks any of: admission
+// starts no new run from it until a decision is read.
 const waitingForRank = "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
 
+// unrankedLineReason is the reason for a member that Dispatch's last decision does not rank, in a
+// line where that decision ranks others: admission starts those, in its order, and this member
+// waits behind them until the next decision ranks it (record.LineFacts.RankRanked).
+func unrankedLineReason(ranked int) string {
+	return fmt.Sprintf("Dispatch's last delivery rank decision does not rank it, so it waits behind the %s "+
+		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
+}
+
 // waitingWithNoRankRoute explains a display ordered by the legacy reader. It is not permission
-// to start a new run: only a current shared delivery decision can grant first admission.
+// to start a new run: only a delivery decision that ranks a run can grant first admission.
 const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route. New runs wait for a current delivery rank decision; permitted continuations do not."
 
 // fallbackLineReason is the reason of a member of such a line, with the clause that tells a

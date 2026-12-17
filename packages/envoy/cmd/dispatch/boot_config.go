@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -41,11 +42,20 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
+	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
+	// (DISPATCH_APP_CLIENT_ID), its OAuth client secret (DISPATCH_GITHUB_LINK_CLIENT_SECRET),
+	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
+	// (DISPATCH_GITHUB_LINK_CALLBACK_URL), passed to the router (routes.AppContextOptions.GitHubLink).
+	GitHubLink routes.GitHubLink
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
 	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
+	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
+	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
+	// keys, the state of whichever App's sweep ran with no hook before.
+	RedeliveryHook string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
@@ -65,8 +75,11 @@ type bootConfig struct {
 	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
 	// a repository it does not name is off.
 	MergeBotModes mergebot.Modes
-	// MergeBotGroupSizes is the configured maximum N for each print-mode repository.
+	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
+	MergeBotCI         string
+	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
+	MergeBotRetryRecord string
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges
@@ -270,14 +283,24 @@ type bootConfig struct {
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
+	// DecisionsStepInterval replaces the tick pause only for a test process.
+	// kept for one release: decisions-step
+	DecisionsStepInterval time.Duration
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
+	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
+	MergeBotFast bool
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
+	// subjects: the verified service-account tokens that read a project's repositories
+	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -290,6 +313,15 @@ type bootConfig struct {
 	IssueCreateScope bool
 	// ForceStartOwner is the one person whose explicit grant deployment configuration seeds.
 	ForceStartOwner string
+	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
+	// read-only bearers the Legion state intake's whole reads present, a file per project key
+	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
+	// read, never here; "" for none, and the reads then present no credential.
+	LegionStateTokenDir string
+	// LegionStateTokenURLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (statetoken.Parse): the
+	// daemon URL each project's read-only bearer is bound to, the only URL a whole read presents it
+	// to (legion.StateReaders). Nil for none: a read that finds a bearer then presents it nowhere.
+	LegionStateTokenURLs map[string]string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.
@@ -375,10 +407,17 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextTreeFillOff is DISPATCH_TEXT_TREE_FILL=off: this process does not start the display tree
+	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
+	// drops no version and moves no cursor. Unset or on, it starts the fill.
+	TextTreeFillOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
+	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
+	MeaningVectorsFillPacing api.MeaningVectorsPacing
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig

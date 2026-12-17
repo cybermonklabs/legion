@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -86,8 +87,11 @@ func startSlotless(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, ke
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := engine.SendOwedEntry(t.Context(), tx, scope, role,
-			record.PhaseRow{Issue: key, Role: role, Entry: 1, EntryTask: task}); err != nil {
+		run, err := recordtest.SeedEntry(t.Context(), tx, records, key, role, record.RunEntry{Entry: 1, Task: task}, fixedNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.SendOwedEntry(t.Context(), tx, scope, role, run); err != nil {
 			t.Fatalf("write the start of %s: %v", key, err)
 		}
 	})
@@ -145,7 +149,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	oweMemberStart(t, pool, atWork, atWork, phase.Implementing)
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
-		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it has no plan rows, so it walks the default steps), and the sign-off moves it there", got)
+		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
 	}
 	if holdsSlot(t, pool, accepted) {
 		t.Fatalf("rows = %#v, want %s holding none: its work is past its review", slots(t, pool), accepted)
@@ -161,7 +165,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	// The retro's own worker reports it finished, which starts the merger.
 	runStart(t, pool, accepted)
 	applyFact(t, pool, admission, "retro-complete", intake.HandoffComplete{Issue: accepted, Role: claim.RoleImplementer,
-		Generation: 1, Claim: "claim-" + accepted, Commit: "retro-head"})
+		Generation: 1, Claim: roleToken(t, accepted, claim.RoleImplementer), Commit: "retro-head"})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Merging {
 		t.Fatalf("the accepted issue = %#v, want it merging: its retro completion moves it there", got)
@@ -320,7 +324,7 @@ func TestAReturnFromAcceptingToReviewingContinuesAboveTheCeiling(t *testing.T) {
 // retro or merge without a row. Its unpermitted implementing control still waits for admission.
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their phases row names is one their claim was never given
+// without acting, so the entry their runs stand on is one their claim was never given
 // (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
 //
 // What the repair does not reach is an issue at work that holds no row, because it waits in the
@@ -357,15 +361,9 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 			})
 		}
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
-		// task of the entry its phases row names, which is the state this repair exists for.
+		// task of the entry its run stands on, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key,
-				Role: row.role, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key),
-				EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the %s's phases row of %s: %v", row.role, row.key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)
 		}

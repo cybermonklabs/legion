@@ -29,8 +29,8 @@ const SUBSCRIBER_TITLE = "Watch the followers issue";
 /** The project the rows make their issues in. */
 const PROJECT = "FOLLOWERS";
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the state directory
-// once the `describe` below has ended, and hands the stack's to a removal it does not wait for.
+// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
+// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(

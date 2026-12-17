@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -33,7 +35,7 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 				runs, _ := factRunsOf(ctx)
 				runs.ends[runAt{issue: root.Key, generation: root.Generation, place: record.StepPlace{Kind: record.PlaceStep, Place: 1}}] = stepStopped
 				runs.unrested = append(runs.unrested, root.Key)
-				store.OnCommit(ctx, func() { hook = true })
+				pg.OnCommit(ctx, func() { hook = true })
 				return refused
 			})
 		})
@@ -71,13 +73,17 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		p := issueOf(t, pool, engine, parent)
 		p.Phase, p.Status, p.DispatchStatus, p.Hold = phase.Held, "retro", "retro", &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-		if err := engine.store.PutIssue(t.Context(), tx, p); err != nil {
+		if err := engine.store.PutStanding(t.Context(), tx, p, record.PhaseCopy{Phase: p.Phase, Hold: p.Hold}); err != nil {
 			return err
 		}
-		if err := engine.store.MoveTask(t.Context(), tx, parent, 1, "a", record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning); err != nil {
+		task, err := recordtest.TaskOf(t.Context(), tx, engine.store, parent, 1, "a")
+		if err != nil {
 			return err
 		}
-		if err := engine.store.HoldTask(t.Context(), tx, parent, 1, "a", record.HoldForChildren); err != nil {
+		if err := engine.store.MoveTask(t.Context(), tx, task, record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := engine.store.HoldTask(t.Context(), tx, task, record.HoldForChildren); err != nil {
 			return err
 		}
 		since := stepClock

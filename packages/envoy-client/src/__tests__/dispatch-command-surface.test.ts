@@ -183,6 +183,8 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "GET /api/v2/merge-bot/staging":
+      return response({ stagings: [] });
     // An arbitrary rendering response, not a valid empty comparison day from the server.
     case "GET /api/v2/merge-bot/shadow":
       return response({
@@ -1048,7 +1050,7 @@ describe("the Dispatch command surface", () => {
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
   });
 
-  test("holds one refusal run for each refusal a command can give", () => {
+  test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];
     };

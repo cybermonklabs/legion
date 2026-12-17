@@ -86,10 +86,14 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 	if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
 		return nil, nil, err
 	}
-	if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-		return nil, nil, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+	// A next change of the root hands nothing out: its architect's run stands, and the start below
+	// resumes it.
+	if !record.OnNextChange(issue) {
+		if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
+			return nil, nil, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+		}
 	}
-	if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}, now); err != nil {
+	if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
 		return nil, nil, err
 	}
 	if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {

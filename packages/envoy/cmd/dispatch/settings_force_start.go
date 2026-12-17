@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 93,
+	Order: 96,
 	Settings: []setting{
 		{Name: "DISPATCH_FORCE_START_OWNER", Required: "no",
 			Description: "The lowercase email Dispatch keys the deployment owner by. Before serving, each boot seeds that person's explicit force-start grant when absent, recorded as granted by deployment-configuration. Unset, no grant is seeded. No other credential gains the scope by default. Changing or unsetting this value does not revoke a grant already stored."},

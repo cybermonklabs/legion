@@ -58,7 +58,7 @@ func TestRunPermitFirstSlotGrantSurvivesWaitReleaseAndFreshReaders(t *testing.T)
 	at := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
 	// A whole issue write cannot manufacture permission, even on its first insert.
 	issue.RunPermit = &RunPermit{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Owner: "owner", Session: "session"}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, issue)) })
 	stale := *readIssue(t, st, records, issue.Key)
 	if stale.RunPermit != nil || Continues(stale) {
 		t.Fatal("a never-started admitted issue received permission from PutIssue")
@@ -77,11 +77,11 @@ func TestRunPermitFirstSlotGrantSurvivesWaitReleaseAndFreshReaders(t *testing.T)
 	}
 	assertPermit()
 	stale.Title = "a copy from before the first grant"
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, stale)) })
 	assertPermit()
 	unlabelled := *readIssue(t, st, records, issue.Key)
 	unlabelled.HandedOver = false
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, unlabelled)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, unlabelled)) })
 	assertPermit()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.ReleaseSlotForWait(ctx, tx, issue.Key, at.Add(time.Hour)))
@@ -111,7 +111,7 @@ func TestRunPermitFirstSlotGrantSurvivesWaitReleaseAndFreshReaders(t *testing.T)
 		case phase.AwaitingChildren:
 			written.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "continue the work", Reason: "open child", Since: at}
 		}
-		inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, written)) })
+		inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, written)) })
 		assertPermit()
 	}
 	inTx(t, st, func(tx pgx.Tx) {
@@ -140,7 +140,7 @@ func TestRunPermitForceAttributionAndGenerationFencedWriters(t *testing.T) {
 			issue := issueFixture(fmt.Sprintf("LEGION-%d", n+1))
 			force := RunPermit{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Owner: "credential-owner", Session: grant.session}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, putIssue(ctx, tx, records, issue))
 				written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
 				must(t, err)
 				if !written {
@@ -180,7 +180,7 @@ func TestRunPermitForceAttributionAndGenerationFencedWriters(t *testing.T) {
 			}
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation))
-				must(t, records.PutIssue(ctx, tx, stale))
+				must(t, putIssue(ctx, tx, records, stale))
 			})
 			if got := readIssue(t, st, records, issue.Key); got.RunPermit != nil || Continues(*got) {
 				t.Fatalf("a stale whole issue write restored a cleared permission: %+v", got.RunPermit)
@@ -191,7 +191,7 @@ func TestRunPermitForceAttributionAndGenerationFencedWriters(t *testing.T) {
 				force.Session = "next-session"
 			}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, putIssue(ctx, tx, records, issue))
 				written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
 				must(t, err)
 				if !written {
@@ -214,7 +214,7 @@ func TestRunPermitGrantRequiresCompleteAttribution(t *testing.T) {
 	issue := issueFixture("LEGION-1")
 	at := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, putIssue(ctx, tx, records, issue))
 		for _, permit := range []RunPermit{
 			{Generation: issue.Generation, Source: RunPermitAdmission},
 			{Generation: issue.Generation, GrantedAt: at, Source: "other"},
@@ -257,13 +257,13 @@ func TestRunPermitEndsOnWorkflowExitAndGenerationChange(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			issue := issueFixture(fmt.Sprintf("LEGION-%d", n+1))
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, putIssue(ctx, tx, records, issue))
 				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: n, AdmittedAt: at}))
 			})
 			stale := *readIssue(t, st, records, issue.Key)
 			ended := stale
 			change.change(&ended)
-			inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, ended)) })
+			inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, ended)) })
 			if got := readIssue(t, st, records, issue.Key); got.RunPermit != nil || Continues(*got) {
 				t.Fatalf("ended run retains permission %+v", got.RunPermit)
 			}
@@ -280,7 +280,7 @@ func TestRunPermitEndsOnWorkflowExitAndGenerationChange(t *testing.T) {
 					t.Fatalf("a slot grant permitted an ended run: %+v", got)
 				}
 			}
-			inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+			inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, stale)) })
 			if got := readIssue(t, st, records, issue.Key); got.RunPermit != nil || Continues(*got) {
 				t.Fatalf("a stale pre-exit copy restored permission %+v", got.RunPermit)
 			}
@@ -301,7 +301,7 @@ func TestRunPermitGenerationClearsIncludeUnchangedTreeMembers(t *testing.T) {
 			child.Tree, child.Parent = root.Key, &root.Key
 			inTx(t, st, func(tx pgx.Tx) {
 				for _, issue := range []Issue{root, child} {
-					must(t, records.PutIssue(ctx, tx, issue))
+					must(t, putIssue(ctx, tx, records, issue))
 					written, err := records.GrantRunPermit(ctx, tx, issue.Key, RunPermit{Generation: issue.Generation, GrantedAt: at, Source: RunPermitAdmission})
 					must(t, err)
 					if !written {
@@ -317,13 +317,13 @@ func TestRunPermitGenerationClearsIncludeUnchangedTreeMembers(t *testing.T) {
 					must(t, err)
 				case "tree":
 					root.Generation++
-					must(t, records.PutIssue(ctx, tx, root))
+					must(t, putIssue(ctx, tx, records, root))
 					_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
 					must(t, err)
 				case "change":
 					must(t, records.ClearChangeGeneration(ctx, tx, child.Key, child.Generation))
 				}
-				must(t, records.PutIssue(ctx, tx, stale))
+				must(t, putIssue(ctx, tx, records, stale))
 			})
 			if got := readIssue(t, st, records, child.Key); got.Generation != child.Generation || got.RunPermit != nil || Continues(*got) {
 				t.Fatalf("the cleared member = generation %d, permission %+v; want unchanged generation %d and no permission", got.Generation, got.RunPermit, child.Generation)

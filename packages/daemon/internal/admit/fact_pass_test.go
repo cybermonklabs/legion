@@ -680,7 +680,7 @@ func TestARefreshAfterAReadmittedTreesPromotionReadsItsMembersByKey(t *testing.T
 	active.Phase, active.Status, active.DispatchStatus = phase.Done, "done", "done"
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutIssue(t.Context(), tx, active); err != nil {
+		if err := seedPut(t.Context(), tx, records, active); err != nil {
 			t.Fatal(err)
 		}
 		if err := records.ReleaseSlot(t.Context(), tx, rmActive); err != nil {
@@ -752,7 +752,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 					reads.Store = uncountedPassStore{Store: reads.Store}
 				case "new issue":
 					created := quietRootRecord("LEGION-101", "B", phase.Admitted)
-					if err := a.store.PutIssue(ctx, tx, created); err != nil {
+					if err := seedPut(ctx, tx, a.store, created); err != nil {
 						return err
 					}
 				case "missing issue":
@@ -762,7 +762,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				case "done issue":
 					done := read.issues[0]
 					done.Phase, done.Status = phase.Done, "done"
-					if err := a.store.PutIssue(ctx, tx, done); err != nil {
+					if err := seedPut(ctx, tx, a.store, done); err != nil {
 						return err
 					}
 				case "unknown key":

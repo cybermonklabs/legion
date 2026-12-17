@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -218,7 +219,7 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 	}
 	if selfHoldStamp != 0 {
 		key, stamp := target.Key, selfHoldStamp
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.mu.Lock()
 			if a.pending[key].stamp == stamp {
 				delete(a.pending, key)
