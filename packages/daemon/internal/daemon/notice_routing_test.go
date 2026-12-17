@@ -742,7 +742,8 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			records := record.NewStore()
 			root := noticeTree(t, pool, records, tc.lingers)
 			if tc.leftWorkflow {
-				root.Phase, root.Status = phase.Held, "backlog"
+				// main seeds a held issue only with the hold it is held by (record.Hold).
+				root.Phase, root.Status, root.Hold = phase.Held, "backlog", &record.Hold{From: root.Phase}
 				putOutboxIssue(t, pool, records, root)
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

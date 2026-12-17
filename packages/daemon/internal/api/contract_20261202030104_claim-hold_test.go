@@ -146,7 +146,9 @@ func TestClaimHoldInFullStateObservedViewAndBelowContract(t *testing.T) {
 			options := stateOptions(state, nil)
 			options.State = fakeSource{state: state, observed: state}
 			handler := NewServer("127.0.0.1", 8437, options).Handler
-			req := httptest.NewRequest(http.MethodGet, target, nil)
+			// Every state read presents a credential on main (stateReader); the operator's bearer
+			// chooses no shape (asked, state_caller_test.go).
+			req := operatorRead(target)
 			req.RemoteAddr = "192.0.2.1:41000"
 			if contract > 0 {
 				req.Header.Set(pluginContractHeader, strconv.Itoa(contract))

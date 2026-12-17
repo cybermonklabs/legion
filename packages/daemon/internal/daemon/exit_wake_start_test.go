@@ -26,8 +26,11 @@ import (
 // when this start is queued after its read, resumes nothing, records no start and hands the running
 // session no task that says its own exit stopped it.
 //
-// A phase task's start, which no wake queued and which carries a task of the phase the root stands
-// in, resumes the root its own exit suspended once too, by the same rule. For a root the operator
+// A task's start, which no wake queued and which carries a task for the root's architect, resumes
+// the root its own exit suspended once too, by the same rule. It names no phase, as main's
+// architect starts name none (workflow's childArchitectStart): an architect's only run is the
+// owner's acceptance, so a start naming another phase stands on no run and finishes unrun
+// (outboxStartStands). For a root the operator
 // or the controller suspended it resumes nothing either, records no start and gives no task: it
 // waits on its row's backoff, its error the hold's (supervise.Claim.RuleHoldError), until a resume
 // lifts that hold.
@@ -67,8 +70,7 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
 			}
 			if tc.phaseTask {
-				start = record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Phase: phase.Implementing,
-					Task: "review the issue"}
+				start = record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: "review the issue"}
 			}
 			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, start, time.Now()))
 
