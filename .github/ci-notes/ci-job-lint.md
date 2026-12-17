@@ -64,6 +64,12 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 
 ## The quality report
 
+`pr-title` checks the pull request's text, then runs its quality report.
+The text check keeps its own admission: no draft or schedule.
+The report runs on every pull request, a draft too, after the text check whatever its result, and nothing it does decides the job's result.
+A dispatch (a named job, a release comparison, the train or main) starts no `pr-title`: none of its steps checks anything there, so such a run starts only its route's jobs.
+Its name keeps the dispatch's own, so no check run of a dispatch carries the plain `pr-title` whether GitHub names the skipped job or not.
+
 On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
 The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
 Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
