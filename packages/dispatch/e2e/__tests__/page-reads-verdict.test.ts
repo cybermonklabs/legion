@@ -1,35 +1,39 @@
 import { expect, test } from "bun:test";
 
-import { judgeFirstLoads, type RumFirstLoad } from "../acceptance/page-reads-verdict";
+import { type FirstLoadGroup, judgeGroup } from "../acceptance/page-reads-verdict";
 
-function record(overrides: Partial<RumFirstLoad>): RumFirstLoad {
+function group(overrides: Partial<FirstLoadGroup>): FirstLoadGroup {
   return {
-    first_screen_missing: false,
-    first_screen_ms: 900,
-    issue_key: "CORE-1",
-    refetch_bytes: 0,
-    tab: "spec",
-    total_bytes: 400_000,
-    view: "issue",
+    first_screen_p75: 700,
+    first_screen_p90: 900,
+    first_screen_p99: 1_200,
+    group: "issue=CORE-1",
+    kind: "issue",
+    not_drawn: 0,
+    over: 0,
+    refetch_sum: 0,
+    total_max: 400_000,
+    total_p50: 300_000,
+    total_p90: 350_000,
+    total_p99: 390_000,
+    total_sum: 8_000_000,
+    views: 20,
     ...overrides,
   };
 }
 
 test("a record of total 2,200,000 with refetch 1,100,000 is over", () => {
-  const records = [
-    ...Array.from({ length: 19 }, () => record({})),
-    record({ refetch_bytes: 1_100_000, total_bytes: 2_200_000 }),
-  ];
-  const [spec] = judgeFirstLoads(records, { minViews: 20 });
-  expect(spec?.verdict).toBe("FAIL");
-  expect(spec?.line).toContain("total_max=2200000");
-  expect(spec?.line).toContain("refetch_share=");
+  const judged = judgeGroup(
+    group({ over: 1, refetch_sum: 1_100_000, total_max: 2_200_000, total_sum: 9_800_000 }),
+    20
+  );
+  expect(judged.verdict).toBe("FAIL");
+  expect(judged.line).toContain("broken=total_max");
+  expect(judged.line).toContain("refetch_share=0.1122");
 
-  // A group short of the views asked for is no pass, and neither is an issue with none.
-  const [short, missing] = judgeFirstLoads(records.slice(0, 5), {
-    issues: ["CORE-2"],
-    minViews: 20,
+  // A group short of the views asked for is no pass.
+  expect(judgeGroup(group({ views: 5 }), 20)).toEqual({
+    line: "UNKNOWN issue=CORE-1: 5 views",
+    verdict: "UNKNOWN",
   });
-  expect(short?.verdict).toBe("UNKNOWN");
-  expect(missing).toMatchObject({ group: "issue=CORE-2", verdict: "UNKNOWN", views: 0 });
 });
