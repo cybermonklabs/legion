@@ -62,6 +62,7 @@ import {
   BACKLOG_COHORT_LIMIT,
   BACKLOG_FIGURES,
   type BacklogCohort,
+  BLOCK_INDEX_WINDOW_BATCH,
   type BootCohort,
   BUDGET_DEBT,
   beginAttempt,
@@ -73,6 +74,7 @@ import {
   browserDeleteUpdate,
   browserParagraphUpdate,
   budgetRate,
+  CLAIMS_HOLD,
   COLD_KEPT_FRACTION,
   COLD_RESET_LIMITS,
   COLD_TARGETS,
@@ -109,6 +111,7 @@ import {
   commentListRequired,
   commentListSpeedSummary,
   commentListUnwarmed,
+  commitDriveSpec,
   commitWrote,
   completionProbe,
   confirmCohort,
@@ -161,6 +164,8 @@ import {
   MAIN_WAITS_REFUSAL,
   MAIN_WAITS_TRY_SITES,
   MEANING_CASE_IDS,
+  MEANING_DEFAULT_HOLD,
+  MEANING_HOLDS,
   MEANING_ONLY_SITES,
   MEANING_WINDOW_MIN_BLOCKS,
   type MeaningCatalog,
@@ -182,6 +187,7 @@ import {
   OWED_TEXT_DIGEST,
   OWED_TEXT_HASH,
   OWED_THROTTLE_STAGE,
+  OWED_TITLE_STAGE,
   OWNER_REPAIR_LINE,
   type OwnerSource,
   observationHealth,
@@ -307,6 +313,7 @@ import {
   uncoveredMs,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
+  WINDOWS_OWED,
   WITNESS_LOG_PREFIX,
   WITNESS_READ_BYTES,
   type WindowRow,
@@ -315,6 +322,7 @@ import {
   type WriterDrive,
   waitProblems,
   watchProtectedRead,
+  windowBacklogState,
   windowErrors,
   windowInvocations,
   windowOwnerId,
@@ -16481,6 +16489,9 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // Three fill try drives, each a 120 s reach, a 6 s hold and a 200 s wait for its row's copy
   // (978); the claim, owed and coverage drives, each its reach (120, 120, 780 s), a 6 s hold, its
   // writer's bound (10, 200, 780 s) and the commit's 200 s for the work to come through (2,628);
+  // the commit's and the attach's drives, each its reach (120, 65 s), a 6 s hold, its writer's
+  // bound (200, 65 s) and the commit's 200 s (862), with the attach's 120 s POST and B7's cold
+  // reset (420);
   // the renewal, retry and owed-retry drives, each three stagings of two budget waits (150, 45,
   // 45 s) with their claim's 30 s and 15 s past the call, a 6 s hold and a 125 s claim, then its
   // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
@@ -16489,7 +16500,7 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // span, within which B7 runs, the longest writer's 780 s bound past it and the commit's 200 s
   // (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385); and
   // 30 statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(19145);
+  expect(bounds.meaning_cases_s).toBe(20427);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -20773,14 +20784,14 @@ test("R15 3: each refusal's debt is captured as its own site's token and judged 
   expect(written("window-write", commentWindows)).toContain(
     "(s.windows_owed_at is null or s.windows_owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true"
   );
-  expect(token("retry")).toContain("'attempts', e.attempt_count, 'next', e.next_attempt_at");
-  expect(written("retry")).toContain(
-    "e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next"
+  expect(token("retry")).toContain(
+    "'attempts', coalesce((select c.attempt_count from public.embeddings_claims c where c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash), e.attempt_count)"
   );
+  expect(written("retry")).toContain("c.content_hash = t.hash and c.attempt_count > t.attempts");
   // The undo control: round 14 read eventual completion, the copy in meaning_vectors, for every site.
   expect(written("retry")).not.toContain("meaning_vectors");
-  expect(written("renew")).toContain(
-    "e.embedded_hash is distinct from e.content_hash and not e.dead and e.next_attempt_at > t.next"
+  expect(written("renewal")).toContain(
+    "c.content_hash = t.hash and c.claimer = t.claimer and c.claimed_until > t.until"
   );
   expect(token("owed", "issue/A-1")).toContain("json_build_object('owed_at', o.owed_at)");
   expect(written("owed", "issue/A-1")).not.toContain("embedded_at");
@@ -20952,17 +20963,18 @@ test("R14b: each writer's staged drive takes its target's lock and stages its de
     reach_s: 780,
   });
   expect(renewDriveSpec(row)).toMatchObject({
-    site: "renew",
+    site: "renewal",
     hold_after_claim: true,
     claimed: ROW_CLAIMED,
     digest: null,
     wait_s: 150,
+    hold: { take: CLAIMS_HOLD, args: [] },
   });
-  expect(renewDriveSpec(row).hold.take).toContain("for share");
   expect(retryDriveSpec(row)).toMatchObject({
     site: "retry",
     hold_after_claim: true,
     wait_s: 45,
+    hold: { take: CLAIMS_HOLD, args: [] },
     digest: ROW_TEXT_DIGEST,
   });
   expect(owedRetryDriveSpec("A-1")).toMatchObject({
@@ -21086,7 +21098,7 @@ bun() {
       ;;
     inputs) printf '{}\\n' ;;
     capture) printf 'capture %s\\n' "$3" >>"$record" ;;
-    key-fill-drive | fills | preflight | post-window-bounds) printf '%s\\n' "$2" >>"$record" ;;
+    key-fill-drive | fills | preflight | post-window-bounds | window-backlog) printf '%s\\n' "$2" >>"$record" ;;
     lock-waits)
       while [[ "$1" != --witness-sites ]]; do shift; done
       printf 'lock-waits %s\\n' "$2" >>"$record"
@@ -21181,6 +21193,7 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "capture install",
     "post-window-bounds",
     "reboot measured",
+    "window-backlog",
     "timeout 2700s",
     "lock-waits meaning-owner-window-write,meaning-task-progress-try",
     "psql pg_buffercache",
@@ -21315,7 +21328,7 @@ test("R16 1: a universal debt read fails each row whose success predicate is not
   );
   // A "some" read counts only a row whose predicate is true: a null one is no transition.
   expect(written("retry")).toContain(
-    "where e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next) as ok"
+    "where exists (select 1 from public.embeddings_claims c where c.kind = e.kind and c.id = e.id and c.content_hash = t.hash and c.attempt_count > t.attempts)) as ok"
   );
   const probe = (completionProbe("commit", "issue/A-1", 7)?.sql ?? "").replace(/\s+/g, " ");
   expect(probe).toContain("e.embedded_hash is not distinct from e.content_hash");
@@ -21702,15 +21715,18 @@ test("R16 9: a meaning-only drive's lock-wait sites are the window write's and t
 test("R16 10: a throttled drive writes its target a unique text, arms the stub for that text alone before the claim, and counts its refusal only where the stub logged that very arm consumed", () => {
   const row = { kind: "comment_block", id: "c-1#0" };
   // The undo control: round 15 made the row pending at a random hash over its own text.
-  expect(retryDriveSpec(row)).toMatchObject({ stage: THROTTLE_ROW_STAGE, digest: ROW_TEXT_DIGEST });
+  expect(retryDriveSpec(row)).toMatchObject({
+    stage: [THROTTLE_ROW_STAGE],
+    digest: ROW_TEXT_DIGEST,
+  });
   expect(THROTTLE_ROW_STAGE).toContain(
     "set text_snapshot = $3, content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')"
   );
   expect(owedRetryDriveSpec("A-1")).toMatchObject({
-    stage: OWED_THROTTLE_STAGE,
+    stage: [OWED_TITLE_STAGE, OWED_THROTTLE_STAGE],
     digest: OWED_TEXT_DIGEST,
   });
-  expect(OWED_THROTTLE_STAGE).toContain("update public.issues set title = $2 where key = $1");
+  expect(OWED_TITLE_STAGE).toBe("update public.issues set title = $2 where key = $1");
   expect(renewDriveSpec(row).digest).toBeNull();
   const text = throttleText("meaning-retry-try", "comment_block/c-1", 1, 5);
   expect(text).toBe(
@@ -26085,5 +26101,106 @@ test("MH10: every meaning case with a bound is judged on its own cold reset and 
   expect(reset).toBeLessThan(drive.indexOf("    writing = true;\n"));
   expect(drive).toMatch(
     /return coldJudged\(\s*\{ \.\.\.judged, witness: \{ \.\.\.\(judged\.witness as object\), cold: cold\.record \} \},\s*\[cold\],\s*caseStorage\(\[windowReads\(transactions\)\], floorMs\)\s*\);/
+  );
+});
+
+test("MH11: the owed retry's stage changes the title in a statement of its own and then settles the row at a hash of the unique text, in one transaction, so the title's trigger cannot leave the row pending at the owed text and the owed claim claims the issue", () => {
+  // The undo control: round 19 changed the title in the settle's own statement, whose AFTER
+  // trigger then made the row pending at the owed text's hash, and the owed claim cleared the row.
+  expect(owedRetryDriveSpec("A-1").stage).toEqual([OWED_TITLE_STAGE, OWED_THROTTLE_STAGE]);
+  expect(OWED_THROTTLE_STAGE).not.toContain("update public.issues");
+  expect(OWED_THROTTLE_STAGE).toContain(
+    "update public.embeddings set content_hash = md5($2), embedded_hash = md5($2)"
+  );
+  const script = readFileSync(SCRIPT, "utf8");
+  const drive = script.slice(script.indexOf("async function budgetDrive("));
+  expect(drive).toMatch(
+    /await sessions\.stage\.unsafe\("begin"\);\s*try \{\s*for \(const statement of spec\.stage\) await sessions\.stage\.unsafe\(statement, stageArgs\);\s*await sessions\.stage\.unsafe\("commit"\);/
+  );
+});
+
+test("MH12: the renewal and the retry are refused by the claims table held, the one lock their skip-locked updates log a refusal of, under the server's own site names; their claim, debt and write are read from embeddings_claims", () => {
+  expect(MAIN_WAITS_TRY_SITES).toContain("renewal");
+  expect(MAIN_WAITS_TRY_SITES).not.toContain("renew");
+  expect(WRITER_BOUNDS.renewal.bound_s).toBe(65);
+  const row = { kind: "comment_block", id: "c-1#0" };
+  expect(CLAIMS_HOLD).toBe("lock table public.embeddings_claims in share mode");
+  // The undo control: round 19 held the row FOR SHARE, which the claims' FOR UPDATE SKIP LOCKED
+  // skips with no line, and read the claim from embeddings.next_attempt_at, which no claim moves.
+  expect(renewDriveSpec(row).hold).toEqual({ take: CLAIMS_HOLD, args: [] });
+  expect(retryDriveSpec(row).hold).toEqual({ take: CLAIMS_HOLD, args: [] });
+  expect(ROW_CLAIMED).toContain(
+    "join public.embeddings_claims c on c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash"
+  );
+  expect(ROW_CLAIMED).toContain("c.claimed_until > now() + interval '1 minute'");
+  expect(ROW_CLAIMED).not.toContain("e.next_attempt_at");
+  const token = (site: string) =>
+    (debtTokenRead(site, "comment_block/c-1")?.sql ?? "").replace(/\s+/g, " ");
+  expect(token("renewal")).toContain(
+    "'claimer', (select c.claimer from public.embeddings_claims c"
+  );
+  expect(token("renewal")).toBe(token("retry"));
+});
+
+test("MH13: the commit and the attach each get a staged drive: the commit under its owner's key on a row made pending, the attach on a project made under the attach key and refused by the default partition held, since the key alone refuses with no line", () => {
+  const row = { kind: "comment_block", id: "c-1#0" };
+  expect(commitDriveSpec(row)).toMatchObject({
+    id: "meaning-commit-try",
+    site: "commit",
+    owner: "comment_block/c-1",
+    args: ["comment_block", "c-1#0"],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: ["comment_block/c-1"] },
+    stage_first: false,
+    row: "c-1#0",
+  });
+  expect(commitDriveSpec(row).stage).toContain("pending_since = now(), next_attempt_at = now()");
+  expect(MEANING_DEFAULT_HOLD).toBe(
+    "lock table only public.meaning_vectors_default in access share mode"
+  );
+  const script = readFileSync(SCRIPT, "utf8");
+  const attach = script.slice(script.indexOf("async function attachTryDrive("));
+  const body = attach.slice(0, attach.indexOf("\n}\n"));
+  // The undo control: round 19 had no drive of either writer, so a meaning-only run saw neither
+  // refused.
+  expect(body.indexOf("pg_advisory_lock(")).toBeLessThan(body.indexOf('"/api/v1/projects"'));
+  expect(body.indexOf('"/api/v1/projects"')).toBeLessThan(
+    body.indexOf("await holder.unsafe(MEANING_DEFAULT_HOLD);")
+  );
+  expect(body.indexOf("await holder.unsafe(MEANING_DEFAULT_HOLD);")).toBeLessThan(
+    body.indexOf("pg_advisory_unlock(")
+  );
+  const runs = script.slice(script.indexOf("const writerRuns: [TrySite"));
+  const list = runs.slice(0, runs.indexOf("];\n"));
+  expect(list).toContain("commitDriveSpec(await settledRow(false))");
+  expect(list).toContain(
+    '["attach", async () => attachTryDrive(sessionsOf, keyHolder, serverLogs, url, bearer)]'
+  );
+});
+
+test("MH14: a meaning-only drive waits for the block-index window arm to drain the backlog the boot left, as long as it drains, and gives up, naming the stall, once it has drained nothing for a census reach", () => {
+  expect(BLOCK_INDEX_WINDOW_BATCH).toBe(200);
+  const s = (atS: number, owed: number) => ({ at_us: atS * 1_000_000, owed });
+  expect(windowBacklogState([], 900)).toBe("draining");
+  expect(windowBacklogState([s(0, 8000), s(5, 7800)], 900)).toBe("draining");
+  expect(windowBacklogState([s(0, 8000), s(5, 200)], 900)).toBe("drained");
+  // The backlog may stand still between ticks; only a census reach with no new least stalls.
+  expect(windowBacklogState([s(0, 8000), s(10, 7800), s(909, 7800)], 900)).toBe("draining");
+  expect(windowBacklogState([s(0, 8000), s(10, 7800), s(910, 7900)], 900)).toBe("stalled");
+  // Each item kind is counted as the arm's own read selects it.
+  for (const [state, blocks, item] of [
+    ["comment_block_state", "comment_blocks", "comment_id"],
+    ["message_block_state", "message_blocks", "message_id"],
+    ["ask_block_state", "ask_blocks", "ask_id"],
+  ])
+    expect(WINDOWS_OWED.replace(/\s+/g, " ")).toContain(
+      `(select count(*) from public.${state} s where s.windows_owed_at is not null and (s.body_sha256 is not null or exists (select 1 from public.${blocks} b where b.${item} = s.${item} and b.position is not null)))`
+    );
+  const shell = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const only = shell.slice(shell.indexOf("st_meaning_only() {"));
+  expect(only.indexOf('bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN')).toBeGreaterThan(
+    only.indexOf("st_reboot measured")
+  );
+  expect(only.indexOf('bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN')).toBeLessThan(
+    only.indexOf("st_lock_wait_phase")
   );
 });

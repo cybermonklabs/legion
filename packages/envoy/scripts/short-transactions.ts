@@ -185,6 +185,7 @@ function main(argv: string[]): Promise<number> {
     "lock-wait-budget": runLockWaitBudget,
     "post-window-bounds": runPostWindowBounds,
     "post-window-storage": runPostWindowStorage,
+    "window-backlog": runWindowBacklog,
     "comment-list-speed": runCommentListSpeed,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
@@ -5080,7 +5081,7 @@ export const MAIN_WAITS_TRY_SITES = [
   "window-write",
   "project-key-fill",
   "retry",
-  "renew",
+  "renewal",
   "task-progress",
 ] as const;
 
@@ -12794,17 +12795,18 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
 /**
  * meaningCasesLimitS bounds meaning-cases whole, in seconds: the three fill try drives, each the
  * server's reach, a hold past it, the wait for its row's copy and its log's settling reads; the
- * three held writer drives (writerTryDrive: the claim, the owed write and coverage), each its
- * reach, a hold past it, its writer's bound for the write and the queue's commit's for the work
+ * five held writer drives (writerTryDrive: the claim, the commit, the owed write and coverage;
+ * attachTryDrive: the attach, its reach its partition pass's bound, with its project's POST), each
+ * its reach, a hold past it, its writer's bound for the write and the queue's commit's for the work
  * to come through; the three budget drives (budgetDrive: the renewal, the retry and the owed
  * retry), each BUDGET_ATTEMPTS stagings of two budget waits with their claim's 30 s, a hold, and
  * a claim's lapse between, then its writer's bound and the commit's; B1's span with one kind's
  * cold reset and settling reads past it; B2's copy and graph build, each under its own bound, its
  * cold reset, its PATCH and the wait for its write; B6's cold reset and span; B3's cold reset and
- * span; B5's span (B7 runs beside it, within it) with the longest writer's bound past it and the
- * commit's for the last write to come through; for each of the eleven statement logs, its open's
- * and its close's reload of 10 s and its settling reads; and 30 statement bounds of slack for the
- * reads and writes between them.
+ * span; B5's span (B7 runs beside it, within it) with the longest writer's bound past it, B7's
+ * cold reset, and the commit's for the last write to come through; for each of the eleven statement
+ * logs, its open's and its close's reload of 10 s and its settling reads; and 30 statement bounds
+ * of slack for the reads and writes between them.
  */
 export function meaningCasesLimitS(): number {
   const statement = MEANING_STATEMENT_LIMIT_S;
@@ -12825,7 +12827,11 @@ export function meaningCasesLimitS(): number {
     held(MEANING_REACH_S, "claim") +
     held(MEANING_REACH_S, "owed") +
     held(WRITER_BOUNDS.coverage.bound_s, "coverage") +
-    budget(RENEW_WAIT_S, "renew") +
+    held(MEANING_REACH_S, "commit") +
+    held(WRITER_BOUNDS.attach.bound_s, "attach") +
+    request +
+    cold +
+    budget(RENEW_WAIT_S, "renewal") +
     budget(BUDGET_WAIT_S, "retry") +
     budget(BUDGET_WAIT_S, "owed-retry") +
     MEANING_FILL_SPAN_S +
@@ -26486,6 +26492,102 @@ async function runPostWindowStorage(flags: Flags): Promise<number> {
   return 0;
 }
 
+// --- the boot's block-index window backlog (meaning-only) ------------------------------------------
+
+/** The block-index tick's window budget a pass (blockIndexWindowBatch, docs/block_index.go:40). */
+export const BLOCK_INDEX_WINDOW_BATCH = 200;
+
+/**
+ * The read of how many owners the block-index tick's window arm owes windows: each item kind's
+ * marked state rows as its own read selects them (refs.itemsOwedWindowsQuery: windows_owed_at set,
+ * and a body hash or a placed block), and the documents' marked versions.
+ */
+export const WINDOWS_OWED = `select
+    (select count(*) from public.comment_block_state s where s.windows_owed_at is not null
+       and (s.body_sha256 is not null or exists (select 1 from public.comment_blocks b
+              where b.comment_id = s.comment_id and b.position is not null)))
+  + (select count(*) from public.message_block_state s where s.windows_owed_at is not null
+       and (s.body_sha256 is not null or exists (select 1 from public.message_blocks b
+              where b.message_id = s.message_id and b.position is not null)))
+  + (select count(*) from public.ask_block_state s where s.windows_owed_at is not null
+       and (s.body_sha256 is not null or exists (select 1 from public.ask_blocks b
+              where b.ask_id = s.ask_id and b.position is not null)))
+  + (select count(*) from public.document_block_versions v where v.windows_owed_at is not null)
+  as owed`;
+
+/** One read of the window arm's backlog (WINDOWS_OWED) and when it was made. */
+export interface WindowBacklogSample {
+  at_us: number;
+  owed: number;
+}
+
+/**
+ * windowBacklogState is how the window arm's backlog stands over its reads: drained once the last
+ * read owes no more than one tick's window budget (BLOCK_INDEX_WINDOW_BATCH), so the next tick
+ * reaches every owner; stalled once the least it has owed has not fallen for stallS, the arm then
+ * draining nothing; draining otherwise. The arm walks its owners in id order, a budget a tick, so
+ * an owner written now waits for one walk of the backlog ahead of it: bounded by the backlog, which
+ * a stall alone would make endless.
+ */
+export function windowBacklogState(
+  samples: WindowBacklogSample[],
+  stallS: number
+): "drained" | "draining" | "stalled" {
+  const last = samples.at(-1);
+  if (last === undefined) return "draining";
+  if (last.owed <= BLOCK_INDEX_WINDOW_BATCH) return "drained";
+  const least = Math.min(...samples.map((one) => one.owed));
+  const reached = samples.find((one) => one.owed === least) ?? last;
+  return last.at_us - reached.at_us >= stallS * 1_000_000 ? "stalled" : "draining";
+}
+
+/** How often window-backlog reads the arm's backlog. */
+const WINDOW_BACKLOG_POLL_MS = 5000;
+
+/**
+ * runWindowBacklog waits, before a meaning-only drive's lock-wait sites, for the block-index
+ * tick's window arm to drain the backlog the boot left (windowBacklogState, every
+ * WINDOW_BACKLOG_POLL_MS): the window-write site's own comment waits a whole walk of that backlog,
+ * past the site's reach. It gives up once the arm drained nothing for a census reach
+ * (LOCK_PLAN.census_reach_limit_s), the stall named. It writes its reads and verdict to --out and
+ * exits 0 whatever it found: the site judges its own reach.
+ */
+async function runWindowBacklog(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--admin-env", "--out"]);
+  const sql = connect(parseConninfo(secretFrom(flags, "--admin-env")));
+  const out = required(flags, "--out");
+  const stallS = LOCK_PLAN.census_reach_limit_s;
+  const samples: WindowBacklogSample[] = [];
+  const startedUs = nowMicros();
+  try {
+    for (;;) {
+      const rows: { owed: number }[] = await sql.unsafe(WINDOWS_OWED);
+      samples.push({ at_us: nowMicros(), owed: Number(rows[0]?.owed ?? 0) });
+      const state = windowBacklogState(samples, stallS);
+      if (state !== "draining") {
+        writeFileSync(
+          out,
+          canonical({
+            verdict: state,
+            batch: BLOCK_INDEX_WINDOW_BATCH,
+            stall_s: stallS,
+            started_us: startedUs,
+            ended_us: nowMicros(),
+            samples,
+          })
+        );
+        console.log(
+          `window backlog: ${state}, ${samples.at(-1)?.owed ?? 0} owners owed windows after ${Math.round((nowMicros() - startedUs) / 1_000_000)} s`
+        );
+        return 0;
+      }
+      await Bun.sleep(WINDOW_BACKLOG_POLL_MS);
+    }
+  } finally {
+    await sql.close();
+  }
+}
+
 // --- comment-list read speed -----------------------------------------------------------------------
 
 /**
@@ -29461,10 +29563,10 @@ export const WRITER_BOUNDS: Record<TrySite, WriterBound> = {
     "a stalled batch pauses embeddingProjectKeyStalledPause, 1 s, and reads the refused row again (store/embedding_project_key_fill.go:271-279, 301); one batch of 200 rows, about a second (store/embedding_project_key_fill.go:48)"
   ),
   retry: QUEUE_CLAIMED_BOUND,
-  renew: writerBound(
+  renewal: writerBound(
     60,
     5,
-    "a claim is renewed every renewClaimInterval, a minute, through a wait (embedqueue/claim.go:199, 425-433); one renewal, statementDeadline (embedqueue/claim.go:52)"
+    "a claim is renewed every renewClaimInterval, a minute, through a wait (embedqueue/claim.go:269, 313-321, 498); one renewal, its transactionBound, 4.5 s (embedqueue/claim.go:68, 341-360)"
   ),
   "task-progress": writerBound(
     60,
@@ -30486,9 +30588,6 @@ function ownerOf(row: { kind: string; id: string }): string {
   return `${row.kind}/${row.id.split("#")[0]}`;
 }
 
-/** A row of embeddings FOR SHARE, as an owner repair of a build before 20261215120225 holds it. */
-const ROW_SHARE_HOLD = "select 1 from public.embeddings where kind = $1 and id = $2 for share";
-
 /**
  * A row made pending again at a new content_hash, due now: the queue claims it and embeds its text
  * (embedqueue/queue.go:1099-1151), and a commit is matched by that hash.
@@ -30552,6 +30651,28 @@ export function owedDriveSpec(issue: string): WriterDriveSpec {
     hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
     stage_first: false,
     reach_s: MEANING_REACH_S,
+  };
+}
+
+/**
+ * commitDriveSpec drives the queue's commit (commitEmbeddings, embedqueue/queue.go:1488-1533,
+ * logged at 1514): the stage makes a row of a meaning kind that holds a vector pending at a new
+ * hash (PENDING_STAGE) once the holder holds the owner's key; the queue claims it with no key try,
+ * since it has a text to embed, and its commit, which tries the key for such a row
+ * (store.MeaningVectorOwnerTry), meets the hold and leaves the row to its claim.
+ */
+export function commitDriveSpec(row: { kind: string; id: string }): WriterDriveSpec {
+  const owner = ownerOf(row);
+  return {
+    id: "meaning-commit-try",
+    site: "commit",
+    owner,
+    stage: PENDING_STAGE,
+    args: [row.kind, row.id],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
+    stage_first: false,
+    reach_s: MEANING_REACH_S,
+    row: row.id,
   };
 }
 
@@ -30737,6 +30858,107 @@ async function writerTryDrive(
 }
 
 /**
+ * The meaning vectors' default partition held as a reader of it holds it: the attach takes it
+ * ACCESS EXCLUSIVE NOWAIT (store.attachMeaningVectorPartitionInTx, meaning_vectors_partitions.go:
+ * 209-211), which refuses at once and logs (EnsureMeaningVectorPartitions, :107-108), where the
+ * attach key held refuses silently (:197-205).
+ */
+export const MEANING_DEFAULT_HOLD =
+  "lock table only public.meaning_vectors_default in access share mode";
+
+/**
+ * attachTryDrive drives the partition attach (EnsureMeaningVectorPartitions): it makes a project
+ * through the server (POST /api/v1/projects) under the attach key (MEANING_ATTACH_KEY), so no
+ * attach pass takes the project before the hold; the holder holds the default partition
+ * (MEANING_DEFAULT_HOLD) and the key is let go, so the next pass's attach of the project is
+ * refused. At the first refusal naming the project the drive captures its debt (readToken), holds
+ * past 5 s, lets go, and follows the project to its partition (afterRelease).
+ */
+async function attachTryDrive(
+  sessions: DriveSessions,
+  keyHolder: SQL,
+  serverLogs: string,
+  url: string,
+  bearer: Parameters<typeof call>[3]
+): Promise<WriterDrive> {
+  const { holder, watch } = sessions;
+  const refusalsOf = logRefusals(serverLogs);
+  let keyed = false;
+  let held = false;
+  try {
+    await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
+    keyed = true;
+    const project = `ST${Date.now().toString(36).toUpperCase().slice(-8)}`;
+    const known: { login: string }[] = await watch`
+      select (select default_assignee from public.projects order by key limit 1) as login`;
+    const created = await call(url, "POST", "/api/v1/projects", bearer, {
+      key: project,
+      name: `Short transactions attach try ${project}`,
+      default_assignee: known[0]?.login ?? "",
+      actor: actor(LOCK_WAIT_SESSION),
+    });
+    if (created.status !== 201)
+      throw new Error(
+        `the project's POST answered ${created.status}: ${created.text.slice(0, 200)}`
+      );
+    await holder.unsafe("begin");
+    held = true;
+    await holder.unsafe(MEANING_DEFAULT_HOLD);
+    const heldFromUs = nowMicros();
+    await keyHolder`select pg_advisory_unlock(${MEANING_ATTACH_KEY}::bigint)`;
+    keyed = false;
+    const refusals: TryRefusal[] = [];
+    let reachedUs: number | null = null;
+    let token: string | null = null;
+    for (;;) {
+      refusals.push(
+        ...refusalsOf().filter(
+          (one) => one.site === "attach" && one.owner === project && one.at_us >= heldFromUs
+        )
+      );
+      const first = refusals[0];
+      if (reachedUs === null && first !== undefined) {
+        reachedUs = first.at_us;
+        token = await readToken(watch, "attach", project);
+      }
+      const until =
+        reachedUs === null
+          ? heldFromUs + WRITER_BOUNDS.attach.bound_s * 1_000_000
+          : reachedUs + MEANING_HOLD_MS * 1000;
+      if (nowMicros() >= until) break;
+      await Bun.sleep(100);
+    }
+    await holder.unsafe("rollback");
+    held = false;
+    const heldToUs = nowMicros();
+    const after =
+      reachedUs === null || token === null
+        ? { written_us: null, completed_us: null }
+        : await afterRelease(watch, "attach", project, token, reachedUs, heldToUs);
+    return {
+      id: "meaning-attach-try",
+      site: "attach",
+      owner: project,
+      held_us: { from: heldFromUs, to: heldToUs },
+      reached_us: reachedUs,
+      refusals,
+      token,
+      ...after,
+      observed_us: nowMicros(),
+      attempts: 1,
+      throttle_arms: [],
+      unstaged: null,
+    };
+  } finally {
+    if (held) await holder.unsafe("rollback").catch(() => undefined);
+    if (keyed)
+      await keyHolder`select pg_advisory_unlock(${MEANING_ATTACH_KEY}::bigint)`.catch(
+        () => undefined
+      );
+  }
+}
+
+/**
  * budgetRate is the queue's background token budget's refill, in estimated tokens a second:
  * BackgroundTokensPerMinute, two thirds of DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
  * (embed/azure.go:135), over a minute (reserveTokens, embedqueue/claim.go:395-411).
@@ -30756,14 +30978,17 @@ export const BUDGET_DEBT = `update public.embeddings_rate_limit
   returning (extract(epoch from now()) * 1e6)::float8 as at_us`;
 
 /**
- * The reads of when the queue claimed a budget drive's target, in microseconds: a scan's claim
- * pushes a pending row's next_attempt_at, and the owed claim an owed issue's, claimWindow, 2
- * minutes, past the claim (embedqueue/queue.go:1148, 1024), which nothing else pushes it that far.
+ * The reads of when the queue claimed a budget drive's target, in microseconds: a scan's claim of
+ * a pending row writes the row's claim in embeddings_claims, held claimWindow, 2 minutes, past
+ * the claim, at the text it read (embedqueue/queue.go:1256-1272), and the owed claim pushes an owed
+ * issue's next_attempt_at as far (queue.go:1150); nothing else holds either that far, but a
+ * renewal, which moves claimed_until as far from its own moment.
  */
-export const ROW_CLAIMED = `select (extract(epoch from e.next_attempt_at - interval '2 minutes') * 1e6)::float8 as at_us
+export const ROW_CLAIMED = `select (extract(epoch from c.claimed_until - interval '2 minutes') * 1e6)::float8 as at_us
   from public.embeddings e
+  join public.embeddings_claims c on c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash
   where e.kind = $1 and e.id = $2 and e.embedded_hash is distinct from e.content_hash
-    and e.next_attempt_at > now() + interval '1 minute'`;
+    and c.claimed_until > now() + interval '1 minute'`;
 export const OWED_CLAIMED = `select (extract(epoch from o.next_attempt_at - interval '2 minutes') * 1e6)::float8 as at_us
   from public.embeddings_issue_owed o
   where o.issue_key = $1 and o.next_attempt_at > now() + interval '1 minute'`;
@@ -30899,19 +31124,20 @@ export function throttleText(id: string, owner: string, attempt: number, nonce: 
 
 /**
  * BudgetDriveSpec is a staged drive of a writer that runs only while its batch is claimed and
- * waiting: the renewal (renew), and the retries the stub's armed throttle reaches (retry,
- * owed-retry). Its target is a pending row or an owed issue: the stage makes it due (a throttled
- * one's stage also writes the target's unique text, throttleText, its last argument), claimed
- * reads its claim (ROW_CLAIMED, OWED_CLAIMED) and digest the SHA-256 of the text its call carries
- * (ROW_TEXT_DIGEST, OWED_TEXT_DIGEST; null for the renewal, which is not throttled), each with
- * target_args, and the holder takes its lock once the claim is read (the row FOR SHARE) or before
- * the stage (the owner's key); wait_s is how long the claimed batch waits on the token budget.
+ * waiting: the renewal, and the retries the stub's armed throttle reaches (retry, owed-retry). Its
+ * target is a pending row or an owed issue: the stage's statements, run in order in one
+ * transaction, make it due (a throttled one's also write the target's unique text, throttleText,
+ * their last argument), claimed reads its claim (ROW_CLAIMED, OWED_CLAIMED) and digest the SHA-256
+ * of the text its call carries (ROW_TEXT_DIGEST, OWED_TEXT_DIGEST; null for the renewal, which is
+ * not throttled), each with target_args, and the holder takes its lock once the claim is read (the
+ * claims table, CLAIMS_HOLD) or before the stage (the owner's key); wait_s is how long the claimed
+ * batch waits on the token budget.
  */
 export interface BudgetDriveSpec {
   id: string;
-  site: "renew" | "retry" | "owed-retry";
+  site: "renewal" | "retry" | "owed-retry";
   owner: string;
-  stage: string;
+  stage: string[];
   claimed: string;
   digest: string | null;
   target_args: string[];
@@ -30932,39 +31158,55 @@ export const THROTTLE_ROW_STAGE = `update public.embeddings
   where kind = $1 and id = $2`;
 
 /**
- * OWED_STAGE for issue $1 with its title made unique ($2) in the same statement, so the owed claim
- * builds a text no other issue's call carries. The holder holds the issue's owner key meanwhile,
- * so the title's own enqueue trigger records the issue owed rather than making its row pending.
+ * Issue $1's title made unique ($2), in a statement of its own: the title's AFTER trigger
+ * (issues_embeddings_enqueue, migration 0073) calls embeddings_enqueue at the statement's end,
+ * which makes the issue's row pending at the new text's hash, so OWED_THROTTLE_STAGE must come
+ * after it to leave the row settled at a hash of its own.
  */
-export const OWED_THROTTLE_STAGE = `with titled as (
-    update public.issues set title = $2 where key = $1 returning 1),
-  settled as (
-    update public.embeddings set content_hash = s.hash, embedded_hash = s.hash
-    from (select md5(clock_timestamp()::text || random()::text) as hash) s
+export const OWED_TITLE_STAGE = "update public.issues set title = $2 where key = $1";
+
+/**
+ * OWED_STAGE for issue $1 after its title was made unique ($2, OWED_TITLE_STAGE): its row settled
+ * at md5($2), a hash no text of the issue has (a content_hash is a sha256), so the owed claim
+ * builds a text no other issue's call carries and, its row holding another hash, claims it
+ * rather than deleting the owed row (embedqueue/queue.go:1143-1153).
+ */
+export const OWED_THROTTLE_STAGE = `with settled as (
+    update public.embeddings set content_hash = md5($2), embedded_hash = md5($2)
     where kind = 'issue' and id = $1 returning 1)
   insert into public.embeddings_issue_owed (issue_key, owed_at, next_attempt_at)
-  select $1, now(), now() from (select count(*) from settled, titled) n
+  select $1, now(), now() from (select count(*) from settled) n
   on conflict (issue_key) do update
     set owed_at = greatest(excluded.owed_at, embeddings_issue_owed.owed_at + interval '1 microsecond'),
         next_attempt_at = excluded.next_attempt_at`;
 
 /**
- * renewDriveSpec drives the renewal (embedqueue/claim.go:265-303, logged at 303): a batch waits
- * RENEW_WAIT_S out on the token budget and renews its claim every renewClaimInterval through the
- * wait (claim.go:191-199, 425-433); the holder holds the claimed row FOR SHARE, which the
- * renewal's FOR UPDATE SKIP LOCKED leaves (heldRows, embedqueue/queue.go:1800-1807), through one
- * renewal, and lets go while the batch still waits, before the next.
+ * The claims table held as a migration altering it would hold it: the renewal's and the retry's
+ * update of a claim (embedqueue/claim.go:384-391, queue.go:1954-1968) take each claim FOR UPDATE
+ * SKIP LOCKED, so a held claim row is skipped with no line, and the one lock either can be
+ * refused, and logs (warnRolledBackRows, claim.go:248-258), is the table's own, under its 1 ms
+ * lock_timeout. It refuses every claim, commit and death of the queue while held, each logged for
+ * its own owner, which no staged drive but its own follows.
+ */
+export const CLAIMS_HOLD = "lock table public.embeddings_claims in share mode";
+
+/**
+ * renewDriveSpec drives the renewal (claimRenewal.renew, embedqueue/claim.go:313-321, logged at
+ * 248-258): a batch waits RENEW_WAIT_S out on the token budget and renews its claim every
+ * renewClaimInterval through the wait (claim.go:269, 498); the holder holds the claims table
+ * (CLAIMS_HOLD), which refuses the renewal's update, through one renewal, and lets go while the
+ * batch still waits, before the next.
  */
 export function renewDriveSpec(row: { kind: string; id: string }): BudgetDriveSpec {
   return {
     id: "meaning-renew-try",
-    site: "renew",
+    site: "renewal",
     owner: ownerOf(row),
-    stage: PENDING_STAGE,
+    stage: [PENDING_STAGE],
     claimed: ROW_CLAIMED,
     digest: null,
     target_args: [row.kind, row.id],
-    hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
+    hold: { take: CLAIMS_HOLD, args: [] },
     hold_after_claim: true,
     wait_s: RENEW_WAIT_S,
     row: row.id,
@@ -30972,21 +31214,21 @@ export function renewDriveSpec(row: { kind: string; id: string }): BudgetDriveSp
 }
 
 /**
- * retryDriveSpec drives the retry of a pending row (embedqueue/queue.go:1754-1798, logged at
- * 1787): the row is made pending at its own unique text (THROTTLE_ROW_STAGE), the claimed batch's
- * call meets the stub's throttle armed for that text (handleGroupFailure, queue.go:629-631), and the
- * retry's FOR UPDATE SKIP LOCKED leaves the row the holder holds FOR SHARE.
+ * retryDriveSpec drives the retry of a pending row (retryPending, embedqueue/queue.go:1907-1947,
+ * logged at 1915): the row is made pending at its own unique text (THROTTLE_ROW_STAGE), the
+ * claimed batch's call meets the stub's throttle armed for that text, and the retry's update of
+ * its claim meets the held claims table (CLAIMS_HOLD).
  */
 export function retryDriveSpec(row: { kind: string; id: string }): BudgetDriveSpec {
   return {
     id: "meaning-retry-try",
     site: "retry",
     owner: ownerOf(row),
-    stage: THROTTLE_ROW_STAGE,
+    stage: [THROTTLE_ROW_STAGE],
     claimed: ROW_CLAIMED,
     digest: ROW_TEXT_DIGEST,
     target_args: [row.kind, row.id],
-    hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
+    hold: { take: CLAIMS_HOLD, args: [] },
     hold_after_claim: true,
     wait_s: BUDGET_WAIT_S,
     row: row.id,
@@ -30994,10 +31236,10 @@ export function retryDriveSpec(row: { kind: string; id: string }): BudgetDriveSp
 }
 
 /**
- * owedRetryDriveSpec drives the retry of an owed issue (embedqueue/queue.go:1820-1847, logged at
- * 1832): the issue, its title made unique, owed a text its row does not hold (OWED_THROTTLE_STAGE)
- * is claimed, its call meets the stub's throttle armed for that text, and the retry's write tries
- * the owner's key the holder holds (owedWrite, queue.go:1529-1534).
+ * owedRetryDriveSpec drives the retry of an owed issue (retryOwed, embedqueue/queue.go:2041-2068,
+ * logged at 2053): the issue, its title made unique (OWED_TITLE_STAGE), owed a text its row does
+ * not hold (OWED_THROTTLE_STAGE), is claimed, its call meets the stub's throttle armed for that
+ * text, and the retry's write tries the owner's key the holder holds.
  */
 export function owedRetryDriveSpec(issue: string): BudgetDriveSpec {
   const owner = `issue/${issue}`;
@@ -31005,7 +31247,7 @@ export function owedRetryDriveSpec(issue: string): BudgetDriveSpec {
     id: "meaning-owed-retry-try",
     site: "owed-retry",
     owner,
-    stage: OWED_THROTTLE_STAGE,
+    stage: [OWED_TITLE_STAGE, OWED_THROTTLE_STAGE],
     claimed: OWED_CLAIMED,
     digest: OWED_TEXT_DIGEST,
     target_args: [issue],
@@ -31157,12 +31399,18 @@ async function budgetDrive(
           await holder.unsafe(spec.hold.take, spec.hold.args);
         }
         const heldFromUs = nowMicros();
-        await sessions.stage.unsafe(
-          spec.stage,
+        const stageArgs =
           digestRead === null
             ? spec.target_args
-            : [...spec.target_args, throttleText(spec.id, spec.owner, attempt, heldFromUs)]
-        );
+            : [...spec.target_args, throttleText(spec.id, spec.owner, attempt, heldFromUs)];
+        await sessions.stage.unsafe("begin");
+        try {
+          for (const statement of spec.stage) await sessions.stage.unsafe(statement, stageArgs);
+          await sessions.stage.unsafe("commit");
+        } catch (error) {
+          await sessions.stage.unsafe("rollback").catch(() => undefined);
+          throw error;
+        }
         if (digestRead !== null) {
           const set = await arm();
           if (typeof set === "string") {
@@ -31187,7 +31435,7 @@ async function budgetDrive(
         let holdTo =
           armed !== null
             ? staged.call_us + 15_000_000
-            : staged.claimed_us + (WRITER_BOUNDS.renew.bound_s + 10) * 1_000_000;
+            : staged.claimed_us + (WRITER_BOUNDS.renewal.bound_s + 10) * 1_000_000;
         for (;;) {
           refusals.push(
             ...refusalsOf().filter(
@@ -33371,12 +33619,17 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         async () => writerTryDrive(sessionsOf, serverLogs, claimDriveSpec(await settledRow(false))),
       ],
       [
+        "commit",
+        async () =>
+          writerTryDrive(sessionsOf, serverLogs, commitDriveSpec(await settledRow(false))),
+      ],
+      [
         "owed",
         async () =>
           writerTryDrive(sessionsOf, serverLogs, owedDriveSpec((await settledRow(true)).id)),
       ],
       [
-        "renew",
+        "renewal",
         async () =>
           budgetDrive(
             sessionsOf,
@@ -33413,6 +33666,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         async () =>
           writerTryDrive(sessionsOf, serverLogs, coverageDriveSpec(await settledRow(false))),
       ],
+      ["attach", async () => attachTryDrive(sessionsOf, keyHolder, serverLogs, url, bearer)],
     ];
     const keyFill: WriterDrive | null =
       keyFillDrive !== undefined && existsSync(keyFillDrive)
@@ -33423,7 +33677,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         "its drive runs at the head's first boot (key-fill-drive), and this run holds no record of it";
     for (const [site, run] of writerRuns) {
       if (
-        (site === "renew" || site === "retry" || site === "owed-retry") &&
+        (site === "renewal" || site === "retry" || site === "owed-retry") &&
         !(tokensPerMinute > 0)
       ) {
         unstaged[site] =
@@ -34586,6 +34840,13 @@ const OWNER_ROWS = "public.embeddings e where e.kind = $1 and split_part(e.id, '
 /** A row of embeddings that owes its text a vector (embeddings_pending's predicate). */
 const PENDING_ROW = "e.embedded_hash is distinct from e.content_hash and not e.dead";
 
+/**
+ * The queue's claim of a row e at its text (embeddings_claims, migration 20261217104500), which
+ * holds the claim's lapse, its claimer and the retry counts.
+ */
+const CLAIM_OF =
+  "from public.embeddings_claims c where c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash";
+
 /** Each window kind's state table, keyed by its owner, which holds its windows_owed_at. */
 const WINDOW_STATE: Record<string, { table: string; key: string }> = {
   document_block: { table: "public.document_block_versions", key: "artifact_id" },
@@ -34633,8 +34894,9 @@ function ownerParts(owner: string): [string, string] {
  * no read can tell from other progress:
  * - commit and claim: the owner's pending rows (claim: those that hold a vector), each with its
  *   content_hash and pending_since, its generation;
- * - retry and renew: the owner's pending rows, each with its content_hash, attempt_count and
- *   next_attempt_at;
+ * - retry and renewal: the owner's pending rows, each with its content_hash and its claim at that
+ *   hash (CLAIM_OF): the claim's retry count (the row's own where no claim holds one, as a new
+ *   claim of that text takes it), claimed_until and claimer;
  * - owed and owed-retry: the issue's owed row's owed_at, its generation;
  * - coverage: the owner's rows that hold a vector another identity made than the active one
  *   (embedder_active), each with that model;
@@ -34677,9 +34939,11 @@ export function debtTokenRead(site: string, owner: string, row?: string): DebtRe
         `${PENDING_ROW} and e.embedding is not null`
       );
     case "retry":
-    case "renew":
+    case "renewal":
       return rows(
-        "'id', e.id, 'hash', e.content_hash, 'attempts', e.attempt_count, 'next', e.next_attempt_at",
+        `'id', e.id, 'hash', e.content_hash,
+         'attempts', coalesce((select c.attempt_count ${CLAIM_OF}), e.attempt_count),
+         'until', (select c.claimed_until ${CLAIM_OF}), 'claimer', (select c.claimer ${CLAIM_OF})`,
         PENDING_ROW
       );
     case "coverage":
@@ -34733,8 +34997,9 @@ export function debtTokenRead(site: string, owner: string, row?: string): DebtRe
  * - commit: every captured row settled at its generation or a later one;
  * - claim: every captured row settled with no vector at its content_hash, or settled at a later
  *   generation;
- * - retry: a captured row's attempt_count and next_attempt_at advanced at the same content_hash;
- * - renew: a captured row's next_attempt_at advanced at the same content_hash while it still owes it;
+ * - retry: a captured row's claim at the same content_hash with its retry count advanced;
+ * - renewal: a captured row's claim at the same content_hash, by the same claimer, held later than
+ *   the token's while the row still owes it;
  * - owed: the captured owed generation gone, its unchanged text's clear included;
  * - owed-retry: that generation gone, and the issue's row holding retry state for it (its
  *   pending_since that owed_at or later, attempt_count above 0);
@@ -34791,14 +35056,17 @@ export function debtWrittenRead(site: string, owner: string, token: string): Deb
       );
     case "retry":
       return captured(
-        "id text, hash text, attempts int, next timestamptz",
-        "e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next",
+        "id text, hash text, attempts int, until timestamptz, claimer text",
+        `exists (select 1 from public.embeddings_claims c where c.kind = e.kind and c.id = e.id
+                   and c.content_hash = t.hash and c.attempt_count > t.attempts)`,
         "some"
       );
-    case "renew":
+    case "renewal":
       return captured(
-        "id text, hash text, attempts int, next timestamptz",
-        `e.content_hash = t.hash and ${PENDING_ROW} and e.next_attempt_at > t.next`,
+        "id text, hash text, attempts int, until timestamptz, claimer text",
+        `e.content_hash = t.hash and ${PENDING_ROW}
+         and exists (select 1 from public.embeddings_claims c where c.kind = e.kind and c.id = e.id
+                       and c.content_hash = t.hash and c.claimer = t.claimer and c.claimed_until > t.until)`,
         "some"
       );
     case "coverage":
@@ -34858,7 +35126,7 @@ const EMBEDDING_SITES = [
   "window-write",
   "project-key-fill",
   "retry",
-  "renew",
+  "renewal",
   "fill",
 ];
 
