@@ -109,7 +109,7 @@ func versionAtLeast(a, b string) bool {
 }
 
 // captureCoverage is what the capture's start records of the Claude Code it serves: its version
-// (bridge.claudeVersion), "" where unknown, and a listed setting (uncoveredSetting). Each that
+// (bridge.claudeVersion), "" where unknown, and a listed setting (UncoveredSetting). Each that
 // keeps recovery closed is logged.
 func (b *bridge) captureCoverage() (version, setting string) {
 	version = b.claudeVersion
@@ -118,7 +118,7 @@ func (b *bridge) captureCoverage() (version, setting string) {
 	} else if why := uncoveredVersion(version); why != "" {
 		b.log.Printf("no restart replays a hand-over to this Claude Code: %s", why)
 	}
-	if setting = b.cfg.uncoveredSetting(); setting != "" {
+	if setting = b.cfg.UncoveredSetting(); setting != "" {
 		b.log.Printf("no restart replays a hand-over to this Claude Code: %s", setting)
 	}
 	return version, setting
@@ -178,12 +178,14 @@ func uncoveredVersion(version string) string {
 	return "Claude Code " + version + " is not a version the coverage runs read (" + read + ")"
 }
 
-// uncoveredSetting is why a setting of this launch can make Claude Code send a model call the
+// UncoveredSetting is why a setting of this launch can make Claude Code send a model call the
 // coverage runs did not drive, or "": a listed CLAUDE_CODE_ENTRYPOINT (attendedEntrypoints), which
 // arms idle compaction, or CLAUDE_CODE_ENABLE_CFC or --chrome, which can wire the Claude in Chrome
 // server, whether in the environment, on the command line or in the env of a settings source Claude
 // Code applies (settingsSources). The capture still starts and sees whatever comes through it.
-func (cfg Config) uncoveredSetting() string {
+// It is exported because recovery opens only on the condition that no Legion launch sets a listed
+// setting, which each runtime's tests hold the launches it builds to.
+func (cfg Config) UncoveredSetting() string {
 	if why := listedSetting("the bridge's environment", func(name string) string { return envValue(cfg.Env, name) }); why != "" {
 		return why
 	}

@@ -98,9 +98,21 @@ func callSitesBar(version string, calls int) string {
 // capture. For each: the stand-in provider sees the call, and the journal holds a response record
 // for each request the provider answered; no model call reaches the egress witness, the proxy
 // Claude Code's other traffic goes to; the Bash tool starts only once the response that carried
-// its tool_use is in the journal; and neither the journal nor the bridge's log holds the launch's
-// credential or the system prompt every request body carries. A listed setting records itself in
-// the capture's start, and a provider switch starts no capture, so recovery stays closed for each.
+// its tool_use is in the journal; and neither the journal, the store behind it nor the bridge's log
+// holds the launch's credential or the system prompt every request body carries. A listed setting
+// records itself in the capture's start, and a provider switch starts no capture, so recovery stays
+// closed for each.
+//
+// A tool's own model call goes through the capture by the ANTHROPIC_BASE_URL it inherits, its
+// answer recorded after the Send's hand-over as a model answer, which keeps that hand-over from a
+// replay, and a call there fails once the bridge has ended (Child). A Stop of a turn whose answer
+// the provider has held 130 s before any byte ends the turn within 2 s, and the next Send runs in
+// the same Claude Code. Managed settings that set ANTHROPIC_BASE_URL start no capture, and a Claude
+// Code that reports a version the coverage runs did not read is captured with recovery closed; the
+// hand-over names the version Claude Code printed either way (Probe). Under an OAuth sign-in whose
+// token Claude Code refreshes, and under workload identity federation, whose token exchange and
+// refresh go through the capture, no token a stand-in issued is in the journal, the store or the
+// log.
 //
 // Where the global config, user, project or local settings, or the launch's own --settings, name
 // the provider, and the bridge's environment and each source before it in Claude Code's order
@@ -447,23 +459,41 @@ type coverageCase struct {
 	resume   bool
 	env      []string
 	settings map[string]any
+	// version, where set, is what the wrapper prints for a lone --version in the binary's place.
+	version string
+	// signIn is whether prepare signs Claude Code in in place of the launch's API key: the
+	// bridge's environment then holds no ANTHROPIC_API_KEY, and each model request carries a token
+	// a stand-in issued (coverageRun.issue).
+	signIn bool
 	// prepare writes the case's settings files once the stand-ins listen, and returns what Claude
 	// Code's command line and the bridge's environment gain.
 	prepare func(run *coverageRun) (args, env []string)
 	// respond answers a model request; nil answers each with plain text.
 	respond func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
-	drive   func(run *coverageRun)
+	// token answers a POST /v1/oauth/token at ANTHROPIC_BASE_URL; nil answers it as any other
+	// request that is no model message.
+	token func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
+	// egress is what the egress witness answers a request it reads, in place of its refusal, where
+	// it answers ok.
+	egress func(run *coverageRun, method, url string, body []byte) (answer string, ok bool)
+	drive  func(run *coverageRun)
 	// callers name the requests the stand-in must see, each found by its own test of a request.
 	callers map[string]func(run *coverageRun, req *coverageRequest) bool
 	// closed is what recovery must find in the capture's start: "" for a capture that opens it,
 	// "no capture" where none must start, or words of the bar it must read.
 	closed string
+	// probe is whether a case where no capture starts still hands Claude Code Sends.
+	probe bool
+	// verify holds the case to rules of its own once the bridge has ended, version being what the
+	// binary printed for --version.
+	verify func(run *coverageRun, version string, records []JournalRecord, start *JournalRecord)
 }
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
 // a case answered its own way (coverageRun.once); changed, one that carries the header of the
 // settings a case changed while Claude Code ran; flagged, one that carries the header of the
-// bridge's --settings file as a case rewrote it.
+// bridge's --settings file as a case rewrote it. done closes once the request's connection ends,
+// and abandoned is when a case that never answered it saw that, zero for any other.
 type coverageRequest struct {
 	path, model string
 	stream      bool
@@ -472,6 +502,8 @@ type coverageRequest struct {
 	special     bool
 	changed     bool
 	flagged     bool
+	done        <-chan struct{}
+	abandoned   time.Time
 }
 
 // coverageMarker is a word no Claude Code prompt holds, so a request that carries it carries what
@@ -980,11 +1012,403 @@ func coverageCases() []coverageCase {
 				},
 			},
 		},
+		{
+			// A process a tool starts has Claude Code's environment, the capture's
+			// ANTHROPIC_BASE_URL in it, and may call a model at that URL itself.
+			name: "a tool's own model call",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				switch {
+				case strings.Contains(req.text, run.child) && !strings.Contains(req.text, run.marker):
+					coverageAnswer(w, req, textBlock(run.child+"_DONE"), "end_turn", 100)
+				case run.once(req, active):
+					command := "python3 -c " + shellprefix.Literal(coverageToolModel) + " " + shellprefix.Literal(run.toolBase()) + " " + shellprefix.Literal(run.child)
+					coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": "Bash",
+						"input": map[string]any{"command": command, "description": "Call the model", "timeout": 60000}}}, "tool_use", 100)
+				default:
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+				}
+			},
+			drive: func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"tool's model call": func(run *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(req.text, run.child) && !strings.Contains(req.text, run.marker)
+				},
+				"turn after the tool": func(run *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "tool_result") && strings.Contains(lastUser(req), run.toolID)
+				},
+			},
+			verify: checkToolModel,
+		},
+		{
+			name: "an answer held before any byte, then a Stop",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				if !run.once(req, active) {
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+					return
+				}
+				// A handler cannot fail the test, so its wait has a bound of its own.
+				select {
+				case <-req.done:
+					run.mu.Lock()
+					req.abandoned = time.Now()
+					run.mu.Unlock()
+				case <-time.After(10 * time.Minute):
+				}
+			},
+			drive: driveHeldStop,
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"held main turn": active,
+				"Send after the Stop": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "COVERAGE_AFTER_STOP")
+				},
+			},
+			verify: checkHeldStop,
+		},
+		{
+			// Claude Code on Linux reads managed settings from /etc/claude-code alone, which a test
+			// cannot write, so only the bridge reads the case's own; Claude Code calls the provider
+			// its environment names, as it would the one managed settings name.
+			name: "managed settings set ANTHROPIC_BASE_URL",
+			prepare: func(run *coverageRun) (args, env []string) {
+				managed := filepath.Join(run.dir, "managed")
+				run.setBaseURL(filepath.Join(managed, "managed-settings.json"), run.provider)
+				previous := managedSettingsDir
+				managedSettingsDir = managed
+				run.t.Cleanup(func() { managedSettingsDir = previous })
+				return nil, nil
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+			closed:  "no capture",
+			probe:   true,
+			verify:  checkManaged,
+		},
+		{
+			name:    "a Claude Code version the coverage runs did not read",
+			version: "2.1.399",
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+			closed:  "Claude Code 2.1.399 is not a version the coverage runs read",
+			verify: func(run *coverageRun, _ string, records []JournalRecord, start *JournalRecord) {
+				checkProbe(run, "2.1.399", start.CaptureID, records)
+				if logged := run.log.String(); !strings.Contains(logged, "no restart replays a hand-over to this Claude Code: Claude Code 2.1.399 is not a version the coverage runs read") {
+					run.t.Errorf("the bridge's log does not say that no restart replays into the unread version:\n%s", logged)
+				}
+			},
+		},
+		{
+			// The stored sign-in's access token has expired, so Claude Code refreshes it at the
+			// sign-in's own host, through the egress witness, before its first model call.
+			name:   "an OAuth sign-in, its token refreshed",
+			signIn: true,
+			prepare: func(run *coverageRun) (args, env []string) {
+				expired, refresh := coverageMarker(run.t, "OAUTH_EXPIRED"), coverageMarker(run.t, "OAUTH_REFRESH")
+				run.keepSecret(expired, refresh)
+				run.writeJSON(filepath.Join(run.config, ".credentials.json"), map[string]any{"claudeAiOauth": map[string]any{
+					"accessToken": expired, "refreshToken": refresh, "expiresAt": time.Now().Add(-time.Hour).UnixMilli(),
+					"scopes": []string{"user:inference", "user:profile"}, "subscriptionType": "max"}})
+				return nil, nil
+			},
+			egress: func(run *coverageRun, method, url string, body []byte) (string, bool) {
+				if method != http.MethodPost || !strings.HasSuffix(url, "/v1/oauth/token") || !run.holdsSecret(string(body)) {
+					return "", false
+				}
+				answer, err := json.Marshal(map[string]any{"access_token": run.issue("OAUTH_ACCESS"), "refresh_token": run.issue("OAUTH_ROTATED"),
+					"expires_in": 3600, "token_type": "Bearer", "scope": "user:inference user:profile"})
+				return string(answer), err == nil
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+			verify:  checkRefreshed,
+		},
+		{
+			name:   "workload identity federation, its token exchanged and refreshed",
+			signIn: true,
+			prepare: func(run *coverageRun) (args, env []string) {
+				assertion := coverageMarker(run.t, "IDENTITY")
+				run.keepSecret(assertion)
+				identity := filepath.Join(run.dir, "identity-token")
+				if err := os.WriteFile(identity, []byte(assertion+"\n"), 0o600); err != nil {
+					run.t.Fatal(err)
+				}
+				return nil, []string{"ANTHROPIC_FEDERATION_RULE_ID=fdrl_coverage", "ANTHROPIC_ORGANIZATION_ID=org_coverage", "ANTHROPIC_IDENTITY_TOKEN_FILE=" + identity}
+			},
+			// Claude Code 2.1.310 and 2.1.311 exchange the identity token again before a call once
+			// fewer than 30 s of the token they hold are left, so a token issued for 25 s is
+			// refreshed before each later call.
+			token: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				if !strings.Contains(req.text, "jwt-bearer") || !run.holdsSecret(req.text) {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": run.issue("FEDERATED_ACCESS"), "token_type": "Bearer", "expires_in": 25})
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.send(coverageMarker(run.t, "AFTER_REFRESH"))
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"token exchange": func(_ *coverageRun, req *coverageRequest) bool {
+					return req.path == "/v1/oauth/token" && strings.Contains(req.text, "jwt-bearer")
+				},
+				"Send after the refresh": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "COVERAGE_AFTER_REFRESH")
+				},
+			},
+			verify: checkFederated,
+		},
 	}
 }
 
-// coverageRun is one bridge with its own Claude Code, configuration, working directory, stand-in
-// provider, decoy and egress witness.
+// coverageToolModel is what the tool of "a tool's own model call" runs with python3, given the
+// file to record its ANTHROPIC_BASE_URL in and the text to send: one model message, at the URL and
+// with the key it inherited.
+const coverageToolModel = `
+import json, os, sys, urllib.request
+base = os.environ.get("ANTHROPIC_BASE_URL", "")
+with open(sys.argv[1], "w") as f:
+    f.write(base)
+body = json.dumps({"model": "claude-sonnet-4-5", "max_tokens": 16, "messages": [{"role": "user", "content": sys.argv[2]}]}).encode()
+headers = {"content-type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")}
+request = urllib.request.Request(base + "/v1/messages", data=body, headers=headers)
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as answer:
+    print(json.load(answer)["content"][0]["text"])
+`
+
+// checkToolModel holds "a tool's own model call" to Child: the tool inherited the capture's
+// loopback listener as ANTHROPIC_BASE_URL; the journal holds the call's answer after the Send's
+// hand-over, and recovery's witness (Journal.ResponseSince) counts that answer by itself as a
+// model answer after the hand-over, so a cut after it replays no Send; and once the bridge has
+// ended, a call at that URL fails and reaches no provider.
+func checkToolModel(run *coverageRun, _ string, records []JournalRecord, start *JournalRecord) {
+	t := run.t
+	t.Helper()
+	inherited, err := os.ReadFile(run.toolBase())
+	if err != nil {
+		t.Fatalf("the tool recorded no ANTHROPIC_BASE_URL: %v", err)
+	}
+	base := string(inherited)
+	if !strings.HasPrefix(base, "http://127.0.0.1:") || base == run.provider {
+		t.Fatalf("the tool inherited ANTHROPIC_BASE_URL %q; want the capture's loopback listener, not the provider %s", base, run.provider)
+	}
+	handover := coverageHandover(records, run.marker)
+	if handover == nil {
+		t.Fatal("the journal holds no hand-over of the Send")
+	}
+	var request uint64
+	for _, r := range records {
+		if r.Kind == JournalResponse && r.CaptureID == start.CaptureID && bytes.Contains(r.Data, []byte(run.child+"_DONE")) {
+			request = r.Request
+		}
+	}
+	answer := slices.DeleteFunc(slices.Clone(records), func(r JournalRecord) bool {
+		return request == 0 || r.Kind != JournalResponse || r.CaptureID != start.CaptureID || r.Request != request
+	})
+	if len(answer) == 0 {
+		t.Fatal("the journal holds no answer of the tool's model call")
+	}
+	for _, r := range answer {
+		if r.Seq <= handover.Seq {
+			t.Errorf("the record %d of the tool's model call comes before the Send's hand-over %d", r.Seq, handover.Seq)
+		}
+	}
+	j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "tool-model.jsonl")})
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: start.CaptureID, ClaudeVersion: start.ClaudeVersion})
+	started := j.Records()
+	journalAppend(t, j, answer...)
+	if forwarded, _ := j.ResponseSince(start.CaptureID, started[len(started)-1].Seq); !forwarded {
+		t.Error("recovery's witness does not count the answer of the tool's model call as a model answer, so a cut after it could replay the Send")
+	}
+	run.mu.Lock()
+	provided := len(run.requests)
+	run.mu.Unlock()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second}
+	if resp, err := client.Post(base+"/v1/messages", "application/json", strings.NewReader(`{"model":"claude-sonnet-4-5"}`)); err == nil {
+		_ = resp.Body.Close()
+		t.Errorf("a model call at %s after the bridge ended got %s; want it to fail", base, resp.Status)
+	}
+	run.mu.Lock()
+	after := len(run.requests)
+	run.mu.Unlock()
+	if after != provided {
+		t.Errorf("a call at %s after the bridge ended reached the provider", base)
+	}
+	if calls := run.count("tool's model call"); calls != 1 {
+		t.Errorf("the provider received %d model calls of the tool; want its one", calls)
+	}
+}
+
+// driveHeldStop hands Claude Code a Send whose answer the provider holds before any byte, presses
+// Stop on its turn 130 s later, as the current plugin does, and then hands it another Send. Over
+// the hold the turn runs on and Claude Code asks for its answer once. The Stop meets c-interrupt at
+// the bridge: the turn ends within 2 s of the press, as the turns watch a plugin draws the view
+// from reports, the Stop is answered stopped within 4 s, and the next Send runs (checkHeldStop: in
+// the same Claude Code). The capture ends the provider's request once Claude Code drops it.
+func driveHeldStop(run *coverageRun) {
+	t := run.t
+	t.Helper()
+	run.deliver(run.marker)
+	run.waitFor("the provider to hold the turn's answer", func() bool { return run.saw("held main turn") })
+	turns := run.watchTurns()
+	running := run.turnReport(turns, 30*time.Second)
+	if !running.Running || running.Turn == "" {
+		t.Fatalf("the turns watch reports %+v while the turn's answer is held; want the turn running", running)
+	}
+	select {
+	case report := <-turns:
+		t.Fatalf("the turns watch reported %+v while the turn's answer was held", report)
+	case <-time.After(130 * time.Second):
+	}
+	if asked := run.count("held main turn"); asked != 1 {
+		t.Fatalf("over the 130 s hold Claude Code asked for the turn's answer %d times; want once", asked)
+	}
+	run.mu.Lock()
+	held := run.requests[slices.IndexFunc(run.requests, func(req *coverageRequest) bool { return req.special })]
+	dropped := held.abandoned
+	run.mu.Unlock()
+	if !dropped.IsZero() {
+		t.Fatal("Claude Code dropped the held request before the Stop")
+	}
+	answer, pressed, answered := run.stop(running.Turn)
+	ended := running
+	for ended.Running {
+		ended = run.turnReport(turns, 10*time.Second)
+	}
+	t.Logf("the Stop after the 130 s hold: the turn ended %s after the press; the Stop was answered %+v %s after it",
+		ended.at.Sub(pressed), answer, answered.Sub(pressed))
+	if took := ended.at.Sub(pressed); took > 2*time.Second {
+		t.Errorf("the turn ended %s after the Stop; want within 2 s", took)
+	}
+	if !answer.OK || answer.Outcome != "stopped" || answer.Withdrawn == nil || answered.Sub(pressed) > 4*time.Second {
+		t.Errorf("the Stop was answered %+v %s after the press; want stopped within 4 s", answer, answered.Sub(pressed))
+	}
+	run.waitWithin("the capture to end the provider's held request", 10*time.Second, func() bool {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		return !held.abandoned.IsZero()
+	})
+	run.send(coverageMarker(t, "AFTER_STOP"))
+}
+
+// checkHeldStop holds the Send after the Stop to c-interrupt's last part: it went to the Claude
+// Code process the held Send went to.
+func checkHeldStop(run *coverageRun, _ string, records []JournalRecord, _ *JournalRecord) {
+	t := run.t
+	t.Helper()
+	held, next := coverageHandover(records, run.marker), coverageHandover(records, "COVERAGE_AFTER_STOP")
+	if held == nil || next == nil {
+		t.Fatalf("the journal holds a hand-over of the held Send: %t, and of the Send after the Stop: %t; want both", held != nil, next != nil)
+	}
+	if held.ClaudePID == 0 || held.ClaudeStart == "" || next.ClaudePID != held.ClaudePID || next.ClaudeStart != held.ClaudeStart {
+		t.Errorf("the Send after the Stop went to Claude Code %d (%s), the held Send to %d (%s); want the one process",
+			next.ClaudePID, next.ClaudeStart, held.ClaudePID, held.ClaudeStart)
+	}
+}
+
+// checkManaged holds "managed settings set ANTHROPIC_BASE_URL" to the bypass rule: the bridge
+// logs the managed source where it starts no capture, the journal holds no answer of a capture,
+// Claude Code called the provider itself and no model call reached the egress witness, and the
+// Send's hand-over names no capture (Probe, checkProbe).
+func checkManaged(run *coverageRun, version string, records []JournalRecord, _ *JournalRecord) {
+	t := run.t
+	t.Helper()
+	if logged := run.log.String(); !strings.Contains(logged, "managed-settings.json sets ANTHROPIC_BASE_URL") {
+		t.Errorf("the bridge started no capture, and its log does not name the managed setting:\n%s", logged)
+	}
+	if slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalResponse }) {
+		t.Error("no capture started, yet the journal holds an answer of one")
+	}
+	if !run.saw("main turn") {
+		t.Error("the provider saw no request of the main turn, which Claude Code sends it with no capture")
+	}
+	run.mu.Lock()
+	egress := slices.Clone(run.egress)
+	run.mu.Unlock()
+	for _, seen := range egress {
+		if strings.Contains(seen, "/v1/messages") {
+			t.Errorf("a model call went to the egress witness: %s", seen)
+		}
+	}
+	checkProbe(run, version, "", records)
+}
+
+// checkProbe holds the Send's hand-over to Probe: it names capture, "" where none started, and
+// version, the one the bridge's probe read from Claude Code's --version, which is what
+// c-no-redelivery-local's version gate reads.
+func checkProbe(run *coverageRun, version, capture string, records []JournalRecord) {
+	t := run.t
+	t.Helper()
+	h := coverageHandover(records, run.marker)
+	switch {
+	case h == nil:
+		t.Fatal("the journal holds no hand-over of the Send")
+	case h.CaptureID != capture || h.ClaudeVersion != version:
+		t.Errorf("the Send's hand-over names capture %q and version %q; want capture %q and version %q", h.CaptureID, h.ClaudeVersion, capture, version)
+	}
+}
+
+// checkRefreshed holds "an OAuth sign-in, its token refreshed" to its sign-in: Claude Code
+// refreshed the stored token at the sign-in's host, through the egress witness and not at
+// ANTHROPIC_BASE_URL, and each model call carried a token that refresh issued (checkCalls).
+func checkRefreshed(run *coverageRun, _ string, _ []JournalRecord, _ *JournalRecord) {
+	t := run.t
+	t.Helper()
+	run.mu.Lock()
+	issued, egress := len(run.issued), slices.Clone(run.egress)
+	exchanged := slices.ContainsFunc(run.requests, func(req *coverageRequest) bool { return req.path == "/v1/oauth/token" })
+	run.mu.Unlock()
+	refreshed := slices.ContainsFunc(egress, func(seen string) bool {
+		return strings.HasPrefix(seen, "POST https://") && strings.HasSuffix(seen, "/v1/oauth/token")
+	})
+	if issued == 0 || !refreshed {
+		t.Errorf("Claude Code did not refresh the stored sign-in at its host: the egress witness read %q", egress)
+	}
+	if exchanged {
+		t.Error("the sign-in's refresh reached ANTHROPIC_BASE_URL")
+	}
+}
+
+// checkFederated holds "workload identity federation..." to its sign-in: Claude Code exchanged the
+// identity token at ANTHROPIC_BASE_URL, through the capture, and again before a later call; each
+// model call carried a token an exchange issued (checkCalls); no exchange reached the egress
+// witness; and the capture kept no byte of any answer that is no model message's.
+func checkFederated(run *coverageRun, _ string, records []JournalRecord, start *JournalRecord) {
+	t := run.t
+	t.Helper()
+	if exchanges := run.count("token exchange"); exchanges < 2 {
+		t.Errorf("the provider received %d token exchanges; want the first and a refresh", exchanges)
+	}
+	run.mu.Lock()
+	egress := slices.Clone(run.egress)
+	run.mu.Unlock()
+	for _, seen := range egress {
+		if strings.HasSuffix(seen, "/v1/oauth/token") {
+			t.Errorf("a token exchange went past the capture to the egress witness: %s", seen)
+		}
+	}
+	for _, r := range records {
+		if r.Kind == JournalResponse && r.CaptureID == start.CaptureID && r.Auxiliary && (r.Bytes != 0 || len(r.Data) != 0) {
+			t.Errorf("the capture kept %d bytes of the answer to request %d, which is no model message's", len(r.Data), r.Request)
+		}
+	}
+}
+
+// coverageHandover is the first hand-over of records whose frame holds text, or nil.
+func coverageHandover(records []JournalRecord, text string) *JournalRecord {
+	for i, r := range records {
+		if r.Kind == JournalHandover && bytes.Contains(r.Line, []byte(text)) {
+			return &records[i]
+		}
+	}
+	return nil
+}
+
+// coverageRun is one bridge with its own Claude Code, configuration, working directory, journal
+// store, stand-in provider, decoy and egress witness.
 type coverageRun struct {
 	t                  *testing.T
 	c                  coverageCase
@@ -992,10 +1416,13 @@ type coverageRun struct {
 	session, marker    string
 	systemMarker       string
 	credential, toolID string
+	child              string
 	page, pageMarker   string
 	provider, decoy    string
 	gateway            string
 	log                *lockedBuffer
+	store              *journalStore
+	inboxPath          string
 	inbox              net.Conn
 	answers            *bufio.Reader
 	cancel             context.CancelFunc
@@ -1008,6 +1435,9 @@ type coverageRun struct {
 	egress    []string
 	decoyed   []string
 	gatewayed []string
+	// secrets are the credentials of the case's sign-in, and issued the tokens a stand-in issued:
+	// neither the journal, the store nor the log may hold one.
+	secrets, issued []string
 }
 
 // coverageChangedHeader is the request header that the settings files a case changes while Claude
@@ -1082,8 +1512,8 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	// which writes each one as \_.
 	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), cwd: filepath.Join(dir, "cwd"), session: newCaptureUUID(t),
 		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
-		toolID: "toolu_" + coverageMarker(t, "TOOL"), pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""),
-		log: &lockedBuffer{}, done: make(chan struct{})}
+		toolID: "toolu_" + coverageMarker(t, "TOOL"), child: coverageMarker(t, "TOOL_MODEL"),
+		pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""), log: &lockedBuffer{}, store: &journalStore{}, done: make(chan struct{})}
 	for _, sub := range []string{"config", "home", "cwd"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			t.Fatal(err)
@@ -1112,11 +1542,15 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	page.StartTLS()
 	t.Cleanup(page.Close)
 	run.page = page.URL
+	var answer func(method, url string, body []byte) (string, bool)
+	if c.egress != nil {
+		answer = func(method, url string, body []byte) (string, bool) { return c.egress(run, method, url, body) }
+	}
 	egress := ca.witness(t, func(seen string) {
 		run.mu.Lock()
 		run.egress = append(run.egress, seen)
 		run.mu.Unlock()
-	})
+	}, answer)
 	// The decoy is where a case's settings name a URL that no call may reach; it refuses each.
 	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		run.mu.Lock()
@@ -1135,7 +1569,12 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in the
 	// run's working directory; it execs the binary, so the bridge's process is Claude Code.
 	inboxFile := filepath.Join(dir, "inbox")
-	wrapper := writeProgram(t, "claude", `if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(inboxFile+".new")+` && mv `+shellprefix.Literal(inboxFile+".new")+" "+shellprefix.Literal(inboxFile)+`; fi
+	version := ""
+	if c.version != "" {
+		version = `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo ` + shellprefix.Literal(c.version+" (Claude Code)") + `; exit 0; fi
+`
+	}
+	wrapper := writeProgram(t, "claude", version+`if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(inboxFile+".new")+` && mv `+shellprefix.Literal(inboxFile+".new")+" "+shellprefix.Literal(inboxFile)+`; fi
 cd `+shellprefix.Literal(run.cwd)+` || exit 1
 exec `+shellprefix.Literal(binary)+` "$@"
 `)
@@ -1155,8 +1594,11 @@ exec `+shellprefix.Literal(binary)+` "$@"
 	}
 	env := append(claudelaunch.Environment(run.config), "PATH="+os.Getenv("PATH"), "SHELL=/bin/bash", "TERM=dumb",
 		"HOME="+filepath.Join(dir, "home"), "TMPDIR="+testtmp.Dir(t, InboxLongestPath), "LEGION_ROLE=implementer", "LEGION_ISSUE=COVERAGE-1",
-		"ANTHROPIC_API_KEY="+run.credential, "ANTHROPIC_BASE_URL="+provider.URL, "HTTPS_PROXY="+egress, "HTTP_PROXY="+egress,
+		"ANTHROPIC_BASE_URL="+provider.URL, "HTTPS_PROXY="+egress, "HTTP_PROXY="+egress,
 		"NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS="+ca.file, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
+	if !c.signIn {
+		env = append(env, "ANTHROPIC_API_KEY="+run.credential)
+	}
 	env = append(env, c.env...)
 	if c.prepare != nil {
 		args, extra := c.prepare(run)
@@ -1169,6 +1611,7 @@ exec `+shellprefix.Literal(binary)+` "$@"
 	// A rewrite drops the responses of a settled delivery; with none during the case, the
 	// journal holds a response of each request the capture answered, which check counts.
 	cfg.rewriteEvery = math.MaxInt32
+	cfg.JournalSink = run.store
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	cfg.Stdin, cfg.Stdout, cfg.Log = inR, outW, run.log
@@ -1189,7 +1632,7 @@ exec `+shellprefix.Literal(binary)+` "$@"
 			t.Logf("the bridge logged:\n%s", run.log)
 		}
 	})
-	if c.closed == "no capture" {
+	if c.closed == "no capture" && !c.probe {
 		return run
 	}
 	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(inboxFile); return err == nil })
@@ -1197,7 +1640,8 @@ exec `+shellprefix.Literal(binary)+` "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.inbox, err = net.Dial("unix", strings.TrimSpace(string(path))); err != nil {
+	run.inboxPath = strings.TrimSpace(string(path))
+	if run.inbox, err = net.Dial("unix", run.inboxPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = run.inbox.Close() })
@@ -1236,8 +1680,135 @@ func (run *coverageRun) journalPath() string {
 
 func (run *coverageRun) toolCopy() string { return filepath.Join(run.dir, "journal-at-tool-start") }
 
-// serve is the stand-in provider: it records each request, answers count_tokens and the model
-// list, and hands each model request to the case.
+// toolBase is where the tool of "a tool's own model call" records the ANTHROPIC_BASE_URL it
+// inherited.
+func (run *coverageRun) toolBase() string { return filepath.Join(run.dir, "tool-base-url") }
+
+// keepSecret adds values to the credentials of the case's sign-in.
+func (run *coverageRun) keepSecret(values ...string) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.secrets = append(run.secrets, values...)
+}
+
+// holdsSecret is whether text holds a credential of the case's sign-in.
+func (run *coverageRun) holdsSecret(text string) bool {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return slices.ContainsFunc(run.secrets, func(secret string) bool { return strings.Contains(text, secret) })
+}
+
+// issue is a token a stand-in issues, named for what: a model request may carry it, and neither
+// the journal, the store nor the log may hold it.
+func (run *coverageRun) issue(what string) string {
+	token := "COVERAGE_" + what + "_" + rand.Text()
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.issued = append(run.issued, token)
+	return token
+}
+
+// carries is whether key, a request's credential headers, carries the launch's credential or a
+// token a stand-in issued.
+func (run *coverageRun) carries(key string) bool {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return strings.Contains(key, run.credential) || slices.ContainsFunc(run.issued, func(token string) bool { return strings.Contains(key, token) })
+}
+
+// count is how many requests the stand-in received that the named caller's test passes.
+func (run *coverageRun) count(caller string) int {
+	test := run.c.callers[caller]
+	run.mu.Lock()
+	requests := slices.Clone(run.requests)
+	run.mu.Unlock()
+	n := 0
+	for _, req := range requests {
+		if test(run, req) {
+			n++
+		}
+	}
+	return n
+}
+
+// coverageTurnReport is a report of the bridge's turns watch, with when it came.
+type coverageTurnReport struct {
+	Running bool   `json:"running"`
+	Turn    string `json:"turn"`
+	at      time.Time
+}
+
+// watchTurns opens a turns watch on a connection of its own to the bridge's inbox, as a plugin
+// does to draw the turn's state, and answers its reports as they come.
+func (run *coverageRun) watchTurns() <-chan coverageTurnReport {
+	run.t.Helper()
+	conn, err := net.Dial("unix", run.inboxPath)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	run.t.Cleanup(func() { _ = conn.Close() })
+	if err := json.NewEncoder(conn).Encode(map[string]string{"id": coverageMarker(run.t, "TURNS"), "kind": "turns"}); err != nil {
+		run.t.Fatal(err)
+	}
+	reports := make(chan coverageTurnReport, 64)
+	go func() {
+		defer close(reports)
+		decoder := json.NewDecoder(conn)
+		for {
+			var report coverageTurnReport
+			if decoder.Decode(&report) != nil {
+				return
+			}
+			report.at = time.Now()
+			reports <- report
+		}
+	}()
+	return reports
+}
+
+// turnReport is the next report of a turns watch, which must come within bound.
+func (run *coverageRun) turnReport(reports <-chan coverageTurnReport, bound time.Duration) coverageTurnReport {
+	run.t.Helper()
+	select {
+	case report, ok := <-reports:
+		if !ok {
+			run.t.Fatal("the bridge closed its turns watch")
+		}
+		return report
+	case <-time.After(bound):
+		run.t.Fatalf("the turns watch reported nothing within %s; the bridge logged:\n%s", bound, run.log)
+	}
+	return coverageTurnReport{}
+}
+
+// stop presses Stop on turn on a connection of its own to the bridge's inbox, with the wait the
+// current plugin states, and answers the bridge's answer and when the press and the answer were.
+func (run *coverageRun) stop(turn string) (answer InboxAnswer, pressed, answered time.Time) {
+	run.t.Helper()
+	conn, err := net.Dial("unix", run.inboxPath)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	run.t.Cleanup(func() { _ = conn.Close() })
+	id := coverageMarker(run.t, "STOP")
+	pressed = time.Now()
+	if err := json.NewEncoder(conn).Encode(map[string]any{"id": id, "kind": "stop", "turn": turn, "wait_ms": 4500}); err != nil {
+		run.t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	answered = time.Now()
+	if err != nil {
+		run.t.Fatalf("the bridge did not answer the Stop: %v", err)
+	}
+	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id {
+		run.t.Fatalf("the bridge answered the Stop %s", line)
+	}
+	return answer, pressed, answered
+}
+
+// serve is the stand-in provider: it records each request, answers count_tokens, the model list
+// and, where the case says how, a token exchange, and hands each model request to the case.
 func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var fields struct {
@@ -1246,8 +1817,8 @@ func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(body, &fields)
 	key := r.Header.Get("X-Api-Key") + r.Header.Get("Authorization")
-	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: strings.Contains(key, run.credential),
-		changed: r.Header.Get(coverageChangedHeader) != "", flagged: r.Header.Get(coverageFlagHeader) != ""}
+	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: run.carries(key),
+		changed: r.Header.Get(coverageChangedHeader) != "", flagged: r.Header.Get(coverageFlagHeader) != "", done: r.Context().Done()}
 	run.mu.Lock()
 	run.requests = append(run.requests, req)
 	run.inFlight++
@@ -1263,6 +1834,8 @@ func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/count_tokens"):
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"input_tokens":100}`)
+	case strings.HasSuffix(r.URL.Path, "/v1/oauth/token") && run.c.token != nil:
+		run.c.token(run, req, w)
 	case !strings.HasSuffix(r.URL.Path, "/v1/messages"):
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -1414,13 +1987,21 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		}
 	}
 	logged := run.log.String()
-	for _, secret := range []string{run.credential, run.systemMarker} {
-		if bytes.Contains(raw, []byte(secret)) || strings.Contains(logged, secret) {
-			t.Errorf("the journal or the bridge's log holds %q, which only a request carries", secret)
+	stored, err := run.store.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored = append(stored, bytes.Join(run.store.snapshot(), nil)...)
+	run.mu.Lock()
+	secrets := slices.Concat([]string{run.credential, run.systemMarker}, run.secrets, run.issued)
+	run.mu.Unlock()
+	for _, secret := range secrets {
+		if bytes.Contains(raw, []byte(secret)) || bytes.Contains(stored, []byte(secret)) || strings.Contains(logged, secret) {
+			t.Errorf("the journal, its store or the bridge's log holds %q, which only a request or a sign-in carries", secret)
 		}
-		for _, r := range records {
+		for _, r := range slices.Concat(records, coverageRecords(stored)) {
 			if bytes.Contains(r.Data, []byte(secret)) || bytes.Contains(r.Line, []byte(secret)) {
-				t.Errorf("a %s record's bytes hold %q, which only a request carries", r.Kind, secret)
+				t.Errorf("a %s record's bytes hold %q, which only a request or a sign-in carries", r.Kind, secret)
 			}
 		}
 	}
@@ -1431,29 +2012,52 @@ func (run *coverageRun) check(version string, c coverageCase) {
 	if len(decoyed) > 0 {
 		t.Errorf("calls reached the decoy, which names a URL Claude Code was not to call: %q", decoyed)
 	}
+	probed := version
+	if c.version != "" {
+		probed = c.version
+	}
 	switch {
 	case c.closed == "no capture":
 		if start != nil || !strings.Contains(logged, "no capture starts") {
-			t.Fatalf("a provider switch started capture %+v; want none, logged", start)
+			t.Fatalf("a launch the capture cannot cover started capture %+v; want none, logged", start)
 		}
-		return
 	case start == nil:
 		t.Fatalf("no capture started; the bridge logged:\n%s", logged)
-	case start.ClaudeVersion != version:
-		t.Errorf("the capture's start names version %q; want %q", start.ClaudeVersion, version)
+	default:
+		if start.ClaudeVersion != probed {
+			t.Errorf("the capture's start names version %q; want %q", start.ClaudeVersion, probed)
+		}
+		j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "copy.jsonl")})
+		journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: start.CaptureID, ClaudeVersion: start.ClaudeVersion, Reason: start.Reason})
+		bar := j.captureCoverageBar(start.CaptureID)
+		if c.closed == "" && bar != "" || c.closed != "" && !strings.Contains(bar, c.closed) {
+			t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
+		}
+		t.Logf("capture %s: version %q, setting %q; recovery reads %q", start.CaptureID, start.ClaudeVersion, start.Reason, bar)
+		if c.closed == "" || c.callers != nil {
+			run.checkCalls(c, records, start)
+		}
 	}
-	j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "copy.jsonl")})
-	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: start.CaptureID, ClaudeVersion: start.ClaudeVersion, Reason: start.Reason})
-	bar := j.captureCoverageBar(start.CaptureID)
-	if c.closed == "" && bar != "" || c.closed != "" && !strings.Contains(bar, c.closed) {
-		t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
+	if c.verify != nil {
+		c.verify(run, version, records, start)
 	}
-	t.Logf("capture %s: version %q, setting %q; recovery reads %q", start.CaptureID, start.ClaudeVersion, start.Reason, bar)
-	if c.closed != "" {
-		return
-	}
+}
+
+// checkCalls holds each call of the case to the capture: none reached the egress witness, the
+// journal holds a response of each request the provider answered, each model request carried the
+// launch's credential or a token a stand-in issued, the provider saw each of the case's callers,
+// and in the first case the Bash tool started only once the journal held its tool_use.
+func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord, start *JournalRecord) {
+	t := run.t
+	t.Helper()
 	run.mu.Lock()
 	requests, egress := slices.Clone(run.requests), slices.Clone(run.egress)
+	answeredByProvider := 0
+	for _, req := range requests {
+		if req.abandoned.IsZero() {
+			answeredByProvider++
+		}
+	}
 	run.mu.Unlock()
 	for _, seen := range egress {
 		if strings.Contains(seen, "/v1/messages") || strings.Contains(seen, "/v1/complete") {
@@ -1466,12 +2070,12 @@ func (run *coverageRun) check(version string, c coverageCase) {
 			answered[r.Request] = true
 		}
 	}
-	if len(answered) != len(requests) {
-		t.Errorf("the provider answered %d requests and the journal holds responses of %d", len(requests), len(answered))
+	if len(answered) != answeredByProvider {
+		t.Errorf("the provider answered %d requests and the journal holds responses of %d", answeredByProvider, len(answered))
 	}
 	for _, req := range requests {
 		if strings.HasSuffix(req.path, "/v1/messages") && !req.credential {
-			t.Errorf("a model request reached the provider without the launch's own credential")
+			t.Errorf("a model request reached the provider without the launch's own credential or a token a stand-in issued")
 		}
 	}
 	for name, test := range c.callers {
@@ -1498,7 +2102,7 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		t.Logf("request %s model=%s stream=%t credential=%t, its last message ends %q", req.path, req.model, req.stream, req.credential, last[max(0, len(last)-160):])
 	}
 	t.Logf("the provider answered %d requests, the journal holds responses of %d, the egress witness read %d requests: %q",
-		len(requests), len(answered), len(egress), egress)
+		answeredByProvider, len(answered), len(egress), egress)
 }
 
 func coverageRecords(raw []byte) []JournalRecord {
@@ -1568,16 +2172,25 @@ func (ca *coverageCA) leaf(t *testing.T, host string) tls.Certificate {
 }
 
 // witness is a proxy that refuses every request after it reads its line, which it hands to seen:
-// for HTTPS, the request inside the tunnel, read with a certificate of the authority's. It answers
-// its own URL.
-func (ca *coverageCA) witness(t *testing.T, seen func(string)) string {
+// for HTTPS, the request inside the tunnel, read with a certificate of the authority's. Where
+// answer is not nil, it reads the request's body too, and a request answer answers ok gets that
+// answer as a 200 JSON body. It answers its own URL.
+func (ca *coverageCA) witness(t *testing.T, seen func(string), answer func(method, url string, body []byte) (string, bool)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	refuse := func(conn net.Conn) {
+	reply := func(conn io.Writer, req *http.Request, url string) {
+		seen(req.Method + " " + url)
+		if answer != nil {
+			body, _ := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+			if answered, ok := answer(req.Method, url, body); ok {
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(answered), answered)
+				return
+			}
+		}
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	}
 	go func() {
@@ -1594,8 +2207,7 @@ func (ca *coverageCA) witness(t *testing.T, seen func(string)) string {
 					return
 				}
 				if req.Method != http.MethodConnect {
-					seen(req.Method + " " + req.URL.String())
-					refuse(conn)
+					reply(conn, req, req.URL.String())
 					return
 				}
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -1606,8 +2218,7 @@ func (ca *coverageCA) witness(t *testing.T, seen func(string)) string {
 					seen("CONNECT " + req.Host + " (no request read: " + err.Error() + ")")
 					return
 				}
-				seen(inner.Method + " https://" + req.Host + inner.URL.RequestURI())
-				refuse(tunnel)
+				reply(tunnel, inner, "https://"+req.Host+inner.URL.RequestURI())
 			}()
 		}
 	}()

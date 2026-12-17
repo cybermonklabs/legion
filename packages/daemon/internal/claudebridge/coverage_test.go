@@ -156,9 +156,9 @@ func TestAListedSettingIsNamedWhereverItIsSet(t *testing.T) {
 				}
 			}
 			cfg := Config{Argv: append([]string{"claude", "-p"}, row.argv...), Env: append([]string{"CLAUDE_CONFIG_DIR=" + config}, row.env...)}
-			got := cfg.uncoveredSetting()
+			got := cfg.UncoveredSetting()
 			if row.names == "" && got != "" || row.names != "" && !strings.Contains(got, row.names) {
-				t.Fatalf("uncoveredSetting() = %q; want one that names %q", got, row.names)
+				t.Fatalf("UncoveredSetting() = %q; want one that names %q", got, row.names)
 			}
 		})
 	}

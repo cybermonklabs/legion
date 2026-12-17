@@ -23,8 +23,8 @@ The scan finds new calls but cannot judge them, so a changed count means reading
 
 It then runs one case per known model caller.
 Each case has its own bridge, run in the test process with Legion's launch command (`claudelaunch.Argv`) and environment (`claudelaunch.Environment`).
-Each case also has its own Claude Code configuration and working directory, which the bridge shares, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, a decoy, and an egress witness at `HTTPS_PROXY`.
-The witness reads the request line of each HTTPS request through a fixture-only certificate authority that Claude Code trusts through `NODE_EXTRA_CA_CERTS`, and refuses the request.
+Each case also has its own Claude Code configuration and working directory, which the bridge shares, a store behind the journal, as a pod's launch has, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, a decoy, and an egress witness at `HTTPS_PROXY`.
+The witness reads the request line of each HTTPS request through a fixture-only certificate authority that Claude Code trusts through `NODE_EXTRA_CA_CERTS`, and refuses the request, unless the case answers it.
 The cases:
 
 - the main turn, and the continuation after a Bash tool;
@@ -43,17 +43,31 @@ The cases:
 - user settings naming the provider, then user, project and local settings changed while Claude Code runs to name the decoy, turn `CLAUDE_CODE_USE_BEDROCK` on and add a header, with Sends until a request carries that header, so Claude Code has applied the change;
 - the bridge's own `--settings` file rewritten while Claude Code runs, once to name the decoy and once to drop the capture's URL and the provider switches, each with a header of its own, as user settings change beside it to turn `CLAUDE_CODE_USE_BEDROCK` on (the second case) and add another header, with Sends until a request carries one of the two headers;
 - a gateway login (`enterpriseGateway` in the configuration directory's `.credentials.json`) for a stand-in gateway, stored before Claude Code starts, with which no capture starts and Claude Code turns to the gateway, asking it first for its settings;
-- the same login stored while Claude Code runs, after which no call reaches the gateway and each still goes through the capture.
+- the same login stored while Claude Code runs, after which no call reaches the gateway and each still goes through the capture;
+- a tool's own model call (Child): a Bash tool runs `python3`, which records the `ANTHROPIC_BASE_URL` it inherited and sends one model message there with the key it inherited;
+- an answer the provider holds before any byte for 130 seconds, then a Stop of its turn on the inbox, with the wait the current plugin states, and then another Send;
+- managed settings that set `ANTHROPIC_BASE_URL`, with which no capture starts; Claude Code reads managed settings from `/etc/claude-code` alone, which a test cannot write, so only the bridge reads the case's file, and Claude Code calls the provider its environment names;
+- a wrapper that prints a version the coverage runs did not read (2.1.399) for `--version`, with which the capture starts and recovery stays closed;
+- an OAuth sign-in stored in the configuration directory's `.credentials.json` with an expired access token, which Claude Code refreshes at the sign-in's own host, answered by the egress witness;
+- workload identity federation (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_IDENTITY_TOKEN_FILE`) with no API key, whose token exchange at `ANTHROPIC_BASE_URL` the provider answers with tokens that live 25 seconds, so Claude Code exchanges again before a later call.
 
 For each case, the test asserts:
 
-- the capture started and names the release;
-- the provider received each of the case's calls, each with the launch's own credential;
+- the capture started and names the release, or names the version the wrapper printed;
+- the provider received each of the case's calls, each with the launch's own credential or a token a stand-in issued;
 - the journal holds a response of the capture for each request the provider answered;
 - no model call reached the egress witness, and no call reached the decoy;
-- neither the journal nor the bridge's log holds the credential or the system prompt that every request body carries.
+- neither the journal, its store nor the bridge's log holds the credential, the system prompt that every request body carries, a credential of the case's sign-in, or a token a stand-in issued.
 
 In the first case it also asserts that, when the Bash tool started, the journal already held the bytes of the response that carried its `tool_use`.
+The later cases assert more:
+
+- the tool's own model call: the tool inherited the capture's loopback URL; the journal holds the call's answer after the Send's hand-over, and recovery's witness counts that answer alone as a model answer, so a cut after it replays no Send; once the bridge has ended, a call at that URL fails;
+- the held answer: over the hold Claude Code asks for the answer once and the turn runs on; after the Stop the turn ends within 2 seconds, as the turns watch reports, the Stop is answered `stopped` within 4 seconds, the capture ends the provider's held request, and the next Send runs in the same Claude Code process, as the hand-overs' process identities show;
+- managed settings: the bridge logs the managed file where it starts no capture, the journal holds no answer of a capture, and the Send's hand-over names no capture and the version Claude Code printed (Probe);
+- the unread version: the capture's start and the Send's hand-over name 2.1.399, recovery reads its bar, and the bridge logs that no restart replays into it;
+- the OAuth sign-in: Claude Code refreshed the token at the sign-in's host, not at `ANTHROPIC_BASE_URL`;
+- workload identity federation: Claude Code exchanged the identity token through the capture at least twice, no exchange reached the egress witness, and the capture kept no byte of any answer that is no model message's.
 
 To run it, from `packages/daemon`, with Claude Code installed by bun (as CI's `//.github/scripts:capture_coverage_run` does, `.github/scripts/capture-coverage-run.sh`):
 
