@@ -14,7 +14,7 @@
 # row to head_worker_image true.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:select_e2e_proofs_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -47,8 +47,8 @@ jobs:
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
   # run, and Dispatch reads that name as the job of each result it writes, from the report of
-  # artifact spec-report--go-checks--${{ github.run_attempt }}. It holds the Postgres of envoy-go's
-  # legs, which the envoy module's database tests read.
+  # artifact spec-report--go-checks--${{ github.run_attempt }}. It holds a Postgres service, which
+  # the envoy module's database tests read.
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
@@ -161,8 +161,10 @@ jobs:
   # `ci-results / formal-models` on a push run and `formal-models` on a scheduled run, and Dispatch
   # reads that name as the job of each result it writes, from the report of artifact
   # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm: the runner
-  # ci-caches.yaml fills the elan home for, and the runner ci.yaml's formal-models job
-  # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
+  # ci-caches.yaml fills the elan home for, and the runner of ci.yaml's test-arm64 legs, which run
+  # the same models as Bazel targets, where each model's limit was measured
+  # (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock and
+  # //packages/envoy/modelreplay/fixturelock:formal_model_fixture).
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
@@ -244,7 +246,7 @@ jobs:
         if: steps.select.outputs.lean == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-job-formal-models.yaml's elan-cache step and in ci-caches.yaml's
+        # add its key here, in the elan restore of ci.yaml's test-arm64 legs and in ci-caches.yaml's
         # elan job.
         with:
           path: ${{ runner.temp }}/elan

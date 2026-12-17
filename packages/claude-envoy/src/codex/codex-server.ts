@@ -28,7 +28,11 @@ import {
   sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
-import { createEnvoyClient, newClientInstanceID } from "@legion/envoy-client/transport"
+import {
+  createEnvoyClient,
+  newClientInstanceID,
+  withoutCredentialOncePerSession,
+} from "@legion/envoy-client/transport"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -236,13 +240,15 @@ const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
 
 /**
- * How one `dispatch` CLI subcommand stands under the three host-boundary rules that govern what
+ * How one `dispatch` CLI subcommand stands under the four host-boundary rules that govern what
  * Codex's pre-approved `dispatch` MCP tool may run outside the sandbox:
  * - `process`: starts a host process whose program, argv or shell text the caller names;
  * - `signIn`: changes the machine's shared sign-in;
  * - `hostFile`: writes a host file at a path the caller names, or replaces a shared credential's
  *   file with another sign-in. The routine refresh of the existing device login is not this; see
- *   `SESSION_COMMAND`.
+ *   `SESSION_COMMAND`;
+ * - `secret`: prints a live credential of this machine's, which the tool's answer would carry
+ *   into the model's context.
  * Each field is `null` when the command stays inside that rule, or the one-sentence reason it
  * leaves it. The fixed helpers an ordinary command starts keep the `process` rule. The tmux pane
  * lookup and git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) use fixed argv, the calling
@@ -251,7 +257,7 @@ const DISPATCH_TOOL_TIMEOUT_MS =
  * `/bin/sh -c` in that file's directory, so `!./get-token` resolves there. This server chooses the
  * file (`ENVOY_CONFIG_FILE`) and sets the environment; no tool argument reaches these helpers.
  * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
- * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose three fields are each `null`, and
+ * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose four fields are each `null`, and
  * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
  * own, except when that option leaves the calling session or a rule).
  */
@@ -259,12 +265,13 @@ export interface DispatchToolCommand {
   readonly process: string | null
   readonly signIn: string | null
   readonly hostFile: string | null
+  readonly secret: string | null
   readonly refusedOptions?: Readonly<Record<string, string>>
 }
 
 /**
  * A spec command that calls Dispatch as this session, starts no process the caller names, changes
- * no shared sign-in and writes no file the caller names. Besides this session's Dispatch state
+ * no shared sign-in, writes no file the caller names and prints no credential. Besides this session's Dispatch state
  * directory, the one file it may write outside the plugin's own state is the machine's device
  * login, where the configured identity is one (`AGENT_SECRETS_MACHINE_IDENTITY=device-login`):
  * the routine refresh of that existing sign-in rewrites its file, `AGENT_SECRETS_DEVICE_LOGIN_FILE`
@@ -274,6 +281,7 @@ export interface DispatchToolCommand {
 const SESSION_COMMAND: DispatchToolCommand = {
   hostFile: null,
   process: null,
+  secret: null,
   signIn: null,
 }
 
@@ -320,6 +328,13 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-ask": SESSION_COMMAND,
   "edit-comment": SESSION_COMMAND,
   "edit-message": SESSION_COMMAND,
+  "envoy-credential": {
+    hostFile: null,
+    process: null,
+    secret:
+      "prints this machine's live Envoy credential, which the tool's answer would carry into the model's context",
+    signIn: null,
+  },
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
   followers: SESSION_COMMAND,
@@ -338,6 +353,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     hostFile:
       "replaces the shared device-login file (AGENT_SECRETS_DEVICE_LOGIN_FILE or ~/.config/legion/device-login.json) with a new sign-in",
     process: null,
+    secret: null,
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
@@ -357,6 +373,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   proxy: {
     hostFile: "creates a unix socket on the host at the caller-named --socket path",
     process: "starts the caller-named command as a host process outside Codex's sandbox",
+    secret: null,
     signIn: null,
   },
   read: SESSION_COMMAND,
@@ -390,7 +407,12 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
 
 /** Whether `entry` is allowed to run through Codex's `dispatch` tool. */
 export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
-  return entry.process === null && entry.signIn === null && entry.hostFile === null
+  return (
+    entry.process === null &&
+    entry.signIn === null &&
+    entry.hostFile === null &&
+    entry.secret === null
+  )
 }
 
 /**
@@ -432,7 +454,7 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
   if (entry === undefined) {
     return `dispatch: subcommand ${JSON.stringify(subcommand)} is not supported by Codex's dispatch tool. dispatch --help lists CLI commands, not this tool's allowed list; proxy and login require a terminal`
   }
-  const reasons = [entry.process, entry.signIn, entry.hostFile].filter(
+  const reasons = [entry.process, entry.signIn, entry.hostFile, entry.secret].filter(
     (reason): reason is string => reason !== null,
   )
   if (reasons.length > 0) {
@@ -1375,7 +1397,16 @@ function startCodexThreadRuntime(
     const client = createEnvoyClient({
       baseUrl: envoy.url,
       credential: envoy.credential,
+      noCredential: envoy.noCredential,
       fetch: globalThis.fetch,
+      // A listener that asks for no credential answers a request without one as it answers any
+      // other, so the only record that this thread's calls carry none is this line.
+      withoutCredential: withoutCredentialOncePerSession(
+        (line) => {
+          warn(`dispatch: ${line}`)
+        },
+        () => id.id,
+      ),
       // The stop gate: once `stop` has begun, no call of the session's registration or role
       // state is sent, the DELETE of the stop apart.
       stopping: () => stopping.signal.aborted,

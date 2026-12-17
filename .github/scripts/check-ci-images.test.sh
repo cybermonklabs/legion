@@ -1248,8 +1248,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
-# which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
+# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash

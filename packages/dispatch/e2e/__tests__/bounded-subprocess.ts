@@ -90,13 +90,9 @@
  * 6.5 minutes, and a run of the edge check after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * The lane ran in the `dispatch-ui-harness` job of `ci-job-dispatch-ui.yaml`, a workflow the
- * graph-only CI deleted, whose limit was 15 minutes; a test leg of `.github/workflows/ci.yaml`
- * runs it now. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
- * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
- * in. A stuck listing therefore failed about 8 minutes into the job, and a stuck run of the edge
- * check about 11: longer than any green run of the job, and inside its limit, so the job reported
- * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
+ * In CI the lane is //packages/dispatch:bun_test_harness, whose targets :bun_test_harness_cached
+ * and :bun_test_harness_blackhole run in ci.yaml's test-arm64 legs, each under Bazel's `long`
+ * timeout of 900 s. The edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
  * the edge check once states 570 000 ms, and the two rows that start seven `short` children one

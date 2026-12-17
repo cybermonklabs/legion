@@ -1,12 +1,12 @@
 """What a browser harness module opens by path beside its imports."""
 
-# Each entry names a module of e2e/browser-imports.bzl's import graph and what it reads at run time
-# that is no module of that graph: a file of this package, a `glob` pattern (a path holding `*`) or
-# a `//` label. packages/dispatch/BUILD.bazel gives a browser spec group the entries of every module
-# its import closure holds. e2e/__tests__/browser-reads.test.ts holds this table to every file of
-# this package that an e2e/ module names by `new URL("<path>", import.meta.url)`; a read through a
-# computed path (layout-check.ts's fonts, served-addresses.e2e.ts's scripts, paint-probes.ts's
-# sources) is listed here by hand.
+# Each entry names a module of the browser import graph (e2e/browser-imports.ts) and what it reads
+# at run time that is no module of that graph: a file of this package, a `glob` pattern (a path
+# holding `*`) or a `//` label. A browser spec group's inputs (e2e/import-closure.bzl) hold the
+# entries of every module its import closure holds. e2e/__tests__/browser-reads.test.ts holds this
+# table to every file of this package that an e2e/ module names by
+# `new URL("<path>", import.meta.url)`; a read through a computed path (layout-check.ts's fonts,
+# served-addresses.e2e.ts's scripts, paint-probes.ts's sources) is listed here by hand.
 E2E_READS = {
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [

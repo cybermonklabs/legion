@@ -488,8 +488,8 @@ func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
 // starts a worker of its own. When every worker has returned, no push is newer than the last
 // import's head lookup, and no source still holds a push. Each round ends with the worker's
 // return, and the pushers of the round are still pushing as it nears it. The race half of this
-// check needs a `CGO_ENABLED=1 go test -race` run of this test, which CI does not make: the
-// envoy-go-race job does not test this package.
+// check needs a `CGO_ENABLED=1 go test -race` run of this test, which CI does not make:
+// //packages/envoy/internal/dispatch/architecture:architecture_test sets no race = "on".
 func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

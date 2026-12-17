@@ -337,8 +337,8 @@ Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_UR
 Keep build output and caches under `TMPDIR`.
 Run only one test command at a time.
 A run longer than three minutes belongs in an external build Job, not an issue pod.
-CI runs these tests through `ci-job-daemon-go.yaml` in `daemon-go-race`.
-A pull request must select the slow daemon lane with `lane:daemon_go_tests` rather than assume its normal fast checks run the proof.
+CI runs these tests in `//packages/daemon/internal/daemon:daemon_test`, under the race detector, in the `test-x86_64` legs of `.github/workflows/ci.yaml`.
+The target is tagged `slow`, so a pull request leaves it out: a merge group runs it when its change reaches the target's inputs, and no label selects it.
 
 The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
 Every resumed launch must name the retained session file in its actual `--resume` argument.
