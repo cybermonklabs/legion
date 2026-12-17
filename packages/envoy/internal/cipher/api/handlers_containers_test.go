@@ -4,10 +4,14 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdsa"
+	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -106,6 +110,32 @@ func TestAPersonsGoogleLoginContainerCarriesItsKindsScopes(t *testing.T) {
 	}
 }
 
+// TestAPersonsGitHubAppContainerIsAnsweredServedThroughItsAccessWords: the broker serves a dotted
+// App whose first label is github through its access words and never by its own name, so the
+// store of github.sami is answered by its first word, served, and each access word is served.
+func TestAPersonsGitHubAppContainerIsAnsweredServedThroughItsAccessWords(t *testing.T) {
+	t.Parallel()
+	ts := newContainerServer(t)
+	credID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox-a")
+	status, body := ts.launcher(t, key, credID, http.MethodPut, "/v1/operator/containers/github.sami", map[string]string{"value": policytest.TypeValue(policy.TypeGitHubApp)})
+	if status != http.StatusOK {
+		t.Fatalf("store github.sami = %d %s, want 200", status, body)
+	}
+	if got := decode[wireContainer](t, body); got != (wireContainer{Name: "github.sami", Created: true, Tier: policy.TierAgent, Served: true}) {
+		t.Fatalf("store github.sami answered %+v, want it created at agent tier and served", got)
+	}
+	set := ts.machine.Policy.Get()
+	for _, word := range policy.AccessWords() {
+		if _, served := set.Secrets["github.sami."+word]; !served {
+			t.Errorf("github.sami.%s is not served after the store; want each access word served", word)
+		}
+	}
+	stored, _ := ts.Secrets.Get(policytest.ID("github.sami"))
+	if stored.Tags[policy.TagType] != policy.TypeGitHubApp || stored.Tags[policy.TagGitHubOwners] != "acme" || stored.Tags[policy.TagProxy] != "github" {
+		t.Fatalf("github.sami carries %v, want a github-app behind github for acme", stored.Tags)
+	}
+}
+
 // TestNoPersonStoresInAnotherPersonsContainer: sami's machine login asking to store in
 // githubtoken.bob, bob's container, is refused NOT_YOUR_CONTAINER, naming sami's own container
 // of that kind, and the store holds no githubtoken.bob afterwards.
@@ -184,5 +214,79 @@ func TestABrokerThatDeclaresNoContainerKindWritesNone(t *testing.T) {
 	}
 	if held, ok := ts.Secrets.Get(policytest.ID("githubtoken.sami")); ok {
 		t.Fatalf("the store holds %+v, want nothing written", held)
+	}
+}
+
+// failingSetWriter is the memory writer whose value write (Set) is refused once failSet is on.
+type failingSetWriter struct {
+	*memory.Writer
+	failSet atomic.Bool
+}
+
+func (w *failingSetWriter) Set(ctx context.Context, id, value string) error {
+	if w.failSet.Load() {
+		return errors.New("planted: AddSecretVersion refused")
+	}
+	return w.Writer.Set(ctx, id, value)
+}
+
+// TestAMoveToAgentTierWhoseValueWriteFailsKeepsTheOldValueAtHumanTier: sami's container at human
+// tier stays at human tier with its old value when the new value, asked for at agent tier, is
+// refused; once the store takes values, the same call stores the new value at agent tier.
+func TestAMoveToAgentTierWhoseValueWriteFailsKeepsTheOldValueAtHumanTier(t *testing.T) {
+	t.Parallel()
+	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containerKindsSetting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writer *failingSetWriter
+	ts := newProfiledTestServer(t, `{"profiles": [], "kinds": `+containerKinds+`, "namespaces": ["legion"]}`, func(d *api.Deps) {
+		writer = &failingSetWriter{Writer: memory.NewWriter(d.Machine.Secrets.(*memory.Store), policytest.Prefix)}
+		d.PersonContainers = api.PersonContainers{Domain: "example.com", Kinds: kinds, Writer: writer}
+	})
+	credID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox-a")
+	store := func(value, tier string) int {
+		status, _ := ts.launcher(t, key, credID, http.MethodPut, "/v1/operator/containers/githubtoken.sami", map[string]string{"value": value, "tier": tier})
+		return status
+	}
+	if status := store("old", policy.TierHuman); status != http.StatusOK {
+		t.Fatalf("the first store = %d, want 200", status)
+	}
+	writer.failSet.Store(true)
+	if status := store("new", policy.TierAgent); status != http.StatusBadGateway {
+		t.Fatalf("the refused store = %d, want 502", status)
+	}
+	if held, _ := ts.Secrets.Get(policytest.ID("githubtoken.sami")); held.Value != "old" || held.Tags[policy.TagTier] != policy.TierHuman {
+		t.Fatalf("after the refused store the container holds %q at %s, want old at human tier", held.Value, held.Tags[policy.TagTier])
+	}
+	writer.failSet.Store(false)
+	if status := store("new", policy.TierAgent); status != http.StatusOK {
+		t.Fatalf("the second store = %d, want 200", status)
+	}
+	if held, _ := ts.Secrets.Get(policytest.ID("githubtoken.sami")); held.Value != "new" || held.Tags[policy.TagTier] != policy.TierAgent {
+		t.Fatalf("after the second store the container holds %q at %s, want new at agent tier", held.Value, held.Tags[policy.TagTier])
+	}
+}
+
+// TestAContainerOfAnotherTypeOrScheduledForDeletionIsNotWritten: sami's own secret of the name that
+// holds another type, or that is scheduled for deletion, is refused 409 CONTAINER_HELD and left as
+// it was.
+func TestAContainerOfAnotherTypeOrScheduledForDeletionIsNotWritten(t *testing.T) {
+	t.Parallel()
+	ts := newContainerServer(t)
+	ts.Secrets.Put(policytest.Secret("gcloudread.sami", testApprover, policy.TierAgent, "untyped"))
+	gone := policytest.Secret("githubtoken.sami", testApprover, policy.TierAgent, "old")
+	deletedAt := time.Now()
+	gone.DeletedAt = &deletedAt
+	ts.Secrets.Put(gone)
+	credID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox-a")
+	for name, value := range map[string]string{"gcloudread.sami": policytest.TypeValue(policy.TypeGoogleLogin), "githubtoken.sami": "new"} {
+		status, body := ts.launcher(t, key, credID, http.MethodPut, "/v1/operator/containers/"+name, map[string]string{"value": value})
+		if status != http.StatusConflict || decode[wireError](t, body).Code != "CONTAINER_HELD" {
+			t.Errorf("PUT %s = %d %s, want 409 CONTAINER_HELD", name, status, body)
+		}
+	}
+	if held, _ := ts.Secrets.Get(policytest.ID("gcloudread.sami")); held.Value != "untyped" || held.Tags[policy.TagType] != "" {
+		t.Errorf("gcloudread.sami is %+v after the refusal, want it as it was", held)
 	}
 }

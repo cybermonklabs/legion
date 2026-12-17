@@ -17,7 +17,8 @@ import (
 type ContainerKind struct {
 	// Kind is the first label of each container of the kind and the airlock kind the container is
 	// served behind, its proxy tag: a dotted name's first label must be its proxy tag's kind
-	// (ReasonNameKindMismatch), and a kind's name is one lowercase word.
+	// (ReasonNameKindMismatch), and a kind's name is one lowercase word. A github-app kind is
+	// github, since only a dotted App of that first label is served, through its access words.
 	Kind string `json:"kind"`
 	// Type is the container's type tag, "" for a stored value, TypeGitHubApp or TypeGoogleLogin.
 	Type string `json:"type"`
@@ -110,6 +111,8 @@ func parseContainerKind(raw json.RawMessage) (ContainerKind, error) {
 		}
 	}
 	switch {
+	case kind.Type == TypeGitHubApp && kind.Kind != accessWordKind:
+		return ContainerKind{}, fmt.Errorf("the kind %s is a %s, and only a dotted App whose first label is %s is served, through its access words (ReasonGitHubAppByName): name the kind %s", kind.Kind, TypeGitHubApp, accessWordKind, accessWordKind)
 	case kind.Type == TypeGoogleLogin && kind.Scopes == "":
 		return ContainerKind{}, fmt.Errorf("the kind %s is a %s and names no scopes, the ones each login of it is consented for", kind.Kind, TypeGoogleLogin)
 	case kind.Type != TypeGoogleLogin && kind.Scopes != "":

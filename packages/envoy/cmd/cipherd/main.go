@@ -1506,9 +1506,10 @@ func readProfiles(path string, services []string) (policy.Profiles, error) {
 // personContainersRefusal refuses the boot of a broker that declares container kinds
 // (BROKER_PERSON_CONTAINERS) it could not write or serve: on store, a store the broker does not
 // write (writer nil, secretstore.Opened.Writer), every write would fail after a person sent their
-// credential; and a kind the profiles file declares no kind of the same name for would make each
-// container of it unservable, since a container goes behind its kind (its proxy tag) and the
-// policy refuses a proxy tag naming no kind. No kinds is no refusal.
+// credential; and a kind the profiles file declares no kind of the same name for, or one whose
+// ways do not hold the way the container's type goes into a call by (policy.WayOf), would make
+// each container of it unservable, since a container goes behind its kind (its proxy tag) and the
+// policy refuses a proxy tag naming no kind or a way the kind lacks. No kinds is no refusal.
 func personContainersRefusal(kinds []policy.ContainerKind, store string, writer secretstore.BrokerWriter, declared []proxyrules.Kind) error {
 	if len(kinds) == 0 {
 		return nil
@@ -1517,8 +1518,12 @@ func personContainersRefusal(kinds []policy.ContainerKind, store string, writer 
 		return fmt.Errorf("BROKER_PERSON_CONTAINERS declares container kinds, and the broker writes no container in the store %s; unset it, or keep the agent secrets in a store the broker writes (gcp-secret-manager)", store)
 	}
 	for _, kind := range kinds {
-		if !slices.ContainsFunc(declared, func(k proxyrules.Kind) bool { return k.Name == kind.Kind }) {
+		i := slices.IndexFunc(declared, func(k proxyrules.Kind) bool { return k.Name == kind.Kind })
+		if i < 0 {
 			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE declares no kind of that name, which each container of it is served behind; declare the kind in the profiles file", kind.Kind)
+		}
+		if way, held := policy.WayOf(declared[i], kind.Type); !held {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE's kind %s does not hold the way %s, by which a %q container's credential goes into a call; add %s to its ways", kind.Kind, kind.Kind, way, kind.Type, way)
 		}
 	}
 	return nil

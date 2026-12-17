@@ -6,6 +6,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,6 +151,11 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 	}
 	slog.Info("broker: person container written", "person", operator, "name", name, "created", created, "tier", tier)
 	lk, err := s.refreshAndTell(r.Context(), name, nil)
+	if err == nil && kind.Type == policy.TypeGitHubApp && lk.Reason == policy.ReasonGitHubAppByName {
+		// A dotted App is served through its access words, never by its own name, so the answer
+		// is its first word's (policy.ReasonGitHubAppByName).
+		lk, err = s.deps.Policy.RefreshOne(r.Context(), name+"."+policy.AccessWords()[0])
+	}
 	resp := containerResponse{Name: name, Created: created, Tier: tier}
 	if err == nil {
 		resp.Served, resp.Reason = lk.Served, lk.Reason
@@ -247,18 +253,49 @@ func (s *server) storeContainer(w http.ResponseWriter, r *http.Request, writer s
 		writeStoreFailure(w, "read "+name+"'s tags", err, "")
 		return false, false
 	}
-	want := kind.Tags(operator, tier, held.Tags[policy.TagRequesters])
-	if !tagsHold(held.Tags, want) {
-		if err := writer.SetTags(ctx, id, held, want, secretstore.TagCheck{}); err != nil {
-			writeStoreFailure(w, "tag "+name, err, "")
+	retag := !tagsHold(held.Tags, kind.Tags(operator, tier, held.Tags[policy.TagRequesters]))
+	// A move from human to agent tier stores the value before the retag, and every other change
+	// retags first, so a failure between the two calls leaves no value at a looser tier than the
+	// one it was stored at or asked for.
+	valueFirst := held.Tags[policy.TagTier] == policy.TierHuman && tier == policy.TierAgent
+	if retag && !valueFirst && !retagContainer(ctx, w, writer, id, name, operator, kind, tier, held, "") {
+		return false, false
+	}
+	if err := writer.Set(ctx, id, value); err != nil {
+		left := ""
+		if retag && !valueFirst {
+			left = "the retag before it landed: " + name + " now carries tier " + tier + " over its earlier value"
+		}
+		writeStoreFailure(w, "store "+name+"'s value", err, left)
+		return false, false
+	}
+	if retag && valueFirst {
+		const left = "the new value landed before it, and stays at human tier"
+		if held, err = writer.CurrentTags(ctx, id); err != nil {
+			writeStoreFailure(w, "read "+name+"'s tags", err, left)
+			return false, false
+		}
+		if !retagContainer(ctx, w, writer, id, name, operator, kind, tier, held, left) {
 			return false, false
 		}
 	}
-	if err := writer.Set(ctx, id, value); err != nil {
-		writeStoreFailure(w, "store "+name+"'s value", err, "")
-		return false, false
-	}
 	return false, true
+}
+
+// retagContainer gives the container id the tags of kind for operator at tier, over held. The
+// retag is conditional on held's etag, so the owner and type it keeps are checked here, on held:
+// where held shows another owner or another type, the answer is 409 CONTAINER_HELD. left is what
+// a failed retag leaves in the store, as writeStoreFailure takes it.
+func retagContainer(ctx context.Context, w http.ResponseWriter, writer secretstore.BrokerWriter, id, name, operator string, kind policy.ContainerKind, tier string, held secretstore.HeldTags, left string) bool {
+	if held.Tags[policy.TagOwner] != operator || policy.TypeFromTags(held.Tags) != kind.Type {
+		writeError(w, http.StatusConflict, "CONTAINER_HELD", fmt.Sprintf("%s changed while the broker wrote it, and the broker takes no secret over", name))
+		return false
+	}
+	if err := writer.SetTags(ctx, id, held, kind.Tags(operator, tier, held.Tags[policy.TagRequesters]), secretstore.TagCheck{}); err != nil {
+		writeStoreFailure(w, "tag "+name, err, left)
+		return false
+	}
+	return true
 }
 
 // tagsHold reports whether held carries each of want's tags with its value.

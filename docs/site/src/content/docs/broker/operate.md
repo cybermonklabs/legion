@@ -1175,9 +1175,12 @@ list of the kinds of container, each an object with exactly the fields `kind`, `
 `example.com`. The two are set together. The broker refuses to start on either alone, on a kind it
 cannot read, on a container kind the profiles file does not declare, and on a store it does not
 write: it writes Google Secret Manager and the memory store. On Google Secret Manager the broker's
-own identity then needs `secretmanager.secrets.create`, `secretmanager.secrets.get`,
-`secretmanager.secrets.update` and `secretmanager.versions.add` on the secrets under the prefix,
-and each container is created with the agent-secrets key as its customer-managed key.
+own identity then needs `secretmanager.secrets.create`, `secretmanager.secrets.update`,
+`secretmanager.secrets.delete` and `secretmanager.versions.add`, beside the
+`secretmanager.secrets.get`, `secretmanager.versions.get` and `secretmanager.versions.list` that it
+reads the store with. Without `secretmanager.secrets.delete`, an empty container whose value the
+broker failed to store stays, and the person's next `container set` fills it. Each container is
+created with the agent-secrets key as its customer-managed key.
 
 A pod trades its own projected ServiceAccount token, minted for `BROKER_EXCHANGE_K8S_AUDIENCE`, at
 the token exchange for a Dispatch access token. `BROKER_EXCHANGE_ACCOUNTS` lists the accounts whose
@@ -2206,9 +2209,14 @@ gets one until the broker is rolled forward again.
   A deployment that runs Dispatch under IAP lists no OAuth client whose tokens a box keeps.
 
   A copy of a machine's file (`AGENT_SECRETS_MACHINE_FILE`) still reaches this broker's
-  own operator routes, which take a launcher proof signed with that file's key: it can revoke the
-  person's grants (`POST /v1/operator/grants/{id}/revoke`) and end their other machine logins
-  (`POST /v1/operator/machines/{id}/revoke`). Those take access away and grant none.
+  own operator routes, which take a launcher proof signed with that file's key. It can revoke the
+  person's grants (`POST /v1/operator/grants/{id}/revoke`), end their other machine logins
+  (`POST /v1/operator/machines/{id}/revoke`), and, where the deployment declares container kinds,
+  create or replace any of the person's own containers at a tier its kind offers
+  (`PUT /v1/operator/containers/{name}`). It reads no container's value and writes no other
+  person's container, and a `google-login` container still serves only tokens of its declared
+  scopes and its owner's account. The helper's refusal of `sign-launcher` inside a session does not
+  stop a process that reads the file, and every process of the helper's user can read it.
 - Behind a reverse proxy, set `BROKER_TRUSTED_PROXY_HEADER` so the machine-login, token-endpoint
   and secret-reread rate limiters see each caller's address rather than the proxy's. The broker
   reads the last entry of the header's last line: a proxy that folds the lines into one, appends
