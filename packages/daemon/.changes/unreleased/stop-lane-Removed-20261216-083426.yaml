@@ -32,7 +32,9 @@ body: |-
   each recorded issue to backlog, before admission, through the path a person's move takes, and
   tells the controller; the daemon gains no other move to backlog. A todo on such an issue whose
   save has not succeeded starts its stopped step again where it stands. The way back adds the
-  column and the state again, and stops each task it recorded that no boot has moved.
+  column and the state again, and stops each task it recorded that no boot has moved. It cannot
+  restore a stopped task of an earlier run, which stays left, nor the reason of a stop: each task
+  it stops again has an empty reason, so the release before names its stop with none.
 time: 2026-12-16T08:34:26Z
 custom:
     Issue: INFRA-3570
