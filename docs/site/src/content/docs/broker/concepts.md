@@ -1132,7 +1132,7 @@ A broker of a release before this type refuses such a secret as `type-unknown`.
 
 ### A GitHub profile held to its project's repositories
 
-A profile of a `github-app` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
+A profile of a `github-app` or `github-app-kms` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
 Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
 Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
 The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
@@ -1157,7 +1157,7 @@ Adding or removing the form changes the profile's fingerprint, which ends the gr
 
 A few reads and one write of GitHub's API take the App's own JSON Web Token and no installation token: the App itself, its installations, and its webhook's deliveries.
 A service that needs them asks the broker to make them, `POST /v1/github/app-operations`, and never holds the App's key or a token signed with it.
-The broker signs a new token for each operation itself, with the key a `github-app` value holds, and sends GitHub one fixed request for each of seven operations:
+The broker signs the token itself, with the key a `github-app` value holds, a new one for each operation, or through Cloud KMS for a `github-app-kms` one, reusing the release's token and its eight-minute reuse, and sends GitHub one fixed request for each of seven operations:
 
 | Operation | Request to GitHub | Arguments |
 | --- | --- | --- |
@@ -1175,14 +1175,14 @@ No operation mints an installation token, changes the App or its webhook, or ans
 
 The caller is a service listed in `BROKER_API_ACCOUNTS`, calling with its own identity token, under a name that holds the App operations: `dispatch` may make all seven, since it sweeps the webhook's failed deliveries, and `legion-daemond`, the daemons' service, and `answer-loop-proof`, the CI run that proves the answer loop, the first four alone.
 A listed caller under another name is `403 ACCOUNT_LACKS_POWER`, an account `BROKER_API_ACCOUNTS` does not list is `403 ACCOUNT_NOT_LISTED`, and an operation outside the caller's own is `403 APP_OPERATION_NOT_PERMITTED`.
-`BROKER_GITHUB_APP_OPERATIONS` binds each caller to the stored `github-app` secret its operations are made as and the App id that secret must name, as `dispatch=WIDGETS_APP:123456`; the request never chooses either, and a value rewritten to name another App makes no operation (`503 APP_BINDING_MISMATCH`), before the operation's token is signed or anything is sent.
+`BROKER_GITHUB_APP_OPERATIONS` binds each caller to the stored `github-app` or `github-app-kms` secret its operations are made as and the App id that secret must name, as `dispatch=WIDGETS_APP:123456`; the request never chooses either, and a value rewritten to name another App, or a `github-app-kms` value naming a key version `BROKER_KMS_APP_SECRETS` does not bind to that secret, makes no operation (`503 APP_BINDING_MISMATCH`), before the operation's token is signed or anything is sent.
 `BROKER_GITHUB_APP_REPOSITORIES` holds an account to the repositories its operations may name, as `system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*`: `getRepositoryInstallation` for a repository outside the list is `403 APP_REPOSITORY_NOT_PERMITTED`, before anything is signed.
 It is the account's and not the caller name's, because every project's daemon calls as `legion-daemond` and each may name only its own project's repositories; an account it names no list for keeps its operations unscoped.
 
 The answer is GitHub's: its status, its body and the headers a caller pages and waits by (`Content-Type`, `Link`, `Retry-After`, every `X-RateLimit-*` and `X-GitHub-Request-Id`), marked `Cipher-Upstream: github`.
 A `404` or a rate-limited `403` of GitHub's is such an answer, counted served, and the broker adds nothing to its body.
-Every failure of the broker's own is its refusal, with its code and no `Cipher-Upstream`: a caller with no binding, a binding the policy cannot make, no token to send (`502 APP_JWT_UNSIGNED`: none was signed, and the operation was not sent), a request GitHub gave no answer to (`502 UPSTREAM_UNAVAILABLE`, which GitHub may or may not have acted on), and an answer that did not arrive whole or passed 4 MiB (`502 GITHUB_ANSWER_INCOMPLETE`); each names how the call failed and never quotes what GitHub sent.
-The broker follows no redirect and sends each request once, whatever GitHub answers: a caller that wants an operation made again asks for it again.
+Every failure of the broker's own is its refusal, with its code and no `Cipher-Upstream`: a caller with no binding, a binding the policy cannot make, no token to send (`502 APP_JWT_UNSIGNED`: none was signed, or GitHub's `GET /app` did not answer the check of a new binding, and the operation was not sent), a request GitHub gave no answer to (`502 UPSTREAM_UNAVAILABLE`, which GitHub may or may not have acted on), and an answer that did not arrive whole or passed 4 MiB (`502 GITHUB_ANSWER_INCOMPLETE`); each names how the call failed and never quotes what GitHub sent.
+The broker follows no redirect and sends each request once; where GitHub answers `401` to a token Cloud KMS signed earlier, a read is sent once more with a new token, or answered GitHub's `401` where no new token can be signed, and a redelivery is not sent again, so the next operation signs a new one.
 The Envoy module's `cipherappops` package is a Go client of the route, for a caller outside the broker.
 
 ### A private project's secrets

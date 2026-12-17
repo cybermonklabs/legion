@@ -87,7 +87,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 		writeError(w, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND", fmt.Sprintf("BROKER_GITHUB_APP_OPERATIONS binds the caller %q to no App", callerName))
 	case errors.Is(err, appops.ErrSourceUnserved):
 		logUnavailable(op, err, attrs...)
-		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED", "the policy serves the source the caller's binding names as no github-app secret")
+		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED", "the policy serves the source the caller's binding names as no github-app or github-app-kms secret")
 	case errors.Is(err, appops.ErrSourceUnreadable):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", "the secret store did not answer the value of the source the caller's binding names")
