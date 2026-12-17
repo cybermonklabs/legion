@@ -112,7 +112,8 @@ func cachedCatalogMutant(original string) (string, error) {
 
 // knownTablesOnlyMutant reads the catalog once, as cachedCatalogMutant does, but each later pass
 // reads the current age of each heap that first read found. It never vacuums a heap that has been
-// frozen meanwhile, so only a heap created after the first pass tells it from the head.
+// frozen meanwhile; a heap created after the first pass is the case b difference (a heap dropped
+// after it would differ too).
 func knownTablesOnlyMutant(original string) (string, error) {
 	return firstReadMutant(original, "\t} else {\n"+
 		"\t\trefreshed := make([]table, 0, len(tables))\n"+
