@@ -50,6 +50,13 @@ Where else the copy reads an entry as above 0, and what an entry-0 current run d
   place and role (a retro after a close), the copy's reading and LEGION's part ways: given both runs, it reads the
   earlier as current, and given the entry-0 run alone, it takes a report of the earlier entry. That case is LEGION's
   to rule on; no rule here reads it.
+- Rule 9's run of a report (`reportedRun`, doc.go:458-460) is the claim's run at the report's entry where that entry
+  is above 0, else the claim's run of the highest entry, the first in `State.runs`' order among runs of one entry;
+  `scopeTask` and `lastRunOfRole` read a claim's or a role's run the same way. Under the contract every place keeps its
+  entry-0 current run, so a claim with entry-0 runs at two places of a task (its implementing run, ended, and its
+  retro run, open) reads the earlier place's: a retro report of entry 0 is then judged at implementing and refused
+  (`HANDOFF_NOT_CURRENT_PHASE`), where the loader that reads the claim's open run alone takes it. This case is
+  LEGION's to rule on too; no rule here reads it.
 -/
 
 namespace Workflow

@@ -141,7 +141,10 @@ entry-0 run (`corerun/workflowcore/load.go:489`; `record.Postgres.EntryRuns` rea
 having no run and the settle returns it (`Witnesses/EntryZeroRuns.lean`). The readings part ways where an entry-0 run is
 later than a run of a positive entry at its task, place and role: the copy reads the earlier run as current where the
 loader gives both, and rule 8 (`EntryDiffers`, both entries above 0) takes a report of the earlier entry where it gives
-the entry-0 run alone. LEGION rules on that case.
+the entry-0 run alone. They part ways too where one claim holds entry-0 runs at two places of a task, each its
+place's current run: rule 9's run of a report of entry 0 (`reportedRun`, the claim's run of the highest entry, the first
+of equals) is the earlier place's, so a retro report is judged at implementing and refused. LEGION rules on both cases;
+[EntryZeroRuns.lean](EntryZeroRuns.lean)'s docstring states them.
 
 ## The daemon's mechanics, and the element that holds each
 
