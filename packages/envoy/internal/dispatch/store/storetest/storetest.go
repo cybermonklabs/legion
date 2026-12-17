@@ -638,7 +638,7 @@ func holdHubDial(t testing.TB, database *store.Store, caller string) (release fu
 			close(held)
 		})
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release, signal
 }
 

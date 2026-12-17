@@ -1,0 +1,10 @@
+-- The rollback an operator runs by hand, once no process of a build that carries this migration
+-- serves, after 20261217042208's: every earlier build counts a version's tasks in the version's own
+-- transaction and never reads task_progress_owed, so nothing it does depends on this trigger. It
+-- removes the reads this trigger adds to the commit of every insert into artifact_versions. The drop
+-- holds ACCESS EXCLUSIVE on artifact_versions for its catalog write alone; under the lock timeout
+-- below it gives up with 55P03 rather than queue every version write behind a long one, and can
+-- simply be run again. It leaves the migration's version row, so no boot creates the trigger again;
+-- before a build that carries it serves once more, run its .up.sql statements by hand.
+set lock_timeout = '2s';
+drop trigger if exists task_progress_owe_versions on artifact_versions;
