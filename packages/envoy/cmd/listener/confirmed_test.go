@@ -582,10 +582,17 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	noFurtherFrame(t, harness.client.Conn, "ses_holder", frames)
 }
 
-// A forward copy the stream stored on a session's agent subject reaches every listener's durable;
-// the durable acknowledges it and delivers it to nobody, so a session subscribed to the copy's
-// topic is not given the message a second time.
-func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
+// A forward copy the stream stored on a session's agent subject reaches every listener's durable,
+// which decides it as a message on that agent subject (agentSubjectDelivery, by the session the
+// subject names) and delivers it to nobody, so a session subscribed to the copy's own topic is not
+// given the message a second time, nor recorded in the delivery ledger for it. The copy's session
+// here has no record, so the durable waits once and then reports its wake, which takes two
+// deliveries, and records that report in the ledger under the copy's own key, so a redelivery on
+// this pod or the one that takes delivery over reports no second wake. A durable that acknowledged
+// every stored forward copy at its first delivery, whatever its holder's state, left a holder whose
+// process had ended never woken for it. The copy's key is the row's own: the ledger is the
+// machine's, shared by every row and every -count run of this package against the test server.
+func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const topic = "notifications.team.stored-copy"
@@ -597,20 +604,23 @@ func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
+	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy-"+id.New())
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
-	info := testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
+	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 		if err != nil {
 			t.Fatalf("read the durable: %v", err)
 		}
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if info.Delivered.Consumer != 1 {
-		t.Fatalf("the durable delivered the copy %d times, want once", info.Delivered.Consumer)
-	}
 	if ledgerAttempted(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") || ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") {
 		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
+	}
+	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
+		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
+	}
+	if !ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_self_subscribed") {
+		t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to ses_self_subscribed: another pod would report it again")
 	}
 }

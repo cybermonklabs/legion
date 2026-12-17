@@ -140,7 +140,7 @@ A failed transaction is retried, not acknowledged.
 The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
-The browser event is `github_repository.invalidated`.
+The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
 
 
 ## Development
@@ -209,7 +209,8 @@ entry. With the variable unset, each call generates its own.
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not

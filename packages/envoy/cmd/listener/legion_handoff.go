@@ -528,7 +528,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // way: session.HandleAgentMessage answers its gone record AgentNoRecord, as it answers a session
 // no interest names. It records the outcome and finalizes the message itself for the two answers
 // it owns, so one line, one counter and one disposal serve the decision. attempt is the pair's
-// delivery-ledger attempt (agentSubjectDelivery), which those two answers settle:
+// delivery-ledger attempt (decideAgentMessage), which those two answers settle:
 //
 //   - a hand-off that was published is the whole answer: handed_off, the pair recorded delivered
 //     in the ledger (settleRecord) and the message ACKed, with no exception - the daemon answers

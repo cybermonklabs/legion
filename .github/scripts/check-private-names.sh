@@ -150,17 +150,17 @@
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
-# ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
-# docs-site.yaml's build job, which ci.yaml's docs job and docs-pages.yaml's build job call; over
-# the packed plugin in ci-job-claude-envoy.yaml's claude-envoy job, through
-# .github/actions/private-names-packed-plugin; and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
-# when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
-# private-names-port job, which run with placeholder terms of their own and no release
-# credential: the test job receives no secret, and the private-names-port job only the three
-# cache secrets.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in ci.yaml's
+# private-names job and in the Bazel test //.github/scripts:check_private_names; over the built
+# site in docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed
+# plugin in the Bazel test //packages/claude-envoy:pack (tests/pack-check.sh); and over a pull
+# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
+# that is not a draft, when a draft is marked ready and on the merge queue's group, and
+# pr-title.yaml when the pull request is edited); and in its tests, the Bazel tests
+# check_private_names_test, check_private_names_terms_test, check_private_names_keys_test and
+# check_private_names_port_test, which run with placeholder terms of their own and no release
+# credential. ci.yaml's test-arm64 legs run these Bazel tests and receive only the four R2 cache
+# secrets; its other public-only runs here receive no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

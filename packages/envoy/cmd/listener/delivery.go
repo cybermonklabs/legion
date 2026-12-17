@@ -23,9 +23,10 @@ import (
 // roleForwardDedupePrefix marks an envelope already sent from the role arbiter, or the publish
 // route, to its selected agent subject (contracts.RoleForwardDedupePrefix). A role lane that takes
 // one again (an operator re-publishing a received frame) does not re-enter the arbiter with it,
-// and a session's dedupe reads it as a forward. The durable acknowledges the stored forward copy
-// by its subject (listenerDeliveryHandler) for every holder that has it another way; a holder on
-// consumer delivery is relayed its own consumer's copy (sessionRelays).
+// and a session's dedupe reads it as a forward. The durable decides the stored forward copy as a
+// message on the agent subject it is stored on (listenerDeliveryHandler, agentSubjectDelivery):
+// the holder's consumer delivers it, and the listener holds it until that consumer takes it or
+// reports the holder's wake when it did not.
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 
 // roleForwardTimeout bounds one role forward's wait for the stream's acknowledgement that it
@@ -265,6 +266,14 @@ type listenerDeliveryHandlerConfig struct {
 	// or below zero - what a caller that does not set this field asks for - is no wait: the message
 	// is decided at the first delivery (agentWait).
 	unplaceableRetryWindow time.Duration
+	// consumerHold is how long a copy on a session's agent subject that the session's own consumer
+	// holds is held in the stream before this listener reads whether that consumer took it
+	// (decideConsumerCopy, consumer_hold.go). main.go sets consumerCopyHold. At or below zero -
+	// what a caller that does not set this field asks for - it is consumerCopyHold (copyHold):
+	// there is no configuration that holds nothing, since a copy acknowledged unheld is the wake
+	// this hold exists to keep. A test that drives a held copy's next delivery itself sets a hold
+	// no row waits out.
+	consumerHold time.Duration
 	// deferredUnplaceable is the set of agent messages this listener holds back for that wait
 	// right now, the budget unplaceableDeferralCap bounds. It is required: main.go makes one and
 	// sets it once, in its deliveryConfig, so every handler built from that config - the role
@@ -401,15 +410,23 @@ func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context)
 // consumerGrantAnswer is where every copy of a listener's configuration reads whether its NATS
 // user holds the session consumers' calls (listenerDeliveryHandlerConfig.consumerGrant). main.go
 // makes it inside the configuration's literal, which its role forwarder copies at once, and sets
-// the answer once the session delivery it reads from is open, before /v1 opens and before the
-// sweep starts, which are the two callers (passRecords). A later set replaces the answer for every
-// copy; a test rig uses that to put its own session delivery's answer over the harness's.
+// the answer once the session delivery it reads from is open, before /v1 opens, before the sweep
+// starts and before the durable binds, which are its callers (passRecords, readsSessionConsumers).
+// A later set replaces the answer for every copy; a test rig uses that to put its own session
+// delivery's answer over the harness's.
 type consumerGrantAnswer struct {
 	answer atomic.Pointer[func(context.Context) bool]
+	// refused says whether the user's refusal of those calls is known (setRefused): main.go
+	// sets the session delivery's refusal episode (sessionDelivery.grantRefused), so a no that
+	// a read with no answer gave can be told from the server's refusal.
+	refused atomic.Pointer[func() bool]
 }
 
 // set makes holds the answer.
 func (a *consumerGrantAnswer) set(holds func(context.Context) bool) { a.answer.Store(&holds) }
+
+// setRefused makes refused what knownRefused reads.
+func (a *consumerGrantAnswer) setRefused(refused func() bool) { a.refused.Store(&refused) }
 
 // holds is the answer. One asked before any is set is refused: a listener that answered no would
 // run no takeover pass anywhere and say nothing, and one that answered yes would run passes its
@@ -420,6 +437,14 @@ func (a *consumerGrantAnswer) holds(ctx context.Context) bool {
 		panic("listener consumer-grant answer asked before main.go set it (consumerGrantAnswer.set)")
 	}
 	return (*holds)(ctx)
+}
+
+// knownRefused reports whether the server is known to refuse the user the session consumers'
+// calls: the answer setRefused set, and false where none is set, since a no from holds alone may
+// be a read that did not answer.
+func (a *consumerGrantAnswer) knownRefused() bool {
+	refused := a.refused.Load()
+	return refused != nil && (*refused)()
 }
 
 type deliveryMode uint8
@@ -440,12 +465,24 @@ type deliveryMessage struct {
 	ctx context.Context
 	// metadata is a durable message's JetStream metadata, read once by its handler: its stream
 	// sequence, which says which session consumers hold it (storedSeq) and keys the slot that a
-	// message held back for the agent wait takes, and its delivery count, which says whether that
-	// wait is spent and whether this is the stream's last delivery. It is nil for a core message,
-	// and for a durable one whose metadata will not parse: such a message has nothing that bounds
-	// a wait, so an agent message reports its wake at once (noRecordAgentDelivery), and it is in
-	// no consumer's window as far as this listener can tell (storedSeq 0).
+	// message held back for the agent wait or for a session's consumer takes, and its delivery
+	// count, which says whether that wait is spent and whether this is the stream's last
+	// delivery. It is nil for a core message, and for a durable one whose metadata will not
+	// parse: such a message has nothing that bounds a wait, so an agent message reports its wake
+	// at once (noRecordAgentDelivery), it is held for no consumer (decideConsumerCopy), and it is
+	// in no consumer's window as far as this listener can tell (storedSeq 0).
 	metadata *nats.MsgMetadata
+	// heldForConsumer says that this listener held this message for a session's own consumer
+	// and owes the consumer's decision at this delivery (decideConsumerCopy), as the set of
+	// held-back messages reports it (unplaceableDeferrals.release). It is false for a core
+	// message, for a durable one whose metadata will not parse, and for every delivery of a
+	// listener that restarted since it held the message, which holds it again rather than
+	// acknowledge a copy nobody may have read.
+	heldForConsumer bool
+	// consumerCopy is set for a durable message the durable's own gate judged a copy on a
+	// session's agent subject that the session's consumer holds (durableHoldForConsumer): it is
+	// decided by the hold and never by a delivery path (listenerDeliveryHandler).
+	consumerCopy bool
 }
 
 // cancelled reports whether the receiver cut this message's handling short. Whatever the
@@ -465,6 +502,13 @@ func (message deliveryMessage) storedSeq() uint64 {
 	return message.metadata.Sequence.Stream
 }
 
+// onAgentSubject reports whether this is a durable message stored on a session's agent subject,
+// whatever topic its envelope keeps: a role forward's copy keeps the role's topic there, and is
+// decided as a message on that subject (listenerDeliveryHandler, agentSubjectDelivery).
+func (message deliveryMessage) onAgentSubject() bool {
+	return message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix)
+}
+
 // finalize makes core delivery's loss-on-failure semantics explicit: only a
 // durable JetStream message receives an acknowledgement or retry request. A role-lane message is
 // core NATS, sent once to whoever was subscribed, so nothing acknowledges or retries it.
@@ -482,10 +526,12 @@ func (message deliveryMessage) finalize(retry bool) {
 }
 
 // retryAfter asks the stream to redeliver this durable message after delay, for a path whose own
-// bound sets the pace of its retries rather than finalize's standard one, and at once when the
-// receiver cancelled the message's handling on a shutdown, so the pod that takes the lease next
-// delivers it first rather than after the messages behind it. Like finalize, it does nothing to a
-// core message: nothing redelivers one, so there is no request to make.
+// bound sets the pace of its retries rather than finalize's standard one: the agent wait of a
+// message to a session with no record, and the hold a copy takes for its session's consumer
+// (consumerCopyHold). It asks at once when the receiver cancelled the message's handling on a
+// shutdown, so the pod that takes the lease next delivers it first rather than after the messages
+// behind it. Like finalize, it does nothing to a core message: nothing redelivers one, so there is
+// no request to make.
 func (message deliveryMessage) retryAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
@@ -515,15 +561,18 @@ type durableHandler func(ctx context.Context, msg *nats.Msg)
 // once, for the paths that bound themselves by its delivery count and for the stream sequence that
 // says which session consumers hold it. A message no session needs from the durable
 // (durableNeedsDelivery) is acknowledged before it is decoded, each session that takes it another
-// way counted as a skipped delivery, as the delivery paths count it.
+// way counted as a skipped delivery, as the delivery paths count it. A copy a session's own
+// consumer holds is decoded and decided by the hold alone (durableHoldForConsumer,
+// consumer_hold.go), never by a delivery path.
 //
 // Right after the metadata is read, every delivery gives back the slot its message took when this
-// listener held it back for the agent wait, before any path decides the message or takes a slot:
+// listener held it back, before any path decides the message or takes a slot:
 // the delivery itself is what freed the slot, not what this delivery decides to do with the
 // message. So a session that registered during the wait, whose message is acknowledged here, does
 // not leave its slot taken until it expires. The release is keyed on the message, so a delivery
 // this listener never held back - a first one, or a redelivery an expired AckWait produced -
-// gives nothing back.
+// gives nothing back, and it answers whether the message carries a consumer-hold mark, which the
+// paths below read (deliveryMessage.heldForConsumer).
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(ctx context.Context, msg *nats.Msg) {
@@ -536,15 +585,18 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
-			cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		needed, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq())
-		if !needed {
+		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
+		switch verdict {
+		case durableAcknowledge:
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
 			_ = msg.Ack()
 			return
+		case durableHoldForConsumer:
+			message.consumerCopy = true
 		}
 		handler(message)
 	}
@@ -568,7 +620,8 @@ func clearLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 
 // ledgerAttempt asks the delivery ledger for (item, sessionID) before a delivery path acts on the
 // pair, and logs and counts any skip: under the role lane's own line, `listener role dedupe
-// skip`, for a role-lane message (contracts.RoleTopicPrefix). It returns the attempt the delivery
+// skip`, for a role-lane message (contracts.RoleTopicPrefix) that is not a role forward's copy on
+// its holder's agent subject (deliveryMessage.onAgentSubject). It returns the attempt the delivery
 // settles and deliver=true when the listener goes on to deliver; otherwise retryIn > 0 asks the
 // durable lane to retry the message after it, and zero to ack it.
 //
@@ -618,7 +671,10 @@ func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, i
 			retryIn = attempt.RetryIn
 		}
 	}
-	if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
+	// A role-lane message's skip is logged under the role lane's own line. A role forward's copy
+	// on its holder's agent subject keeps the role's topic, but it is decided as a message on that
+	// subject (agentSubjectDelivery), so its skip keeps the lines every message there is logged by.
+	if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) && !message.onAgentSubject() {
 		line = "listener role dedupe skip"
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -634,10 +690,14 @@ func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, i
 // listenerDeliveryHandler decodes and validates the envelope (decodeStoredEnvelope, the rules the
 // relay of a session's consumer reads a stored message under too), then routes it to exactly one
 // of the three delivery paths based on its topic: a role lane (arbitrated to whichever session
-// currently holds the role), a direct agent subject, or the general interest fanout.
+// currently holds the role), a direct agent subject, or the general interest fanout. Before all
+// three, a copy left to a session's own consumer is decided by the hold alone
+// (deliveryMessage.consumerCopy, consumer_hold.go): this listener delivers it to nobody, and what
+// it owes is the session's wake where that consumer did not take it.
 //
 // cfg arrives by value, so every handler built from one config shares the set of agent messages
-// held back for the agent wait, the guards one role's drains take, and the memo of the
+// held back for the agent wait and for the sessions' consumers, the guards one role's drains
+// take, and the memo of the
 // followed-topic wakes the stream stored (followedWakeMemo), only because each field is a
 // pointer; a config without any of them is a programming error, refused here at construction
 // rather than at the first wait, the first drain or the first followed-topic wake.
@@ -658,23 +718,35 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			message.finalize(false)
 			return
 		}
-		// The stream captures every agent subject, so it also stores each forward a sender made to
-		// a session's agent subject while keeping the envelope's own topic: a role message the
-		// lane or the publish route forwarded to its holder. The stored copy is the holder's
-		// own, delivered by the relay of its session consumer, and not a message for this
-		// listener to deliver again.
-		if message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix) && item.Topic != message.msg.Subject {
-			cfg.logger.DeliveryLog(slog.LevelDebug, "listener acknowledged a stored forward copy", agentSubjectSession(message.msg.Subject), item.Topic, item.EventID, "forward_copy", slog.String("subject", message.msg.Subject))
-			message.finalize(false)
+		// A copy on a session's agent subject that the session's own consumer holds is held in
+		// the stream until that consumer takes it, and then acknowledged or reported
+		// (decideConsumerCopy). It is decided here, before the lines and the counter below, where
+		// the acknowledgement it replaces was made before them too (jetStreamDeliveryHandler). It
+		// asks the delivery ledger only before a wake it reports (reportConsumerCopyWake): the hold
+		// and a copy the consumer took write nothing.
+		if message.consumerCopy {
+			decideConsumerCopy(cfg, message, item, agentSubjectSession(message.msg.Subject), nil)
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		// The stream captures every agent subject, so it also stores each forward a sender made to
+		// a session's agent subject while keeping the envelope's own topic: a role message the
+		// lane or the publish route forwarded to its holder. The stored copy is the holder's own,
+		// delivered by the relay of its session consumer, so this listener delivers it to nobody
+		// and never arbitrates it again; it is decided as every message on that session's agent
+		// subject is (agentSubjectDelivery), by the session the subject names rather than by the
+		// role topic the envelope keeps, so a holder whose process had ended is woken for the
+		// message it was forwarded.
+		if message.onAgentSubject() && item.Topic != message.msg.Subject {
+			agentSubjectDelivery(cfg, message, item, agentSubjectSession(message.msg.Subject))
+			return
+		}
 		switch {
 		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
-			agentSubjectDelivery(cfg, message, item)
+			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
 		default:
 			fanoutDelivery(cfg, message, item)
 		}
@@ -1042,20 +1114,80 @@ func deliverySessionReadBound() time.Duration {
 	return storeRequestWaitOr(deliverySessionReadTimeout)
 }
 
-// agentSubjectDelivery decides a message on the agent subject of a session, in either form
+// agentSubjectDelivery decides a message on sessionID's agent subject, in either form
 // (notifications.agent.<session> or notifications.agent.<PROJECT or _>.<session>,
-// agentSubjectSession). The session's own consumer delivers every such message, relayed
-// by the listener that owns the session, so this path delivers nothing: it reads the session's
-// interest row and record, and it acts on what session.HandleAgentMessage answers. A session
-// another listener's row names is that listener's to decide, so this one acknowledges the message
-// silently. A session with a record is acknowledged as a skip. A session with no record waits
-// once and is then decided (noRecordAgentDelivery, decideNoRecordAgentMessage): a stopped Legion
-// agent the Legion agent registry names, whose project answers, has the message handed to its
-// daemon with no wake, and any other session gets one wake report. That holds also when the
-// session's row names this listener, as a released Legion role's row does until the reaper
-// stops or deletes it. A stopped row names no listener and leaves the decision to the record.
-// A read of the record that did not answer sends the message back for the wait, and the stream's
-// last delivery decides it as one with no record (unreadAgentDelivery).
+// agentSubjectSession): one whose envelope's own topic names that session, and a copy a role
+// forward stored on its holder's agent subject while its envelope keeps the role's topic, which
+// is decided by the session the subject names (listenerDeliveryHandler). It reads the session
+// (readAgentSession) and decides the message as every message on that subject is decided
+// (decideAgentMessage). It asks the delivery ledger nothing first: the ledger is asked only for a
+// message this listener answers for, once the session's record says it does.
+//
+// A stored forward copy asks the ledger under its own dedupe key, the forward's
+// (roleForwardDedupePrefix and the role message's key), for the holder. No forward writes that
+// pair: the role lane, the kept lane's drain and the publish route each record the role message's
+// own key for the holder (finishRoleForward, keptRoleForwardAttempt, listenerDeps.confirm). So
+// what the ledger holds for it is this path's own decision of the copy, and the forward's record
+// never reads as a copy already decided, which would acknowledge it with its wake unreported.
+func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	decideAgentMessage(cfg, message, item, sessionID, readAgentSession(cfg, item, sessionID))
+}
+
+// agentSessionRead is what decideAgentMessage decides a message on a session's agent subject on:
+// the session's interest row (nil when there is none) and its record, with the record read's
+// error (readAgentSession).
+type agentSessionRead struct {
+	interest *store.Interest
+	entry    session.SessionEntry
+	err      error
+}
+
+// readAgentSession reads sessionID's interest row and its record. The record is read from the
+// session bucket itself, as the send route reads it: this listener's cache trails the bucket it
+// follows, and is still being refilled after its bus connection came back, so a session registered
+// a moment ago, or one this listener has not read again since the reconnect, is in the bucket
+// before it is in the cache. nats.ErrKeyNotFound is the bucket's own word that no record exists,
+// and the answer for a record past the gone horizon (notGone). Any other error is a read that did
+// not answer: it says nothing about the session, so it is neither a record nor the lack of one.
+//
+// A read that did not answer is logged here at WARN, at each delivery that made it, with the bound
+// it was given and its error: the message's own line of it (unreadAgentDelivery) is logged once
+// however many deliveries the failing read spans, and a message another listener's row names
+// writes none. The cache answers a session it holds with no read and a session the bucket holds no
+// record of is no record, so the line is a read that did not answer within its bound, never one a
+// healthy bus writes per message.
+func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string) agentSessionRead {
+	var read agentSessionRead
+	if interest, err := cfg.registry.Get(context.Background(), sessionID); err == nil {
+		read.interest = &interest
+	}
+	readBound := deliverySessionReadBound()
+	read.entry, _, read.err = liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, readBound, notGone, cfg.sessions.Refresh)
+	if read.err != nil && !errors.Is(read.err, nats.ErrKeyNotFound) {
+		cfg.logger.Warn("listener agent delivery could not read the session's record within its bound",
+			slog.String("session_id", sessionID),
+			slog.String("event_id", item.EventID),
+			slog.Duration("bound", readBound),
+			slog.String("error", read.err.Error()))
+	}
+	return read
+}
+
+// decideAgentMessage decides a message on sessionID's agent subject from read. The session's own
+// consumer delivers every such message, relayed by the listener that owns the session, so this
+// path delivers nothing: it acts on what session.HandleAgentMessage answers. A session another
+// listener's row names is that listener's to decide, so this one acknowledges the message
+// silently. A session whose record says its own consumer holds the copy has it held in the stream
+// until that consumer takes it, and the copy's wake reported where it did not
+// (decideConsumerCopy); a record that names no such consumer is acknowledged as a skip, since the
+// consumer the session's next registration starts delivers the copy. A session with no record
+// waits once and is then decided (noRecordAgentDelivery, decideNoRecordAgentMessage): a stopped
+// Legion agent the Legion agent registry names, whose project answers, has the message handed to
+// its daemon with no wake, and any other session gets one wake report. That holds also when the
+// session's row names this listener, as a released Legion role's row does until the reaper stops
+// or deletes it. A stopped row names no listener and leaves the decision to the record. A read of
+// the record that did not answer sends the message back for the wait, and the stream's last
+// delivery decides it as one with no record (unreadAgentDelivery).
 //
 // A message this listener answers for - a session with no record, or one whose record it could
 // not read - asks the delivery ledger before it acts on it: a redelivery a lost ACK brings, or a
@@ -1064,38 +1196,14 @@ func deliverySessionReadBound() time.Duration {
 // are settled before that ask and cost no ledger write at all: a session with a record, whose
 // consumer's relay delivers the message, and a session another listener owns. A record of either
 // would say this listener delivered a message it handed to nobody, and the relay, which asks the
-// ledger for nothing, would be judged by it.
-func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
-	sessionID := agentSubjectSession(item.Topic)
-	interest, err := cfg.registry.Get(context.Background(), sessionID)
-	var interestPtr *store.Interest
-	if err == nil {
-		interestPtr = &interest
-	}
-	// The session record is read from the session bucket itself, as the send route reads it:
-	// this listener's cache trails the bucket it follows, and is still being refilled after its
-	// bus connection came back, so a session registered a moment ago, or one this listener has
-	// not read again since the reconnect, is in the bucket before it is in the cache.
-	// nats.ErrKeyNotFound is the bucket's own word that no record exists, and the answer for a
-	// record past the gone horizon (notGone). Any other error is a read that did not answer: it
-	// says nothing about the session, so it is neither a record nor the lack of one.
-	readBound := deliverySessionReadBound()
-	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, readBound, notGone, cfg.sessions.Refresh)
-	// A read that did not answer is logged here at WARN, at each delivery that made it, with the
-	// bound it was given and its error: the message's own line of it (unreadAgentDelivery) is
-	// logged once however many deliveries the failing read spans, and a message another
-	// listener's row names writes none. The cache answers a session it holds with no read and a
-	// session the bucket holds no record of is no record, so the line is a read that did not
-	// answer within its bound, never one a healthy bus writes per message.
-	if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
-		cfg.logger.Warn("listener agent delivery could not read the session's record within its bound",
-			slog.String("session_id", sessionID),
-			slog.String("event_id", item.EventID),
-			slog.Duration("bound", readBound),
-			slog.String("error", readErr.Error()))
-	}
+// ledger for nothing, would be judged by it. The exception is a copy its session's consumer holds
+// whose decision reports the session's wake - one held that the consumer did not take, or one
+// that finds the hold's cap reached: it asks the ledger before that report as this path does here
+// (decideConsumerCopy, reportConsumerCopyWake), and the hold and a copy the consumer took write
+// nothing.
+func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	outcome := session.HandleAgentMessage(cfg.machineID, interestPtr, readErr)
+	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err)
 	switch outcome {
 	case session.AgentOwnedElsewhere:
 		// Every listener on the bus reads each inbox message from its own durable, and the
@@ -1106,8 +1214,15 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		return
 	case session.AgentHasRecord:
 		// The session's own consumer holds this message, or the consumer its next registration
-		// starts will, and the relay of that consumer delivers it. Nothing is recorded: this path
+		// starts will. A copy that consumer holds (SessionEntry.ConsumerHoldsStored) is held in
+		// the stream until it takes it, and reported where it did not (decideConsumerCopy); one
+		// no consumer of the session holds is acknowledged, and the relay of the consumer the
+		// session's next registration starts delivers it. Neither asks the ledger here: this path
 		// handed the message to nobody.
+		if read.entry.ConsumerHoldsStored(message.storedSeq()) {
+			decideConsumerCopy(cfg, message, item, sessionID, &deliveryTimer)
+			return
+		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "skipped",
@@ -1138,7 +1253,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		noRecordAgentDelivery(cfg, message, item, sessionID, attempt)
 		return
 	}
-	unreadAgentDelivery(cfg, message, item, sessionID, readErr, attempt)
+	unreadAgentDelivery(cfg, message, item, sessionID, read.err, attempt)
 }
 
 // fanoutDelivery delivers a general-topic envelope to every session that registered interest in

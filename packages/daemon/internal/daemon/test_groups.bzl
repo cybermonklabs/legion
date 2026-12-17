@@ -1460,7 +1460,7 @@ GROUPS = [
         "TestNoCleanSessionStopWithoutAListener",
         "TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage",
         "TestOnlyAPhaseWorkerHoldsAMembersPhase",
-        "TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting",
+        "TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting",
         "TestOutboxFinishesMessageAlreadyPostedBeforeCrash",
         "TestOutboxMessagePostsItsMarkerAndReturnsReadFailure",
         "TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute",

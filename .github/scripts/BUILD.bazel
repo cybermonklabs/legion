@@ -95,6 +95,7 @@ exports_files(
         "go_build_tags.py",
         "go_legs.py",
         "gofmt-check.sh",
+        "leg_selection.py",
         "pg-connection-ceiling.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
