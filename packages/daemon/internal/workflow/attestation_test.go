@@ -1323,10 +1323,11 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 
 // C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
 // back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
-// unspent, and nothing changes; a failure that names A and B returns B alone.
+// unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
+// on A, is told nothing of A's failure, since A stands and will not change.
 //
-// The fault it catches is a failure that sends back merged work, after that work released the
-// tasks that need it.
+// The faults it catches are a failure that sends back merged work, after that work released the
+// tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
 func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1341,7 +1342,8 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			pr := f.pulls["a"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)
@@ -1360,6 +1362,11 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 			mustTake(t, "a failure naming merged work and other work", result)
 			if b := tasks["b"]; b.State != record.TaskRunning || b.Counts.Pass != 1 {
 				t.Fatalf("B after a failure naming it beside merged A = %+v, want it returned once", b)
+			}
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "impl-d") {
+					t.Fatalf("D, which builds on merged A, was told of A's failure: %+v", message)
+				}
 			}
 		})
 	}
