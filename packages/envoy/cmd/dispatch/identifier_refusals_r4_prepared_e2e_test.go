@@ -168,16 +168,6 @@ func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransfor
 	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
 }
 
-// r4PreparedWithoutProbes is obs without the named probes.
-func r4PreparedWithoutProbes(obs *r4Observation, names ...string) *r4Observation {
-	out := *obs
-	out.Probes = maps.Clone(obs.Probes)
-	for _, name := range names {
-		delete(out.Probes, name)
-	}
-	return &out
-}
-
 // r4PreparedLastEventID is the newest event s's database holds, 0 for none.
 func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
 	t.Helper()
@@ -654,26 +644,6 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 	}
 }
 
-// r4WindowInterestReads gives each window answer of obs (r4ObserveWindow) list v1's WB-1 in cfg, a
-// W-to-B configuration: B reads the listener's interests in each subject it stores a write's
-// events on, which W does not, and WB-1 takes those reads out of B's listener log
-// (identifierInterestReads). A window answer has no body, so the rule carries no body check, and
-// compareBodies runs no unwrap on two empty bodies of a rule that has none.
-func r4WindowInterestReads(cfg *r4ComparisonConfig, obs r4Observation) {
-	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
-	if cfg.AnswerConfigs == nil {
-		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
-	}
-	for name := range obs.Answers {
-		if !strings.HasPrefix(name, "window:") {
-			continue
-		}
-		answer := cfg.AnswerConfigs[name]
-		answer.CompatRules = append(slices.Clone(answer.CompatRules), identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version})
-		cfg.AnswerConfigs[name] = answer
-	}
-}
-
 // r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
 // rowKey, with its stored answer decoded from its bytes so the comparator reads it member by
 // member, and answers whether the row exists.
@@ -737,12 +707,13 @@ func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 	return holds(decoded)
 }
 
-// r4PreparedCompare runs the core's complete comparison of one case: W to wBase under
-// compatibility list v1 alone, where W ran, and b to h under the case's permitted R4
-// transformations alone. wBase is b when W ran the same operations as B, or the part of b that
-// matches W's. Each log stream's line time is bound to its observation's window. Production mode
-// runs no B (b nil): there W is compared with h under the list and the case's R4 permissions at
-// once (r4WToHeadConfig), and wBase is unused.
+// r4PreparedCompare runs the core's complete comparison of one case: W to wBase under the
+// compatibility list alone, where W ran, and b to h under the case's permitted R4 transformations
+// alone. wBase is b when W ran the same operations as B, or the part of b that matches W's. Each
+// log stream's line time is bound to its observation's window. Production mode runs no B (b nil):
+// there W is compared with h under the list and the case's R4 permissions at once
+// (r4WToHeadConfig), and wBase is unused. Either comparison of W asks the compatibility list for
+// the case (r4WToBForCase).
 func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	end := time.Now()
@@ -751,6 +722,7 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 			obs.Window.End = end
 		}
 	}
+	wToB = r4WToBForCase(caseID, wToB)
 	if b == nil {
 		cfg := r4WToHeadConfig(wToB, bToH)
 		if w != nil {

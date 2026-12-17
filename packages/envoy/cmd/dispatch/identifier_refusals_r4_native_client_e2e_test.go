@@ -167,16 +167,15 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 	t.Helper()
 	if b == nil {
 		var wObs *r4Observation
-		var wInterests, wh r4ComparisonConfig
+		var wh r4ComparisonConfig
 		if w != nil {
 			o := r4OutputsWithLogs(w.obs, wLogs)
 			wObs = &o
 			wh = r4NativeAttemptComparison(t, *w, hd, ruleID, slot, kind)
 			r4OutputsSideConfig(t, &wh, wLogs, hLogs, true)
 			r4BindWindowEvents(wh.IDBinder, w.obs, hd.obs)
-			r4WindowInterestReads(&wInterests, w.obs)
 		}
-		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), wInterests, wh)
+		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), r4ComparisonConfig{}, wh)
 		if w != nil {
 			r4OutputsLogControls(t, caseID, wLogs.logs, hLogs.logs, wh.IDBinder)
 		}
@@ -190,7 +189,6 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 		o := r4OutputsWithLogs(w.obs, wLogs)
 		wObs = &o
 		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
-		r4WindowInterestReads(&wb, w.obs)
 		r4OutputsSideConfig(t, &wb, wLogs, bLogs, false)
 		r4BindWindowEvents(wb.IDBinder, w.obs, b.obs)
 	}
@@ -216,7 +214,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	closedAddr := closedLn.Addr().String()
 	_ = closedLn.Close()
 
-	runUnreachable := func(t *testing.T, role string, input identifierRoleInput) (r4Observation, []string, r4OutputsSideLogs) {
+	runUnreachable := func(t *testing.T, role string, input identifierRoleInput) (r4Observation, []string, r4OutputsSideLogs, identifierBuiltRequest) {
 		t.Helper()
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:           role + "-d04-unreach",
@@ -229,12 +227,13 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 unreachable")
 		start := time.Now().UTC()
-		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+		req := identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + url.PathEscape(badID),
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("d04-unreach-" + role),
-		})
+		}
+		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, req)
 		if ans.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s unreachable status=%d, want 503", role, ans.status)
 		}
@@ -245,20 +244,20 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			Role:    role,
 			Answers: map[string]identifierObservedAnswer{"unsub": obsAns},
 			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
-		}, side), logs, side
+		}, side), logs, side, req
 	}
 
-	wObs, _, wUnreachSide := runUnreachable(t, "W", h.Inputs.Warning)
+	wObs, _, wUnreachSide, _ := runUnreachable(t, "W", h.Inputs.Warning)
 	wUnreach := &wObs
 	var bUnreach *r4Observation
 	var bUnreachSide r4OutputsSideLogs
 	// The head is compared with B, or in production mode, which runs no B, with W.
 	leftSide := wUnreachSide
 	if h.Inputs.Mode == idRefModeComplete {
-		bObs, _, bSide := runUnreachable(t, "B", h.Inputs.Base)
+		bObs, _, bSide, _ := runUnreachable(t, "B", h.Inputs.Base)
 		bUnreach, bUnreachSide, leftSide = &bObs, bSide, bSide
 	}
-	hUnreach, hUnreachLogs, hUnreachSide := runUnreachable(t, "H", h.Inputs.Head)
+	hUnreach, hUnreachLogs, hUnreachSide, hUnreachReq := runUnreachable(t, "H", h.Inputs.Head)
 	_, hUnreachErr := r4NativeJSONErrorField(t, hUnreach.Answers["unsub"].Body)
 	if r4NativeHoldsLoneCR(badID) && !strings.Contains(hUnreachErr, r4NativeLoneCRWords) {
 		t.Errorf("H unreachable: GET target diagnostic did not replace lone-CR ID with LoneCRWords")
@@ -286,7 +285,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		r4OutputsRequireRequestLog(t, "H r4/client-target/unreachable", hUnreachSide.logs["unsub"])
 	}
 	r4OutputsSideConfig(t, &bh, leftSide, hUnreachSide, true)
-	r4NativeFormTriple(t, form, "r4/client-target/unreachable", wUnreach, bUnreach, hUnreach, wb, bh)
+	r4NativeFormTriple(t, form, "r4/client-target/unreachable", wUnreach, bUnreach, hUnreach, r4WToBLoneCR(wb, hUnreachReq), bh)
 
 	outageStatuses := []struct {
 		name      string
@@ -307,6 +306,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		sidesByStatus    map[string]r4OutputsSideLogs
 		outboundByStatus map[string][]string
 		logsByStatus     map[string][]string
+		intReqByStatus   map[string]identifierBuiltRequest
 		native           r4NativeLogs
 		retryCount503    int
 		retryCountMal200 int
@@ -365,6 +365,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			sidesByStatus:    map[string]r4OutputsSideLogs{},
 			outboundByStatus: map[string][]string{},
 			logsByStatus:     map[string][]string{},
+			intReqByStatus:   map[string]identifierBuiltRequest{},
 		}
 
 		for _, tc := range outageStatuses {
@@ -392,12 +393,14 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			side.id("issues.key", claimIssue)
 			side.id("messages.id", succMsgID)
 
-			intAns, intObs, intLogs, intLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+			intReq := identifierBuiltRequest{
 				Method:     http.MethodDelete,
 				Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + url.PathEscape(badID),
 				Credential: credPersonalPerson,
 				UserAgent:  h.nextUserAgent("d04-int-" + role + "-" + tc.name),
-			})
+			}
+			out.intReqByStatus[tc.name] = intReq
+			intAns, intObs, intLogs, intLog := r4OutputsSendLogged(t, eph.Stack, intReq)
 			side.logs["interest"] = intLog
 
 			claimBody, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": "r4-d04-contender"}})
@@ -583,7 +586,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			}
 		}
 		r4OutputsSideConfig(t, &bh, left.sidesByStatus[tc.name], hRes.sidesByStatus[tc.name], true)
-		r4NativeFormTriple(t, form, "r4/client-target/outage-"+tc.name, &wCmp, bCmp, pick("H", hRes), wb, bh)
+		r4NativeFormTriple(t, form, "r4/client-target/outage-"+tc.name, &wCmp, bCmp, pick("H", hRes), r4WToBLoneCR(wb, hRes.intReqByStatus[tc.name]), bh)
 		r4OutputsLogControls(t, "r4/client-target/outage-"+tc.name+"/"+form.name, left.sidesByStatus[tc.name].logs, hRes.sidesByStatus[tc.name].logs, bh.IDBinder)
 	}
 	var bNative *r4NativeLogs
@@ -1081,10 +1084,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				retryStart := time.Now().UTC()
 				eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-				rAns, rObs, _, rLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				retryReq := identifierBuiltRequest{
 					Method: http.MethodPost, Path: "/api/v2/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
 					Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-settle-" + role),
-				})
+				}
+				rAns, rObs, _, rLog := r4OutputsSendLogged(t, eph.Stack, retryReq)
+				// The compatibility list chooses WB-1 by the route the Retry was sent on.
+				rObs.Sent = eph.Stack.sentRequest(retryReq, "/api/v2/messages/{id}/deliveries")
 				aged.retryLog = rLog
 				if rAns.status != http.StatusCreated {
 					t.Fatalf("%s %s aged retry status=%d", role, tag, rAns.status)
@@ -1333,7 +1339,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			o := observed("B", l)
 			bObs, lObs = &o, o
 			r4BindWindows(&wb, wObs, o)
-			r4WindowInterestReads(&wb, wObs)
 		}
 		r4OutputsSideConfig(t, &bh, l.writeEnvoyLog, hd.writeEnvoyLog, true)
 		r4BindWindows(&bh, lObs, hObs)
@@ -1508,14 +1513,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	wbAged := func(t *testing.T, w, r d27RoleObs) r4ComparisonConfig {
 		t.Helper()
 		cfg := agedConfig(t, w, r)
-		prefRecipients, bareRecipients := r.rnkPrefAged.recipients, r.rnkBareAged.recipients
-		for name, recipients := range map[string]*expectedWriteRecipients{"rnk_pref_retry": &prefRecipients, "rnk_bare_retry": &bareRecipients} {
-			answerCfg := cfg.AnswerConfigs[name]
-			answerCfg.CompatRules = []identifierCompatibilityRule{{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: recipients}}
-			cfg.AnswerConfigs[name] = answerCfg
-		}
 		r4OutputsRequestLogConfig(&cfg, agedLogs(w), agedLogs(r), false)
-		return cfg
+		return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+			c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{
+				"rnk_pref_retry": r.rnkPrefAged.recipients,
+				"rnk_bare_retry": r.rnkBareAged.recipients,
+			}
+		})
 	}
 	bhAged := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
 		t.Helper()
@@ -1552,12 +1556,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
 	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to,
 	// inside its window; and from B to H (toHead) each copy of a role_not_kept reason as the
-	// whole-identifier words, from W to B list v1's WB-1. The prclose pass stamps the idle head the
-	// fixture seeded before its window (checked_at, attribution_rule), and that row binds as any row
-	// does: checked_at to each side's capture window, each time the pass left unchanged as the pass
-	// found it, and every other value exactly. The times that pass prints from its own clock, its
-	// runs backfills' through, its merged search's window and its runs listings' created windows,
-	// bind through the pass each side ran in that window (identifierDerivedConfig).
+	// whole-identifier words. The prclose pass stamps the idle head the fixture seeded before its
+	// window (checked_at, attribution_rule), and that row binds as any row does: checked_at to each
+	// side's capture window, each time the pass left unchanged as the pass found it, and every other
+	// value exactly. The times that pass prints from its own clock, its runs backfills' through, its
+	// merged search's window and its runs listings' created windows, bind through the pass each side
+	// ran in that window (identifierDerivedConfig).
 	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4BindWindows(&cfg, l.windows, r.windows)
@@ -1576,7 +1580,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			cfg.AnswerConfigs[name] = answer
 		}
 		if !toHead {
-			r4WindowInterestReads(&cfg, l.windows)
 			return cfg
 		}
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
@@ -1975,7 +1978,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 	var bNative *r4NativeLogs
 	if bOut != nil {
 		bForW, bForWLogs := observedAs(*bOut, wOut)
-		wb := r4ComparisonConfig{IDBinder: pairIDs(t, wOut, *bOut)}
+		wb := r4WithWToB(r4ComparisonConfig{IDBinder: pairIDs(t, wOut, *bOut)}, func(c *identifierWToBObservationCase) {
+			c.CaseID = caseID + "/" + form.name
+		})
 		r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
 		if wRes := compareR4WToB(wOut.obs, bForW, wb); !wRes.Equal {
 			t.Errorf("%s/%s W-to-B complete comparison failed: %s", caseID, form.name, strings.Join(wRes.Differences, "; "))
@@ -2380,7 +2385,6 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		var bNative *r4NativeLogs
 		if bOut != nil {
 			wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
-			r4WindowInterestReads(&wb, wOut.attempts.obs)
 			r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
 			o := r4OutputsWithLogs(bOut.attempts.obs, bOut.logs)
 			bObs, bNative = &o, &bOut.native

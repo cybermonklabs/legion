@@ -1,0 +1,3156 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// identifierWToBListedMembers is each stored-row member an entry of the W-to-B compatibility list
+// names, by entry. In a W-to-B comparison row pairing sets these members aside (rowSignature), so a
+// row B writes as W does but for them pairs with W's and binds its id; each such member that
+// differs is still a difference, which only its entry's path rule may judge. text_trees.version is
+// a key column of its table, so the pairing also resolves the row's key across it.
+var identifierWToBListedMembers = []identifierWToBListedMember{
+	{Entry: "WB-10a", Table: "events", Member: "published_destinations"},
+	{Entry: "WB-12d", Table: "events", Member: "actor.act.session"},
+	// subscriptionRemovedPayload carries the removal's actor as by (api/subscribers.go:469-475 at
+	// B), so the session B records in the actor's act is in the payload's copy too.
+	{Entry: "WB-12d", Table: "events", Member: "payload.by.act.session"},
+	{Entry: "WB-16", Table: "events", Member: "payload.needs"},
+	{Entry: "WB-17", Table: "events", Member: "payload.rank_revision"},
+	{Entry: "WB-19", Table: "artifact_versions", Member: "renderer_version"},
+	{Entry: "WB-19", Table: "text_trees", Member: "version"},
+}
+
+const (
+	wtobFxIssueSubjectPrefix = "notifications.dispatch.issue."
+	wtobFxNotificationStream = "ENVOY_NOTIFICATIONS"
+	wtobFxRosterStoreText    = "dispatch: store the listener's answer; this process alone reads it"
+	wtobFxSweepText          = "webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does"
+	wtobFxExpiryTextW        = "dispatch outbox: an expiry notice names no copy this outbox kept for a role; it is passed over"
+	wtobFxExpiryTextB        = "dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over"
+	wtobFxCIWatchRelease     = "duty_holds dispatch-ci-record-watch: released by the stopped process"
+	wtobFxTaskProgressRule   = "paragraph-task-markers-v1"
+	wtobFxStoredRecipients   = "successor value write recipients"
+	wtobFxVaryTwoLines       = "Accept-Encoding\x00Dispatch-Trees"
+	wtobFxVaryMerged         = "Accept-Encoding, Dispatch-Trees, Prefer"
+)
+
+// wtobFxParam is the decoded path segment the request's route pattern names {name}.
+func wtobFxParam(req identifierWToBRequest, name string) (string, bool) {
+	pattern, path := strings.Split(req.Pattern, "/"), strings.Split(req.Path, "/")
+	if len(pattern) != len(path) {
+		return "", false
+	}
+	for i, segment := range pattern {
+		if segment == "{"+name+"}" {
+			value, err := url.PathUnescape(path[i])
+			return value, err == nil
+		}
+	}
+	return "", false
+}
+
+func wtobFxRead(req identifierWToBRequest) bool {
+	return strings.EqualFold(req.Method, http.MethodGet) || strings.EqualFold(req.Method, http.MethodHead)
+}
+
+func wtobFxSucceeded(a identifierObservedAnswer) bool { return a.Status >= 200 && a.Status < 300 }
+
+func wtobFxObserved(c *identifierWToBCase) (w, b *identifierRequestEffectDelta, ok bool) {
+	w, b = c.W.RequestEffects, c.B.RequestEffects
+	return w, b, identifierRequestEffectsObserved(w) && identifierRequestEffectsObserved(b)
+}
+
+// wtobFxBodySession is the session the request body's actor names, "" where it names none.
+func wtobFxBodySession(body []byte) string {
+	var in struct {
+		Actor *struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"actor"`
+	}
+	if json.Unmarshal(body, &in) != nil || in.Actor == nil || in.Actor.Kind != "session" {
+		return ""
+	}
+	return in.Actor.ID
+}
+
+// wtobFxBodyNamesWriter reports whether the request body names any actor at all, which takes a
+// person-scoped caller off correctionActor's person arm (api/comment_actions.go:92-95 at B).
+func wtobFxBodyNamesWriter(body []byte) bool {
+	var in struct {
+		Actor *struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"actor"`
+	}
+	return json.Unmarshal(body, &in) == nil && in.Actor != nil && (in.Actor.Kind != "" || in.Actor.ID != "")
+}
+
+func wtobFxImage(row r4TableRow, name string) map[string]any {
+	image, _ := row.Columns[name].(map[string]any)
+	return image
+}
+
+func wtobFxOperation(row r4TableRow) string {
+	op, _ := row.Columns["operation"].(string)
+	return op
+}
+
+// wtobFxRowImage is a row as its side left it: a request-effect row's after image (its before image
+// where it was deleted), or an R4 snapshot row's own columns.
+func wtobFxRowImage(row r4TableRow) map[string]any {
+	op, delta := row.Columns["operation"].(string)
+	switch {
+	case !delta:
+		return row.Columns
+	case op == "deleted":
+		return wtobFxImage(row, "before")
+	}
+	return wtobFxImage(row, "after")
+}
+
+// wtobFxAdded is each row of table that d's window added.
+func wtobFxAdded(d *identifierRequestEffectDelta, table string) []r4TableRow {
+	var out []r4TableRow
+	for _, row := range d.Tables[table] {
+		if wtobFxOperation(row) == "added" && wtobFxImage(row, "after") != nil {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func wtobFxText(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	}
+	return fmt.Sprint(v)
+}
+
+func wtobFxInt(v any) (int64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil
+	case float64:
+		return int64(x), x == float64(int64(x))
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	}
+	return 0, false
+}
+
+func wtobFxTime(v any) (time.Time, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, s)
+	return at, err == nil
+}
+
+func wtobFxStrings(v any) ([]string, bool) {
+	switch x := v.(type) {
+	case []string:
+		return x, true
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			s, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// wtobFxHeader is a call's header name as its capture holds it, one string per line.
+func wtobFxHeader(call map[string]any, name string) ([]string, bool) {
+	headers, _ := call["headers"].(map[string]any)
+	v, ok := headers[name]
+	if !ok {
+		return nil, false
+	}
+	values, _ := wtobFxStrings(v)
+	return values, true
+}
+
+// wtobFxInterestRead is the one subject of an interests read, GET /v1/interests/?subject=S.
+func wtobFxInterestRead(call map[string]any) (string, bool) {
+	if call["method"] != http.MethodGet || call["escaped_path"] != "/v1/interests/" {
+		return "", false
+	}
+	query, _ := call["query"].(map[string]any)
+	subjects, ok := wtobFxStrings(query["subject"])
+	if !ok || len(subjects) != 1 || len(query) != 1 {
+		return "", false
+	}
+	return subjects[0], true
+}
+
+func wtobFxEventID(after map[string]any) string { return wtobFxText(after["id"]) }
+
+// wtobFxCallEvent is the events row id an outbox notification names, "" for a call of another
+// source.
+func wtobFxCallEvent(call map[string]any) string {
+	event, _ := identifierPublishEnvelope(call)["event_id"].(string)
+	if id, ok := strings.CutPrefix(event, "dispatch-"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
+		return id
+	}
+	return ""
+}
+
+// wtobFxTakeCalls takes calls of one log off side, lowering by the number taken each of probes the
+// side's delta counts.
+func wtobFxTakeCalls(entry, source string, side int, log string, calls []int, d *identifierRequestEffectDelta, probes ...string) identifierWToBTakeOut {
+	out := identifierWToBTakeOut{Entry: entry, Source: source, Side: side, Log: log, Calls: calls}
+	for _, probe := range probes {
+		if _, counted := d.Probes[probe]; counted {
+			if out.Probes == nil {
+				out.Probes = map[string]int64{}
+			}
+			out.Probes[probe] += int64(len(calls))
+		}
+	}
+	return out
+}
+
+func wtobFxPath(entry, at string, unwrap func(left, right any) (any, any, bool, error)) identifierWToBPathRule {
+	return identifierWToBPathRule{At: at, Rule: identifierCompatibilityRule{ID: entry,
+		UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
+			return unwrap(left, right)
+		}}}
+}
+
+func wtobFxClone(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = wtobFxClone(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = wtobFxClone(e)
+		}
+		return out
+	case []byte:
+		return slices.Clone(x)
+	case identifierRawJSONBytes:
+		return identifierRawJSONBytes(slices.Clone(x))
+	}
+	return v
+}
+
+// wtobFxObjectsAt is each object of root at pattern, a comparator path whose "[*]" takes every
+// element of an array, by its own path.
+func wtobFxObjectsAt(root any, pattern string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	var walk func(v any, path, rest string)
+	walk = func(v any, path, rest string) {
+		if rest == "" {
+			if obj, ok := v.(map[string]any); ok {
+				out[path] = obj
+			}
+			return
+		}
+		if after, ok := strings.CutPrefix(rest, "[*]"); ok {
+			arr, _ := v.([]any)
+			for i, e := range arr {
+				walk(e, fmt.Sprintf("%s[%d]", path, i), after)
+			}
+			return
+		}
+		rest = strings.TrimPrefix(rest, ".")
+		end := strings.IndexAny(rest, ".[")
+		if end < 0 {
+			end = len(rest)
+		}
+		obj, _ := v.(map[string]any)
+		if child, ok := obj[rest[:end]]; ok {
+			walk(child, path+"."+rest[:end], rest[end:])
+		}
+	}
+	walk(root, "$", strings.TrimPrefix(pattern, "$"))
+	return out
+}
+
+// wtobFxSetMember is raw, a JSON object's text, with its top-level member name's value replaced by
+// value's encoding, every other byte as it was. Every writer whose bytes this edits encodes with
+// encoding/json, so the value's escapes are the writer's own.
+func wtobFxSetMember(raw []byte, name string, value any) ([]byte, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return wtobFxSetMemberBytes(raw, name, encoded)
+}
+
+func wtobFxSetMemberBytes(raw []byte, name string, value []byte) ([]byte, error) {
+	start := identifierJSONSkipSpace(raw, 0)
+	if start >= len(raw) {
+		return nil, fmt.Errorf("member %q of an empty text", name)
+	}
+	span, err := identifierJSONFindMember(raw, start, name)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(raw[:span.valueStart], value, raw[span.valueEnd:]), nil
+}
+
+// wtobFxMemberBytes is the raw value of raw's top-level member name.
+func wtobFxMemberBytes(raw []byte, name string) ([]byte, error) {
+	start := identifierJSONSkipSpace(raw, 0)
+	if start >= len(raw) {
+		return nil, fmt.Errorf("member %q of an empty text", name)
+	}
+	span, err := identifierJSONFindMember(raw, start, name)
+	if err != nil {
+		return nil, err
+	}
+	return raw[span.valueStart:span.valueEnd], nil
+}
+
+// wtobFxData is a notification's data, {raw, json}, opened for editing: a copy of it, its envelope
+// and the envelope's raw bytes.
+type wtobFxData struct {
+	out map[string]any
+	env map[string]any
+	raw []byte
+}
+
+func wtobFxOpenData(v any) (wtobFxData, bool) {
+	data, ok := v.(map[string]any)
+	if !ok {
+		return wtobFxData{}, false
+	}
+	out, _ := wtobFxClone(data).(map[string]any)
+	env, _ := out["json"].(map[string]any)
+	raw, isRaw := identifierEffectBytes(out["raw"])
+	if env == nil || !isRaw || len(raw) == 0 {
+		return wtobFxData{}, false
+	}
+	return wtobFxData{out: out, env: env, raw: raw}, true
+}
+
+func (d *wtobFxData) set(name string, value any) error {
+	raw, err := wtobFxSetMember(d.raw, name, value)
+	if err != nil {
+		return err
+	}
+	d.raw, d.env[name] = raw, value
+	return nil
+}
+
+func (d *wtobFxData) cut(name string) error {
+	raw, _, err := identifierCutMember(d.raw, "$."+name)
+	if err != nil {
+		return err
+	}
+	d.raw = raw
+	delete(d.env, name)
+	return nil
+}
+
+func (d *wtobFxData) value() map[string]any {
+	d.out["raw"] = identifierRawJSONBytes(d.raw)
+	return d.out
+}
+
+// event is the event an outbox envelope carries as its payload text (envelope,
+// outbox/publisher.go:1941-1971 at B), decoded, with the text.
+func (d *wtobFxData) event() (map[string]any, []byte, bool) {
+	text, ok := d.env["payload"].(string)
+	if !ok {
+		return nil, nil, false
+	}
+	event, err := decodeStrictJSON([]byte(text))
+	obj, isObject := event.(map[string]any)
+	return obj, []byte(text), err == nil && isObject
+}
+
+// wtobFxEnvelopeEventOf is the event the envelope of call carries, nil where it carries none.
+func wtobFxEnvelopeEventOf(call map[string]any) map[string]any {
+	data, ok := wtobFxOpenData(call["data"])
+	if !ok {
+		return nil
+	}
+	event, _, _ := data.event()
+	return event
+}
+
+// wtobFxSameLine reports whether two log lines are one line but for their time, which each process
+// stamps on its own clock.
+func wtobFxSameLine(l, r r4LogEntry) bool {
+	for _, attr := range sortedMapKeys(l.Attrs, r.Attrs) {
+		if attr == "time" {
+			continue
+		}
+		if !jsonEqualExact(l.Attrs[attr], r.Attrs[attr]) {
+			return false
+		}
+	}
+	return true
+}
+
+// wtobFxExtraLines is each line of b, in order, that the entry adds: the lines left once every line
+// of w is met, in order, by the next line of b equal to it but for its time. Every added line must
+// be one extra takes.
+func wtobFxExtraLines(w, b []r4LogEntry, extra func(r4LogEntry) bool) ([]int, error) {
+	var taken []int
+	i := 0
+	for j, line := range b {
+		if i < len(w) && wtobFxSameLine(w[i], line) {
+			i++
+			continue
+		}
+		if !extra(line) {
+			return nil, fmt.Errorf("line %d of the right side is neither the left side's next line nor one the entry names", j)
+		}
+		taken = append(taken, j)
+	}
+	if i != len(w) {
+		return nil, fmt.Errorf("the right side lacks line %d of the left side", i)
+	}
+	return taken, nil
+}
+
+func wtobFxLine(entry r4LogEntry, level, msg string) bool {
+	return entry.Attrs["level"] == level && entry.Attrs["msg"] == msg
+}
+
+// wtobFxStreams is each stream name of w or b whose base name, after any "<part>|" prefix, is base.
+func wtobFxStreams(w, b map[string][]r4LogEntry, base string) []string {
+	var out []string
+	for _, stream := range sortedMapKeys(w, b) {
+		if stream == base || strings.HasSuffix(stream, "|"+base) || strings.HasSuffix(stream, base) && base == "loop-log" {
+			out = append(out, stream)
+		}
+	}
+	return out
+}
+
+// wtobWB6eAnswer takes out the one interests read each B-created replay of a failed
+// architecture-source sync makes for its stored architecture.sync_failed event
+// (refreshWriteRecipients, api/write_recipients.go:507-536 at B), under replayStoredAnswer's own
+// conditions: a stored object's recipients are read on every repeat, a stored 204 or array's only
+// where the repeat carries the preference (api/request_keys.go:1532-1536 at B).
+func wtobWB6eAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !strings.HasPrefix(c.CaseID, "r4/architecture-failure/keyed") ||
+		!identifierWToBRoute(c, http.MethodPost, "/api/v1/projects/{key}/architecture-sources/sync") || c.Origin != wtobReplayBCreated {
+		return nil
+	}
+	switch {
+	case c.Shape == wtobShapeObject:
+	case c.Shape == wtobShapeEmptyOrArray && c.Preference:
+	default:
+		return nil
+	}
+	project, ok := wtobFxParam(c.Request, "key")
+	_, b, observed := wtobFxObserved(c)
+	if !ok || !observed {
+		return nil
+	}
+	subject := "notifications.dispatch.project." + project + ".architecture.sync_failed"
+	var reads []int
+	for i, call := range b.Calls["listener"] {
+		if s, ok := wtobFxInterestRead(call); ok && s == subject {
+			reads = append(reads, i)
+		}
+	}
+	switch len(reads) {
+	case 0:
+		return nil
+	case 1:
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-6e", "the stored event's interests read", 1, "listener", reads, b, "listener_requests"))
+		return nil
+	}
+	return fmt.Errorf("B's replay made %d interests reads of the stored event's subject, where the entry permits one", len(reads))
+}
+
+func wtobWB6eObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+var wtobFxNewReadRoutes = []string{
+	"/api/v1/agents/states", "/api/v2/agents/states",
+	"/api/v1/me/asks/by-session", "/api/v2/me/asks/by-session",
+	"/api/v1/me/asks/waiting-count", "/api/v2/me/asks/waiting-count",
+	"/api/v1/projects/{key}/asks/waiting-count", "/api/v2/projects/{key}/asks/waiting-count",
+}
+
+func wtobFxAgentStates(pattern string) bool {
+	return pattern == "/api/v1/agents/states" || pattern == "/api/v2/agents/states"
+}
+
+// wtobWB9cAnswer takes out what B's new read routes add to a request W's router answered: the
+// broker's DPoP proof row and token introspection on the three asks routes (store/dpop_proofs.go:44
+// at B), and zero or one listener session read on agents/states, made where rosterSessions finds
+// no usable stored roster (api/agents.go:186-213,251 at B).
+func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobFxRead(c.Request) || !slices.Contains(wtobFxNewReadRoutes, c.Request.Pattern) || !identifierWToBRouterNotFound(c.W) {
+		return nil
+	}
+	_, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	if !wtobFxAgentStates(c.Request.Pattern) && c.Request.Credential == credBrokerPerson {
+		proofs := wtobFxAdded(b, "dpop_proofs")
+		if len(proofs) != 1 {
+			return fmt.Errorf("B's window added %d dpop_proofs rows, where the entry permits the request's own one", len(proofs))
+		}
+		htu, err := url.Parse(wtobFxText(wtobFxImage(proofs[0], "after")["htu"]))
+		if err != nil || htu.EscapedPath() != c.Request.Path {
+			return fmt.Errorf("B's dpop_proofs row is no proof of the request's own path")
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-9c", Source: "the request's own DPoP proof", Side: 1, Table: "dpop_proofs", Rows: []string{proofs[0].Key}})
+		var introspections []int
+		for i, call := range b.Calls["broker-introspection"] {
+			if call["escaped_path"] == "/v1/oauth/introspect" {
+				introspections = append(introspections, i)
+			}
+		}
+		if len(introspections) != 1 {
+			return fmt.Errorf("B made %d broker token introspections, where the entry permits one", len(introspections))
+		}
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-9c", "the broker token's introspection", 1, "broker-introspection", introspections, b))
+	}
+	if wtobFxAgentStates(c.Request.Pattern) {
+		var reads []int
+		for i, call := range b.Calls["listener"] {
+			if call["method"] == http.MethodGet && call["escaped_path"] == "/v1/sessions" {
+				reads = append(reads, i)
+			}
+		}
+		switch len(reads) {
+		case 0:
+		case 1:
+			out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-9c", "agents/states listener session read", 1, "listener", reads, b, "listener_requests", "listener_session_reads"))
+		default:
+			return fmt.Errorf("B's agents/states answer made %d listener session reads, where the entry permits zero or one", len(reads))
+		}
+	}
+	return nil
+}
+
+// wtobFxObservationPattern is the route pattern of an R4 observation's answer name.
+func wtobFxObservationPattern(c *identifierWToBObservationCase, name string) string {
+	if pattern := c.Requests[name].Pattern; pattern != "" {
+		return pattern
+	}
+	for _, obs := range []r4Observation{c.B, c.W} {
+		if a, ok := obs.Answers[name]; ok && a.Sent != nil {
+			return a.Sent.Pattern
+		}
+	}
+	return ""
+}
+
+// wtobWB9cObservation takes out each agents/states step's one listener session read from its
+// step's probe, and the WARN line an agents/states read logs where the roster store fails
+// (api/issue_route_status.go:432-434 at B), one per such read.
+func wtobWB9cObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	var states []string
+	for _, name := range sortedMapKeys(c.W.Answers, c.B.Answers) {
+		if _, ok := c.B.Answers[name]; ok && wtobFxAgentStates(wtobFxObservationPattern(c, name)) {
+			states = append(states, name)
+		}
+	}
+	for _, name := range states {
+		probe := name + "|listener_session_reads"
+		reads := c.B.Probes[probe]
+		switch {
+		case reads == 0 || c.W.Probes[probe] == reads:
+			continue
+		case reads > 1:
+			return fmt.Errorf("agents/states step %s made %d listener session reads, where the entry permits zero or one", name, reads)
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-9c", Source: "agents/states listener session read", Side: 1, Probes: map[string]int64{probe: 1}})
+	}
+	budget := len(states)
+	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "roster-store") {
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		if len(b) <= len(w) {
+			continue
+		}
+		lines, err := wtobFxExtraLines(w, b, func(e r4LogEntry) bool { return wtobFxLine(e, "WARN", wtobFxRosterStoreText) })
+		if err != nil {
+			return fmt.Errorf("log:%s: %w", stream, err)
+		}
+		if budget -= len(lines); budget < 0 {
+			return fmt.Errorf("log:%s holds more roster-store lines than the observation's agents/states reads", stream)
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-9c", Source: "agents/states roster store line", Side: 1, Stream: stream, Lines: lines})
+	}
+	return nil
+}
+
+// wtobFxPairedEvents is each events row b added that pairs with a row w added: a row of one event
+// type pairs with the other side's row of that type with the same owner and seq
+// (identifierEventOwner). An event only B writes, because B accepts a write W refused, has no such
+// row on W and pairs with none.
+func wtobFxPairedEvents(w, b *identifierRequestEffectDelta) []r4TableRow {
+	key := func(row r4TableRow) string {
+		after := wtobFxImage(row, "after")
+		owner, _, _, _, _ := identifierEventOwner(after)
+		return wtobFxText(after["type"]) + "\x00" + owner + "\x00" + wtobFxText(after["seq"])
+	}
+	left := map[string]int{}
+	for _, row := range wtobFxAdded(w, "events") {
+		left[key(row)]++
+	}
+	var out []r4TableRow
+	for _, row := range wtobFxAdded(b, "events") {
+		if k := key(row); left[k] > 0 {
+			left[k]--
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// wtobFxProjectSubject is the key-only subject and the project-keyed subject B's outbox publishes
+// an issue event on: an event of an issue alone whose project is the row's own or the issue's
+// stored one (selectEventDestinations, outbox/publisher.go:1343-1350, and the batch's
+// coalesce(e.project_key, i.project_key), outbox/batch_read.go:147, at B).
+func wtobFxProjectSubject(after map[string]any, projects map[string]string) (keyOnly, project string, ok bool) {
+	key, kind := wtobFxText(after["issue_key"]), wtobFxText(after["type"])
+	if key == "" || after["artifact_id"] != nil || kind == "" {
+		return "", "", false
+	}
+	p := wtobFxText(after["project_key"])
+	if p == "" {
+		p = projects[key]
+	}
+	if p == "" {
+		return "", "", false
+	}
+	return contracts.LegacyDispatchIssueSubject(key, kind), contracts.DispatchIssueSubject(p, key, kind), true
+}
+
+// wtobFxCutProjectSubject is right, an events row's published_destinations on B, without the one
+// project-keyed subject that stands right after its key-only subject, where expect names it; false
+// where right holds none.
+func wtobFxCutProjectSubject(right []string, expect func(keyOnly string) (string, bool)) ([]string, bool) {
+	for i := 1; i < len(right); i++ {
+		if want, ok := expect(right[i-1]); ok && right[i] == want {
+			return slices.Delete(slices.Clone(right), i, i+1), true
+		}
+	}
+	return nil, false
+}
+
+// wtobFxStructuralProject names the project-keyed form of a key-only subject: the same subject with
+// one project token, holding no dot, after the issue prefix.
+func wtobFxStructuralProject(keyOnly string) func(string) bool {
+	rest, ok := strings.CutPrefix(keyOnly, wtobFxIssueSubjectPrefix)
+	return func(candidate string) bool {
+		inner, has := strings.CutPrefix(candidate, wtobFxIssueSubjectPrefix)
+		project, tail, cut := strings.Cut(inner, ".")
+		return ok && has && cut && project != "" && tail == rest
+	}
+}
+
+// wtobFxDestinationsRule permits B's published_destinations as W's with the project-keyed subject
+// after the key-only one: from expect, or, where expect is nil, of the subject's own form. Values
+// held as JSON texts, as an R4 observation reads them, are judged whole.
+func wtobFxDestinationsRule(expect map[string]string) func(left, right any) (any, any, bool, error) {
+	project := func(keyOnly string) (string, bool) {
+		if expect != nil {
+			p, ok := expect[keyOnly]
+			return p, ok
+		}
+		return "", false
+	}
+	return func(left, right any) (any, any, bool, error) {
+		l, lText := wtobFxDestinations(left)
+		r, rText := wtobFxDestinations(right)
+		if l == nil || r == nil || len(r) != len(l)+1 {
+			return left, right, false, nil
+		}
+		var cut []string
+		var found bool
+		if expect != nil {
+			cut, found = wtobFxCutProjectSubject(r, project)
+		} else {
+			for i := 1; i < len(r) && !found; i++ {
+				if wtobFxStructuralProject(r[i-1])(r[i]) {
+					cut, found = slices.Delete(slices.Clone(r), i, i+1), true
+				}
+			}
+		}
+		if !found {
+			return left, right, false, nil
+		}
+		if lText || rText {
+			if !slices.Equal(cut, l) {
+				return nil, nil, false, fmt.Errorf("published_destinations differ beyond the project-keyed subject")
+			}
+			return nil, nil, true, nil
+		}
+		out := make([]any, len(cut))
+		for i, s := range cut {
+			out[i] = s
+		}
+		return left, out, false, nil
+	}
+}
+
+// wtobFxDestinations is a published_destinations value as its subjects, and whether it was held as
+// a JSON text.
+func wtobFxDestinations(v any) ([]string, bool) {
+	if text, ok := v.(string); ok {
+		var out []string
+		if json.Unmarshal([]byte(text), &out) != nil {
+			return nil, true
+		}
+		return out, true
+	}
+	out, _ := wtobFxStrings(v)
+	return out, false
+}
+
+// wtobWB10aAnswer permits each paired issue event's project-keyed destination in B's events row and
+// takes out the one NATS copy B publishes on it, which must equal B's key-only publish of the same
+// event in every member but its subject, its stream sequence and its Nats-Msg-Id
+// (dispatch-<id>:<project subject>, bus.ForwardMsgID) and carry WB-13's header. The copy is marked,
+// not deleted, so the stream's order still counts it.
+func wtobWB10aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	calls := b.Calls["nats"]
+	expect := map[string]string{}
+	var copies []int
+	for _, row := range wtobFxPairedEvents(w, b) {
+		after := wtobFxImage(row, "after")
+		keyOnly, project, ok := wtobFxProjectSubject(after, b.Projects)
+		if !ok {
+			continue
+		}
+		id := wtobFxEventID(after)
+		owner, copied := -1, -1
+		for i, call := range calls {
+			if wtobFxCallEvent(call) != id {
+				continue
+			}
+			switch call["subject"] {
+			case keyOnly:
+				owner = i
+			case project:
+				if copied >= 0 {
+					return fmt.Errorf("B published event %s twice on its project-keyed subject", id)
+				}
+				copied = i
+			}
+		}
+		if copied < 0 {
+			continue
+		}
+		if owner < 0 {
+			return fmt.Errorf("B published event %s on its project-keyed subject but not on its key-only subject", id)
+		}
+		if err := wtobFxSameCopy(calls[owner], calls[copied], "dispatch-"+id, project); err != nil {
+			return fmt.Errorf("event %s: %w", id, err)
+		}
+		expect[keyOnly] = project
+		copies = append(copies, copied)
+	}
+	if len(copies) == 0 {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-10a", "table:events[*].after.published_destinations", wtobFxDestinationsRule(expect)))
+	slices.Sort(copies)
+	out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-10a", "project-keyed copy", 1, "nats", copies, b, "nats_stream_head"))
+	return nil
+}
+
+// wtobFxSameCopy holds a project-keyed copy to the key-only publish of its event.
+func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
+	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID(event, subject)}) {
+		return fmt.Errorf("the project-keyed copy's Nats-Msg-Id is not its event's on its subject")
+	}
+	if stream, _ := wtobFxHeader(copied, "Nats-Expected-Stream"); !slices.Equal(stream, []string{wtobFxNotificationStream}) {
+		return fmt.Errorf("the project-keyed copy does not require the notification stream")
+	}
+	strip := func(call map[string]any) map[string]any {
+		out := maps.Clone(call)
+		delete(out, "subject")
+		delete(out, "sequence")
+		headers, _ := out["headers"].(map[string]any)
+		headers = maps.Clone(headers)
+		delete(headers, "Nats-Msg-Id")
+		out["headers"] = headers
+		data, _ := out["data"].(map[string]any)
+		raw, _ := identifierEffectBytes(data["raw"])
+		out["data"] = string(raw)
+		return out
+	}
+	if !jsonEqualExact(strip(owner), strip(copied)) {
+		return fmt.Errorf("the project-keyed copy differs from the key-only publish beyond its subject, sequence and Nats-Msg-Id")
+	}
+	return nil
+}
+
+// wtobWB10aObservation permits the project-keyed destination in an R4 observation's own events rows
+// and lowers its counts of destinations and stored copies by one for each.
+func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	copies := int64(0)
+	for _, row := range c.B.Tables["events"] {
+		dests, _ := wtobFxDestinations(row.Columns["published_destinations"])
+		for i := 1; i < len(dests); i++ {
+			if wtobFxStructuralProject(dests[i-1])(dests[i]) {
+				copies++
+				break
+			}
+		}
+	}
+	if copies == 0 || len(c.W.Tables["events"]) == 0 {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-10a", "table:events[*].published_destinations", wtobFxDestinationsRule(nil)))
+	for _, probe := range []string{"published_dest_count", "stored_event_copies"} {
+		bv, bok := c.B.Probes[probe]
+		wv, wok := c.W.Probes[probe]
+		if !bok || !wok || bv == wv {
+			continue
+		}
+		if bv-wv != copies {
+			return fmt.Errorf("%s rises by %d, where the observation's events hold %d project-keyed copies", probe, bv-wv, copies)
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-10a", Source: "project-keyed copy", Side: 1, Probes: map[string]int64{probe: copies}})
+	}
+	return nil
+}
+
+// wtobWB10bAnswer gives no rule: the event-id columns bind through the events rows WB-10a's listed
+// member pairs (identifierBindRowIdentity), and the entry permits no raw id difference.
+func wtobWB10bAnswer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+func wtobWB10bObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB10cAnswer takes out B's one added listener call of an issue subscriber listing, its read of
+// the project-keyed interests (issueSubscriberBases, api/subscribers.go:253-274 at B). With that one
+// call taken out the rest pair by position as W's do, so a shifted or changed call still fails.
+func wtobWB10cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobFxRead(c.Request) || !identifierWToBRoute(c, "", "/api/v1/issues/{key}/subscribers", "/api/v2/issues/{key}/subscribers") {
+		return nil
+	}
+	key, ok := wtobFxParam(c.Request, "key")
+	_, b, observed := wtobFxObserved(c)
+	if !ok || !observed {
+		return nil
+	}
+	project := b.Projects[key]
+	if project == "" {
+		project = c.Fixture.Project
+	}
+	if project == "" {
+		return nil
+	}
+	keyOnly, projectSubject := contracts.LegacyDispatchIssueSubject(key, "marker"), contracts.DispatchIssueSubject(project, key, "marker")
+	var reads []int
+	keyOnlyAt := -1
+	for i, call := range b.Calls["listener"] {
+		switch s, _ := wtobFxInterestRead(call); s {
+		case projectSubject:
+			reads = append(reads, i)
+		case keyOnly:
+			keyOnlyAt = i
+		}
+	}
+	switch {
+	case len(reads) == 0:
+		return nil
+	case len(reads) > 1:
+		return fmt.Errorf("B's listing read the project-keyed interests %d times, where the entry adds one read", len(reads))
+	case keyOnlyAt < 0 || keyOnlyAt > reads[0]:
+		return fmt.Errorf("B's project-keyed interests read does not follow its key-only one")
+	}
+	out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-10c", "project-keyed interests read", 1, "listener", reads, b, "listener_requests"))
+	return nil
+}
+
+func wtobWB10cObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+var wtobFxRefusedWriteRoutes = map[string][]string{
+	http.MethodPatch: {"/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}"},
+	http.MethodPost:  {"/api/v1/comments/{id}/accept", "/api/v1/comments/{id}/reject", "/api/v1/comments/{id}/reopen", "/api/v1/artifacts/{id}/restores", "/api/v2/artifacts/{id}/restores"},
+	http.MethodPut:   {"/api/v2/comments/{id}/state"},
+	http.MethodDelete: {"/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}",
+		"/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/{id}/subscribers/{session_id}",
+		"/api/v1/issues/{key}/subscribers/{session_id}", "/api/v2/issues/{key}/subscribers/{session_id}"},
+}
+
+type wtobFxWriteKind int
+
+const (
+	wtobFxRename wtobFxWriteKind = iota
+	wtobFxDecision
+	wtobFxRemoval
+	wtobFxRestore
+	wtobFxDelete
+)
+
+func wtobFxWriteKindOf(method, pattern string) wtobFxWriteKind {
+	switch {
+	case strings.Contains(pattern, "/subscribers/"):
+		return wtobFxRemoval
+	case strings.Contains(pattern, "/comments/"):
+		return wtobFxDecision
+	case strings.HasSuffix(pattern, "/restores"):
+		return wtobFxRestore
+	case strings.EqualFold(method, http.MethodDelete):
+		return wtobFxDelete
+	}
+	return wtobFxRename
+}
+
+// wtobFxSuggestionTables are the tables an accepted suggestion's document version 2 writes beside
+// its doc_updates row.
+var wtobFxSuggestionTables = []string{
+	"search_items", "search_text_versions", "document_block_texts", "document_block_versions", "document_blocks",
+	"document_indexed_versions", "document_search", "embeddings", "question_version_revisions",
+	"reference_excerpt_freshness", "refs_grammar_owed", "search_coverage_counts", "search_coverage_issues",
+	"search_term_queue", "search_text_versions_spec", "artifact_versions", "text_trees", "question_document_revisions",
+}
+
+// wtobFxEventIDColumns are the columns that name an events row's id.
+var wtobFxEventIDColumns = map[string]string{
+	"graph_tuples": "source_event", "graph_nodes": "source_event", "search_text_versions": "event_id", "event_write_ids": "event_id",
+}
+
+// wtobFxRefusedWrite is WB-11b's walk of one write W refused and B handled.
+type wtobFxRefusedWrite struct {
+	c       *identifierWToBCase
+	b       *identifierRequestEffectDelta
+	kind    wtobFxWriteKind
+	doc     string
+	issue   string
+	actor   func(map[string]any) bool
+	session string
+	// readsInterest is whether B's answer follows its read of the path session's interest.
+	readsInterest bool
+	events        []map[string]any
+	keys          []string
+	xids          map[string]bool
+	out           *identifierWToBRules
+}
+
+// wtobWB11bAnswer takes out every effect of a write W refused and B handled, each bound to that
+// write: its events are the rows B added that name the write's issue or document and its actor as
+// correctionActor or subscriptionRemover resolve it, member for member; every other row change
+// carries the transaction id of the write's own transactions, read as the xmin of the owner row its
+// events advanced and of each event row, or of the outbox statement that recorded the publish of
+// one of its events, which is that row's xmin once published (recordBatch,
+// outbox/publisher.go:1035-1091 at B), but for the rows a background worker writes for it, each
+// bound instead to what the closing snapshot holds of it (bound); every other later writer's row
+// stays a difference. Its NATS copies name its events; its listener calls name its subjects or its
+// removed session; and the listener request count rises by exactly those calls. A deleted row has
+// no after image and so no readable transaction: it is taken out only as the old image of a keyless
+// row whose new image the write's transaction wrote, and any other deletion stays a difference. The
+// request_keys row is bound by the request's key instead, since settleRequestKey stores the answer
+// in a statement of its own after the write commits (api/request_keys.go:1795-1798 at B). The entry
+// holds for the object writes and the refusals under either preference, and for the 204 removals
+// and deletes without it: with it, B answers those with an envelope
+// (api/write_recipients.go:210-216,476-492 at B), a cell no entry covers. It holds only for the
+// credential kinds census 10 used on these writes: shared-agent and personal-read with a session
+// body actor, and personal-person. A broker token, a person cookie, an origin a member of which
+// holds a carriage return, a person's notifying copy, an ask follower's copy and an answer party's
+// are gaps (errWtobGap): the entry then gives no rule.
+func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	method := strings.ToUpper(c.Request.Method)
+	if c.Shape != wtobShapeRefusedWrite || !slices.Contains(wtobFxRefusedWriteRoutes[method], c.Request.Pattern) {
+		return nil
+	}
+	switch c.Request.Credential {
+	case credSharedAgent, credPersonalRead:
+		if identifierWToBBodyActorKind(c.Request.Body) != "session" {
+			return nil
+		}
+	case credPersonalPerson:
+	default:
+		return nil
+	}
+	kind := wtobFxWriteKindOf(method, c.Request.Pattern)
+	if c.Request.Prefer && wtobFxSucceeded(c.B) && (kind == wtobFxRemoval || kind == wtobFxDelete) {
+		return nil
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	var rules identifierWToBRules
+	walk := &wtobFxRefusedWrite{c: c, b: b, kind: kind, xids: map[string]bool{}, out: &rules}
+	refused := c.B.Status >= http.StatusBadRequest
+	if !refused && !wtobFxSucceeded(c.B) {
+		return nil
+	}
+	if n := len(wtobFxAdded(w, "events")); n > 0 {
+		return fmt.Errorf("W's window holds %d events rows of a write W refused", n)
+	}
+	if err := walk.item(); err != nil {
+		return err
+	}
+	// unsubscribeSession reads the path session's interest before it can answer 404
+	// SUBSCRIBER_NOT_FOUND (api/subscribers.go:638-649 at B); every other refusal comes before any
+	// listener call.
+	walk.readsInterest = kind == wtobFxRemoval && (!refused || c.B.Status == http.StatusNotFound && identifierWToBAnswerCode(c.B) == "SUBSCRIBER_NOT_FOUND")
+	if refused {
+		walk.session, _ = wtobFxParam(c.Request, "session_id")
+		for _, row := range wtobFxAdded(b, "events") {
+			if walk.names(wtobFxImage(row, "after")) {
+				return fmt.Errorf("B appended an event for a write it refused")
+			}
+		}
+	} else {
+		err := walk.resolveActor()
+		if errors.Is(err, errWtobGap) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		walk.collectEvents()
+		if len(walk.events) == 0 {
+			return fmt.Errorf("B appended no event that names the write's item and its actor")
+		}
+	}
+	for _, step := range []func() error{walk.gaps, walk.ownTransactions, walk.rows, walk.deletionMarks, walk.requestKey, walk.copies, walk.listener} {
+		err := step()
+		if errors.Is(err, errWtobGap) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	out.Answer = append(out.Answer, rules.Answer...)
+	out.Paths = append(out.Paths, rules.Paths...)
+	out.TakeOuts = append(out.TakeOuts, rules.TakeOuts...)
+	return nil
+}
+
+func (r *wtobFxRefusedWrite) item() error {
+	switch r.kind {
+	case wtobFxDecision:
+		id, _ := wtobFxParam(r.c.Request, "id")
+		for _, row := range r.b.Tables["comments"] {
+			for _, image := range []map[string]any{wtobFxImage(row, "after"), wtobFxImage(row, "before")} {
+				if image != nil && wtobFxText(image["id"]) == id {
+					r.doc, r.issue = wtobFxText(image["artifact_id"]), wtobFxText(image["issue_key"])
+					return nil
+				}
+			}
+		}
+		if r.c.B.Status >= http.StatusBadRequest {
+			return nil
+		}
+		return fmt.Errorf("B's window holds no row of the decided comment")
+	case wtobFxRemoval:
+		if key, ok := wtobFxParam(r.c.Request, "key"); ok {
+			r.issue = key
+			return nil
+		}
+	}
+	r.doc, _ = wtobFxParam(r.c.Request, "id")
+	return nil
+}
+
+// resolveActor is the actor B records for the write, every member of it: for a removal the
+// removing session (subscriptionRemover, api/subscribers.go:435-452 at B); for the other writes
+// correctionActor's, the person behind a personal token that holds the person scope, proves no
+// session and whose body names no writer (actingPerson, api/server.go:2507-2555), else the session
+// the credential proves or the body names (bearerSessionActor, :1941-2006). A session actor carries
+// the body actor's origin, the credential's owner and no service, since no credential the entry
+// holds for names one.
+func (r *wtobFxRefusedWrite) resolveActor() error {
+	req := r.c.Request
+	if r.kind != wtobFxRemoval && req.ProvedSession == "" && !wtobFxBodyNamesWriter(req.Body) && req.Credential == credPersonalPerson {
+		token, err := r.presentedToken()
+		if err != nil {
+			return err
+		}
+		query, _ := url.ParseQuery(req.RawQuery)
+		r.session = query.Get("session")
+		act := map[string]any{"token_id": token.ID, "token_name": token.Name}
+		if r.session != "" {
+			act["session"] = r.session
+		}
+		if len(token.Scopes) > 0 && !slices.Contains(token.Scopes, model.ScopeLegionStatus) {
+			scopes := make([]any, len(token.Scopes))
+			for i, scope := range token.Scopes {
+				scopes[i] = scope
+			}
+			act["scopes"] = scopes
+		}
+		r.setActor(map[string]any{"kind": "user", "id": model.CanonicalLogin(token.Owner), "proven": true, "act": act})
+		return nil
+	}
+	session := req.ProvedSession
+	switch {
+	case r.kind == wtobFxRemoval:
+		session, _ = wtobFxParam(req, "session_id")
+		if req.ProvedSession != "" && req.ProvedSession != session {
+			return fmt.Errorf("the removal names a session other than the one its credential proved")
+		}
+	case session == "":
+		session = wtobFxBodySession(req.Body)
+	}
+	if session == "" {
+		return fmt.Errorf("the write names no acting session")
+	}
+	want := map[string]any{"kind": "session", "id": session}
+	origin, err := wtobFxBodyOrigin(req.Body)
+	if err != nil {
+		return err
+	}
+	if origin != nil {
+		want["origin"] = origin
+	}
+	switch req.Credential {
+	case credSharedAgent:
+	case credPersonalPerson, credPersonalRead:
+		token, err := r.presentedToken()
+		if err != nil {
+			return err
+		}
+		want["owner"] = token.Owner
+	default:
+		return fmt.Errorf("the actor of a %q credential is in no row of B's window", req.Credential)
+	}
+	r.session = session
+	r.setActor(want)
+	return nil
+}
+
+func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
+	r.actor = func(actor map[string]any) bool { return jsonEqualExact(want, actor) }
+}
+
+// wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
+// names none. Census 10 recorded no origin a member of which holds a carriage return, which B
+// rewrites with line feeds alone (actorWithOriginLineFeeds, api/server.go:2011-2026 at B): such an
+// origin is a gap.
+func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
+	var in struct {
+		Actor *struct {
+			Origin *model.ActorOrigin `json:"origin"`
+		} `json:"actor"`
+	}
+	if json.Unmarshal(body, &in) != nil || in.Actor == nil || in.Actor.Origin == nil {
+		return nil, nil
+	}
+	o := *in.Actor.Origin
+	for _, member := range []string{o.Host, o.Machine, o.Cwd, o.Tmux, o.Pane, o.SessionTitle} {
+		if strings.Contains(member, "\r") {
+			return nil, fmt.Errorf("%w: an actor origin holding a carriage return", errWtobGap)
+		}
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := decodeStrictJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	origin, _ := decoded.(map[string]any)
+	return origin, nil
+}
+
+// presentedToken is the window's row of the personal token the request presented: the one the
+// stack minted for its credential, under the name its scope gives.
+func (r *wtobFxRefusedWrite) presentedToken() (identifierWindowToken, error) {
+	name, readOnly := "idref-person", false
+	if r.c.Request.Credential == credPersonalRead {
+		name, readOnly = "idref-read", true
+	}
+	i := slices.IndexFunc(r.b.Tokens, func(t identifierWindowToken) bool { return t.Name == name && t.ReadOnly == readOnly })
+	if i < 0 {
+		return identifierWindowToken{}, fmt.Errorf("B's window holds no row of the personal token the request presented")
+	}
+	return r.b.Tokens[i], nil
+}
+
+func (r *wtobFxRefusedWrite) names(after map[string]any) bool {
+	if r.doc != "" {
+		return wtobFxText(after["artifact_id"]) == r.doc
+	}
+	return r.issue != "" && wtobFxText(after["issue_key"]) == r.issue && after["artifact_id"] == nil
+}
+
+func (r *wtobFxRefusedWrite) collectEvents() {
+	if r.actor == nil {
+		return
+	}
+	for _, row := range wtobFxAdded(r.b, "events") {
+		after := wtobFxImage(row, "after")
+		actor, _ := after["actor"].(map[string]any)
+		if r.names(after) && r.actor(actor) {
+			r.events = append(r.events, after)
+			r.keys = append(r.keys, row.Key)
+		}
+	}
+}
+
+func (r *wtobFxRefusedWrite) xmin(table, key string) string { return r.b.XMins[table][key]["after"] }
+
+func (r *wtobFxRefusedWrite) hasType(kind string) bool {
+	return slices.ContainsFunc(r.events, func(e map[string]any) bool { return e["type"] == kind })
+}
+
+// gaps answers errWtobGap where one of the write's events has a destination beyond its owner topic
+// and its project subject: census 10 recorded B's copies of these writes on those two alone (C004,
+// C019). The others the outbox selects (selectEventDestinations, outbox/publisher.go:1355-1372 at
+// B) are the routes of an event with Notify true, which a person actor's event has, among them the
+// removed session's agent subject of a subscription.removed, and an ask's followers and an
+// answer's parties; each is a gap.
+func (r *wtobFxRefusedWrite) gaps() error {
+	for _, e := range r.events {
+		dests, _ := wtobFxDestinations(e["published_destinations"])
+		_, project, _ := wtobFxProjectSubject(e, r.b.Projects)
+		for i, dest := range dests {
+			if i > 0 && dest != project {
+				return fmt.Errorf("%w: event %s's destination %s", errWtobGap, wtobFxEventID(e), dest)
+			}
+		}
+	}
+	return nil
+}
+
+// ownTransactions reads the write's transaction ids: the xmin of each owner row its events advanced
+// to their last seq (the append's own statement, events/broker.go:270-283 at B), and the xmin of
+// each of its events rows, which is the appending transaction's until the outbox records the
+// event's publish and that statement's after.
+func (r *wtobFxRefusedWrite) ownTransactions() error {
+	type owner struct{ table, column, value string }
+	last := map[owner]int64{}
+	for _, e := range r.events {
+		seq, _ := wtobFxInt(e["seq"])
+		for _, o := range []owner{{"issues", "key", wtobFxText(e["issue_key"])}, {"artifacts", "id", wtobFxText(e["artifact_id"])}} {
+			if o.value != "" && seq > last[o] {
+				last[o] = seq
+			}
+		}
+	}
+	read := 0
+	for _, o := range slices.SortedFunc(maps.Keys(last), func(a, b owner) int { return strings.Compare(a.table+a.value, b.table+b.value) }) {
+		rows, snapshotted := r.b.Tables[o.table]
+		if !snapshotted {
+			continue
+		}
+		i := slices.IndexFunc(rows, func(row r4TableRow) bool {
+			after := wtobFxImage(row, "after")
+			return after != nil && wtobFxText(after[o.column]) == o.value
+		})
+		if i < 0 {
+			return fmt.Errorf("B's window holds no %s row its events advanced", o.table)
+		}
+		if seq, _ := wtobFxInt(wtobFxImage(rows[i], "after")["last_seq"]); seq != last[o] {
+			return fmt.Errorf("B's %s row's last_seq is %d, not its last event's seq %d", o.table, seq, last[o])
+		}
+		xid := r.xmin(o.table, rows[i].Key)
+		if xid == "" {
+			return fmt.Errorf("B's window holds no transaction id of its %s row", o.table)
+		}
+		r.xids[xid] = true
+		read++
+	}
+	if len(r.events) > 0 && read == 0 {
+		return fmt.Errorf("B's window holds no owner row of the write's events, so the write's own transaction is not readable")
+	}
+	for _, key := range r.keys {
+		xid := r.xmin("events", key)
+		if xid == "" {
+			return fmt.Errorf("B's window holds no transaction id of an events row of the write")
+		}
+		r.xids[xid] = true
+	}
+	return nil
+}
+
+// permits names the tables whose rows the entry lets a write of r's kind change beside its events,
+// its request key, its document's deletion mark and the owner rows its events advance.
+func (r *wtobFxRefusedWrite) permits(table string) bool {
+	switch table {
+	case "issues", "artifacts", "issue_sessions":
+		return true
+	}
+	switch r.kind {
+	case wtobFxRename:
+		return table == "search_items"
+	case wtobFxDecision:
+		switch {
+		case table == "comments" || table == "comment_watermarks":
+			return true
+		case table == "doc_updates":
+			return r.hasType("suggestion.accepted") || r.hasType("suggestion.rejected")
+		}
+		return r.hasType("suggestion.accepted") && slices.Contains(wtobFxSuggestionTables, table)
+	case wtobFxRestore:
+		return table == "question_document_revisions" || table == "doc_settlements_pending"
+	case wtobFxDelete:
+		return table == "question_document_revisions"
+	}
+	return false
+}
+
+func (r *wtobFxRefusedWrite) eventIDs() map[string]bool {
+	ids := map[string]bool{}
+	for _, e := range r.events {
+		ids[wtobFxEventID(e)] = true
+	}
+	return ids
+}
+
+// checkRow holds a row of the write's transaction to what its table's clause names.
+func (r *wtobFxRefusedWrite) checkRow(table string, row r4TableRow) error {
+	after, before := wtobFxImage(row, "after"), wtobFxImage(row, "before")
+	changed := func() []string {
+		var cols []string
+		for _, col := range sortedMapKeys(before, after) {
+			if !jsonEqualExact(before[col], after[col]) {
+				cols = append(cols, col)
+			}
+		}
+		return cols
+	}
+	within := func(allowed ...string) error {
+		for _, col := range changed() {
+			if !slices.Contains(allowed, col) {
+				return fmt.Errorf("B's %s row change of the write changes %s", table, col)
+			}
+		}
+		return nil
+	}
+	if column, ok := wtobFxEventIDColumns[table]; ok && after[column] != nil && !r.eventIDs()[wtobFxText(after[column])] {
+		return fmt.Errorf("B's %s row names an event that is not the write's", table)
+	}
+	switch table {
+	case "issues":
+		if wtobFxOperation(row) != "changed" {
+			return fmt.Errorf("B's window added an issues row for the write")
+		}
+		if err := within("last_seq", "last_event_at", "last_event_at_seq", "updated_at"); err != nil {
+			return err
+		}
+		return r.advance(before, after)
+	case "artifacts":
+		if wtobFxOperation(row) != "changed" {
+			return fmt.Errorf("B's window added an artifacts row for the write")
+		}
+		if r.kind == wtobFxRename {
+			return within("name", "last_seq")
+		}
+		return within("last_seq")
+	case "issue_sessions":
+		if r.session == "" || wtobFxText(after["session_id"]) != r.session || wtobFxText(after["issue_key"]) == "" ||
+			!slices.ContainsFunc(r.events, func(e map[string]any) bool { return e["issue_key"] == after["issue_key"] }) {
+			return fmt.Errorf("B's issue_sessions pair is not the write's issue and acting session")
+		}
+	case "comments":
+		if id, _ := wtobFxParam(r.c.Request, "id"); wtobFxText(after["id"]) != id {
+			return fmt.Errorf("B's comments row of the write is not the decided comment")
+		}
+	case "comment_watermarks", "doc_settlements_pending", "question_document_revisions":
+		if r.doc != "" && table != "comment_watermarks" && wtobFxText(after["artifact_id"]) != r.doc {
+			return fmt.Errorf("B's %s row of the write names another document", table)
+		}
+	case "artifact_versions":
+		if v, _ := wtobFxInt(after["renderer_version"]); v != 10 {
+			return fmt.Errorf("B's new document version carries renderer_version %d, not 10", v)
+		}
+	case "text_trees":
+		if v, _ := wtobFxInt(after["version"]); v != 10 {
+			return fmt.Errorf("B's new text tree carries version %d, not 10", v)
+		}
+	}
+	return nil
+}
+
+// advance holds an issues row to the advance the append of its last event of the write wrote
+// (events/broker.go:276-277 at B): last_seq and last_event_at_seq to that event's seq,
+// last_event_at to its created_at, and updated_at to the greater of its old value and that
+// created_at.
+func (r *wtobFxRefusedWrite) advance(before, after map[string]any) error {
+	var last map[string]any
+	var seq int64
+	for _, e := range r.events {
+		if s, _ := wtobFxInt(e["seq"]); wtobFxText(e["issue_key"]) == wtobFxText(after["key"]) && s > seq {
+			last, seq = e, s
+		}
+	}
+	if last == nil {
+		return fmt.Errorf("B's issues row advanced for no event of the write")
+	}
+	for _, col := range []string{"last_seq", "last_event_at_seq"} {
+		if v, has := after[col]; has {
+			if n, _ := wtobFxInt(v); n != seq {
+				return fmt.Errorf("B's issues row's %s is %d, not its last event's seq %d", col, n, seq)
+			}
+		}
+	}
+	_, hasAt := after["last_event_at"]
+	_, hasUpdated := after["updated_at"]
+	if !hasAt && !hasUpdated {
+		return nil
+	}
+	at, ok := wtobFxTime(last["created_at"])
+	if !ok {
+		return fmt.Errorf("the write's last event of its issue holds no created_at")
+	}
+	if got, ok := wtobFxTime(after["last_event_at"]); hasAt && (!ok || !got.Equal(at)) {
+		return fmt.Errorf("B's issues row's last_event_at is not its last event's created_at")
+	}
+	want := at
+	if old, ok := wtobFxTime(before["updated_at"]); ok && old.After(at) {
+		want = old
+	}
+	if got, ok := wtobFxTime(after["updated_at"]); hasUpdated && (!ok || !got.Equal(want)) {
+		return fmt.Errorf("B's issues row's updated_at is not the greater of its old value and its last event's created_at")
+	}
+	return nil
+}
+
+// bound reports whether a row change of a table the entry names for the write is the write's. A
+// table census 10 recorded background rows of under the entry, rows a worker writes for the write
+// after it commits in a transaction of its own and so with no transaction id of the write
+// (search_items D031 and D055, search_text_versions D032, document_block_versions D057, embeddings
+// D061, search_coverage_counts D065, search_coverage_issues D066, search_text_versions_spec D069,
+// and the accepted version's text_trees rows of D023 under WB-19), binds its rows outside the
+// own-transaction check, to the write's item as the closing snapshot's image of the row names it.
+// Every other table's row binds by its transaction id alone, so a background row of a table or a
+// value no key records stays a difference. A deletion is neither.
+func (r *wtobFxRefusedWrite) bound(table string, row r4TableRow) bool {
+	after := wtobFxImage(row, "after")
+	if after == nil {
+		return false
+	}
+	switch table {
+	case "search_items":
+		return r.doc != "" && after["kind"] == "document" && wtobFxText(after["id"]) == r.doc
+	case "search_text_versions":
+		id, _ := wtobFxInt(after["event_id"])
+		seq, _ := wtobFxInt(after["event_seq"])
+		return slices.ContainsFunc(r.events, func(e map[string]any) bool {
+			eventID, _ := wtobFxInt(e["id"])
+			eventSeq, _ := wtobFxInt(e["seq"])
+			return id == eventID && seq == eventSeq
+		})
+	case "search_text_versions_spec":
+		return slices.ContainsFunc(r.b.Tables["search_text_versions"], func(text r4TableRow) bool {
+			image := wtobFxImage(text, "after")
+			return r.bound("search_text_versions", text) && wtobFxText(image["id"]) == wtobFxText(after["id"]) &&
+				wtobFxText(image["event_seq"]) == wtobFxText(after["event_seq"])
+		})
+	case "document_block_versions":
+		return r.doc != "" && wtobFxText(after["artifact_id"]) == r.doc
+	case "embeddings":
+		owner, _, _ := strings.Cut(wtobFxText(after["id"]), "#")
+		return r.doc != "" && after["kind"] == "document_block" && owner == r.doc
+	case "search_coverage_counts":
+		// The one row D065 records: the document_version class, moved by the write's one version.
+		was, _ := wtobFxInt(wtobFxImage(row, "before")["items"])
+		now, _ := wtobFxInt(after["items"])
+		return after["kind"] == "document_version" && after["model"] == "" && after["matched"] == false && after["dead"] == false &&
+			now-was == 1 && len(r.ownVersions(r.doc)) == 1
+	case "search_coverage_issues":
+		issue := r.documentIssue()
+		return issue != "" && wtobFxText(after["key"]) == issue
+	case "text_trees":
+		// A display tree is keyed by its markdown's sum (texttrees/texttrees.go:153 at B).
+		sum, ok := identifierByteaHex(wtobFxText(after["sum"]))
+		return ok && slices.ContainsFunc(r.ownVersions(r.doc), func(version map[string]any) bool {
+			markdown, ok := version["markdown"].(string)
+			digest := pmdoc.TextSum(markdown)
+			return ok && bytes.Equal(sum, digest[:])
+		})
+	}
+	return r.xids[r.xmin(table, row.Key)]
+}
+
+// ownVersions are the after images of the artifact_versions rows of document doc the write's own
+// transaction added.
+func (r *wtobFxRefusedWrite) ownVersions(doc string) []map[string]any {
+	var out []map[string]any
+	for _, row := range r.b.Tables["artifact_versions"] {
+		after := wtobFxImage(row, "after")
+		if doc != "" && wtobFxOperation(row) == "added" && r.xids[r.xmin("artifact_versions", row.Key)] && wtobFxText(after["artifact_id"]) == doc {
+			out = append(out, after)
+		}
+	}
+	return out
+}
+
+// documentIssue is the issue of the write's document, as the window's artifacts row of it holds it.
+func (r *wtobFxRefusedWrite) documentIssue() string {
+	for _, image := range wtobFxImages(r.b.Tables, "artifacts") {
+		if r.doc != "" && wtobFxText(image["id"]) == r.doc && wtobFxText(image["issue_key"]) != "" {
+			return wtobFxText(image["issue_key"])
+		}
+	}
+	for _, row := range r.c.RightAfter["artifacts"].Rows {
+		var id, issue string
+		_ = json.Unmarshal(row["id"], &id)
+		_ = json.Unmarshal(row["issue_key"], &issue)
+		if r.doc != "" && id == r.doc && issue != "" {
+			return issue
+		}
+	}
+	return ""
+}
+
+// rows takes out each row change bound to the write (bound) in a table the entry names for it, and
+// the old image of each keyless comment_watermarks row whose new image it takes.
+func (r *wtobFxRefusedWrite) rows() error {
+	if len(r.keys) > 0 {
+		r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the write's events", Side: 1, Table: "events", Rows: slices.Clone(r.keys)})
+	}
+	for _, table := range slices.Sorted(maps.Keys(r.b.Tables)) {
+		switch table {
+		case "events", "request_keys", "artifact_deletions":
+			continue
+		}
+		if !r.permits(table) {
+			continue
+		}
+		var taken []string
+		var owners [][2]string
+		for _, row := range r.b.Tables[table] {
+			if !r.bound(table, row) {
+				continue
+			}
+			if err := r.checkRow(table, row); err != nil {
+				return err
+			}
+			taken = append(taken, row.Key)
+			after := wtobFxImage(row, "after")
+			owners = append(owners, [2]string{wtobFxText(after["issue_key"]), wtobFxText(after["artifact_id"])})
+		}
+		if table == "comment_watermarks" {
+			for _, row := range r.b.Tables[table] {
+				before := wtobFxImage(row, "before")
+				if wtobFxOperation(row) == "deleted" && slices.Contains(owners, [2]string{wtobFxText(before["issue_key"]), wtobFxText(before["artifact_id"])}) {
+					taken = append(taken, row.Key)
+				}
+			}
+		}
+		if len(taken) > 0 {
+			r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "a row of the write's transaction", Side: 1, Table: table, Rows: taken})
+		}
+	}
+	return nil
+}
+
+// deletionMarks takes out a delete's or a restore's artifact_deletions rows, each held to the mark
+// WB-14c states, with the whole table where W's schema lacks it.
+func (r *wtobFxRefusedWrite) deletionMarks() error {
+	rows, present := r.b.Tables["artifact_deletions"]
+	if !present || r.kind != wtobFxRestore && r.kind != wtobFxDelete {
+		return nil
+	}
+	actor := any(nil)
+	for _, e := range r.events {
+		if e["type"] == "artifact.removed" {
+			actor = e["actor"]
+		}
+	}
+	var keys []string
+	for _, row := range rows {
+		if !r.xids[r.xmin("artifact_deletions", row.Key)] {
+			return fmt.Errorf("B's artifact_deletions row is not the write's")
+		}
+		if err := wtobFxDeletionMark(row, r.doc, r.kind == wtobFxRestore, actor, r.b.Window); err != nil {
+			return err
+		}
+		keys = append(keys, row.Key)
+	}
+	take := identifierWToBTakeOut{Entry: "WB-11b", Source: "the document's deletion mark", Side: 1, Table: "artifact_deletions"}
+	if _, wHas := r.c.W.RequestEffects.Tables["artifact_deletions"]; wHas {
+		take.Rows = keys
+	} else {
+		take.WholeTable = true
+	}
+	if take.WholeTable || len(keys) > 0 {
+		r.out.TakeOuts = append(r.out.TakeOuts, take)
+	}
+	return nil
+}
+
+// requestKey takes out the new request_keys row of a keyed write, holding B's answer as its stored
+// status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
+// header beside them where the answer is a 204, which B stores through writeRecipientWriter
+// (api/write_recipients.go:132-135, api/request_keys.go:1780-1789 at B). It also permits the answer's
+// echo of the request's key. Census 10 recorded no keyed document delete, so its stored row and its
+// answer are a gap: the row stays a difference, while the delete's other effects keep the entry.
+func (r *wtobFxRefusedWrite) requestKey() error {
+	key := r.c.Request.IdempotencyKey
+	if key == "" || r.kind == wtobFxDelete {
+		return nil
+	}
+	var rows []r4TableRow
+	for _, row := range wtobFxAdded(r.b, "request_keys") {
+		if wtobFxText(wtobFxImage(row, "after")["idempotency_key"]) == key {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 1 {
+		return fmt.Errorf("B stored %d request_keys rows for the request's key", len(rows))
+	}
+	after := wtobFxImage(rows[0], "after")
+	if status, _ := wtobFxInt(after["status"]); int(status) != r.c.B.Status {
+		return fmt.Errorf("B's stored status %d is not its answer's %d", status, r.c.B.Status)
+	}
+	response, _ := after["response"].(map[string]any)
+	if raw, ok := identifierEffectBytes(response["raw"]); !ok || !bytes.Equal(raw, r.c.B.Body) {
+		return fmt.Errorf("B's stored response is not its answer's body")
+	}
+	headers, _ := after["headers"].(map[string]any)
+	if err := wtobFxStoredHeaders(headers, r.c); err != nil {
+		return err
+	}
+	r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the write's request key", Side: 1, Table: "request_keys", Rows: []string{rows[0].Key}})
+	r.out.Answer = append(r.out.Answer, identifierCompatibilityRule{ID: "WB-11b", HeaderChecks: map[string]identifierCompatHeaderCheck{
+		"Idempotency-Key": func(_ []string, lPresent bool, rVals []string, rPresent bool, _ *identifierComparisonResult) bool {
+			return !lPresent && rPresent && slices.Equal(rVals, []string{key})
+		},
+	}})
+	return nil
+}
+
+// wtobFxStoredHeaders holds a stored request_keys row's headers to WB-4a's copied members, with the
+// answer's own Content-Type where it has one, and on a 204 WB-4c's merged Vary and the private
+// recipients header, one line holding the recipient snapshot of the positive value contract,
+// whose patterns include the routed session of a removed session's agent subject
+// (api/write_recipients.go:197-198, api/request_keys.go:1771 at B). A kept refusal stores no private
+// header.
+func wtobFxStoredHeaders(headers map[string]any, c *identifierWToBCase) error {
+	noContent := c.B.Status == http.StatusNoContent
+	want := map[string][]string{"Idempotency-Key": {c.Request.IdempotencyKey}, "X-Content-Type-Options": {"nosniff"}, "Vary": strings.Split(wtobFxVaryTwoLines, "\x00")}
+	if strings.HasPrefix(c.Request.Path, "/api/v1/") {
+		want["Link"] = []string{`</api/v2>; rel="successor-version"`}
+		want["Deprecation"] = []string{"@1795824000"}
+	} else {
+		want["Link"] = []string{`</api/v2/openapi>; rel="service-desc"`}
+	}
+	if noContent {
+		want["Vary"] = []string{wtobFxVaryMerged}
+	}
+	if contentType, ok := headerValuesCanonical(c.B.Header, "Content-Type"); ok {
+		want["Content-Type"] = contentType
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if got, _ := wtobFxStrings(headers[name]); !slices.Equal(got, want[name]) {
+			return fmt.Errorf("B's stored header %s is not the one WB-4a names", name)
+		}
+	}
+	private, hasPrivate := headers[wtobFxStoredRecipients]
+	switch lines, _ := wtobFxStrings(private); {
+	case noContent && !hasPrivate:
+		return fmt.Errorf("B's stored 204 lacks the private recipients header")
+	case noContent && len(lines) != 1:
+		return fmt.Errorf("B's private recipients header is not one line")
+	case noContent:
+		snapshot, err := decodeStrictJSON([]byte(lines[0]))
+		if err != nil {
+			return fmt.Errorf("B's private recipients header holds no JSON: %w", err)
+		}
+		want, _, err := wtobContractWant(c, true)
+		if err == nil {
+			err = validateWriteRecipients(snapshot, want, nil)
+		}
+		if err != nil {
+			return fmt.Errorf("B's private recipients header is not the write's recipients under the positive value contract: %w", err)
+		}
+	case hasPrivate:
+		return fmt.Errorf("B stored the private recipients header beside an answer that is no 204")
+	}
+	for name := range headers {
+		if _, named := want[name]; !named && name != wtobFxStoredRecipients {
+			return fmt.Errorf("B stored header %s, which WB-4a does not name", name)
+		}
+	}
+	return nil
+}
+
+// allowedSubject reports whether the outbox selects subject for the write's event e: its owner
+// topic or WB-10a's project-keyed subject.
+func (r *wtobFxRefusedWrite) allowedSubject(e map[string]any, subject string) bool {
+	dests, _ := wtobFxDestinations(e["published_destinations"])
+	if !slices.Contains(dests, subject) {
+		return false
+	}
+	_, project, _ := wtobFxProjectSubject(e, r.b.Projects)
+	return subject == dests[0] || subject == project
+}
+
+// copies takes out each NATS copy of the write's events, once per event and subject.
+func (r *wtobFxRefusedWrite) copies() error {
+	byID := map[string]map[string]any{}
+	for _, e := range r.events {
+		byID[wtobFxEventID(e)] = e
+	}
+	seen := map[[2]string]bool{}
+	var taken []int
+	for i, call := range r.b.Calls["nats"] {
+		id := wtobFxCallEvent(call)
+		e, ok := byID[id]
+		subject, _ := call["subject"].(string)
+		if !ok || seen[[2]string{id, subject}] || !r.allowedSubject(e, subject) {
+			continue
+		}
+		if msgID, _ := wtobFxHeader(call, "Nats-Msg-Id"); !slices.Equal(msgID, []string{bus.ForwardMsgID("dispatch-"+id, subject)}) {
+			return fmt.Errorf("B's copy of event %s carries a Nats-Msg-Id that is not dispatch-<id>:<subject>", id)
+		}
+		if stream, _ := wtobFxHeader(call, "Nats-Expected-Stream"); !slices.Equal(stream, []string{wtobFxNotificationStream}) {
+			return fmt.Errorf("B's copy of event %s does not require the notification stream", id)
+		}
+		seen[[2]string{id, subject}] = true
+		taken = append(taken, i)
+	}
+	if len(taken) > 0 {
+		r.out.TakeOuts = append(r.out.TakeOuts, wtobFxTakeCalls("WB-11b", "a copy of the write's events", 1, "nats", taken, r.b, "nats_stream_head"))
+	}
+	return nil
+}
+
+// topicSubjects are, by subject, how many of the write's events carry it as a topic subject: every
+// destination but an agent's, and for an event not yet published its issue's own subjects.
+func (r *wtobFxRefusedWrite) topicSubjects() map[string]int {
+	out := map[string]int{}
+	for _, e := range r.events {
+		dests, _ := wtobFxDestinations(e["published_destinations"])
+		if len(dests) == 0 {
+			if keyOnly, project, ok := wtobFxProjectSubject(e, r.b.Projects); ok {
+				dests = []string{keyOnly, project}
+			} else if key := wtobFxText(e["issue_key"]); key != "" && e["artifact_id"] == nil {
+				dests = []string{contracts.LegacyDispatchIssueSubject(key, wtobFxText(e["type"]))}
+			}
+		}
+		for _, s := range dests {
+			if !strings.HasPrefix(s, contracts.AgentTopicPrefix) {
+				out[s]++
+			}
+		}
+	}
+	return out
+}
+
+// listener takes out the write's listener calls: one interests read per topic subject of each of
+// its events, and for a removal its read of the removed session's interests
+// (api/subscribers.go:638 at B) and, where B went on to remove, having recorded the removal's
+// request, its unsubscribe (:681-696); a removal the interest no longer holds completes without one
+// (finishPendingRemoval, :605-624).
+func (r *wtobFxRefusedWrite) listener() error {
+	budget := r.topicSubjects()
+	removed := r.kind == wtobFxRemoval && wtobFxSucceeded(r.c.B) && r.hasType("subscription.remove_requested")
+	var taken []int
+	interest, unsubscribe := 0, 0
+	for i, call := range r.b.Calls["listener"] {
+		if s, ok := wtobFxInterestRead(call); ok && budget[s] > 0 {
+			budget[s]--
+			taken = append(taken, i)
+			continue
+		}
+		if !r.readsInterest {
+			continue
+		}
+		escaped, _ := call["escaped_path"].(string)
+		switch {
+		case call["method"] == http.MethodGet && (call["path"] == "/v1/interests/"+r.session || escaped == "/v1/interests/"+url.PathEscape(r.session)):
+			interest++
+			if interest == 1 {
+				taken = append(taken, i)
+			}
+		case removed && call["method"] == http.MethodPost && escaped == "/v1/interests/unsubscribe":
+			unsubscribe++
+			if unsubscribe == 1 {
+				taken = append(taken, i)
+			}
+		}
+	}
+	if r.readsInterest && interest != 1 {
+		return fmt.Errorf("B's removal read the removed session's interests %d times, where the entry permits one", interest)
+	}
+	if removed && unsubscribe != 1 {
+		return fmt.Errorf("B's removal unsubscribed %d times, where the entry permits one", unsubscribe)
+	}
+	if len(taken) > 0 {
+		slices.Sort(taken)
+		r.out.TakeOuts = append(r.out.TakeOuts, wtobFxTakeCalls("WB-11b", "a listener call of the write", 1, "listener", taken, r.b, "listener_requests"))
+	}
+	return nil
+}
+
+func wtobWB11bObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB11cAnswer permits the rename's artifact.renamed event to record the body's session as its
+// writer where W's actingPerson recorded the person (correctionActor, api/artifact_rename.go:46 at
+// B), its notify false under the broker's rule for a session actor (events/broker.go:607 at B), in
+// the events row and in the outbox envelope's payload copy, and the envelope's source_session.
+func wtobWB11cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPatch, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || c.Request.Credential != credPersonalPerson ||
+		!wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
+		return nil
+	}
+	session := wtobFxBodySession(c.Request.Body)
+	w, b, ok := wtobFxObserved(c)
+	if session == "" || !ok {
+		return nil
+	}
+	renamed := func(d *identifierRequestEffectDelta) bool {
+		return slices.ContainsFunc(wtobFxAdded(d, "events"), func(row r4TableRow) bool { return wtobFxImage(row, "after")["type"] == "artifact.renamed" })
+	}
+	if renamed(w) && renamed(b) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-11c", "table:events[*].after", func(left, right any) (any, any, bool, error) {
+			l, _ := left.(map[string]any)
+			r, _ := right.(map[string]any)
+			if l["type"] != "artifact.renamed" || r["type"] != "artifact.renamed" || jsonEqualExact(l["actor"], r["actor"]) {
+				return left, right, false, nil
+			}
+			if err := wtobFxRenameActor(l["actor"], r["actor"], l["notify"], r["notify"], session); err != nil {
+				return nil, nil, false, err
+			}
+			o := maps.Clone(r)
+			o["actor"], o["notify"] = l["actor"], l["notify"]
+			return left, o, false, nil
+		}))
+	}
+	renamedCall := func(d *identifierRequestEffectDelta) bool {
+		return slices.ContainsFunc(d.Calls["nats"], func(call map[string]any) bool {
+			return wtobFxEnvelopeEventOf(call)["type"] == "artifact.renamed"
+		})
+	}
+	if renamedCall(w) && renamedCall(b) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-11c", "effect:nats-calls[*].data", func(left, right any) (any, any, bool, error) {
+			lData, lok := wtobFxOpenData(left)
+			rData, rok := wtobFxOpenData(right)
+			if !lok || !rok {
+				return left, right, false, nil
+			}
+			lEvent, lText, lok := lData.event()
+			rEvent, rText, rok := rData.event()
+			if !lok || !rok || lEvent["type"] != "artifact.renamed" || rEvent["type"] != "artifact.renamed" {
+				return left, right, false, nil
+			}
+			if _, has := lData.env["source_session"]; has || rData.env["source_session"] != session {
+				return nil, nil, false, fmt.Errorf("B's envelope's source_session is not the body's session, or W's carries one")
+			}
+			if err := wtobFxRenameActor(lEvent["actor"], rEvent["actor"], lEvent["notify"], rEvent["notify"], session); err != nil {
+				return nil, nil, false, err
+			}
+			text := rText
+			for _, member := range []string{"actor", "notify"} {
+				value, err := wtobFxMemberBytes(lText, member)
+				if err == nil {
+					text, err = wtobFxSetMemberBytes(text, member, value)
+				}
+				if err != nil {
+					return nil, nil, false, err
+				}
+			}
+			if err := rData.set("payload", string(text)); err != nil {
+				return nil, nil, false, err
+			}
+			if err := rData.cut("source_session"); err != nil {
+				return nil, nil, false, err
+			}
+			return left, rData.value(), false, nil
+		}))
+	}
+	return nil
+}
+
+// wtobFxRenameActor holds W's and B's actor and notify of one rename to the entry's: W's user actor
+// proven with its act, notify true; B's exactly the body's session with the person as owner,
+// notify false.
+func wtobFxRenameActor(lActor, rActor, lNotify, rNotify any, session string) error {
+	l, _ := lActor.(map[string]any)
+	r, _ := rActor.(map[string]any)
+	login, _ := l["id"].(string)
+	if l["kind"] != "user" || l["proven"] != true || l["act"] == nil || login == "" || lNotify != true {
+		return fmt.Errorf("W's renamed event does not record the person as actingPerson does")
+	}
+	if len(r) != 3 || r["kind"] != "session" || r["id"] != session || r["owner"] != login || rNotify != false {
+		return fmt.Errorf("B's renamed event's actor is not exactly the body's session owned by W's person, with notify false")
+	}
+	return nil
+}
+
+func wtobWB11cObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB11dAnswer takes out the project_role_holder_marks row W inserts in a role-holder
+// publication's transaction and B no longer writes (api/issue_role_holders.go:719 at W, :47-50 at B).
+func wtobWB11dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPut, "/api/v1/issues/{key}/role-holders", "/api/v2/issues/{key}/role-holder-session-set") {
+		return nil
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok || len(w.Tables["project_role_holder_marks"]) == 0 {
+		return nil
+	}
+	rows := w.Tables["project_role_holder_marks"]
+	if len(rows) != 1 || wtobFxOperation(rows[0]) != "added" {
+		return fmt.Errorf("W's window changed %d project_role_holder_marks rows, where the publication adds the project's one", len(rows))
+	}
+	if n := len(b.Tables["project_role_holder_marks"]); n > 0 {
+		return fmt.Errorf("B's window changed %d project_role_holder_marks rows", n)
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	if project := w.Projects[key]; project != "" {
+		if mark := wtobFxText(wtobFxImage(rows[0], "after")["project_key"]); mark != "" && mark != project {
+			return fmt.Errorf("W's project_role_holder_marks row names another project than the issue's")
+		}
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11d", Source: "W's project role-holder mark", Side: 0, Table: "project_role_holder_marks", Rows: []string{rows[0].Key}})
+	return nil
+}
+
+func wtobWB11dObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+var wtobFxSubscriberRemovals = []string{
+	"/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/{id}/subscribers/{session_id}",
+	"/api/v1/issues/{key}/subscribers/{session_id}", "/api/v2/issues/{key}/subscribers/{session_id}",
+}
+
+// wtobFxCutActSession is event, an events row's image or the event an envelope carries, without
+// act.session in its actor and in its payload's by, each of which must be the session sessions
+// names for its place where W's lacks it; the edited text too where text is the envelope's payload
+// text.
+func wtobFxCutActSession(l, r map[string]any, text []byte, sessions map[string]string) (map[string]any, []byte, bool, error) {
+	out := maps.Clone(r)
+	cut := false
+	for _, place := range []string{"actor", "payload.by"} {
+		at := func(e map[string]any) map[string]any {
+			for _, step := range strings.Split(place, ".") {
+				e, _ = e[step].(map[string]any)
+			}
+			act, _ := e["act"].(map[string]any)
+			return act
+		}
+		lAct, rAct := at(l), at(r)
+		value, has := rAct["session"]
+		if _, wHas := lAct["session"]; !has || wHas {
+			continue
+		}
+		if value != sessions[place] {
+			return nil, nil, false, fmt.Errorf("B's %s.act.session is not the session of the request whose actor it records", place)
+		}
+		if text != nil {
+			var err error
+			if text, _, err = identifierCutMember(text, "$."+place+".act.session"); err != nil {
+				return nil, nil, false, err
+			}
+		}
+		var into func(m map[string]any, steps []string) map[string]any
+		into = func(m map[string]any, steps []string) map[string]any {
+			o := maps.Clone(m)
+			if len(steps) == 0 {
+				act := maps.Clone(rAct)
+				delete(act, "session")
+				o["act"] = act
+				return o
+			}
+			child, _ := m[steps[0]].(map[string]any)
+			o[steps[0]] = into(child, steps[1:])
+			return o
+		}
+		out = into(out, strings.Split(place, "."))
+		cut = true
+	}
+	return out, text, cut, nil
+}
+
+// wtobFxRemovalSessions is, by place, the session act.session holds in a subscription event B
+// appends: in its actor, the session the removal's body names; in its payload's by, the session of
+// the request whose actor by copies (subscriptionRemovedPayload, api/subscribers.go:483-489,698 at
+// B), the removal's own unless the event completes an earlier pending request, whose payload it
+// copies (:599-605,619-629), and then the act.session of that request's
+// subscription.remove_requested actor among requested, B's window's events of that type.
+func wtobFxRemovalSessions(event map[string]any, session string, requested []map[string]any) (map[string]string, error) {
+	out := map[string]string{"actor": session, "payload.by": session}
+	actor, _ := event["actor"].(map[string]any)
+	payload, _ := event["payload"].(map[string]any)
+	by, _ := payload["by"].(map[string]any)
+	if by == nil || jsonEqualExact(wtobFxWithoutActSession(actor), wtobFxWithoutActSession(by)) {
+		return out, nil
+	}
+	for _, e := range requested {
+		if earlier, _ := e["actor"].(map[string]any); jsonEqualExact(earlier, by) {
+			act, _ := earlier["act"].(map[string]any)
+			out["payload.by"] = wtobFxText(act["session"])
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("the request whose actor a subscription event's payload.by copies is in no row of B's window")
+}
+
+func wtobFxWithoutActSession(actor map[string]any) map[string]any {
+	out := maps.Clone(actor)
+	if act, ok := out["act"].(map[string]any); ok {
+		act = maps.Clone(act)
+		delete(act, "session")
+		out["act"] = act
+	}
+	return out
+}
+
+// wtobWB12dAnswer permits B's act.session of a subscription removal's events both builds write
+// (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
+// the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
+// in the outbox envelope's payload copy.
+func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
+		return nil
+	}
+	session := wtobFxBodySession(c.Request.Body)
+	w, b, ok := wtobFxObserved(c)
+	if session == "" || !ok {
+		return nil
+	}
+	subscription := func(kind any) bool { s, _ := kind.(string); return strings.HasPrefix(s, "subscription.") }
+	var requested []map[string]any
+	for _, row := range wtobFxAdded(b, "events") {
+		if after := wtobFxImage(row, "after"); after["type"] == "subscription.remove_requested" {
+			requested = append(requested, after)
+		}
+	}
+	cut := func(l, r map[string]any, text []byte) (map[string]any, []byte, bool, error) {
+		sessions, err := wtobFxRemovalSessions(r, session, requested)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return wtobFxCutActSession(l, r, text, sessions)
+	}
+	rows := func(d *identifierRequestEffectDelta) bool {
+		return slices.ContainsFunc(wtobFxAdded(d, "events"), func(row r4TableRow) bool { return subscription(wtobFxImage(row, "after")["type"]) })
+	}
+	if rows(w) && rows(b) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-12d", "table:events[*].after", func(left, right any) (any, any, bool, error) {
+			l, _ := left.(map[string]any)
+			r, _ := right.(map[string]any)
+			if !subscription(r["type"]) {
+				return left, right, false, nil
+			}
+			o, _, _, err := cut(l, r, nil)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			return left, o, false, nil
+		}))
+	}
+	calls := func(d *identifierRequestEffectDelta) bool {
+		return slices.ContainsFunc(d.Calls["nats"], func(call map[string]any) bool { return subscription(wtobFxEnvelopeEventOf(call)["type"]) })
+	}
+	if calls(w) && calls(b) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-12d", "effect:nats-calls[*].data", func(left, right any) (any, any, bool, error) {
+			lData, lok := wtobFxOpenData(left)
+			rData, rok := wtobFxOpenData(right)
+			if !lok || !rok {
+				return left, right, false, nil
+			}
+			lEvent, _, lok := lData.event()
+			rEvent, rText, rok := rData.event()
+			if !lok || !rok || !subscription(rEvent["type"]) {
+				return left, right, false, nil
+			}
+			_, text, trimmed, err := cut(lEvent, rEvent, rText)
+			if err != nil || !trimmed {
+				return left, right, false, err
+			}
+			if err := rData.set("payload", string(text)); err != nil {
+				return nil, nil, false, err
+			}
+			return left, rData.value(), false, nil
+		}))
+	}
+	return nil
+}
+
+func wtobWB12dObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB13Answer permits Nats-Expected-Stream: ENVOY_NOTIFICATIONS, and nothing else, added to each
+// outbox publish B makes (expectNotificationStream, envoy/internal/bus/async.go:389-405 at B), on
+// calls whose envelope names an events row (identifierPublishSource's outbox form).
+func wtobWB13Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	outbox := func(call map[string]any) bool { return wtobFxCallEvent(call) != "" }
+	headed := func(call map[string]any) bool {
+		_, has := wtobFxHeader(call, "Nats-Expected-Stream")
+		return outbox(call) && has
+	}
+	if !slices.ContainsFunc(w.Calls["nats"], outbox) || !slices.ContainsFunc(b.Calls["nats"], headed) {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-13", "effect:nats-calls[*]", func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		if !outbox(r) {
+			return left, right, false, nil
+		}
+		if _, wHas := wtobFxHeader(l, "Nats-Expected-Stream"); wHas {
+			return left, right, false, nil
+		}
+		stream, has := wtobFxHeader(r, "Nats-Expected-Stream")
+		switch {
+		case !has:
+			return nil, nil, false, fmt.Errorf("B's outbox publish does not require the notification stream")
+		case !slices.Equal(stream, []string{wtobFxNotificationStream}):
+			return nil, nil, false, fmt.Errorf("B's Nats-Expected-Stream is not exactly %s", wtobFxNotificationStream)
+		}
+		o := maps.Clone(r)
+		headers, _ := r["headers"].(map[string]any)
+		headers = maps.Clone(headers)
+		delete(headers, "Nats-Expected-Stream")
+		o["headers"] = headers
+		return left, o, false, nil
+	}))
+	return nil
+}
+
+func wtobWB13Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobFxDocumentOwners is, by table W's delete removes or rewrites rows of, the columns its catalog
+// (store/migrations) names a row's document by: a column holding the document's id, beside a kind
+// column holding its document kind where the table holds rows of other kinds too, but for
+// search_term_queue, whose rows of every kind W deletes by artifact_id (api/artifact_removal.go:505
+// at W); and for the graph store the document's node address, its ref_key (graphstore.ArtifactNode).
+var wtobFxDocumentOwners = map[string]struct {
+	kindColumn, kind, idColumn string
+	byRefKey                   bool
+}{
+	"artifacts":                   {idColumn: "id"},
+	"question_version_revisions":  {idColumn: "artifact_id"},
+	"doc_updates":                 {idColumn: "artifact_id"},
+	"document_block_versions":     {idColumn: "artifact_id"},
+	"document_indexed_versions":   {idColumn: "artifact_id"},
+	"document_search":             {idColumn: "artifact_id"},
+	"reference_excerpt_freshness": {idColumn: "artifact_id"},
+	"artifact_versions":           {idColumn: "artifact_id"},
+	"search_term_queue":           {idColumn: "artifact_id"},
+	"refs_grammar_owed":           {kindColumn: "kind", kind: "artifact", idColumn: "id"},
+	"search_items":                {kindColumn: "kind", kind: "document", idColumn: "id"},
+	"graph_nodes":                 {kindColumn: "kind", kind: "artifact", idColumn: "id", byRefKey: true},
+	"graph_tuples":                {kindColumn: "from_kind", kind: "artifact", idColumn: "from_id", byRefKey: true},
+}
+
+// wtobFxOfDocument reports whether image, a row of table, is the document's through the table's own
+// owner columns: its id doc, or for a graph row its ref_key refKey.
+func wtobFxOfDocument(table string, image map[string]any, doc, refKey string) bool {
+	owner, ok := wtobFxDocumentOwners[table]
+	want := doc
+	if owner.byRefKey {
+		want = refKey
+	}
+	return ok && want != "" && (owner.kindColumn == "" || image[owner.kindColumn] == owner.kind) && wtobFxText(image[owner.idColumn]) == want
+}
+
+// wtobFxDeletionMark holds an artifact_deletions row to the mark a delete or a restore writes: on a
+// delete the document, the delete's time inside its window, the acting actor and a count of 1 or
+// one more than the row's (api/artifact_removal.go:219-223 at B); on a restore the time and actor
+// cleared and the count kept (:344).
+func wtobFxDeletionMark(row r4TableRow, doc string, restore bool, actor any, window identifierTimeWindow) error {
+	after, before := wtobFxImage(row, "after"), wtobFxImage(row, "before")
+	op := wtobFxOperation(row)
+	if after == nil || wtobFxText(after["artifact_id"]) != doc {
+		return fmt.Errorf("B's artifact_deletions row does not mark the document")
+	}
+	count, _ := wtobFxInt(after["delete_count"])
+	prior, _ := wtobFxInt(before["delete_count"])
+	if restore {
+		if op != "changed" || after["deleted_at"] != nil || after["deleted_by"] != nil || count != prior {
+			return fmt.Errorf("B's restore did not clear its document's deletion mark and keep its count")
+		}
+		return nil
+	}
+	at, ok := wtobFxTime(after["deleted_at"])
+	switch {
+	case !ok || !window.contains(at):
+		return fmt.Errorf("B's deletion mark's deleted_at is not inside the delete's window")
+	case actor == nil || !jsonEqualExact(after["deleted_by"], actor):
+		return fmt.Errorf("B's deletion mark's deleted_by is not the delete's actor")
+	case op == "added" && count != 1, op == "changed" && (before["deleted_at"] != nil || count != prior+1), op != "added" && op != "changed":
+		return fmt.Errorf("B's deletion mark's delete_count is not 1 or one more than its last")
+	}
+	return nil
+}
+
+// wtobFxDeletedOnW are the tables whose rows of the deleted document W's delete removes.
+var wtobFxDeletedOnW = []string{
+	"artifacts", "question_version_revisions", "doc_updates", "document_block_versions", "document_indexed_versions", "document_search",
+	"reference_excerpt_freshness", "refs_grammar_owed", "search_items", "search_term_queue", "artifact_versions",
+}
+
+// wtobWB14cAnswer takes out what a document delete both builds accept leaves different: on W the
+// document's rows its removal deletes or rewrites (api/artifact_removal.go:118,238 at W), on B the
+// deletion mark it inserts in its own table and the question_document_revisions row the mark's
+// trigger writes (api/artifact_removal.go:114-116,219-223 at B).
+func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
+		return nil
+	}
+	w, b, ok := wtobFxObserved(c)
+	doc, _ := wtobFxParam(c.Request, "id")
+	if !ok || doc == "" {
+		return nil
+	}
+	refKey := ""
+	for _, row := range w.Tables["artifacts"] {
+		if before := wtobFxImage(row, "before"); wtobFxOperation(row) == "deleted" && wtobFxText(before["id"]) == doc {
+			refKey = wtobFxText(before["ref_key"])
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(w.Tables)) {
+		var taken []string
+		for _, row := range w.Tables[table] {
+			op, after, before := wtobFxOperation(row), wtobFxImage(row, "after"), wtobFxImage(row, "before")
+			var of bool
+			switch {
+			case slices.Contains(wtobFxDeletedOnW, table):
+				of = op == "deleted" && wtobFxOfDocument(table, before, doc, refKey)
+			case table == "graph_nodes":
+				of = op == "changed" && after["state"] == "gone" && wtobFxOfDocument(table, after, doc, refKey)
+			case table == "graph_tuples":
+				of = op == "added" && after["kind"] == "state" && after["to_kind"] == "value" && after["to_id"] == "gone" && wtobFxOfDocument(table, after, doc, refKey)
+			case table == "search_coverage_counts":
+				items, _ := wtobFxInt(after["items"])
+				was, _ := wtobFxInt(before["items"])
+				of = op == "changed" && after["kind"] == "document_version" && items == was-1
+			}
+			if of {
+				taken = append(taken, row.Key)
+			}
+		}
+		if len(taken) > 0 {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-14c", Source: "a row W's delete removes", Side: 0, Table: table, Rows: taken})
+		}
+	}
+	if rows, present := b.Tables["artifact_deletions"]; present {
+		var actor any
+		for _, row := range wtobFxAdded(b, "events") {
+			if after := wtobFxImage(row, "after"); after["type"] == "artifact.removed" && wtobFxText(after["artifact_id"]) == doc {
+				actor = after["actor"]
+			}
+		}
+		var keys []string
+		for _, row := range rows {
+			if err := wtobFxDeletionMark(row, doc, false, actor, b.Window); err != nil {
+				return err
+			}
+			keys = append(keys, row.Key)
+		}
+		take := identifierWToBTakeOut{Entry: "WB-14c", Source: "the document's deletion mark", Side: 1, Table: "artifact_deletions"}
+		if _, wHas := w.Tables["artifact_deletions"]; wHas {
+			take.Rows = keys
+		} else {
+			take.WholeTable = true
+		}
+		if take.WholeTable || len(keys) > 0 {
+			out.TakeOuts = append(out.TakeOuts, take)
+		}
+	}
+	var revisions []string
+	for _, row := range wtobFxAdded(b, "question_document_revisions") {
+		if wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == doc {
+			revisions = append(revisions, row.Key)
+		}
+	}
+	if len(revisions) > 0 {
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-14c", Source: "the deletion mark's question_document_revisions row", Side: 1, Table: "question_document_revisions", Rows: revisions})
+	}
+	return nil
+}
+
+func wtobWB14cObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+func wtobFxWake(call map[string]any) bool {
+	subject, _ := call["subject"].(string)
+	return bus.IsLegionWakeSubject(subject)
+}
+
+// wtobFxWakeReport is the report a wake envelope carries as its payload text (wakeReport,
+// envoy/cmd/listener/wake.go:174-180 at B).
+func wtobFxWakeReport(env map[string]any) map[string]any {
+	text, _ := env["payload"].(string)
+	report, _ := decodeStrictJSON([]byte(text))
+	out, _ := report.(map[string]any)
+	return out
+}
+
+// wtobFxWakeRule permits a wake report's ids on B to be the keyed ones of its dedupe key
+// (agentWakeID, keyedEventID, envoy/cmd/listener/wake.go:475,561 at B) where W's are a fresh draw:
+// an agent wake keyed by its session and the dedupe key of the message's own notification on that
+// session's agent subject in B's window, or a route's role wake keyed by a fresh id; and B's
+// Nats-Msg-Id the key. B's report is made W's in those members alone, its raw bytes with them.
+func wtobFxWakeRule(bCalls []map[string]any) func(left, right any) (any, any, bool, error) {
+	messageKey := func(session, key string) bool {
+		return slices.ContainsFunc(bCalls, func(call map[string]any) bool {
+			subject, _ := call["subject"].(string)
+			env := identifierPublishEnvelope(call)
+			return strings.HasPrefix(subject, contracts.AgentTopicPrefix) &&
+				(subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(subject, "."+session)) &&
+				env["dedupe_key"] == key
+		})
+	}
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		if !wtobFxWake(l) || !wtobFxWake(r) {
+			return left, right, false, nil
+		}
+		lEnv, rEnv := identifierPublishEnvelope(l), identifierPublishEnvelope(r)
+		wEvent, _ := lEnv["event_id"].(string)
+		if _, msgID := wtobFxHeader(l, "Nats-Msg-Id"); msgID || !identifierEnvelopeDraw(wEvent) || lEnv["source_event_id"] != wEvent || lEnv["dedupe_key"] != "legion.wake."+wEvent {
+			return nil, nil, false, fmt.Errorf("W's wake report is not a fresh draw keyed by its own event id")
+		}
+		key, _ := rEnv["dedupe_key"].(string)
+		report := wtobFxWakeReport(rEnv)
+		switch session := wtobFxText(report["session"]); {
+		case session != "" && strings.HasPrefix(key, "legion.wake.agent."+session+"."):
+			if !messageKey(session, strings.TrimPrefix(key, "legion.wake.agent."+session+".")) {
+				return nil, nil, false, fmt.Errorf("B's agent wake key names no message notification of its session in B's window")
+			}
+		case identifierEnvelopeDraw(strings.TrimPrefix(key, "legion.wake.")):
+		default:
+			return nil, nil, false, fmt.Errorf("B's wake report's dedupe key is neither an agent wake's nor a fresh id's")
+		}
+		if msgID, _ := wtobFxHeader(r, "Nats-Msg-Id"); rEnv["event_id"] != identifierKeyedEventID(key) || rEnv["source_event_id"] != rEnv["event_id"] || !slices.Equal(msgID, []string{key}) {
+			return nil, nil, false, fmt.Errorf("B's wake report's ids or Nats-Msg-Id are not those of its dedupe key")
+		}
+		data, ok := wtobFxOpenData(r["data"])
+		if !ok {
+			return nil, nil, false, fmt.Errorf("B's wake report holds no envelope")
+		}
+		for _, member := range []string{"event_id", "source_event_id", "dedupe_key"} {
+			if err := data.set(member, lEnv[member]); err != nil {
+				return nil, nil, false, err
+			}
+		}
+		o := maps.Clone(r)
+		o["data"] = data.value()
+		headers, _ := r["headers"].(map[string]any)
+		headers = maps.Clone(headers)
+		delete(headers, "Nats-Msg-Id")
+		o["headers"] = headers
+		return left, o, false, nil
+	}
+}
+
+// wtobWB15Answer permits B's keyed wake reports and takes out W's extra stored reports of one
+// message: the send route's and the durable's, or a re-send under the same key, which B's stream
+// stores once under the report's one Nats-Msg-Id. A W report is extra only beside a B report of
+// the same wake.
+func wtobWB15Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok || !slices.ContainsFunc(w.Calls["nats"], wtobFxWake) || !slices.ContainsFunc(b.Calls["nats"], wtobFxWake) {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-15", "effect:nats-calls[*]", wtobFxWakeRule(b.Calls["nats"])))
+	wake := func(call map[string]any) string {
+		report := wtobFxWakeReport(identifierPublishEnvelope(call))
+		return wtobFxText(report["kind"]) + "\x00" + wtobFxText(report["session"]) + "\x00" + wtobFxText(report["role"]) + "\x00" + wtobFxText(report["topic"])
+	}
+	stored := map[string]int{}
+	for _, call := range b.Calls["nats"] {
+		if wtobFxWake(call) {
+			stored[wake(call)]++
+		}
+	}
+	var extra []int
+	seen := map[string]int{}
+	for i, call := range w.Calls["nats"] {
+		if !wtobFxWake(call) {
+			continue
+		}
+		key := wake(call)
+		if seen[key]++; stored[key] > 0 && seen[key] > stored[key] {
+			extra = append(extra, i)
+		}
+	}
+	if len(extra) > 0 {
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-15", "W's extra stored wake report", 0, "nats", extra, w, "nats_stream_head"))
+	}
+	return nil
+}
+
+func wtobWB15Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobFxStamped is a member B's issues (and for rank_revision its projects) carry that W's lack,
+// with the one value the entry permits.
+type wtobFxStamped struct {
+	entry, member, want string
+	value               func(v any) bool
+	object              func(obj map[string]any) bool
+	event               func(kind string) bool
+}
+
+var (
+	wtobFxNeeds = wtobFxStamped{
+		entry: "WB-16", member: "needs", want: "[]",
+		value:  func(v any) bool { a, ok := v.([]any); return ok && len(a) == 0 },
+		object: func(obj map[string]any) bool { _, issue := obj["blocked_by"]; return issue },
+		event:  func(kind string) bool { return strings.HasPrefix(kind, "issue.") },
+	}
+	wtobFxRankRevision = wtobFxStamped{
+		entry: "WB-17", member: "rank_revision", want: "0",
+		value:  func(v any) bool { n, ok := wtobFxInt(v); return ok && n == 0 },
+		object: func(obj map[string]any) bool { _, keyed := obj["key"]; return keyed },
+		event: func(kind string) bool {
+			return strings.HasPrefix(kind, "issue.") || strings.HasPrefix(kind, "project.")
+		},
+	}
+	// wtobFxIssuePlaces are where an answer holds issue and project objects: a write's own object,
+	// a status change's issue and changed issues, and the rows of a list and of a bare array.
+	wtobFxIssuePlaces = []string{"$", "$.issue", "$.changed[*].issue", "$.items[*]", "$[*]"}
+)
+
+func (s wtobFxStamped) invalid(v any) error {
+	return fmt.Errorf("B's %s is %v, where the entry permits only %s", s.member, v, s.want)
+}
+
+// cutObject is a rule at an object that B's copy carries the member on and W's lacks.
+func (s wtobFxStamped) cutObject(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	v, has := r[s.member]
+	if _, wHas := l[s.member]; !has || wHas || !s.object(r) {
+		return left, right, false, nil
+	}
+	if !s.value(v) {
+		return nil, nil, false, s.invalid(v)
+	}
+	o := maps.Clone(r)
+	delete(o, s.member)
+	return left, o, false, nil
+}
+
+// cutEvent is a rule at an events row (its image, or an R4 snapshot row's columns), whose payload
+// B's broker stamps on the event types the entry names.
+func (s wtobFxStamped) cutEvent(left, right any) (any, any, bool, error) {
+	l, _ := left.(map[string]any)
+	r, _ := right.(map[string]any)
+	lp, _ := l["payload"].(map[string]any)
+	rp, _ := r["payload"].(map[string]any)
+	v, has := rp[s.member]
+	if _, wHas := lp[s.member]; lp == nil || !has || wHas || !s.event(wtobFxText(r["type"])) {
+		return left, right, false, nil
+	}
+	if !s.value(v) {
+		return nil, nil, false, s.invalid(v)
+	}
+	o, payload := maps.Clone(r), maps.Clone(rp)
+	delete(payload, s.member)
+	o["payload"] = payload
+	return left, o, false, nil
+}
+
+// cutEnvelope is a rule at a notification's data, whose envelope's payload text is the event.
+func (s wtobFxStamped) cutEnvelope(left, right any) (any, any, bool, error) {
+	lData, lok := wtobFxOpenData(left)
+	rData, rok := wtobFxOpenData(right)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	lEvent, _, lok := lData.event()
+	rEvent, rText, rok := rData.event()
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	lp, _ := lEvent["payload"].(map[string]any)
+	rp, _ := rEvent["payload"].(map[string]any)
+	v, has := rp[s.member]
+	if _, wHas := lp[s.member]; !has || wHas || !s.event(wtobFxText(rEvent["type"])) {
+		return left, right, false, nil
+	}
+	if !s.value(v) {
+		return nil, nil, false, s.invalid(v)
+	}
+	text, _, err := identifierCutMember(rText, "$.payload."+s.member)
+	if err == nil {
+		err = rData.set("payload", string(text))
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return left, rData.value(), false, nil
+}
+
+// cutStored is a rule at a stored answer, {raw, json}: the member goes from each issue or project
+// object of B's answer whose counterpart in W's lacks it, from the JSON and from the raw bytes.
+func (s wtobFxStamped) cutStored(left, right any) (any, any, bool, error) {
+	l, _ := left.(map[string]any)
+	r, _ := right.(map[string]any)
+	rRaw, isRaw := identifierEffectBytes(r["raw"])
+	if l == nil || !isRaw {
+		return left, right, false, nil
+	}
+	o, _ := wtobFxClone(r).(map[string]any)
+	raw := slices.Clone(rRaw)
+	cut := false
+	for _, pattern := range wtobFxIssuePlaces {
+		lObjects := wtobFxObjectsAt(l["json"], pattern)
+		objects := wtobFxObjectsAt(o["json"], pattern)
+		for _, path := range slices.Sorted(maps.Keys(objects)) {
+			obj := objects[path]
+			v, has := obj[s.member]
+			lObj, paired := lObjects[path]
+			if _, wHas := lObj[s.member]; !has || !paired || wHas || !s.object(obj) {
+				continue
+			}
+			if !s.value(v) {
+				return nil, nil, false, s.invalid(v)
+			}
+			var err error
+			if raw, _, err = identifierCutMember(raw, path+"."+s.member); err != nil {
+				return nil, nil, false, err
+			}
+			delete(obj, s.member)
+			cut = true
+		}
+	}
+	if !cut {
+		return left, right, false, nil
+	}
+	o["raw"] = identifierRawJSONBytes(raw)
+	return left, o, false, nil
+}
+
+// differsAt reports whether some object of b at pattern carries the member where the object of w
+// at the same path lacks it.
+func (s wtobFxStamped) differsAt(w, b any, pattern string) bool {
+	wObjects := wtobFxObjectsAt(w, pattern)
+	for path, obj := range wtobFxObjectsAt(b, pattern) {
+		wObj, paired := wObjects[path]
+		_, has := obj[s.member]
+		_, wHas := wObj[s.member]
+		if has && paired && !wHas && s.object(obj) {
+			return true
+		}
+	}
+	return false
+}
+
+// answer gives the member's rule at every surface of c where B carries it and W does not: the
+// answer and its paired GET, stored answers, events rows and the outbox envelope's payload copy.
+func (s wtobFxStamped) answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	pairs := [][2]identifierObservedAnswer{{c.W, c.B}}
+	if c.W.PairedGET != nil && c.B.PairedGET != nil {
+		pairs = append(pairs, [2]identifierObservedAnswer{*c.W.PairedGET, *c.B.PairedGET})
+	}
+	for _, pattern := range wtobFxIssuePlaces {
+		if slices.ContainsFunc(pairs, func(p [2]identifierObservedAnswer) bool {
+			return s.differsAt(identifierDecodedBody(p[0]), identifierDecodedBody(p[1]), pattern)
+		}) {
+			out.Paths = append(out.Paths, wtobFxPath(s.entry, pattern, s.cutObject))
+		}
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	stored := func(d *identifierRequestEffectDelta) []any {
+		var answers []any
+		for _, row := range wtobFxAdded(d, "request_keys") {
+			response, _ := wtobFxImage(row, "after")["response"].(map[string]any)
+			if response["json"] != nil {
+				answers = append(answers, response["json"])
+			}
+		}
+		return answers
+	}
+	if wStored := stored(w); len(wStored) > 0 && slices.ContainsFunc(stored(b), func(answer any) bool {
+		return slices.ContainsFunc(wtobFxIssuePlaces, func(pattern string) bool { return s.differsAt(wStored[0], answer, pattern) })
+	}) {
+		out.Paths = append(out.Paths, wtobFxPath(s.entry, "table:request_keys[*].after.response", s.cutStored))
+	}
+	eventTypes := func(d *identifierRequestEffectDelta, stamped bool) map[string]bool {
+		types := map[string]bool{}
+		for _, row := range wtobFxAdded(d, "events") {
+			after := wtobFxImage(row, "after")
+			payload, _ := after["payload"].(map[string]any)
+			if _, has := payload[s.member]; (!stamped || has) && s.event(wtobFxText(after["type"])) {
+				types[wtobFxText(after["type"])] = true
+			}
+		}
+		return types
+	}
+	wTypes := eventTypes(w, false)
+	for kind := range eventTypes(b, true) {
+		if wTypes[kind] {
+			out.Paths = append(out.Paths, wtobFxPath(s.entry, "table:events[*].after", s.cutEvent))
+			break
+		}
+	}
+	envelopeTypes := func(d *identifierRequestEffectDelta, stamped bool) map[string]bool {
+		types := map[string]bool{}
+		for _, call := range d.Calls["nats"] {
+			event := wtobFxEnvelopeEventOf(call)
+			payload, _ := event["payload"].(map[string]any)
+			if _, has := payload[s.member]; event != nil && (!stamped || has) && s.event(wtobFxText(event["type"])) {
+				types[wtobFxText(event["type"])] = true
+			}
+		}
+		return types
+	}
+	wEnvelopes := envelopeTypes(w, false)
+	for kind := range envelopeTypes(b, true) {
+		if wEnvelopes[kind] {
+			out.Paths = append(out.Paths, wtobFxPath(s.entry, "effect:nats-calls[*].data", s.cutEnvelope))
+			break
+		}
+	}
+	return nil
+}
+
+// observation gives the member's rule at an R4 observation's own events rows.
+func (s wtobFxStamped) observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	if len(c.W.Tables["events"]) == 0 || !slices.ContainsFunc(c.B.Tables["events"], func(row r4TableRow) bool {
+		payload, _ := row.Columns["payload"].(map[string]any)
+		_, has := payload[s.member]
+		return has
+	}) {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath(s.entry, "table:events[*]", s.cutEvent))
+	return nil
+}
+
+// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:972,1093 at
+// B), at each surface the entry lists; a value other than [] fails.
+func wtobWB16Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	return wtobFxNeeds.answer(c, out)
+}
+
+func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxNeeds.observation(c, out)
+}
+
+// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:560,1013,1120
+// at B) and in the payload of issue.* and project.* events its broker stamps
+// (events/broker.go:251-258 at B); a value other than 0 fails.
+func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	return wtobFxRankRevision.answer(c, out)
+}
+
+func wtobWB17Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxRankRevision.observation(c, out)
+}
+
+var wtobFxBOnlyTables = []string{"text_tree_builds", "comment_list_marks", "issue_task_progress_rules", "meaning_vectors_owner_repairs"}
+
+// wtobFxImages is each image of each row of table: before and after of a request-effect row, or an
+// R4 snapshot row's columns.
+func wtobFxImages(tables map[string][]r4TableRow, table string) []map[string]any {
+	var out []map[string]any
+	for _, row := range tables[table] {
+		if _, delta := row.Columns["operation"]; !delta {
+			out = append(out, row.Columns)
+			continue
+		}
+		for _, name := range []string{"before", "after"} {
+			if image := wtobFxImage(row, name); image != nil {
+				out = append(out, image)
+			}
+		}
+	}
+	return out
+}
+
+// wtobFxBOnlyFacts is what WB-18's rows bind to on B's side: its own build, its window and its
+// tables.
+type wtobFxBOnlyFacts struct {
+	own    string
+	window identifierTimeWindow
+	tables map[string][]r4TableRow
+}
+
+// wtobFxBOnly takes out each table of WB-18 that B holds and W's schema lacks, every row held to
+// the writer the entry names for it.
+func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *identifierWToBRules) error {
+	for _, table := range wtobFxBOnlyTables {
+		rows, present := facts.tables[table]
+		if _, wHas := wTables[table]; !present || wHas {
+			continue
+		}
+		var err error
+		switch table {
+		case "text_tree_builds":
+			err = wtobFxTextTreeBuilds(rows, facts)
+		case "comment_list_marks":
+			err = wtobFxCommentListMarks(rows, facts.tables)
+		case "issue_task_progress_rules":
+			err = wtobFxTaskProgressRules(rows, facts.tables)
+		case "meaning_vectors_owner_repairs":
+			err = wtobFxOwnerRepairs(rows, facts)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-18", Source: "table W's schema lacks", Side: 1, Table: table, WholeTable: true})
+	}
+	return nil
+}
+
+// wtobFxTextTreeBuilds holds each row to one of its two writers: RecordBuild, B's own build commit
+// at version 10 started inside the window (texttreefill/texttreefill.go:314-318 at B), or
+// recordUnknownBuilds, a commit B's window announced or ran a process of, with no version
+// (:319,340-350).
+func wtobFxTextTreeBuilds(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
+	announced := map[string]bool{}
+	for _, table := range []string{"server_build_announcements", "server_processes"} {
+		for _, image := range wtobFxImages(facts.tables, table) {
+			if commit := wtobFxText(image["commit"]); commit != "" {
+				announced[commit] = true
+			}
+		}
+	}
+	for _, row := range rows {
+		image := wtobFxRowImage(row)
+		commit := wtobFxText(image["build_commit"])
+		started, startedOK := wtobFxTime(image["last_started"])
+		switch version, versioned := wtobFxInt(image["version"]); {
+		case image["version"] == nil:
+			if commit == facts.own || !announced[commit] {
+				return fmt.Errorf("a row with no version names a commit B's window did not announce")
+			}
+		case !versioned || version != 10:
+			return fmt.Errorf("a row's version is not 10")
+		case commit == "" || commit != facts.own:
+			return fmt.Errorf("a versioned row names a commit other than B's own build")
+		case !startedOK || !facts.window.Start.IsZero() && !facts.window.contains(started):
+			return fmt.Errorf("B's own build's last_started is not inside the window")
+		}
+	}
+	return nil
+}
+
+// wtobFxCommentListMarks holds each mark to the comment_list_mark call that wrote it
+// (store/migrations/20261213074229_comment_list_marks.up.sql:57-116 at B): one owner, a comment
+// the window's writes touched of that owner, and per list marks that are distinct values above the
+// list's watermark before the window, the greatest of them the watermark after it. A mark the
+// window replaced is the old image of a comment it marked again higher.
+func wtobFxCommentListMarks(rows []r4TableRow, tables map[string][]r4TableRow) error {
+	type list struct{ issue, doc string }
+	listOf := func(image map[string]any) (list, bool) {
+		l := list{wtobFxText(image["issue_key"]), wtobFxText(image["artifact_id"])}
+		return l, (l.issue == "") != (l.doc == "")
+	}
+	after, before := map[list]int64{}, map[list]int64{}
+	for _, row := range tables["comment_watermarks"] {
+		op := wtobFxOperation(row)
+		image := wtobFxRowImage(row)
+		l, ok := listOf(image)
+		seq, _ := wtobFxInt(image["seq"])
+		switch {
+		case !ok:
+		case op == "deleted":
+			before[l] = seq
+		default:
+			after[l] = seq
+			if prior := wtobFxImage(row, "before"); prior != nil {
+				before[l], _ = wtobFxInt(prior["seq"])
+			}
+		}
+	}
+	touched := map[string]list{}
+	for _, image := range wtobFxImages(tables, "comments") {
+		if l, ok := listOf(image); ok {
+			touched[wtobFxText(image["id"])] = l
+		}
+	}
+	for _, table := range []string{"comment_mentions", "comment_deliveries"} {
+		for _, image := range wtobFxImages(tables, table) {
+			if id := wtobFxText(image["comment_id"]); id != "" {
+				if _, known := touched[id]; !known {
+					touched[id] = list{}
+				}
+			}
+		}
+	}
+	marks := map[list][]int64{}
+	written := map[[2]any]int64{}
+	for _, row := range rows {
+		if wtobFxOperation(row) == "deleted" {
+			continue
+		}
+		image := wtobFxRowImage(row)
+		l, ok := listOf(image)
+		comment := wtobFxText(image["comment_id"])
+		owner, known := touched[comment]
+		switch {
+		case !ok:
+			return fmt.Errorf("a mark names both or neither of issue_key and artifact_id")
+		case !known:
+			return fmt.Errorf("a mark names a comment no write of the window touched")
+		case owner != (list{}) && owner != l:
+			return fmt.Errorf("a mark names another list than its comment's")
+		}
+		seq, _ := wtobFxInt(image["seq"])
+		marks[l] = append(marks[l], seq)
+		written[[2]any{l, comment}] = seq
+	}
+	for _, row := range rows {
+		if wtobFxOperation(row) != "deleted" {
+			continue
+		}
+		image := wtobFxImage(row, "before")
+		l, _ := listOf(image)
+		seq, _ := wtobFxInt(image["seq"])
+		if next, ok := written[[2]any{l, wtobFxText(image["comment_id"])}]; !ok || next <= seq {
+			return fmt.Errorf("a mark the window removed was not replaced by a higher mark of its comment")
+		}
+	}
+	for l, seqs := range marks {
+		final, ok := after[l]
+		switch {
+		case !ok:
+			return fmt.Errorf("a list's marks have no watermark row in the window")
+		case len(slices.Compact(slices.Sorted(slices.Values(seqs)))) != len(seqs):
+			return fmt.Errorf("two marks of one list hold one value")
+		case slices.Max(seqs) != final:
+			return fmt.Errorf("a list's last mark is not its watermark after the window")
+		case slices.Min(seqs) <= before[l]:
+			return fmt.Errorf("a list's mark is not above its watermark before the window")
+		}
+	}
+	return nil
+}
+
+// wtobFxTaskProgressRules holds each stamp to the count stampTaskProgress wrote beside it
+// (docs/task_progress.go:56-72 at B): the rule's label, and the tasks_version the same statement
+// wrote on the issue, the largest version number of its primary document.
+func wtobFxTaskProgressRules(rows []r4TableRow, tables map[string][]r4TableRow) error {
+	for _, row := range rows {
+		image := wtobFxRowImage(row)
+		key := wtobFxText(image["issue_key"])
+		counted, _ := wtobFxInt(image["counted_version"])
+		if image["rule"] != wtobFxTaskProgressRule {
+			return fmt.Errorf("a stamp names another rule than %s", wtobFxTaskProgressRule)
+		}
+		want, known := int64(0), false
+		for _, issue := range tables["issues"] {
+			if after := wtobFxRowImage(issue); wtobFxText(after["key"]) == key && after["tasks_version"] != nil {
+				want, known = wtobFxInt(after["tasks_version"])
+			}
+		}
+		if !known {
+			primary := map[string]bool{}
+			for _, doc := range wtobFxImages(tables, "artifacts") {
+				if wtobFxText(doc["issue_key"]) == key && doc["is_primary"] == true {
+					primary[wtobFxText(doc["id"])] = true
+				}
+			}
+			for _, version := range wtobFxImages(tables, "artifact_versions") {
+				if number, ok := wtobFxInt(version["number"]); ok && primary[wtobFxText(version["artifact_id"])] && number >= want {
+					want, known = number, true
+				}
+			}
+		}
+		switch {
+		case !known:
+			return fmt.Errorf("B's window holds neither the issue's tasks_version nor its primary document's versions")
+		case counted != want:
+			return fmt.Errorf("a stamp's counted_version is not the version its count read")
+		}
+	}
+	return nil
+}
+
+var wtobFxRepairKinds = []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
+
+// wtobFxOwnerRepairs holds each queued repair to an owner a row of B's window names
+// (meaning_vectors_sync_owner and its callers, store/migrations/20261212052520_meaning_vectors.up.sql
+// at B): its kind one of the five sources, queued inside the window, and seen by no repair pass or
+// by one, whose one writer runs inside B's window (observeMeaningVectorOwnerRepairs,
+// store/meaning_vectors_owner_repair.go:171-175), so seen_at lies between the window's opening and
+// closing snapshot times, the delta's Window.
+func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
+	touched := map[string]bool{}
+	for table := range facts.tables {
+		for _, image := range wtobFxImages(facts.tables, table) {
+			for column, prefix := range map[string]string{"issue_key": "", "comment_id": "comment/", "message_id": "message/", "ask_id": "ask/", "artifact_id": ""} {
+				if v := wtobFxText(image[column]); v != "" {
+					touched[prefix+v] = true
+				}
+			}
+			if id := wtobFxText(image["id"]); id != "" {
+				switch table {
+				case "issues":
+				case "comments":
+					touched["comment/"+id] = true
+				case "messages":
+					touched["message/"+id] = true
+				case "asks":
+					touched["ask/"+id] = true
+				case "artifacts":
+					touched[id] = true
+				}
+			}
+			if table == "issues" {
+				touched[wtobFxText(image["key"])] = true
+			}
+		}
+	}
+	for _, row := range rows {
+		image := wtobFxRowImage(row)
+		kind, owner := wtobFxText(image["kind"]), wtobFxText(image["owner_id"])
+		queued, ok := wtobFxTime(image["queued_at"])
+		seenAt, seen := wtobFxTime(image["seen_at"])
+		switch {
+		case !slices.Contains(wtobFxRepairKinds, kind):
+			return fmt.Errorf("a repair names kind %q", kind)
+		case !touched[owner]:
+			return fmt.Errorf("a repair names an owner no row of the window names")
+		case !ok || !facts.window.Start.IsZero() && !facts.window.contains(queued):
+			return fmt.Errorf("a repair's queued_at is not inside the window")
+		case image["seen_at"] != nil && (!seen || facts.window.Start.IsZero() || facts.window.End.IsZero() || !facts.window.contains(seenAt)):
+			return fmt.Errorf("a repair's seen_at is not between B's window's opening and closing snapshots")
+		}
+	}
+	return nil
+}
+
+// wtobWB18Answer takes out each of the four tables B's schema adds that a window's delta holds.
+func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	own := c.B.BuildCommit
+	if own == "" {
+		own = b.BuildCommit
+	}
+	return wtobFxBOnly(w.Tables, wtobFxBOnlyFacts{own: own, window: b.Window, tables: b.Tables}, out)
+}
+
+func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	own := ""
+	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+		if own = c.B.Answers[name].BuildCommit; own != "" {
+			break
+		}
+	}
+	return wtobFxBOnly(c.W.Tables, wtobFxBOnlyFacts{own: own, window: c.B.Window, tables: c.B.Tables}, out)
+}
+
+// wtobFxVersionRule permits a version column that W stamps w and B stamps b; equal values pass on.
+func wtobFxVersionRule(w, b int64) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		if jsonEqualExact(left, right) {
+			return left, right, false, nil
+		}
+		l, lok := wtobFxInt(left)
+		r, rok := wtobFxInt(right)
+		if !lok || !rok || l != w || r != b {
+			return nil, nil, false, fmt.Errorf("the version is %v on W and %v on B, where the entry permits %d and %d", left, right, w, b)
+		}
+		return nil, nil, true, nil
+	}
+}
+
+// wtobFxStampedRows reports whether rows hold a written image whose column is value, or any written
+// image where value is negative.
+func wtobFxStampedRows(rows []r4TableRow, column string, value int64) bool {
+	return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+		if wtobFxOperation(row) == "deleted" {
+			return false
+		}
+		v, ok := wtobFxInt(wtobFxRowImage(row)[column])
+		return ok && (value < 0 || v == value)
+	})
+}
+
+// wtobWB19Answer permits renderer_version W 9 / B 10 on paired artifact_versions rows
+// (pmdoc/render.go:53 at W, :60 at B) and the text_trees version W 8 / B 10 the pairing resolves
+// their keys across (pmdoc/display_tree_version.go:30).
+func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	if wtobFxStampedRows(b.Tables["artifact_versions"], "renderer_version", 10) && wtobFxStampedRows(w.Tables["artifact_versions"], "renderer_version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].after.renderer_version", wtobFxVersionRule(9, 10)))
+	}
+	if wtobFxStampedRows(b.Tables["text_trees"], "version", 10) && wtobFxStampedRows(w.Tables["text_trees"], "version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].after.version", wtobFxVersionRule(8, 10)))
+	}
+	return nil
+}
+
+func wtobWB19Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	if wtobFxStampedRows(c.B.Tables["artifact_versions"], "renderer_version", 10) && wtobFxStampedRows(c.W.Tables["artifact_versions"], "renderer_version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].renderer_version", wtobFxVersionRule(9, 10)))
+	}
+	if wtobFxStampedRows(c.B.Tables["text_trees"], "version", 10) && wtobFxStampedRows(c.W.Tables["text_trees"], "version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].version", wtobFxVersionRule(8, 10)))
+	}
+	return nil
+}
+
+// wtobFxPullRequestHeadAdded are the members B's pull_request_heads rows carry that W's lack, with
+// the one value each takes in the entry's window.
+var wtobFxPullRequestHeadAdded = map[string]any{
+	"attribution_complete": true, "ci_gave_up_sha": nil, "ci_record_expires_at": nil, "closed_at": nil, "head_before_sha": nil, "opened_at": nil,
+}
+
+// wtobFxPullRequestHead permits a pull_request_heads image's added members (D104 and D106 to D116)
+// and, in the after image alone, attribution_rule W 12 / B 14 (D105): census 10 recorded no rule
+// difference in a before image, which is a gap.
+func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		o := maps.Clone(r)
+		for member, want := range wtobFxPullRequestHeadAdded {
+			v, has := r[member]
+			if _, wHas := l[member]; wHas || !has || v != want {
+				return nil, nil, false, fmt.Errorf("pull_request_heads.%s is not absent on W and %v on B", member, want)
+			}
+			delete(o, member)
+		}
+		if !jsonEqualExact(l["attribution_rule"], r["attribution_rule"]) {
+			wRule, _ := wtobFxInt(l["attribution_rule"])
+			bRule, _ := wtobFxInt(r["attribution_rule"])
+			if image != "after" || wRule != 12 || bRule != 14 {
+				return nil, nil, false, fmt.Errorf("pull_request_heads.%s.attribution_rule is not W 12 / B 14 in an after image", image)
+			}
+			o["attribution_rule"] = l["attribution_rule"]
+		}
+		return left, o, false, nil
+	}
+}
+
+// wtobWB20Answer permits B's handoffs.check_states_serial only as the null census 10 recorded on
+// handoffs of every phase but test (D071; api/handoffs.go:157-172 at B): census 10 ran no test-phase
+// handoff, so the serial B stores for one is a gap. It takes out the harness's own process-change
+// row of a stopped B process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353
+// at B), and permits B's pull_request_heads columns in the prclose window of
+// r4/listener-reason/recognized-prefixes-and-opaque.
+func wtobWB20Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	if handoffs := wtobFxAdded(b, "handoffs"); len(handoffs) > 0 && len(wtobFxAdded(w, "handoffs")) > 0 &&
+		slices.ContainsFunc(handoffs, func(row r4TableRow) bool { _, has := wtobFxImage(row, "after")["check_states_serial"]; return has }) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-20", "table:handoffs[*].after", func(left, right any) (any, any, bool, error) {
+			l, _ := left.(map[string]any)
+			r, _ := right.(map[string]any)
+			v, has := r["check_states_serial"]
+			if _, wHas := l["check_states_serial"]; !has || wHas {
+				return left, right, false, nil
+			}
+			if r["phase"] == "test" || v != nil {
+				return nil, nil, false, fmt.Errorf("a %v handoff's check_states_serial %v is not the recorded null of a handoff of another phase than test", r["phase"], v)
+			}
+			o := maps.Clone(r)
+			delete(o, "check_states_serial")
+			return left, o, false, nil
+		}))
+	}
+	want := identifierProcessChangeRows([]string{wtobFxCIWatchRelease})[0]
+	if !slices.ContainsFunc(w.Tables[identifierProcessChangesTable], func(row r4TableRow) bool { return row.Key == want.Key }) {
+		for _, row := range b.Tables[identifierProcessChangesTable] {
+			if row.Key != want.Key {
+				continue
+			}
+			if !jsonEqualExact(row.Columns, want.Columns) {
+				return fmt.Errorf("B's process change row of the CI record watch is not the harness's own row of it")
+			}
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-20", Source: "a stopped B process released its CI record watch", Side: 1, Table: identifierProcessChangesTable, Rows: []string{row.Key}})
+		}
+	}
+	if strings.HasPrefix(c.CaseID, "r4/listener-reason/recognized-prefixes-and-opaque") && strings.Contains(c.Answer, "prclose") {
+		for _, image := range []string{"after", "before"} {
+			held := func(d *identifierRequestEffectDelta) bool {
+				return slices.ContainsFunc(d.Tables["pull_request_heads"], func(row r4TableRow) bool { return wtobFxImage(row, image) != nil })
+			}
+			if held(w) && held(b) {
+				out.Paths = append(out.Paths, wtobFxPath("WB-20", "table:pull_request_heads[*]."+image, wtobFxPullRequestHead(image)))
+			}
+		}
+	}
+	return nil
+}
+
+func wtobWB20Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+func wtobWB21Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB21Observation takes out the one INFO line each process's webhook redelivery sweep logs for
+// an answer that names no App budget (redeliver/listing.go:152-160 at B), and permits the reworded
+// expiry notice (outbox/role_expiry_notices.go:209 at W, :257 at B).
+func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		if slices.ContainsFunc(w, func(e r4LogEntry) bool { return e.Attrs["msg"] == wtobFxSweepText }) || len(b) <= len(w) {
+			continue
+		}
+		lines, err := wtobFxExtraLines(w, b, func(e r4LogEntry) bool {
+			_, status := e.Attrs["status"]
+			_, path := e.Attrs["path"]
+			return wtobFxLine(e, "INFO", wtobFxSweepText) && status && path
+		})
+		if err != nil {
+			return fmt.Errorf("log:%s: %w", stream, err)
+		}
+		if len(lines) != 1 {
+			return fmt.Errorf("log:%s holds %d sweep lines, where a process logs one", stream, len(lines))
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-21", Source: "the redelivery sweep's no-budget line", Side: 1, Stream: stream, Lines: lines})
+	}
+	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "expiry") {
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		reworded := false
+		for i := range min(len(w), len(b)) {
+			reworded = reworded || w[i].Attrs["msg"] == wtobFxExpiryTextW && b[i].Attrs["msg"] == wtobFxExpiryTextB
+		}
+		if !reworded {
+			continue
+		}
+		out.Paths = append(out.Paths, wtobFxPath("WB-21", "log:"+stream+"[*].msg", func(left, right any) (any, any, bool, error) {
+			if left == wtobFxExpiryTextW && right == wtobFxExpiryTextB {
+				return nil, nil, true, nil
+			}
+			return left, right, false, nil
+		}))
+	}
+	return nil
+}

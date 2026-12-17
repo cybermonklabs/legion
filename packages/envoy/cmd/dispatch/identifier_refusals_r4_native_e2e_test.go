@@ -193,17 +193,14 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 }
 
 // r4NativeCompareAttemptSets compares head's attempt set with b's, permitting ruleID's kind at
-// slot, and w's with b's where W was observed, under list v1's WB-1 at each window; b is nil in
-// production mode, which runs no B, and there head's is compared with w's under the same
-// permission and rule.
+// slot, and w's with b's where W was observed, under the compatibility list; b is nil in production
+// mode, which runs no B, and there head's is compared with w's under the same permission and the
+// list. An attempt set's requests carry its slot in no identifier field: the slot is a value the
+// case seeds or a message target.
 func r4NativeCompareAttemptSets(t *testing.T, caseID string, w, b *r4NativeAttemptSet, head r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) {
 	t.Helper()
 	if b == nil {
-		var wh r4ComparisonConfig
-		if w != nil {
-			r4WindowInterestReads(&wh, w.obs)
-		}
-		r4NativeAssertCompareTriple(t, caseID, r4NativeAttemptObs(w), nil, head.obs, wh, r4NativeAttemptPair(t, w, head, ruleID, slot, kind))
+		r4NativeAssertCompareTriple(t, caseID, r4NativeAttemptObs(w), nil, head.obs, r4ComparisonConfig{}, r4NativeAttemptPair(t, w, head, ruleID, slot, kind))
 		return
 	}
 	var wo *r4Observation
@@ -211,7 +208,6 @@ func r4NativeCompareAttemptSets(t *testing.T, caseID string, w, b *r4NativeAttem
 	if w != nil {
 		wo = &w.obs
 		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
-		r4WindowInterestReads(&wb, w.obs)
 	}
 	r4NativeAssertCompareTriple(t, caseID, wo, &b.obs, head.obs, wb, r4NativeAttemptComparison(t, *b, head, ruleID, slot, kind))
 }
@@ -1066,11 +1062,50 @@ func r4NativeEventsHighWater(t *testing.T, s *identifierRoleStack) int64 {
 	return id
 }
 
-// r4NativeRetryWriteRecipients is the write_recipients value compatibility list v1 WB-1 expects
-// on B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
-// roleName, derived from the fixture rather than from B's answer: the fixture gives the issue no
-// route, claimant or follower and subscribes no session to its topic, so the only recipient is
-// the role whose attempts the Retry's message.delivery receipts settled, each read from its row.
+// r4NativeEventSubjects is each event s's database appended after after and up to through, in id
+// order, and by event id the dispatch subjects (notifications.dispatch.) the outbox published it
+// on, read once the outbox has published every one of them: the stored audience a later replay
+// of the write reads the interests of (identifierWToBFixture.EventSubjects).
+func r4NativeEventSubjects(t *testing.T, s *identifierRoleStack, after, through int64) ([]int64, map[int64][]string) {
+	t.Helper()
+	var ids []int64
+	subjects := map[int64][]string{}
+	r4NativeWaitUntil(t, 10*time.Second, s.Role+" outbox publishes the write's events", func() bool {
+		rows, err := s.Pool.Query(context.Background(), `SELECT id, published_destinations FROM events WHERE id > $1 AND id <= $2 ORDER BY id`, after, through)
+		if err != nil {
+			t.Fatalf("%s read the write's events: %v", s.Role, err)
+		}
+		defer rows.Close()
+		ids, subjects = nil, map[int64][]string{}
+		published := true
+		for rows.Next() {
+			var id int64
+			var destinations []string
+			if err := rows.Scan(&id, &destinations); err != nil {
+				t.Fatalf("%s scan the write's event: %v", s.Role, err)
+			}
+			ids = append(ids, id)
+			published = published && len(destinations) > 0
+			for _, subject := range destinations {
+				if strings.HasPrefix(subject, "notifications.dispatch.") {
+					subjects[id] = append(subjects[id], subject)
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s read the write's events: %v", s.Role, err)
+		}
+		return published
+	})
+	return ids, subjects
+}
+
+// r4NativeRetryWriteRecipients is the write_recipients value the compatibility list's WB-1 holds
+// B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
+// roleName to (identifierWToBFixture.AnswerRecipients), derived from the fixture rather than from
+// B's answer: the fixture gives the issue no route, claimant or follower and subscribes no session
+// to its topic, so the only recipient is the role whose attempts the Retry's message.delivery
+// receipts settled, each read from its row.
 // A role attempt with no session that was not kept leaves the audience unknown, as on B.
 func r4NativeRetryWriteRecipients(t *testing.T, s *identifierRoleStack, msgID, roleName string, eventsAfter int64) expectedWriteRecipients {
 	t.Helper()
@@ -2916,10 +2951,13 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			retryStart := time.Now().UTC()
 			eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
 			retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-			retryAns, retryObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+			retryReq := identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v2/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-retry-" + role),
-			})
+			}
+			retryAns, retryObs, _ := r4NativeSendObserved(t, eph.Stack, retryReq)
+			// The compatibility list chooses WB-1 by the route the Retry was sent on.
+			retryObs.Sent = eph.Stack.sentRequest(retryReq, "/api/v2/messages/{id}/deliveries")
 			if retryAns.status != http.StatusCreated {
 				t.Fatalf("%s retry aged role-marked send status=%d", role, retryAns.status)
 			}
@@ -3002,21 +3040,20 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		// value the fixture determines.
 		wbRetry := func(t *testing.T, w, r dispSendObs) r4ComparisonConfig {
 			t.Helper()
-			recipients := r.recipients
-			return r4ComparisonConfig{
+			cfg := r4ComparisonConfig{
 				IDBinder: messageBinder(t, w, r),
 				AnswerConfigs: map[string]identifierComparisonConfig{
 					"aged_retry": {
 						IDPaths:        map[string]string{"$.message_id": "messages.id"},
 						TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": agedBind(w, r)},
-						CompatRules: []identifierCompatibilityRule{{
-							ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: &recipients,
-						}},
 					},
 				},
 				TableIDPaths:    map[string]string{"message_deliveries.message_id": "messages.id"},
 				TableTimestamps: map[string]identifierTimestampBinding{"message_deliveries.created_at": agedBind(w, r)},
 			}
+			return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+				c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"aged_retry": r.recipients}
+			})
 		}
 		bhRetry := func(t *testing.T, b, r dispSendObs) r4ComparisonConfig {
 			t.Helper()
@@ -3879,6 +3916,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 	leftTok, rightTk, badID := form.left, form.right, form.value
 
 	type routeObs struct {
+		req        identifierBuiltRequest
 		ans        httpAnswer
 		obsAns     identifierObservedAnswer
 		logLines   []string
@@ -3926,12 +3964,13 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		answers := make(map[string]identifierObservedAnswer, len(routes))
 		for _, rt := range routes {
 			before := len(eph.ListenerProxy.Calls())
-			ans, obsAns, logLines := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+			req := identifierBuiltRequest{
 				Method:     http.MethodDelete,
 				Path:       rt.path,
 				Credential: credPersonalPerson,
 				UserAgent:  h.nextUserAgent("d07-" + role + "-" + rt.name),
-			})
+			}
+			ans, obsAns, logLines := r4NativeSendObserved(t, eph.Stack, req)
 			if ans.status != http.StatusServiceUnavailable {
 				t.Fatalf("%s %s: status=%d, want 503 ENVOY_UNAVAILABLE", role, rt.name, ans.status)
 			}
@@ -3940,7 +3979,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 			for _, c := range calls {
 				paths = append(paths, c.Method+" "+c.Path)
 			}
-			out[rt.name] = routeObs{ans: ans, obsAns: obsAns, logLines: logLines, proxyPaths: paths, docID: docID}
+			out[rt.name] = routeObs{req: req, ans: ans, obsAns: obsAns, logLines: logLines, proxyPaths: paths, docID: docID}
 			answers[rt.name] = obsAns
 		}
 		return out, r4Observation{
@@ -4009,8 +4048,12 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 	if err := bhIDs.BindPair(leftOut["v1-doc"].docID, hOut["v1-doc"].docID, "artifacts.id"); err != nil {
 		t.Fatalf("bind D07 document with the head's: %v", err)
 	}
+	var hReqs []identifierBuiltRequest
+	for _, name := range slices.Sorted(maps.Keys(hOut)) {
+		hReqs = append(hReqs, hOut[name].req)
+	}
 	r4NativeFormTriple(t, form, "r4/target-read/nonleader-interest", wObs, bObs, hObs,
-		r4ComparisonConfig{IDBinder: wbIDs},
+		r4WToBLoneCR(r4ComparisonConfig{IDBinder: wbIDs}, hReqs...),
 		r4ComparisonConfig{
 			IDBinder: bhIDs,
 			Permitted: []r4PermittedTransform{
@@ -4249,7 +4292,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	var wb r4ComparisonConfig
 	lObs := wObs
 	if bObs != nil {
-		r4WindowInterestReads(&wb, *wObs)
 		lObs = bObs
 	}
 	bh := r4ComparisonConfig{

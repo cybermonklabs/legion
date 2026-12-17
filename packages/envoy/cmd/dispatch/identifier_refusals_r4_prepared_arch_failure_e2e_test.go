@@ -175,7 +175,7 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
-	r4PreparedObserveSent(obs, answer, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Headers: header}, pattern)
+	r4PreparedObserveSent(obs, answer, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Headers: header, Credential: credPersonalPerson}, pattern)
 	r4ObserveWindow(obs, answer, effects)
 	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
 	// wrote (architecture's recordFailure); the replay writes none.
@@ -333,17 +333,7 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 			view.Answers[name] = answer
 		}
 	}
-	// Each event's audience is its subjects, one interests read each (api/write_recipients.go,
-	// writeRecipients), and every event a case appends is a sync_failed of one project, so each
-	// costs the same reads and the event H does not append costs none.
-	appended := int64(len(base.Tables["events"]))
-	if reads, ok := base.Probes[r4PreparedInterestReads]; ok && appended > 0 {
-		if reads%appended != 0 {
-			t.Fatalf("B read interests %d times for %d events, not the same reads for each", reads, appended)
-		}
-		view.Probes = maps.Clone(base.Probes)
-		view.Probes[r4PreparedInterestReads] = reads / appended * int64(len(view.Tables["events"]))
-	}
+
 	r4PreparedCopyFacts(t, base, &view, func(path string) (string, bool) {
 		for prefix, moved := range movedIDs {
 			rest, ok := strings.CutPrefix(path, prefix)
@@ -660,7 +650,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			// afterwards whether they did.
 			time.Sleep(r4PreparedJoinMargin)
 			release()
-			// W's answers carry no write_recipients (compatibility list v1, WB-1), so they name no
+			// W's answers carry no write_recipients (the compatibility list's WB-1), so they name no
 			// event; a program's answers that carry it must both name the one appended event.
 			named := map[string]bool{}
 			recipientAnswers := 0
@@ -729,7 +719,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		s.quiesce(t, role.Name+" after the failing sync")
 		r4PreparedObserveArchFailure(t, obs, s, lastEvent)
 		r4PreparedObserveArchLog(obs, s)
-		obs.Probes[r4PreparedInterestReads] = r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
+		// Each interests read is in the window of the answer that made it, where B-to-H compares
+		// it and the compatibility list judges it (WB-1's and WB-3's reads with WB-10a's project
+		// subject, WB-6e's on a keyed replay); the total is evidence only.
+		interestReads := r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
 		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.", "")
 		appended := 0
 		for _, row := range obs.Tables["events"] {
@@ -750,7 +743,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			t.Errorf("%s architecture-failure/%s: source A recorded no last_error", role.Name, name)
 		}
 		r4PreparedEvidence(t, []string{"D21", "D38"}, fmt.Sprintf("role=%s case=%s events=%d published=%d interest_reads=%d", role.Name, name,
-			len(obs.Tables["events"]), published, obs.Probes[r4PreparedInterestReads]), r4PreparedShape(lastError))
+			len(obs.Tables["events"]), published, interestReads), r4PreparedShape(lastError))
 		r4PreparedObserveSources(t, obs, s)
 		return obs, lastError, joined
 	}
@@ -826,36 +819,29 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	// error is the text source A's row stores.
 	r4AddEffectCopies(t, &bToH, *baseline, *hObs, r4PermitSources(bToH.Permitted), r4EventPayloadError)
 	if bObs == nil {
-		// W's comparison with P is W-to-B's (below) with P on the right: list v1's rules built for
-		// P's events, without the interests reads that resolve the write_recipients W never writes.
-		wToH := r4PreparedArchFailWToB(name, hObs)
-		hCmp := r4PreparedWithoutProbes(hObs, r4PreparedInterestReads)
-		baseline = r4PreparedWithoutProbes(baseline, r4PreparedInterestReads)
+		// W's comparison with P is W-to-B's (below) with P on the right: the list case built for
+		// P's events.
+		wToH := r4PreparedArchFailListCase(hObs)
 		if name == "plural-preferred" {
 			_, wErr := decodeStrictJSON(baseline.Answers["sync"].Body)
-			hValue := r4PreparedDecodeMember(hCmp.Answers["sync"].Body, "value")
+			hValue := r4PreparedDecodeMember(hObs.Answers["sync"].Body, "value")
 			if wErr != nil || hValue == nil {
-				t.Fatalf("architecture-failure/plural-preferred: W array or %s value undecodable (err=%v)", hCmp.Role, wErr)
+				t.Fatalf("architecture-failure/plural-preferred: W array or %s value undecodable (err=%v)", hObs.Role, wErr)
 			}
-			if err := r4PreparedBindProjectedAnswer(&wToH, baseline, hCmp, "sync", "$.value", hValue); err != nil {
-				t.Errorf("architecture-failure/plural-preferred: W-to-%s source values do not pair: %v", hCmp.Role, err)
+			if err := r4PreparedBindProjectedAnswer(&wToH, baseline, hObs, "sync", "$.value", hValue); err != nil {
+				t.Errorf("architecture-failure/plural-preferred: W-to-%s source values do not pair: %v", hObs.Role, err)
 			}
 		}
-		r4PreparedCompare(t, "architecture-failure/"+name, baseline, nil, nil, hCmp, wToH, bToH)
+		r4PreparedCompare(t, "architecture-failure/"+name, baseline, nil, nil, hObs, wToH, bToH)
 		return
 	}
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation
 	if wObs != nil {
-		wToB = r4PreparedArchFailWToB(name, bObs)
-		// W writes no write_recipients, which compatibility list v1's WB rules name, and the
-		// interests reads that resolve them are that member's own reads, so they stay out of W's
-		// comparison; the evidence line keeps W's count.
-		wObs = r4PreparedWithoutProbes(wObs, r4PreparedInterestReads)
-		wBase = r4PreparedWithoutProbes(bObs, r4PreparedInterestReads)
+		wToB, wBase = r4PreparedArchFailListCase(bObs), bObs
 		if name == "plural-preferred" {
-			// WB-3 compares W's bare array with B's value member, so the times each program stamped
-			// pair at those locations, not at the two bodies' own paths.
+			// The list compares W's bare array with B's value member, so the times each program
+			// stamped pair at those locations, not at the two bodies' own paths.
 			_, wErr := decodeStrictJSON(wObs.Answers["sync"].Body)
 			bValue := r4PreparedDecodeMember(bObs.Answers["sync"].Body, "value")
 			if wErr != nil || bValue == nil {
@@ -869,17 +855,14 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	r4PreparedCompare(t, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)
 }
 
-// r4PreparedInterestReads names the probe of how many interests reads Dispatch sent the listener
-// for a case's write.
-const r4PreparedInterestReads = "listener interests reads"
-
-// r4PreparedArchFailWToB is compatibility list v1 for the case's answers: the project event
-// reaches no session, so B's recipients follow the known-event, no-recipient pattern with the
-// events B's own events table holds for that write. An object answer takes WB-1 and its kept
-// replays WB-5, the unkeyed array WB-2 without the preference and WB-3 with it, and a keyed
-// object's stored answer WB-1's storage clause, in the row the case reads and in the row the
-// keyed sync's window stored. The leased loop's pass answers no write.
-func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig {
+// r4PreparedArchFailListCase is the compatibility list case of W's comparison with base, B's
+// observation or, in production mode, the head's: the project event reaches no session, so each
+// write answer's recipients follow the known-event, no-recipient pattern with the events base's
+// own events table holds for that write (the repeat case's first sync's in first|events); each
+// replay answer repeats the key the case's own sync wrote on that build; and the project is the
+// case's, whose stored failure event a replay reads the interests of. The leased loop's pass
+// answers no write.
+func r4PreparedArchFailListCase(base *r4Observation) r4ComparisonConfig {
 	wantOf := func(table string) expectedWriteRecipients {
 		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 		for _, row := range base.Tables[table] {
@@ -888,39 +871,26 @@ func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig
 		}
 		return want
 	}
-	want := wantOf("events")
-	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
-	rule := func(answer string, compat identifierCompatibilityRule) {
-		answerCfg := cfg.AnswerConfigs[answer]
-		answerCfg.CompatRules = append(answerCfg.CompatRules, compat)
-		cfg.AnswerConfigs[answer] = answerCfg
+	recipients := map[string]expectedWriteRecipients{}
+	var replays []string
+	for answer := range base.Answers {
+		switch {
+		case strings.HasPrefix(answer, "window:"):
+		case base.Tables[answer+"|events"] != nil:
+			recipients[answer] = wantOf(answer + "|events")
+		default:
+			recipients[answer] = wantOf("events")
+		}
+		if strings.HasPrefix(answer, "replay|") {
+			replays = append(replays, answer)
+		}
 	}
-	switch name {
-	case "plural-preferred":
-		rule("sync", wb3UnkeyedPreferEnvelope(want))
-	case "bare-array":
-		rule("sync", wb2UnkeyedNoPreferVary())
-	case "keyed":
-		rule("sync", wb1FreshObjectWriteRecipients(want))
-		for _, prefer := range []string{"", r4NativePreferRecip} {
-			rule("replay|prefer="+prefer, wb5KeptObjectKeyReplay(want))
-		}
-		cfg.TableCompatRules = append(cfg.TableCompatRules,
-			wb1StoredResponseTableRule(r4TableLocation("request_keys", "idempotency_key=r4p-arch-fail-key", "response"), "$", want))
-		if key, found := identifierStoredRequestKey(base.Answers["sync"].RequestEffects); found {
-			keyed := cfg.AnswerConfigs["sync"]
-			keyed.Effects.TableCompat = append(keyed.Effects.TableCompat, identifierWB1StoredResponseRule(key, want))
-			cfg.AnswerConfigs["sync"] = keyed
-		}
-	case "shared-flight":
-		rule("sync-a", wb1FreshObjectWriteRecipients(want))
-		rule("sync-b", wb1FreshObjectWriteRecipients(want))
-	case "leased-loop":
-	case "repeat":
-		rule("first", wb1FreshObjectWriteRecipients(wantOf("first|events")))
-		rule("sync", wb1FreshObjectWriteRecipients(want))
-	default:
-		rule("sync", wb1FreshObjectWriteRecipients(want))
+	cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+		c.Fixture.Project = r4PreparedArchFailProject
+		c.Fixture.AnswerRecipients = recipients
+	})
+	for _, answer := range replays {
+		cfg = r4WToBReplay(cfg, answer, wtobReplayBCreated, wtobReplayBCreated)
 	}
 	return cfg
 }

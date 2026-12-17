@@ -130,7 +130,7 @@ func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r
 	answer, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, body, header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, http.MethodPost, answer, win)
-	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, Headers: header}, path)
+	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, Headers: header, Credential: credPersonalPerson}, path)
 	r4ObserveWindow(obs, name, effects)
 	return answer
 }
@@ -422,9 +422,21 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	if left == nil {
 		left = wObs
 	}
-	// Compatibility list v1 maps neither fresh broadcast answers nor broadcast recovery replays,
-	// so W-to-B applies no rule and any write_recipients difference stays an unexplained failure.
+	// Each replay repeats the key its own build's create wrote: new-recovery's after the test
+	// cleared the stored answer, so the build answers it from the recovery point, and a refusal's
+	// from the kept refusal. Neither answer shows that state, so the list case names it.
 	var wToB, bToH r4ComparisonConfig
+	for index := range variants {
+		answer := fmt.Sprintf("v%d|replay", index)
+		if _, replayed := left.Answers[answer]; !replayed {
+			continue
+		}
+		replay := wtobReplayBCreated
+		if name == "new-recovery" {
+			replay = wtobReplayRecovered
+		}
+		wToB = r4WToBReplay(wToB, answer, wtobReplayBCreated, replay)
+	}
 	for index, variant := range variants {
 		if !variant.prepared {
 			continue

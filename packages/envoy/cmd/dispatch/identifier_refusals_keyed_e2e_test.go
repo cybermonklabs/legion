@@ -2190,8 +2190,8 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 }
 
 // famKeyedSameAnswerButRecipients holds a replay of a B-created object key to the stored answer.
-// B refreshes only its final write_recipients member on replay (W-to-B list WB-5), so every other
-// member must be the stored answer's, byte for byte.
+// B refreshes only its final write_recipients member on replay (the W-to-B compatibility list's
+// WB-5), so every other member must be the stored answer's, byte for byte.
 func famKeyedSameAnswerButRecipients(stored, replay []byte) error {
 	if bytes.Equal(stored, replay) {
 		return nil

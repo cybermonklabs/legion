@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -508,9 +509,11 @@ func TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute(t *te
 
 // r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head
 // observation h (r4CompareWithHead): b is B's observation in complete mode and nil in production
-// mode, which runs no B and compares W's with h's.
+// mode, which runs no B and compares W's with h's. The W-to-B or W-to-head comparison asks the
+// compatibility list for the case (r4WToBForCase).
 func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
 	t.Helper()
+	wToBCfg = r4WToBForCase(caseID, wToBCfg)
 	restore := identifierMarkCompare()
 	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
 	restore()
@@ -520,16 +523,97 @@ func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observatio
 	}
 }
 
+// r4WToBForCase is wToB whose compatibility list case names case caseID (r4WToBCaseID) where wToB
+// names none.
+func r4WToBForCase(caseID string, wToB r4ComparisonConfig) r4ComparisonConfig {
+	return r4WithWToB(wToB, func(c *identifierWToBObservationCase) {
+		c.CaseID = cmp.Or(c.CaseID, r4WToBCaseID(caseID))
+	})
+}
+
+// r4WToBCaseID is caseID as the compatibility list names an R4 case, under r4/: the prepared
+// family names its cases without that prefix.
+func r4WToBCaseID(caseID string) string {
+	if strings.HasPrefix(caseID, "r4/") {
+		return caseID
+	}
+	return "r4/" + caseID
+}
+
+// r4WithWToB is cfg with edit applied to a copy of its compatibility list case
+// (r4ComparisonConfig.WToB), a new case where cfg has none, so a configuration copied from cfg
+// before keeps the case it had. A W-to-B or W-to-head comparison asks the list only where its
+// configuration holds a case.
+func r4WithWToB(cfg r4ComparisonConfig, edit func(c *identifierWToBObservationCase)) r4ComparisonConfig {
+	var c identifierWToBObservationCase
+	if cfg.WToB != nil {
+		c = *cfg.WToB
+	}
+	c.LoneCRValues = slices.Clone(c.LoneCRValues)
+	c.Requests = maps.Clone(c.Requests)
+	edit(&c)
+	cfg.WToB = &c
+	return cfg
+}
+
+// r4WToBLoneCR is cfg whose list case names each value reqs send in an identifier slot of their
+// routes that holds a lone CR (identifierRequestLoneCRValues over the identifier inventory): no
+// entry permits the head to differ by such a value in a W-to-head comparison. A value the case
+// seeds into storage or the listener, and free text, are no such value.
+func r4WToBLoneCR(cfg r4ComparisonConfig, reqs ...identifierBuiltRequest) r4ComparisonConfig {
+	inventory := actorRowLoadInventory()
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		for _, req := range reqs {
+			for _, value := range identifierRequestLoneCRValues(req, inventory) {
+				if !slices.Contains(c.LoneCRValues, value) {
+					c.LoneCRValues = append(c.LoneCRValues, value)
+				}
+			}
+		}
+	})
+}
+
+// r4WToBReplay is cfg whose list case names the request of answer a repeat of a key of origin
+// that is answered as replay: the state the case made, which neither answer shows.
+func r4WToBReplay(cfg r4ComparisonConfig, answer string, origin, replay identifierWToBReplay) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		req := c.Requests[answer]
+		req.KeyOrigin, req.Replay = origin, replay
+		c.Requests = r4SetRequest(c.Requests, answer, req)
+	})
+}
+
+// r4WToBRequest is cfg whose list case gives req as the request of answer, an answer that keeps
+// no sent request of its own (a window's), for the registry to read the route and key from.
+func r4WToBRequest(cfg r4ComparisonConfig, answer string, req identifierWToBRequest) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Requests = r4SetRequest(c.Requests, answer, req)
+	})
+}
+
+func r4SetRequest(requests map[string]identifierWToBRequest, answer string, req identifierWToBRequest) map[string]identifierWToBRequest {
+	if requests == nil {
+		requests = map[string]identifierWToBRequest{}
+	}
+	requests[answer] = req
+	return requests
+}
+
 // r4WToHeadConfig is how production mode, which runs no B, compares W's R4 observation with the
-// head's: wToB's compatibility list v1 rules and bToH's R4 permissions at once, each built for W
-// and the head, as complete mode lets W differ from H only as the list and R4 allow
+// head's: wToB's compatibility list case and rules and bToH's R4 permissions at once, each built for
+// W and the head, as complete mode lets W differ from H only as the list and R4 allow
 // (compareWToH). An answer's list rules join that answer's R4 permissions, and a path wToB binds
-// that bToH leaves unbound keeps wToB's binding.
+// that bToH leaves unbound keeps wToB's binding. bToH's list case serves where wToB names none, so
+// a configuration this already merged keeps its case when merged again.
 func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
 	cfg := bToH
 	cfg.Mode = compareWToH
+	cfg.WToB = cmp.Or(wToB.WToB, bToH.WToB)
 	cfg.CompatRules = slices.Concat(bToH.CompatRules, wToB.CompatRules)
-	cfg.TableCompatRules = slices.Concat(bToH.TableCompatRules, wToB.TableCompatRules)
+	cfg.CompatPaths = slices.Concat(bToH.CompatPaths, wToB.CompatPaths)
+	cfg.CompatTakeOuts = slices.Concat(bToH.CompatTakeOuts, wToB.CompatTakeOuts)
+	cfg.CompatErrors = slices.Concat(bToH.CompatErrors, wToB.CompatErrors)
+	cfg.LoneCRValues = slices.Concat(bToH.LoneCRValues, wToB.LoneCRValues)
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = wToB.IDBinder
 	}
@@ -551,6 +635,13 @@ func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
 	for name, w := range wToB.AnswerConfigs {
 		a := cfg.AnswerConfigs[name]
 		a.CompatRules = slices.Concat(a.CompatRules, w.CompatRules)
+		a.CompatPaths = slices.Concat(a.CompatPaths, w.CompatPaths)
+		a.CompatTakeOuts = slices.Concat(a.CompatTakeOuts, w.CompatTakeOuts)
+		a.CompatErrors = slices.Concat(a.CompatErrors, w.CompatErrors)
+		a.LoneCRValues = slices.Concat(a.LoneCRValues, w.LoneCRValues)
+		if a.WToB == nil {
+			a.WToB = w.WToB
+		}
 		a.IDPaths = r4MergeMissing(a.IDPaths, w.IDPaths)
 		a.TimestampPaths = r4MergeMissing(a.TimestampPaths, w.TimestampPaths)
 		if a.IDBinder == nil {
@@ -583,23 +674,28 @@ func r4MergeMissing[V any](own, other map[string]V) map[string]V {
 
 // r4HeadComparison is each comparison an R4 case makes of its head observation: in complete mode B's
 // with the head's and, where W was observed, W's with B's (Triple); in production mode, which runs
-// no B, W's with the head's under list v1 and R4 at once (WToHead, r4WToHeadConfig).
+// no B, W's with the head's under the compatibility list and R4 at once (WToHead, r4WToHeadConfig).
 type r4HeadComparison struct {
 	Triple  *r4TripleComparisonResult
 	WToHead *identifierComparisonResult
 	head    string
 }
 
-// r4CompareWithHead compares h with b where b was observed, and otherwise with w.
+// r4CompareWithHead compares h with b where b was observed, and otherwise with w. The W-to-B or
+// W-to-head comparison asks the compatibility list, with the list case its configuration names or,
+// where it names none, with no case information.
 func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) r4HeadComparison {
+	asksTheList := func(cfg r4ComparisonConfig) r4ComparisonConfig {
+		return r4WithWToB(cfg, func(*identifierWToBObservationCase) {})
+	}
 	if b != nil {
-		res := compareR4Triple(w, *b, h, wToB, bToH)
+		res := compareR4Triple(w, *b, h, asksTheList(wToB), bToH)
 		return r4HeadComparison{Triple: &res, head: h.Role}
 	}
 	if w == nil {
 		return r4HeadComparison{head: h.Role}
 	}
-	res := compareR4Observations(*w, h, r4WToHeadConfig(wToB, bToH))
+	res := compareR4Observations(*w, h, asksTheList(r4WToHeadConfig(wToB, bToH)))
 	return r4HeadComparison{WToHead: &res, head: h.Role}
 }
 
@@ -647,10 +743,11 @@ func (c r4HeadComparison) log(t *testing.T, caseID string) {
 }
 
 // TestIdentifierR4ProductionComparesWWithP holds an R4 case's comparison of its head observation in
-// production mode, which runs no B, to W's observation: a difference no list v1 entry or R4
-// permission names fails it, the same difference an R4 permission names passes, an answer's list
-// rule reaches that answer beside its R4 permissions, and a head observed beside neither B nor W
-// fails.
+// production mode, which runs no B, to W's observation: a difference no list entry or R4 permission
+// names fails it, the same difference an R4 permission names passes, an answer's list rules, path
+// rules, take-outs, rule errors and lone-CR values reach that answer beside its R4 permissions, the
+// observation's own reach the observation, the W-to-B list case reaches the W-to-head comparison and
+// stays through a second merge, and a head observed beside neither B nor W fails.
 func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -662,7 +759,7 @@ func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
 	}
 	w, p := observe("W", 0, `"a\rb"`), observe("P", time.Minute, `"a\nb"`)
 	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
-		t.Fatal("a W-to-P difference no list v1 entry or R4 permission names must fail")
+		t.Fatal("a W-to-P difference no list entry or R4 permission names must fail")
 	}
 	permitted := r4ComparisonConfig{Permitted: []r4PermittedTransform{{
 		RuleID: "R4-control", Location: r4JSONLocation("read", "$.title"), Kind: r4TransformLoneCRToLF, Slot: "a\rb",
@@ -670,16 +767,82 @@ func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
 	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, permitted).failures("control"); len(failures) != 0 {
 		t.Fatalf("the same difference an R4 permission names must pass: %v", failures)
 	}
-	listRule := identifierCompatibilityRule{ID: "WB-control", Version: wToBCompatibilityListV1Version}
-	merged := r4WToHeadConfig(
-		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {CompatRules: []identifierCompatibilityRule{listRule}}}},
+	listRule := identifierCompatibilityRule{ID: "WB-control", Version: wToBCompatibilityListVersion}
+	path := identifierWToBPathRule{At: "$.title", Rule: listRule}
+	takeOut := identifierWToBTakeOut{Entry: "WB-control", Source: "WB-control:read", Side: 1}
+	wToB := r4ComparisonConfig{
+		CompatPaths: []identifierWToBPathRule{path}, CompatTakeOuts: []identifierWToBTakeOut{takeOut},
+		CompatErrors: []string{"compat rule WB-control: observation"}, LoneCRValues: []string{"x\ry"},
+		AnswerConfigs: map[string]identifierComparisonConfig{"read": {
+			CompatRules: []identifierCompatibilityRule{listRule}, CompatPaths: []identifierWToBPathRule{path},
+			CompatTakeOuts: []identifierWToBTakeOut{takeOut}, CompatErrors: []string{"compat rule WB-control: answer"}, LoneCRValues: []string{"a\rb"},
+		}},
+	}
+	wToB = r4WToBLoneCR(wToB, identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/asks/A-1/followers/a%0Db"})
+	merged := r4WToHeadConfig(wToB,
 		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {R4Permissions: []identifierR4Permission{{RuleID: "R4-control", Path: "$.title"}}}}},
 	)
-	if got := merged.AnswerConfigs["read"]; merged.Mode != compareWToH || len(got.CompatRules) != 1 || len(got.R4Permissions) != 1 {
-		t.Fatalf("an answer's list rule and R4 permission must both reach a W-to-H comparison: mode=%s answer=%+v", merged.Mode, got)
+	got := merged.AnswerConfigs["read"]
+	if merged.Mode != compareWToH || len(got.CompatRules) != 1 || len(got.R4Permissions) != 1 || len(got.CompatPaths) != 1 ||
+		len(got.CompatTakeOuts) != 1 || len(got.CompatErrors) != 1 || !slices.Equal(got.LoneCRValues, []string{"a\rb"}) {
+		t.Fatalf("an answer's list rules, paths, take-outs, errors and lone-CR values and its R4 permission must all reach a W-to-H comparison: mode=%s answer=%+v", merged.Mode, got)
+	}
+	if len(merged.CompatPaths) != 1 || len(merged.CompatTakeOuts) != 1 || len(merged.CompatErrors) != 1 || !slices.Equal(merged.LoneCRValues, []string{"x\ry"}) {
+		t.Fatalf("the observation's list paths, take-outs, errors and lone-CR values must reach a W-to-H comparison: %+v", merged)
+	}
+	if merged.WToB == nil || !slices.Equal(merged.WToB.LoneCRValues, []string{"a\rb"}) {
+		t.Fatalf("the W-to-B list case must reach the W-to-H comparison: %+v", merged.WToB)
+	}
+	if again := r4WToHeadConfig(r4ComparisonConfig{}, merged); again.WToB != merged.WToB {
+		t.Fatalf("a configuration merged again must keep its list case: %+v", again.WToB)
 	}
 	if failures := r4CompareWithHead(nil, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
 		t.Fatal("a head observed beside neither B nor W must fail")
+	}
+}
+
+// TestIdentifierR4ListCase holds the list case an R4 site gives its W-to-B configuration: each
+// identifier value its requests send in an inventory field that holds a lone CR is named once,
+// decoded, while a CRLF value, a lone CR in free text and a lone CR in a path segment no inventory
+// field names are not; a replay state reaches only its answer's request and keeps the route a
+// request given before it named; a configuration copied before an edit keeps its own case; the
+// prepared family's case names gain the r4/ prefix the list names R4 cases with; and a case a site
+// named keeps its name.
+func TestIdentifierR4ListCase(t *testing.T) {
+	t.Parallel()
+	follow := func(session string) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/asks/A-1/followers/" + session}
+	}
+	actorDelete := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/comments/C-1",
+		Body: `{"actor":{"kind":"session","id":"u\rv"},"body":"free\rtext"}`}
+	unlisted := identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/nonexistent/n%0Do"}
+	before := r4WToBLoneCR(r4ComparisonConfig{}, follow("s%0Dt"))
+	routed := r4WToBRequest(r4WToBLoneCR(before, follow("s%0Dt"), follow("x%0D%0Ay"), actorDelete, unlisted), "window:replay",
+		identifierWToBRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change", IdempotencyKey: "k"})
+	after := r4WToBReplay(r4WToBReplay(routed, "v1|replay", wtobReplayBCreated, wtobReplayRecovered), "window:replay", wtobReplayBCreated, wtobReplayRecovered)
+	if !slices.Equal(before.WToB.LoneCRValues, []string{"s\rt"}) || before.WToB.Requests != nil || len(routed.WToB.Requests) != 1 {
+		t.Fatalf("an edit changed a configuration copied before it: before=%+v routed=%+v", before.WToB, routed.WToB)
+	}
+	if !slices.Equal(after.WToB.LoneCRValues, []string{"s\rt", "u\rv"}) {
+		t.Errorf("lone-CR values = %q, want the path session and the body actor once each, and nothing else", after.WToB.LoneCRValues)
+	}
+	if req := after.WToB.Requests["v1|replay"]; req.KeyOrigin != wtobReplayBCreated || req.Replay != wtobReplayRecovered || req.Pattern != "" || len(after.WToB.Requests) != 2 {
+		t.Errorf("replay state = %+v, want v1|replay a recovered repeat of a B-created key with no route of its own", after.WToB.Requests)
+	}
+	if req := after.WToB.Requests["window:replay"]; req.Replay != wtobReplayRecovered || req.Pattern != "/api/v1/issues/{key}/status-change" || req.IdempotencyKey != "k" {
+		t.Errorf("window:replay = %+v, want its route and key kept beside the replay state", req)
+	}
+	for caseID, want := range map[string]string{"broadcast-title/v1/new-recovery": "r4/broadcast-title/v1/new-recovery", "r4/refusal/structured-exceptions/status-change": "r4/refusal/structured-exceptions/status-change"} {
+		if got := r4WToBCaseID(caseID); got != want {
+			t.Errorf("r4WToBCaseID(%q) = %q, want %q", caseID, got, want)
+		}
+	}
+	if got := r4WToBForCase("broadcast-title/v1/new-recovery", r4ComparisonConfig{}); got.WToB.CaseID != "r4/broadcast-title/v1/new-recovery" {
+		t.Errorf("list case name = %q, want the r4/ case name", got.WToB.CaseID)
+	}
+	named := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) { c.CaseID = "r4/named" })
+	if got := r4WToBForCase("other", named); got.WToB.CaseID != "r4/named" {
+		t.Errorf("a case the site named became %q", got.WToB.CaseID)
 	}
 }
 
