@@ -98,10 +98,9 @@ func searchResultIDs(body displaymodel.SearchResponse) []string {
 // that names `packages/orrery/internal/sextant.go`. The file name's own `sextant.go` stays one
 // word, as Postgres reads it written alone.
 //
-// Negative control: with the words of slash-joined tokens taken out of the upsert's text and
-// vector (store's upsertSearchItemsQuery) and `/` taken out of store.SearchNameWords' breaks, every
-// row fails: the titled issue is not first for the sentence and absent for `legion`, and the
-// comment and the spec are absent; seen failing so on main.
+// Negative control: with search_items' trigger (search_items_words) dropped and `/` taken out of
+// store.SearchNameWords' breaks, every row fails: the titled issue is not first for the sentence
+// and absent for `legion`, and the comment and the spec are absent; seen failing so on main.
 func TestAWordJoinedBySlashesIsFoundByEachOfItsWords(t *testing.T) {
 	t.Parallel()
 	f := seedSlashWords(t)
@@ -144,6 +143,38 @@ func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
 		} {
 			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
 				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			}
+		}
+	}
+}
+
+// A quoted phrase finds only an item that writes its words side by side. The issue's title writes
+// `alpha/bravo then charlie/delta zulu`, whose added words are `alpha bravo` and `charlie delta`:
+// it never writes `bravo charlie` or `zulu alpha` side by side, though the added words, put after
+// the text with no gap, would. A phrase the title writes, and a phrase of one token's words, are
+// found.
+//
+// Negative control: search_vector_with_words as `vector || to_tsvector('english', words)`, with
+// the tokens' words joined by spaces, answers the issue for both phrases it never writes; seen
+// failing so at the first form of this change.
+func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const project = "RPHRASE"
+	key := createInteractionIssue(t, handler, project, "Notes on alpha/bravo then charlie/delta zulu", "").Key
+	ids := func(q, mode string) []string {
+		return searchResultIDs(searchResponse(t, handler,
+			url.Values{"q": {q}, "kind": {"issue"}, "project": {project}, "keywords_only": {mode}}.Encode()))
+	}
+	for _, mode := range []string{"true", "false"} {
+		for _, q := range []string{`"then charlie/delta"`, `"charlie delta"`} {
+			if got := ids(q, mode); !slices.Contains(got, key) {
+				t.Errorf("keywords_only=%s: q=%s answers %v; want %s, which writes it", mode, q, got, key)
+			}
+		}
+		for _, q := range []string{`"bravo charlie"`, `"zulu alpha"`} {
+			if got := ids(q, mode); slices.Contains(got, key) {
+				t.Errorf("keywords_only=%s: q=%s answers %v, though %s never writes that phrase", mode, q, got, key)
 			}
 		}
 	}

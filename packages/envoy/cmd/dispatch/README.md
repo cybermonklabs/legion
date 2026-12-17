@@ -3382,6 +3382,7 @@ Once the search items fill's pass returns, the same goroutine makes the BM25 cou
 Those two passes take nothing and write nothing until the process serves, as the keyword fill (below) waits, because their pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
 The refresh walks as the fill walks, over its own record `search_items_refresh`, and writes only the rows whose form changed; it logs `dispatch: the search items refresh began`, `dispatch: the search items refresh is writing` and `dispatch: the search items refresh finished` as the fill logs its three lines, and a refresh whose record reads done takes no lease and logs nothing.
 A search of the present never waits for it.
+Each row it rewrites stays counted twice in the `bm25` indexes' statistics until `search_items` is repacked after it (migration `20261217015906_search_items_slash_words`, Database migrations below).
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -5077,7 +5078,7 @@ If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, t
 This non-unique index refuses and rewrites no row.
 
 Migration `20261213152844_search_items_bm25_counts` creates `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes (`search_items_bm25_min_bytes()`), and the record of the fill that writes them, `search_items_bm25_fill`.
-It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search.
+It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search until `search_items` is repacked, which is why the rows migration `20261217015906_search_items_slash_words` rewrites (below) are followed by a repack.
 The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again.
 A database that holds no search item records the fill done at once.
 An insert of a long text writes its counts, and an update that changes the text replaces them or, at or below the threshold, deletes them; a write that leaves the text as it was fires neither trigger, and older binaries' writes fire them the same way.
@@ -5101,6 +5102,28 @@ On a disposable local test database, run `DISPATCH_BM25_WRITE_MEASURE=1 go test 
 It reports three alternating trials of changed and unchanged worker upserts with counts off, on for all text, and on only above 4096 bytes.
 It also reports the paced fill's rows per second and cluster-wide WAL bytes; concurrent database activity contributes to the WAL figure.
 This mixed-size synthetic corpus is not a production workload.
+
+Migration `20261217015906_search_items_slash_words` adds three functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
+`search_token_words` reads the default parser's own tokens of a text: the words of each `file` token that holds a `/` and each `url` token that ends in punctuation the parser took into it, without that punctuation, each token's on a line of its own.
+`search_vector_with_words` adds their english lexemes to a vector with one empty position before each token's, so a quoted phrase matches only words an item writes side by side, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
+The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and reads a `/` of its name as a space, as `store.SearchNameWords` now does.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again; searches read on.
+A database that holds no search item records the refresh done at once.
+The trigger parses each inserted text that holds a `/`, on every write, a row the upsert then leaves as it is included.
+On the CI image, over legion's own markdown (2,893 documents and 23,805 of their paragraphs as comments), a worker batch of 500 rows that all changed took 0.77 to 0.87 s at the median with the trigger and 0.60 to 0.69 s without it, 1.25 to 1.28 s at p95 with it, and a batch of 500 unchanged rows 0.19 s against 0.06 s at the median: about 0.2 to 0.4 ms a row.
+A write's way to its row, bounded at 2 s at p95 with the worker's one-second tick inside it, therefore grows by about that much a row; only a burst that fills a whole batch of such texts adds a few hundred milliseconds.
+
+The release before runs beside it with no change.
+Its worker writes through the same upsert, an insert, so the trigger adds the words to each row it writes and splits its name, during a roll and after a rollback alike, and the upsert compares the row the trigger made with the stored one, so an unchanged row stays as it is.
+So a roll forward after a rollback finds no row to refresh again.
+Its search keeps `/` in a typed name, so during a roll it misses through the title list a name with `/` that the trigger split; the body list still finds that row by the whole token.
+This build splits `/` in a typed name from the moment it serves, so a name query of a slash-joined title misses through the title list a row written before the migration until the refresh reaches it; the body list still finds that row by the whole token.
+
+The refresh rewrites, through the fill's read and the upsert, each row written before the migration whose text holds such a token, after the BM25 counts fill and under its lease, pausing while answers reads are slow and resting after each batch as long as the batch took; `select done, completed_at from search_items_refresh` shows whether it has finished.
+pg_textsearch 1.5.1 keeps each old row version in the `bm25` indexes' statistics, and `VACUUM` does not take it out of an index built over the filled table, as production's indexes are: an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and one document's score for `legion` moved from -1.9815 to -2.0386.
+So the refresh leaves those statistics stale, and the scores and ranks of a search with them, until `pg_repack` copies `search_items` to a new heap and builds every index there.
+The order is the refresh finished, then the repack: a repack begun before the refresh's record reads done leaves the rows the refresh rewrites after it counted twice again.
+No `REINDEX` stands in for the repack: pg_textsearch 1.5.1 drops terms from multi-term scores in a `bm25` index built over a heap that holds HOT chains, and a `REINDEX` reads the same heap.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;

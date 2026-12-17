@@ -143,8 +143,8 @@ type searchItemSource struct {
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
 // search_vector would then keep only the markdown's first half. A strict function is never handed
 // a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector. The upsert then adds the words of the text's slash-joined tokens to both
-// (upsertSearchItemsQuery).
+// the empty vector. The insert then adds the words of the text's slash-joined tokens to both, a
+// document's name and slug among them (search_items' trigger, upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -300,21 +300,21 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row costs an entry in the bm25 indexes on the table.
 //
-// Each row's text and vector also hold the words of each slash-joined token of its text, and each
-// URL without the punctuation the parser took into it (search_token_words), after the text and
-// after the vector's lexemes, so `legion` finds a row that writes `Dispatch/Legion/Envoy` and a
-// URL query finds a link's URL, while a query that writes the token whole still matches the token.
-// They are added here, where every writer's row passes, rather than in each source.
-// The offset keeps the planner from copying the call into both columns.
+// The statement hands each source's text, vector and name as read, and the table's trigger
+// (search_items_add_words, 20261217015906) adds to each row it inserts, before the `where`
+// compares it, the words of each slash-joined token of its text, and each URL without the
+// punctuation the parser took into it, after the text and after the vector's lexemes, and reads a
+// `/` of its name as a space. So `legion` finds a row that writes `Dispatch/Legion/Envoy` and a
+// URL query finds a link's URL, while a query that writes the token whole still matches it. The
+// table adds them rather than this statement so that every writer's row holds them, the release
+// before's too, which sends this statement with a name that keeps `/`.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
-	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name,
-	       u.text || case when w.words = '' then '' else E'\n' || w.words end,
-	       search_vector_with_words(u.search::tsvector, w.words)
+	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
+	       u.search::tsvector
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
 	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
-	 cross join lateral (select search_token_words(u.text) as words offset 0) w
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,

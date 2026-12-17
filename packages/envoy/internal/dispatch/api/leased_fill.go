@@ -43,7 +43,7 @@ type fillLoop struct {
 // runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
 // between two tries runs on c. The embeddings project_key, search items, BM25 counts and meaning
-// vector fills make their passes through it.
+// vector fills and the search items refresh make their passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -157,8 +157,9 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644) and search_items_bm25_fill (20261213152844), which
-// also creates the functions the BM25 counts fill calls. No statement outside the tests removes
+// priority_members_order_fill (20261206095644), search_items_bm25_fill (20261213152844), which
+// also creates the functions the BM25 counts fill calls, and search_items_refresh
+// (20261217015906). No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not

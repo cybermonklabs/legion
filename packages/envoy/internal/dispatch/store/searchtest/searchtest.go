@@ -33,12 +33,14 @@ func DistinctWords(n int, paragraph string) string {
 // Each search is the vector today's arm of the kind matches: the item's own search column, and
 // for a document the search column of its latest version with markdown, which document_search
 // holds a copy of; a document's name and slug are in its text and not in its vector. Each text
-// and each vector then hold the words of the text's slash-joined tokens and URLs (search_token_words),
-// after the text on a line of their own and after the vector's lexemes. It is written apart from
-// the store's own read (store.searchItemSources) so that the two do not share a mistake: an
-// issue's spec by its own join of the primary document's latest version, a document's latest
-// version with markdown by a lateral over artifact_versions rather than through document_search,
-// a project by scalar reads rather than joins.
+// and each vector then hold the words of the text's slash-joined tokens and URLs, after the text
+// on lines of their own and after the vector's lexemes, as search_items' trigger adds them. The
+// rows are written apart from the store's own read (store.searchItemSources) so that the two do
+// not share a mistake: an issue's spec by its own join of the primary document's latest version,
+// a document's latest version with markdown by a lateral over artifact_versions rather than
+// through document_search, a project by scalar reads rather than joins. The words are not: the
+// expression calls the trigger's own functions, search_token_words and search_vector_with_words,
+// so a fault in either is caught by their own tests in the store package, not by this one.
 const ExpectedItemsQuery = `
 	select e.kind, e.id, e.project_key, e.issue_key, e.author, e.written_at, e.node_kind, e.node_id, e.first, e.second,
 	       e.text || case when w.words = '' then '' else E'\n' || w.words end as text,

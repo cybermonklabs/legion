@@ -1,6 +1,7 @@
 -- 20261217015906_search_items_slash_words.up.sql — the words of a slash-joined token, and a URL
 -- without the punctuation the parser took into it, in the text and the vector of each search_items
--- row, and the record of the pass that rewrites the rows written before them.
+-- row, added by a trigger on every insert, and the record of the pass that rewrites the rows
+-- written before them.
 --
 -- Postgres's default parser reads a run such as `Dispatch/Legion/Envoy`, `cybermonklabs/legion`
 -- or `packages/envoy/internal/search.go` as one `file` token, which the english configuration
@@ -9,7 +10,7 @@
 -- sentence (`[the PR](https://github.com/x/y/pull/42)`, `…/pull/42.`) is stored as
 -- `github.com/x/y/pull/42)` and a query of the URL never matched it. A search table keeps each
 -- token as written and adds its words beside it, as a word-delimiter filter that preserves the
--- original does: store's upsert appends search_token_words of a row's text to that text, which the
+-- original does: the trigger appends search_token_words of a row's text to that text, which the
 -- bm25 indexes tokenize, and its lexemes to the row's vector, which the conditions and the count
 -- read (search_vector_with_words). The token stays, so a query that writes it whole still
 -- matches it.
@@ -23,51 +24,88 @@
 -- holds reopens it with `update search_items_refresh set kind = '', id = '', done = false,
 -- completed_at = null`.
 --
--- Nothing here reads a row of an existing table but the probe of search_items, which stops at its
--- first row, and nothing locks one: creating a function writes the catalog alone, and the table is
--- new.
+-- The trigger takes SHARE ROW EXCLUSIVE on search_items, which waits for the table's open writers
+-- (the worker's and the fill's batches, the release before's included) and holds new ones while
+-- this transaction runs; searches read on. No search_items row is read but by the probe of the
+-- refresh's record, which stops at its first row, and none is locked or rewritten. lock_timeout
+-- bounds the wait, and the runner tries again.
+set local lock_timeout = '500ms';
 
--- The added words of body, in the order body writes their tokens, joined by spaces: of each token
--- Postgres's default parser reads as a file path and that holds a slash, its words split at each
--- slash, leaving out a word with no letter (the `1` and `2` of `1/2`) and the empty words a leading
--- or doubled slash makes; and of each URL token that ends in punctuation the parser took into it,
--- the URL without it, which the parser reads again as the URL, its host and its path. The parser's
--- tokens, not a split of the text, so a hyphenated word and a dotted name add nothing. It reads
--- body through search_text's bound on underscore runs, as every caller hands it a text search_text
--- has already made.
+-- The added words of body, in the order body writes their tokens, each token's on a line of its
+-- own: of each token Postgres's default parser reads as a file path and that holds a slash, its
+-- words split at each slash and joined by spaces, leaving out a word with no letter (the `1` and
+-- `2` of `1/2`) and the empty words a leading or doubled slash makes; and of each URL token that
+-- ends in punctuation the parser took into it, the URL without it, which the parser reads again as
+-- the URL, its host and its path. The parser's tokens, not a split of the text, so a hyphenated
+-- word and a dotted name add nothing. It reads body through search_text's bound on underscore
+-- runs, as every caller hands it a text search_text has already made.
 create function search_token_words(body text) returns text
 language sql stable parallel safe strict as $$
   with tokens as (
     select p.tokid, p.token, p.at from ts_parse('default', body) with ordinality as p(tokid, token, at)
   ), kinds as (
     select t.alias, t.tokid from ts_token_type('default') t where t.alias in ('file', 'url')
+  ), lines as (
+    select k.at, string_agg(s.word, ' ' order by s.at) as words
+      from tokens k
+      cross join lateral string_to_table(k.token, '/') with ordinality as s(word, at)
+     where k.tokid = (select tokid from kinds where alias = 'file')
+       and strpos(k.token, '/') > 0
+       and s.word ~ '[[:alpha:]]'
+     group by k.at
+    union all
+    select k.at, rtrim(k.token, '.,;:!?)]}>''"')
+      from tokens k
+     where k.tokid = (select tokid from kinds where alias = 'url')
+       and k.token ~ '[.,;:!?)}>''"\]]$'
   )
-  select coalesce(string_agg(w.word, ' ' order by w.at, w.part), '')
-    from (select k.at, s.at as part, s.word
-            from tokens k
-            cross join lateral string_to_table(k.token, '/') with ordinality as s(word, at)
-           where k.tokid = (select tokid from kinds where alias = 'file')
-             and strpos(k.token, '/') > 0
-             and s.word ~ '[[:alpha:]]'
-          union all
-          select k.at, 1, rtrim(k.token, '.,;:!?)]}>''"')
-            from tokens k
-           where k.tokid = (select tokid from kinds where alias = 'url')
-             and k.token ~ '[.,;:!?)}>''"\]]$') w
+  select coalesce(string_agg(l.words, E'\n' order by l.at), '') from lines l
 $$;
 
--- vector with the english lexemes of words joined after it, or vector alone where the two would
--- pass Postgres's 1 MB limit of a tsvector: search_vector already bounds the longest texts' vectors
--- near that limit, and a row whose words do not fit is still found by its whole tokens. Its
--- exception block is a subtransaction, which a parallel worker cannot start, so it is parallel
--- unsafe, Postgres's default.
+-- vector with the english lexemes of words after it, one empty position before each line's, or
+-- vector alone where the two would pass Postgres's 1 MB limit of a tsvector: search_vector already
+-- bounds the longest texts' vectors near that limit, and a row whose words do not fit is still
+-- found by its whole tokens. `||` gives the right vector's first word the position after the left
+-- one's last, so without the gap the text's last word and the first word added, and one token's
+-- last word and the next one's first, would match a quoted phrase the item never writes. An
+-- english stop word holds a position and adds no lexeme, so a `the` before each line leaves the
+-- gap, and the words of one token stay side by side. Its exception block is a subtransaction,
+-- which a parallel worker cannot start, so it is parallel unsafe, Postgres's default.
 create function search_vector_with_words(vector tsvector, words text) returns tsvector
 language plpgsql stable strict as $$
 begin
-  return vector || to_tsvector('english', words);
+  return vector || to_tsvector('english', 'the ' || replace(words, E'\n', E'\nthe '));
 exception when program_limit_exceeded then
   return vector;
 end $$;
+
+-- The row an insert into search_items writes, with its text's words added to its text and its
+-- vector, and each `/` of its name read as a space, as store.SearchNameWords reads it. The table
+-- adds them, not a writer's statement, so that every writer's row holds them: the release before
+-- this one keeps writing during a roll and after a rollback, with an upsert that adds no words
+-- and a name that keeps `/`, and a row it wrote after the refresh passed it would never take them.
+-- An insert alone: every writer writes through one upsert, whose `excluded` row is the row this
+-- made, so its update sets words already added and compares the row in the form it stores, and a
+-- trigger on the update would add them a second time. Every token that adds words holds a `/`, a
+-- file token by search_token_words' own test and a URL token in its path, so a text with none,
+-- most comments and messages, is not parsed. A name with no `/`, every name this build makes, is
+-- left as it is.
+create function search_items_add_words() returns trigger
+language plpgsql as $$
+declare
+  words text := case when strpos(new.text, '/') > 0 then search_token_words(new.text) else '' end;
+begin
+  if words <> '' then
+    new.text := new.text || E'\n' || words;
+    new.search := search_vector_with_words(new.search, words);
+  end if;
+  if strpos(new.name, '/') > 0 then
+    new.name := btrim(regexp_replace(replace(new.name, '/', ' '), ' {2,}', ' ', 'g'), ' ');
+  end if;
+  return new;
+end $$;
+create trigger search_items_words before insert on search_items
+  for each row execute function search_items_add_words();
 
 create table search_items_refresh (
   singleton boolean primary key default true check (singleton),
@@ -76,6 +114,8 @@ create table search_items_refresh (
   done boolean not null default false,
   completed_at timestamptz
 );
+-- Inserted after the trigger, under its lock, so that a row written before the trigger is one the
+-- probe sees.
 insert into search_items_refresh (done, completed_at)
 select not held.items, case when not held.items then now() end
   from (select exists (select from search_items) as items) held;
