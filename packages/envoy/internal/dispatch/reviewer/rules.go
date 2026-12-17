@@ -88,6 +88,8 @@ type promptData struct {
 	Ask, Block, Comment, Issue bool
 	// Answer says the call reads the writer's answer, and Define that it defines words.
 	Answer, Define bool
+	// Instructions says the call reads the reader's own instructions for a rewrite.
+	Instructions bool
 	// Noslop and Phrases are the texts of those two rule sets.
 	Noslop, Phrases string
 }
@@ -139,6 +141,7 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 // that apply, and the user message with the parts of x the call reads.
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	data.Instructions = x.instructions != ""
 	x.readerWords = data.On[string(RuleReaderWords)]
 	system, err := render(prompt, data)
 	if err != nil {
