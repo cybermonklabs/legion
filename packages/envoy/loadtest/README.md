@@ -6931,7 +6931,7 @@ sample reported the backend idle with no transaction. The widest gap during the 
 
 **Contention evidence (Verification v8).** Each drive's waiting call must also show that it waited
 outside the transaction that makes its protected writes. While a drive runs, a worker thread of
-the lock-wait process reads `pg_locks` every 50 ms on a session of its own,
+the lock-wait process reads `pg_locks` every 25 ms on a session of its own,
 `short-transactions-contention`, so the drive's own requests and proofs on the main thread cannot
 delay its reads. Its record names what ended its widest gap: how late the read began and how long
 it took to answer. It starts before the holder takes the lock, after its first read has answered,
@@ -8228,7 +8228,9 @@ come after the generator.
 | `analysis.json`, `analysis.md` | The analysis, below |
 
 The activity sampler reads only `pg_stat_activity`, every `--sample-interval-ms` (50 by default,
-50 at most): backends reporting a transaction open (`xact_start` set, read-only transactions
+50 at most; the counted base, its head and their drives run at 25, so that a vCPU that stops for up
+to 75 ms still leaves each gap within 100 ms, and the cold cases at 50). It reads the backends
+reporting a transaction open (`xact_start` set, read-only transactions
 included, with no filter on `backend_xid`) and every `listen` session, leaving out only itself.
 A backend's CPU comes from `/proc/<pid>/stat` when that PID names a `postgres` process in the
 sampler's namespace; otherwise it is unknown.
@@ -8395,7 +8397,10 @@ writes `analysis.json` and `analysis.md`:
   contention gap at most 100 ms participating in another sampler's pause, retaining `paused_attempts`.
   Their waiters retain their path; shared protected transactions, queued cursor requests and
   positive bad writes still fail the head despite a later clean attempt.
-  Unexplained gaps in any attempt remain coverage failures.
+  Unexplained gaps in any attempt remain coverage failures, except in a cold case whose timer
+  windows are all evidence with nothing unproven: there the database's timer takes the place of
+  the samplers (Verification v34), so each such gap is listed in `v12.gaps_under_timer` and the
+  notes and fails nothing. Every other sampler record keeps its rule there.
   A final attempt containing a pause fails.
   Clock-query failures are excused only when their failure answer and timestamp lie inside the
   deliberate PostgreSQL outage (extended through the release's first admitted login,
