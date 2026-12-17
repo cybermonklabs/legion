@@ -184,7 +184,7 @@ func TestAWorkflowJobTheLaneCannotStoreIsAnswered5xx(t *testing.T) {
 			config.MaxMsgSize = 1024
 		}},
 	} {
-		for _, action := range []string{"queued", "completed"} {
+		for _, action := range []string{"queued", "waiting", "in_progress", "completed"} {
 			t.Run(row.name+"/"+action, func(t *testing.T) {
 				t.Parallel()
 				rig := newCILaneRig(t, row.change)

@@ -243,7 +243,7 @@ func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
 	}
 }
 
-// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each completed workflow_job on the
+// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job delivery on the
 // lane, unset or blank leaves the route as it was, and any other value refuses the start naming
 // the variable and the value, since an operator who wrote one meant a setting.
 func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {

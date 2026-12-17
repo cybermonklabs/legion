@@ -179,7 +179,7 @@ func TestListenerHostPermissions(t *testing.T) {
 
 // The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
 // its deny, and the CI events stream's info and create last in its publish: the listener that
-// receives GitHub's webhook publishes every GitHub event and each completed workflow_job, creates
+// receives GitHub's webhook publishes every GitHub event and each workflow_job delivery, creates
 // that stream when it is absent and never changes it, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()

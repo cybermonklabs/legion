@@ -281,7 +281,7 @@ func ciEventsReadings(t *testing.T) map[string]measuredReading {
 	return readingsOf(t, "testdata/ci-events-readings.json", "size", "rate")
 }
 
-// The CI events stream's byte limit holds 72 hours, its age, of the busiest hour's completed jobs
+// The CI events stream's byte limit holds 72 hours, its age, of the busiest hour's workflow_job deliveries
 // at 70%, computed from the fixture's size and rate with every digit; one sized at half the rate
 // is another value, so the comparison tells them apart.
 func TestTheCIEventsLimitHoldsItsAgeOfTheBusiestHour(t *testing.T) {

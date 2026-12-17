@@ -379,7 +379,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	}
 }
 
-// A workflow_job the lane cannot store, of any action, is answered 5xx, so GitHub's redelivery can
+// A workflow_job the lane cannot store, of each action, is answered 5xx, so GitHub's redelivery can
 // send it again: once ENVOY_CI_EVENTS is gone, and when the stream refuses the message.
 func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	t.Parallel()
@@ -389,7 +389,8 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 		t.Fatalf("delete %s: %v", ciLaneStreamName, err)
 	}
 	hub.cluster.AwaitMetaApplied(t)
-	for _, action := range []string{"queued", "completed"} {
+	actions := []string{"queued", "waiting", "in_progress", "completed"}
+	for _, action := range actions {
 		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
 			t.Fatalf("%s with no %s: status %d %q, want 5xx", action, ciLaneStreamName, status, answer)
 		}
@@ -398,7 +399,7 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	refusing.Replicas, refusing.MaxBytes, refusing.MaxMsgSize = 3, 64<<20, 1024
 	testnats.CreateStreamOn(t, hub.conn, refusing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-	for _, action := range []string{"in_progress", "completed"} {
+	for _, action := range actions {
 		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
 			t.Fatalf("%s with a stream that refuses the message: status %d %q, want 5xx", action, status, answer)
 		}
