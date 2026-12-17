@@ -287,7 +287,7 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing
 			recorded := &pullRequestHead{head: released}
 			ctx := context.Background()
 			conns := fake.NewConns()
-			sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+			sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: fake.NewRuntime(), Conns: conns, Store: &outboxClaimStore{}, Specs: headSpecs{recorded: recorded}, Clock: stillClock{}, Log: quietLogger(),
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

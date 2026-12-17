@@ -37,7 +37,6 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
    Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
 2. **Read what the head has.** A CI settlement wake's task, and the CI message to a role not woken, list each check's newest run with its word and App, each failed or cancelled check's run id, and each commit status's last ended state the daemon recorded, never a pending one: read each required status from GitHub.
 
-   A `merge-window` verdict holds merge or enqueue only when the base requires that check: for that check, read `skill://legion-pr-state/references/base-rules.md`.
    Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
    - it names another head than `headRefOid`, or none reached you
    - a required check or commit status is in neither list, or names an App (`integration_id`) its listed entry does not
@@ -48,7 +47,7 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review. Read the base's review rules, of its rulesets and its classic protection, as `skill://legion-pr-state/references/base-rules.md` says.
-6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, never in this issue's approved change, and links it on no issue. The tree's architect takes that pull request to its merge as its part says for a pull request that no merger merges, and tells the merger once it merges. Then the merger merges the base forward only where a trigger of part 4 holds. No other role waits for that fix.
+6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, linked on no issue. The tree's architect takes it to its merge and tells the merger. Then it merges the base forward only for a trigger of part 4.
 
 ## 3. A refused merge or a queue entry
 
