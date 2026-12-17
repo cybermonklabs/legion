@@ -173,11 +173,11 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
     tools = [
         "claude",
         "codex",
     ],
-    tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the check that the Claude Code plugin's build input list covers what the build
