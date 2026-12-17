@@ -103,6 +103,7 @@ go_test(
         "pending_evaluations_test.go",
         "person_order_coverage_test.go",
         "person_order_group_test.go",
+        "person_order_journal_test.go",
         "person_order_test.go",
         "person_order_wait_test.go",
         "print_writes_test.go",

@@ -96,7 +96,7 @@ func requireLegionVerification(r *stagingRig) {
 	}
 }
 
-func TestStagingConclusionRequiresAnOpenPublishedGate(t *testing.T) {
+func TestMergeBotReadyRequiresAnOpenPublishedGateAtTheStagingsEnd(t *testing.T) {
 	for _, tc := range gateCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 1)
@@ -112,7 +112,7 @@ func TestStagingConclusionRequiresAnOpenPublishedGate(t *testing.T) {
 	}
 }
 
-func TestMergeBotGroupLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
+func TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 	for _, tc := range gateCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 2)
@@ -131,7 +131,7 @@ func TestMergeBotGroupLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 	}
 }
 
-func TestMergeBotDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
+func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
 	if got := r.first(t); got.Verdict != mergebot.StagingNotReady || len(got.Members) != 4 {
@@ -149,7 +149,7 @@ func TestMergeBotDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 // the bot reads no gate row: a closed or absent publication holds no head when the group is built
 // or when a staging concludes. Without the requirement the same publication holds the head (the
 // control, beside the cases above).
-func TestMergeBotReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *testing.T) {
+func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *testing.T) {
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
 		for _, required := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/required=%t/group", gc.name, required), func(t *testing.T) {
@@ -184,7 +184,7 @@ func TestMergeBotReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *te
 // The landing reads the design gate again just before it enters a member: a gate that closed after
 // the staging passed keeps every member out of the queue, and an unreadable one does too, until
 // the ruleset requires Legion verification, which carries the gate in its place.
-func TestMergeBotLandingRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
+func TestMergeBotReadyRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
 	for _, row := range []struct {
 		gc       gateCase
 		required bool

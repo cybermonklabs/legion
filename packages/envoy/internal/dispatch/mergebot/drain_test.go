@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -102,31 +104,129 @@ func passInDrain(t *testing.T, r *stagingRig, release func()) mergebot.Staging {
 	return r.first(t)
 }
 
-// Drain lands only a staging started under land. One started under stage that passes in drain ends
-// with its passing verdict and lands nothing, recorded as ended in drain; one started under land
-// lands.
-func TestMergeBotDrainLandsOnlyAStagingStartedUnderLand(t *testing.T) {
-	for _, tc := range []struct {
-		start string
-		lands bool
-	}{{mergebot.ModeStage, false}, {mergebot.ModeLand, true}} {
-		t.Run(tc.start, func(t *testing.T) {
-			r, read, release := drainingStaging(t, tc.start)
+// Drain enters nothing new (spec "The handover"): a staging that passes in drain ends with its
+// passing verdict and lands nothing, recorded as ended in drain, whether it started under stage or
+// under land.
+func TestMergeBotDrainEntersNoStagingThatPassesInDrain(t *testing.T) {
+	for _, start := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(start, func(t *testing.T) {
+			r, read, release := drainingStaging(t, start)
 			s := passInDrain(t, r, release)
 			if s.Verdict != mergebot.StagingPassed {
 				t.Fatalf("the staging did not pass in drain: %+v, logs: %s", s, r.logs.String())
 			}
-			if landed := len(read.queue) == len(r.group.Members); landed != tc.lands {
-				t.Fatalf("a staging started under %s landed %t (queue %+v), want %t", tc.start, landed, read.queue, tc.lands)
+			if len(read.queue) != 0 {
+				t.Fatalf("a staging started under %s that passed in drain entered the queue: %+v", start, read.queue)
 			}
-			if !tc.lands {
-				var ended string
-				if err := r.p.QueryRow(t.Context(), `select coalesce(ended_mode,'') from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&ended); err != nil || s.EndedAt.IsZero() || ended != mergebot.ModeDrain {
-					t.Fatalf("a staging started under stage that passed in drain: ended at %v in mode %q (%v); want ended, in drain", s.EndedAt, ended, err)
-				}
+			var ended string
+			if err := r.p.QueryRow(t.Context(), `select coalesce(ended_mode,'') from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&ended); err != nil || s.EndedAt.IsZero() || ended != mergebot.ModeDrain {
+				t.Fatalf("a staging started under %s that passed in drain: ended at %v in mode %q (%v); want ended, in drain", start, s.EndedAt, ended, err)
 			}
 		})
 	}
+}
+
+// The handover's drain (spec "The handover"): the bot enters nothing new and keeps its landing's
+// checks posted, so GitHub may still merge the head, and removes its own entries from the tail, one
+// per queue read, the next only after a read shows the last removal done.
+func TestMergeBotDrainRemovesItsEntriesFromTheTail(t *testing.T) {
+	drained := func(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites, map[int]int) {
+		t.Helper()
+		r, read, writes := queueWholeGroup(t)
+		if len(r.group.Members) < 3 {
+			t.Fatalf("the rig's group has %d members, want three or more", len(r.group.Members))
+		}
+		sends := maps.Clone(writes.sends)
+		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		return r, read, writes, sends
+	}
+	queued := func(read *landingGitHub) []int {
+		numbers := []int{}
+		for _, e := range read.queue {
+			numbers = append(numbers, e.Number)
+		}
+		return numbers
+	}
+	t.Run("last, middle, first", func(t *testing.T) {
+		r, read, writes, sends := drained(t)
+		members := r.group.Members
+		for k := len(members) - 1; k >= 0; k-- {
+			r.step(t)
+			want := []int{}
+			for _, m := range members[:k] {
+				want = append(want, m.Number)
+			}
+			if got := queued(read); !slices.Equal(got, want) {
+				t.Fatalf("after %d drain reads the queue holds %v, want %v", len(members)-k, got, want)
+			}
+			for j, m := range members {
+				if removed := writes.dequeues[m.Number]; removed != map[bool]int{false: 0, true: 1}[j >= k] {
+					t.Fatalf("after %d drain reads #%d was removed %d times (dequeues %v)", len(members)-k, m.Number, removed, writes.dequeues)
+				}
+			}
+		}
+		r.step(t)
+		if s := r.first(t); s.EndedAt.IsZero() {
+			t.Fatalf("the landing stayed in flight after its last entry left: %+v", s)
+		}
+		if !maps.Equal(writes.sends, sends) {
+			t.Fatalf("drain entered an entry: sends %v, before the drain %v", writes.sends, sends)
+		}
+	})
+	t.Run("no entry is entered", func(t *testing.T) {
+		r, read, writes := newLandingRig(t)
+		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		r.step(t)
+		if len(writes.sends) != 0 || len(read.queue) != 0 {
+			t.Fatalf("drain entered a passed landing's group: sends %v queue %+v", writes.sends, read.queue)
+		}
+		if s := r.first(t); s.EndedAt.IsZero() {
+			t.Fatalf("a landing that entered nothing stayed in flight in drain: %+v", s)
+		}
+	})
+	t.Run("merge-bot stays posted", func(t *testing.T) {
+		r, read, writes, _ := drained(t)
+		r.step(t)
+		if writes.dequeues[r.group.Members[len(r.group.Members)-1].Number] != 1 || len(read.queue) != len(r.group.Members)-1 {
+			t.Fatalf("setup: the first drain read removed %v, queue %+v", writes.dequeues, read.queue)
+		}
+		var checks, revoked int
+		if err := r.p.QueryRow(t.Context(), `select count(*), count(*) filter (where revoked_at is not null) from merge_bot_tree_checks where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID).Scan(&checks, &revoked); err != nil || checks == 0 || revoked != 0 {
+			t.Fatalf("the landing's checks: %d, revoked %d (%v); want its checks still posted", checks, revoked, err)
+		}
+	})
+	t.Run("an unshown removal blocks the next", func(t *testing.T) {
+		r, read, writes, _ := drained(t)
+		members := r.group.Members
+		last, middle := members[len(members)-1], members[len(members)-2]
+		writes.lagDequeue = last.Number
+		r.step(t)
+		r.step(t)
+		if writes.dequeues[last.Number] != 1 || writes.dequeues[middle.Number] != 0 {
+			t.Fatalf("while a read still lists #%d, dequeues are %v; want #%d removed once and #%d not yet", last.Number, writes.dequeues, last.Number, middle.Number)
+		}
+		read.queue = slices.DeleteFunc(read.queue, func(e mergebot.QueueEntry) bool { return e.Number == last.Number })
+		r.step(t)
+		if writes.dequeues[middle.Number] != 1 {
+			t.Fatalf("after a read shows #%d gone, dequeues are %v; want #%d removed", last.Number, writes.dequeues, middle.Number)
+		}
+	})
+	t.Run("a merge of the head", func(t *testing.T) {
+		r, read, writes, _ := drained(t)
+		for _, m := range r.group.Members {
+			p := read.pull[m.Number]
+			p.Merged, p.Closed = true, true
+			read.pull[m.Number] = p
+		}
+		read.queue = nil
+		r.step(t)
+		if len(writes.dequeues) != 0 {
+			t.Fatalf("drain removed a merged entry: dequeues %v", writes.dequeues)
+		}
+		if s := r.first(t); s.EndedAt.IsZero() {
+			t.Fatalf("a landing whose head merged in drain stayed in flight: %+v", s)
+		}
+	})
 }
 
 // A staging whose start mode is unknown, a row from before the mode was recorded, does not land in

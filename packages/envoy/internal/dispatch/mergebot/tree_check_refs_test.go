@@ -51,3 +51,27 @@ func TestMergeBotGroupCheckDeletesItsBranchesWhenItsGroupGoesAway(t *testing.T) 
 		t.Fatalf("the gone group's CI branch %s was not deleted: deleted=%v row=%+v", h.w.pushes[0], h.w.deleted, h.row())
 	}
 }
+
+// A CI branch that a worker outage kept is not abandoned: its deletion stays pending, and once the
+// worker answers again a later tree step deletes it, once.
+func TestMergeBotGroupCheckDeletesItsBranchesOnceTheWorkerAnswersAgain(t *testing.T) {
+	h := newTreeHarness(t)
+	h.bot.Builder = failingRefDeletes{h.w}
+	h.group(treeQueue())
+	h.step()
+	if c := h.row(); c.State != mergebot.TreeDone || len(h.w.pushes) != 1 || len(h.w.deleted) != 0 {
+		t.Fatalf("setup: row=%+v pushes=%v deleted=%v; want a done check whose CI branch is still there", c, h.w.pushes, h.w.deleted)
+	}
+	h.bot.Builder = h.w
+	h.step()
+	h.step()
+	deleted := 0
+	for _, ref := range h.w.deleted {
+		if ref == h.w.pushes[0] {
+			deleted++
+		}
+	}
+	if deleted != 1 {
+		t.Fatalf("the CI branch %s a worker outage kept was deleted %d times after the worker answered again (deleted %v); want once", h.w.pushes[0], deleted, h.w.deleted)
+	}
+}

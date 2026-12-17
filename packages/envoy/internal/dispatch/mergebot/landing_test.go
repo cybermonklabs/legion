@@ -85,7 +85,10 @@ type landingWrites struct {
 	pool                                                                       *store.Pool
 	github                                                                     *landingGitHub
 	refuse, loseAnswer, wrongPosition, refuseDequeue, loseDequeue, dropDequeue int
-	sends, dequeues                                                            map[int]int
+	// lagDequeue is a pull request whose removal GitHub applies and records while its queue reads
+	// keep listing the entry, until the test drops it from the queue.
+	lagDequeue      int
+	sends, dequeues map[int]int
 }
 
 func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
@@ -152,6 +155,9 @@ func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent st
 		if entry.Number == number && entry.Head == head {
 			if _, err := w.github.record(ctx, number, mergebot.QueueEvent{ByApp: true}); err != nil {
 				return 0, err
+			}
+			if w.lagDequeue == number {
+				return entry.Position, nil
 			}
 			w.github.queue = append(w.github.queue[:i], w.github.queue[i+1:]...)
 			for j := range w.github.queue {

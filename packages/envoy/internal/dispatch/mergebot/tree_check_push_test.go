@@ -1,12 +1,77 @@
 package mergebot_test
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+// actorRunsGitHub is the tree harness's GitHub with its push-run listing read through the real
+// mergebotgithub reads, so the tree check reads runs through their App-actor filter.
+type actorRunsGitHub struct {
+	*treeGitHub
+	reads interface {
+		EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error)
+	}
+}
+
+func (g actorRunsGitHub) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+	return g.reads.EventRuns(ctx, repo, sha, event)
+}
+
+// merge-bot follows only the push run the bot's App started on the group's CI ref: another
+// account's push of the same commit to the same branch, listed first with a lower id, is none of
+// the bot's (spec, "The life of a group" step 2).
+func TestMergeBotGroupCheckFollowsOnlyTheAppsPushRun(t *testing.T) {
+	t.Parallel()
+	h := newTreeHarness(t)
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		permissions := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
+		switch req.URL.Path {
+		case "/repos/" + treeRepo + "/installation", "/app/installations/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
+		case "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_tree", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
+		case "/app":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "slug": "merge-bot-tests"})
+		case "/repos/" + treeRepo + "/actions/workflows/ci.yaml/runs":
+			h.gh.mu.Lock()
+			ref := h.gh.lastRef
+			h.gh.mu.Unlock()
+			run := func(id int64, actor string) map[string]any {
+				return map[string]any{"id": id, "run_attempt": 1, "head_sha": groupCommit, "head_branch": ref, "event": "push", "status": "completed",
+					"conclusion": "success", "path": ".github/workflows/ci.yaml", "actor": map[string]any{"login": actor}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []any{run(650, "octocat"), run(700, "merge-bot-tests[bot]")}})
+		default:
+			t.Errorf("unexpected read %s", req.URL)
+			http.NotFound(w, req)
+		}
+	}})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.tree-actor", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.bot.TreeGitHub = actorRunsGitHub{treeGitHub: h.gh, reads: mergebotgithub.New(client)}
+	h.w.visible = false
+	h.group(treeQueue())
+	h.step()
+	if c := h.row(); c.Verdict != mergebot.TreeRunsCI || c.CIRun != 700 {
+		t.Fatalf("merge-bot followed run %d (row %+v); want 700, the App's push run", c.CIRun, c)
+	}
+}
 
 // A final merge group whose tree is a passed staging's tree passes merge-bot from that staging:
 // no CI runs for it, so the bot pushes nothing.
