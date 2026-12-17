@@ -766,9 +766,10 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // outside its scope (403 PROJECT_SCOPE, heldToItsList), while sightOutsider's token naming SEEN, a
 // full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person does not
 // see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows nobody holds
-// (requestWithViewerOnDemand): a rank neighbour naming HIDDEN's issue answers as a key nobody
-// holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and the 409 of
-// an approval request for a SEEN spec under HIDDEN's root names neither the root nor HIDDEN.
+// (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue answers as a
+// key nobody holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and
+// the 409 of an approval request for a SEEN spec under HIDDEN's root names neither the root nor
+// HIDDEN.
 // sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
 // and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
 // the root, so each answer above could show a leak. (A token naming SEEN does not see HIDDEN,

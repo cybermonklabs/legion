@@ -322,6 +322,8 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
+		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their

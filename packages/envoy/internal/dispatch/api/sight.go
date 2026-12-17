@@ -93,30 +93,38 @@ func (class sightClass) String() string {
 	return "sightUnset"
 }
 
-// viewerFrom is the viewer ctx carries (requestViewerKey): the sight gate's read for every route
-// that reads the viewer, and, on a project-scoped credential's write the gate leaves to the project
-// check, the read that request carries unread, made now that a hold asks for it
-// (requestWithViewerOnDemand), once a request. It is false only where ctx carries no viewer at all,
-// or one no layer marked to be read on demand: a route whose class reads no viewer, a caller that
-// did not authenticate, or a context made apart from a request. A carried read that failed is held
-// as the zero viewer, which sees no project, so a reader fails closed on it; the gate itself refuses
-// such a request (requestViewerOf).
+// viewerFrom is the viewer ctx carries as read (requestViewerKey): the sight gate's read for every
+// route that reads the viewer, a project-scoped credential's write the gate leaves to the project
+// check among them (holdToSight). It is read in front of the handler, never inside it: a hold runs
+// inside the handler's transaction, where a read of its own would be a second connection of the
+// shared pool (store.ErrNestedAcquire). It is false where ctx carries none read yet: a route whose
+// class reads no viewer, a caller that did not authenticate, or a context made apart from a
+// request. A carried read that failed is held as the zero viewer, which sees no project, so a
+// reader fails closed on it; the gate itself refuses such a request (requestViewerOf). On a
+// project-scoped credential's write, the project its token lists is seen as well (listedProjectKey):
+// R-35 lets the token write that project's rows by its list, so its holds meet them as rows it may
+// write, and a row of any other project stays held to what its person reads. The project check
+// reads the person's own viewer (requestViewer), not this.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried {
+	if !carried || !lazy.read.Load() {
 		return model.Viewer{}, false
-	}
-	if !lazy.read.Load() {
-		if lazy.resolve == nil {
-			return model.Viewer{}, false
-		}
-		lazy.readWith(ctx, lazy.resolve)
 	}
 	if lazy.err != nil {
 		return model.Viewer{}, true
 	}
-	return lazy.viewer, true
+	viewer := lazy.viewer
+	if listed, writes := ctx.Value(listedProjectKey{}).(string); writes && !viewerSeesEveryRow(viewer) {
+		if at, seen := slices.BinarySearch(viewer.Sees, listed); !seen {
+			viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+		}
+	}
+	return viewer, true
 }
+
+// listedProjectKey is the request-context key of the project a project-scoped credential's write
+// names by its list (holdToSight), which that write's holds see (viewerFrom).
+type listedProjectKey struct{}
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
 // server's own viewer, and an open viewer of a deployment that holds no private project (R9).
@@ -481,15 +489,19 @@ func viewerReadRefusal(err error) error {
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
 // Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewerOf), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
-// request on. Two requests a class passes on unread: a browser's on a sightPath route that admits
-// a bearer alone, which that route refuses whatever row its path names; and a project-scoped
-// credential's write of a project's row (scopeProject), which is the project check's
-// (withinProjectScope, F0's R-35): the credential's list decides it, with what its person reads for
-// a private document its path names by id, and a restricted member's token is held to the projects
-// it lists. Such a write carries its caller's projects unread (requestWithViewerOnDemand): the
-// project check and every hold of its handler that asks read them then, once a request, so a
-// write that asks nothing reads nothing and no hold reads it as seeing every row. Every read by such
-// a credential, and every write by any other caller, stays under the gate.
+// request on. One request a class passes on unread: a browser's on a sightPath route that admits a
+// bearer alone, which that route refuses whatever row its path names. A project-scoped
+// credential's write of a project's row (scopeProject) is held to no class: it is the project
+// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
+// person reads for a private document its path names by id, and a restricted member's token is
+// held to the projects it lists. The gate reads such a write's viewer all the same, before the
+// project check, and refuses a caller whose viewer it could not read (a store error or a timeout
+// among the causes) with that failure, as it does on a sightFiltered row, never falling back to the
+// list: the project check and every hold of the handler read that one read (viewerFrom), the holds
+// seeing the project the token lists beside what its person reads (listedProjectKey), so no hold
+// reads a scoped write as seeing every row, and none reads it inside the handler's transaction
+// (store.ErrNestedAcquire). Every read by such a credential, and every write by any other caller,
+// stays under the gate.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
@@ -509,9 +521,13 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			r = s.withResolvedCaller(r)
 		}
-		if _, scoped := s.callerProject(r); scoped {
-			caller, _ := s.brokerCredentialActor(r)
-			next(w, s.requestWithViewerOnDemand(r, caller))
+		if listed, scoped := s.callerProject(r); scoped {
+			r, _, _, err := s.requestViewerOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), listedProjectKey{}, listed)))
 			return
 		}
 		held(w, r)

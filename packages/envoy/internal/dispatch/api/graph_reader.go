@@ -184,24 +184,13 @@ type requestViewerKey struct{}
 
 // lazyViewer is the projects caller reads now, read the first time a read asks for them
 // (requestViewer) and kept for every later one; read reports, once it has been, that viewer and
-// err hold that read (viewerFrom). resolve, where it is set (requestWithViewerOnDemand), is the read
-// a hold that asks the context alone makes (viewerFrom), so no hold reads an unread viewer as none.
+// err hold that read (viewerFrom).
 type lazyViewer struct {
-	caller  model.Actor
-	once    sync.Once
-	read    atomic.Bool
-	viewer  model.Viewer
-	err     error
-	resolve func(context.Context, model.Actor) (model.Viewer, error)
-}
-
-// readWith is the read lazy keeps: the one resolve made, the first time any reader asks.
-func (lazy *lazyViewer) readWith(ctx context.Context, resolve func(context.Context, model.Actor) (model.Viewer, error)) (model.Viewer, error) {
-	lazy.once.Do(func() {
-		lazy.viewer, lazy.err = resolve(ctx, lazy.caller)
-		lazy.read.Store(true)
-	})
-	return lazy.viewer, lazy.err
+	caller model.Actor
+	once   sync.Once
+	read   atomic.Bool
+	viewer model.Viewer
+	err    error
 }
 
 // errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
@@ -255,19 +244,6 @@ func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 	return r
 }
 
-// requestWithViewerOnDemand is requestWithViewer whose read any hold behind makes when it asks
-// (viewerFrom), for a request no layer in front of its handler reads the caller's projects for: a
-// project-scoped credential's write the sight gate leaves to the project check (holdToSight). Such a
-// write reads them once where the project check or a hold asks, and nowhere none does; and no hold
-// reads "no viewer carried" as "sees every row" on it.
-func (s *server) requestWithViewerOnDemand(r *http.Request, caller model.Actor) *http.Request {
-	r = requestWithViewer(r, caller)
-	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.resolve == nil && !lazy.read.Load() {
-		lazy.resolve = s.viewerOf
-	}
-	return r
-}
-
 // requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
 // cut (viewerOf) the first time any read asks, on the context of that read.
 func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
@@ -275,7 +251,11 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 	if !carried {
 		return model.Viewer{}, errNoRequestViewer
 	}
-	return lazy.readWith(ctx, s.viewerOf)
+	lazy.once.Do(func() {
+		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
+		lazy.read.Store(true)
+	})
+	return lazy.viewer, lazy.err
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

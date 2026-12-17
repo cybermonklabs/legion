@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The PostgreSQL 18 server of //bazel/postgres:server and :server_pg_stat (itest_service): a new
+# The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat and :server_bun (itest_service): a new
 # cluster in $TEST_TMPDIR, serving the port svcinit assigned on 127.0.0.1 alone.
 #
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
@@ -7,19 +7,19 @@
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
 # synchronous commit, 1039 connections, 10 prepared transactions, pg_textsearch preloaded and
 # pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
-# verifier at one iteration (scram_iterations=1, where the default is 4096), so every connection
-# still authenticates by SCRAM, and a wrong password is still refused, but a client's key
-# derivation is one HMAC rather than 4096: under the race detector those cost a test package's
-# connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL client
-# refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
-# at bun-v1.4.4), so a Bun client of this server needs a role whose password was set under
-# scram_iterations of 4,096 or more. The last setting above is production's Cloud SQL flag too:
+# verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
+# every connection still authenticates by SCRAM, and a wrong password is still refused, but a
+# client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
+# package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
+# client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
+# at bun-v1.4.4), so the service of a Bun target, //bazel/postgres:server_bun, sets 4096. The last
+# setting above is production's Cloud SQL flag too:
 # pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
 # and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
 # 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
 # $TEST_TMPDIR is longer than that inside a sandbox.
 #
-# Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> pg_server.sh [option...]
+# Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
 #   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200).
 #   initdb and pg_isready are the files beside bin/postgres. The runfiles are $RUNFILES_DIR's, which
@@ -40,6 +40,10 @@ set -euo pipefail
 : "${TEST_TMPDIR:?pg_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
 case $PORT in
   "" | *[!0-9]*) echo "pg_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
+esac
+scram_iterations=${SCRAM_ITERATIONS:-1}
+case $scram_iterations in
+  "" | *[!0-9]*) echo "pg_server.sh: SCRAM_ITERATIONS=$scram_iterations is no count of iterations" >&2; exit 2 ;;
 esac
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:-}}
 if [ -z "$runfiles" ]; then
@@ -111,7 +115,7 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c scram_iterations=1 -E UTF8 --locale=en_US.utf8 --no-sync \
+  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -E UTF8 --locale=en_US.utf8 --no-sync \
   --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
   if [ "$log" != /dev/stderr ]; then

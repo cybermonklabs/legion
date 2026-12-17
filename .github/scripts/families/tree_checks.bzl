@@ -21,12 +21,6 @@ _TREE_CHECKS = {
     "check_gh_version": ["check-gh-version.sh"],
     # "Check the gitleaks the release lane fetches is the one the daemon links"
     "check_gitleaks_version": ["check-gitleaks-version.sh"],
-    # "Check every image a CI job fetches is a row of .github/ci-images.yaml", the tree mode, which
-    # makes no network read; the package mode is check_ci_images_package (families/images.bzl).
-    "check_ci_images_tree": [
-        "check-ci-images.sh",
-        "tree",
-    ],
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin"
     "check_ci_tools": ["check-ci-tools.sh"],
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
@@ -56,6 +50,12 @@ _CHECKOUT_CHECKS = {
     ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
+    # "Check every image a CI job fetches is a row of .github/ci-images.yaml", the tree mode, which
+    # makes no network read; the package mode is check_ci_images_package (families/images.bzl).
+    "check_ci_images_tree": [
+        "check-ci-images.sh",
+        "tree",
+    ],
 }
 
 def tree_checks_targets():

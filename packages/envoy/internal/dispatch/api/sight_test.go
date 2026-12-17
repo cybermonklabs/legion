@@ -15,10 +15,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -609,16 +612,17 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 }
 
 // TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates: a
-// project-scoped credential's write of a project's row (scopeProject) is the project check's alone
-// (F0's R-35), so the sight gate reads no viewer for it (holdToSight); every read by that
-// credential, and every write by a credential that names no project, stays under the gate. Each
-// request runs the route's own chain, its handler replaced by a counter (throughChain), and reads
-// what its caller reads of the projects at most once (projectReads):
+// project-scoped credential's write of a project's row (scopeProject) is the project check's
+// (F0's R-35), not the sight gate's class, though the gate reads its viewer in front of that check
+// for the handler's holds (holdToSight); every read by that credential, and every write by a
+// credential that names no project, stays under the gate. Each request runs the route's own chain,
+// its handler replaced by a counter (throughChain), and reads what its caller reads of the
+// projects exactly once (projectReads):
 //   - the unlisted person's token naming the private project renames the private issue through
-//     to its handler with no read, by its list, and is held at the project check, with one read, on
-//     a comment on the private project's document by id, which its person does not read;
+//     to its handler, by its list, and is held at the project check on a comment on the private
+//     project's document by id, which its person does not read;
 //   - the owner's token naming the private project comments on that document through to its
-//     handler with one read, the project check's, which the rest of the chain shares;
+//     handler, the project check and the rest of the chain sharing the gate's one read;
 //   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
 //     with one read, and the owner's token reads it;
 //   - the unlisted person's person-scoped token, which names no project, and the unlisted
@@ -652,7 +656,7 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		read        int64
 	}{
 		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 0},
+			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 1},
 		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden, 1},
 		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
@@ -674,5 +678,65 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		if c.status == http.StatusNotFound && !refusedByTheGate(tableRoute(t, c.route), got) {
 			t.Errorf("%s: answered %d %s, want the gate's own 404 of a row nobody holds", c.name, got.Code, strings.TrimSpace(got.Body.String()))
 		}
+	}
+}
+
+// failingProjectReads is projectReads whose read of what a caller reads of the projects
+// (access.Resolve's VisibleProjectsSQL) fails on a request marked failedProjectReadKey: the
+// statement is sent on a context whose deadline has passed, as a store that cannot answer in time
+// fails it.
+type failingProjectReads struct{ projectReads }
+
+// failedProjectReadKey marks a request whose read of the caller's projects fails
+// (failingProjectReads).
+type failedProjectReadKey struct{}
+
+func (reads *failingProjectReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = reads.projectReads.TraceQueryStart(ctx, conn, data)
+	if ctx.Value(failedProjectReadKey{}) == nil || !strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL") {
+		return ctx
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	cancel()
+	return expired
+}
+
+// TestAScopedListWriteWhoseViewerReadFailsIsRefused: a project-scoped credential's write of a
+// project's row, which its list decides (R-35), still waits on the sight gate's read of what its
+// person reads (holdToSight). When that read fails - here past its deadline - the gate refuses the
+// write with that failure, as it refuses the same failure on the token's read of the row, and no
+// handler runs: it never falls back to the list. The same write without the fault reaches its
+// handler by the list, so the fault is what refuses it.
+func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
+	t.Parallel()
+	reads := &failingProjectReads{}
+	rig := newPrivateDocumentRig(t, testServerOptions{tracer: reads})
+	unlisted := rig.namingTokenOf(unlistedPerson)
+	issue := "/api/v1/issues/" + rig.private.issue
+	rename := map[string]any{"title": "Renamed by its list"}
+	keyed := func(request *http.Request) *http.Request {
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}
+	failing := func(request *http.Request) *http.Request {
+		return request.WithContext(context.WithValue(request.Context(), failedProjectReadKey{}, true))
+	}
+	const patch, get = "PATCH /api/v1/issues/{key}", "GET /api/v1/issues/{key}"
+	write, ran, _ := throughChain(t, rig.served, &reads.projectReads, patch,
+		failing(keyed(rig.caller.presenting(t, http.MethodPatch, issue, unlisted, rename))))
+	read, readRan, _ := throughChain(t, rig.served, &reads.projectReads, get,
+		failing(rig.caller.presenting(t, http.MethodGet, issue, namingToken, nil)))
+	if ran != 0 || write.Code < http.StatusInternalServerError {
+		t.Errorf("the unlisted person's token renames the private issue by its list while its viewer read fails: ran the handler %d times and answered %d %s; want no run and the read's failure",
+			ran, write.Code, strings.TrimSpace(write.Body.String()))
+	}
+	if readRan != 0 || read.Code != write.Code || gateRefusalOf(read).Code != gateRefusalOf(write).Code {
+		t.Errorf("the owner's token reads the private issue while its viewer read fails: ran the handler %d times and answered %d %s; want no run and the answer the scoped write got, %d %s",
+			readRan, read.Code, strings.TrimSpace(read.Body.String()), write.Code, strings.TrimSpace(write.Body.String()))
+	}
+	if taken, takenRan, _ := throughChain(t, rig.served, &reads.projectReads, patch,
+		keyed(rig.caller.presenting(t, http.MethodPatch, issue, unlisted, rename))); takenRan != 1 {
+		t.Errorf("the same rename with its viewer read answered: ran the handler %d times and answered %d %s; want the handler once, by its list",
+			takenRan, taken.Code, strings.TrimSpace(taken.Body.String()))
 	}
 }
