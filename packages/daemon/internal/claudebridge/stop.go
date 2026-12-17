@@ -728,13 +728,19 @@ func (b *bridge) cancelWaiter() *turnStop {
 }
 
 // lapseCancels has the stop whose cancelBy passed wait no more for its cancels' answers, and settles
-// it where it waited only on them (resumeStop). A cancel answered later still withdraws its frame
-// where it was answered true (cancelAnswered), and so does a later report that Claude Code dropped
-// the frame unrun (withdrawCancelled).
+// it where it waited only on them: in settling (resumeStop), or still pending where it stopped a
+// turn ahead of its step's frame, which waits only on its cancel (stoppedAnotherTurn), as its bound
+// would. A cancel answered later still withdraws its frame where it was answered true
+// (cancelAnswered), and so does a later report that Claude Code dropped the frame unrun
+// (withdrawCancelled).
 func (b *bridge) lapseCancels() {
 	p := b.cancelWaiter()
 	p.cancelsLapsed = true
 	b.log.Printf("stop %s waits no longer for Claude Code's answers to its cancels: none came within %v", p.requests[0].id, cancelAnswerBound)
+	if p == b.pendingStop && b.stoppedAnotherTurn(p) {
+		b.settleStoppedAnotherTurn(p)
+		return
+	}
 	b.resumeStop(p)
 }
 
@@ -792,10 +798,7 @@ func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
 		b.log.Printf("stop %s settles at its bound as at the result of the turn its interrupt stopped: its step's frame waits on its cancel", p.requests[0].id)
-		p.held, p.retry = true, false
-		p.aborted, p.stepped, p.ended = true, true, b.arrivals
-		b.settleAtBound(p)
-		b.startQueued()
+		b.settleStoppedAnotherTurn(p)
 		return
 	}
 	if p != nil && !p.held && !b.claudeExited {
@@ -808,6 +811,16 @@ func (b *bridge) expireStop() {
 		b.releaseStop(p)
 	}
 	b.dropStop("not_taken", nil)
+}
+
+// settleStoppedAnotherTurn settles p, which stopped a turn ahead of its step's frame while that
+// frame waits only on p's cancel (stoppedAnotherTurn), as at that turn's result, answered at once
+// (settleAtBound).
+func (b *bridge) settleStoppedAnotherTurn(p *turnStop) {
+	p.held, p.retry = true, false
+	p.aborted, p.stepped, p.ended = true, true, b.arrivals
+	b.settleAtBound(p)
+	b.startQueued()
 }
 
 // stoppedAnotherTurn is whether p, past its bound, stopped a turn ahead of its step's frame while
