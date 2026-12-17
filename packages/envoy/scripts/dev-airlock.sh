@@ -70,11 +70,14 @@
 #     profile names is refused (github-app-by-name), and the broker reads profiles at boot
 #     alone, so a check's control that needs a GitHub token released to the command finds one
 #     here rather than adding one at run time. POD_GITHUB_WRITE is a pod's GitHub profile, as
-#     GITHUB_WRITE is a deployment's: a value token of GITHUB_WRITE's permissions on the owner
-#     acme, asked for by the service the pod session enrols as, behind the kind podgithub, which
-#     binds GitHub's own three names (github.com, api.github.com, uploads.github.com).
+#     GITHUB_WRITE is a deployment's: a value token of GITHUB_WRITE's permissions on each of the
+#     owners acme, globex and initech, asked for by the service the pod session enrols as, behind
+#     the kind podgithub, which binds GitHub's own three names (github.com, api.github.com,
+#     uploads.github.com).
 #   - TWO broker processes, each with the whole BROKER_AIRLOCK_* block, both on one database and
 #     each on three ports of its own, its API, proxy and metrics ports (--one-broker starts one).
+#     SIGUSR1 stops every broker and SIGUSR2 starts each again, logging on in its log, on ports
+#     the fronts are then pointed at (the brokers' drill, beside the banner below).
 #   - One TCP front over both brokers' API ports and one over both proxy ports
 #     (cmd/dev-proxy-stands front), so a client reaches either process. Each new connection
 #     goes to the next broker in turn; round-robin per connection is all the checks ask for,
@@ -86,7 +89,9 @@
 #     cannot be the identity here: it pins the far end of its socket with SO_PEERPIDFD, which a
 #     Legion issue pod's gVisor kernel does not have. The enrolment id is written beside the
 #     session key, so AGENT_SECRETS_KEY_DIR names the directory and `agent-secrets self` answers
-#     kind: pod.
+#     kind: pod. The pod's uid and the two token files are exported (AIRLOCK_POD_UID,
+#     AIRLOCK_REGISTRAR_TOKEN_FILE, AIRLOCK_POD_TOKEN_FILE), so a check enrols sessions of its
+#     own the same way, each in a slot of its own.
 #   - That session's renewer, `agent-secrets renew --pod-token-file`, for as long as the stack
 #     runs, as the Legion worker shim runs one for each pod (internal/shim, startRenewer). The
 #     broker ends a session whose lease (BROKER_LEASE_SECONDS, 900 seconds by default) passes
@@ -279,16 +284,20 @@ PLAIN_GITHUB_SOURCE="AIRLOCK_PLAIN_GITHUB_APP"
 # installation holds, so its cut leaves nothing out.
 GITHUB_PERMISSIONS='{"contents": "read", "metadata": "read"}'
 # A pod's own GitHub profile, as GITHUB_WRITE is a deployment's: a value token of GITHUB_WRITE's
-# permissions on POD_GITHUB_OWNER, asked for by the service the pod session enrols as, behind the
-# kind POD_GITHUB_KIND, whose hosts are GitHub's own three names. Its source is a github-app
-# secret of the same App tagged with that kind, since a profile is behind the kind its source's
-# proxy tag names. That owner's installation holds those permissions, so the cut leaves nothing
-# out.
+# permissions on each of POD_GITHUB_OWNERS, asked for by the service the pod session enrols as,
+# behind the kind POD_GITHUB_KIND, whose hosts are GitHub's own three names. Its source is a
+# github-app secret of the same App tagged with that kind, since a profile is behind the kind its
+# source's proxy tag names. Each owner's installation holds those permissions, so the cut leaves
+# nothing out. POD_GITHUB_OWNER is the one a check reads a repository of; the other two are there
+# so that a role's gh files can mark three owners, each of which the keeper releases a grant of its
+# own for.
 POD_GITHUB_PROFILE="POD_GITHUB_WRITE"
 POD_GITHUB_SOURCE="AIRLOCK_POD_GITHUB_APP"
 POD_GITHUB_KIND="podgithub"
 POD_GITHUB_OWNER="acme"
 POD_GITHUB_INSTALLATION=8
+POD_GITHUB_INSTALLATIONS=("$POD_GITHUB_OWNER=$POD_GITHUB_INSTALLATION" "globex=9" "initech=10")
+POD_GITHUB_OWNERS="${POD_GITHUB_INSTALLATIONS[*]%=*}"
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
 GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
@@ -463,13 +472,16 @@ echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker
 bash "$SCRIPT_DIR/dev-broker.sh" > >(trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) 2>&1 &
 DEV_BROKER_PID=$!
 
-# await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
-# Waits for a line one process logs, and fails the run the moment that process dies instead of
-# looping until the wait gives up.
+# await <what> <seconds> <log file> <grep -E pattern> [pid to watch] [byte offset]
+# Waits for a line one process logs, past the byte offset where one is given (a restarted broker's
+# log holds its first run's lines before it), and fails the run the moment that process dies instead
+# of looping until the wait gives up.
 await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
+  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" offset="${6:-0}" waited=0
   while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
+    # grep reads the whole tail rather than stopping at its first match (-q), which would end tail
+    # on SIGPIPE and fail the pipeline under pipefail.
+    if tail -c "+$((offset + 1))" "$file" 2>/dev/null | grep -E "$pattern" >/dev/null; then
       return 0
     fi
     if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
@@ -491,10 +503,13 @@ await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" 
 # `|| true`: under pipefail a grep that finds nothing would end the whole run before the
 # caller's own check could say what was missing.
 first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
-# logged_addr is the addr field of the first line of a broker's log whose message is the one
-# named. The broker logs one JSON object per line, and a line still being written parses as
-# nothing, so half an address is never read as the whole one.
-logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
+# logged_addr is the addr field of the first line of a broker's log, past the byte offset where one
+# is given, whose message is the one named. The broker logs one JSON object per line, and a line
+# still being written parses as nothing, so half an address is never read as the whole one.
+logged_addr() {
+  tail -c "+$((${3:-0} + 1))" "$2" 2>/dev/null |
+    jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' 2>/dev/null || true
+}
 
 # The banner's exports are read from its own block of dev-broker.sh's log alone (lib/rig-banner.sh):
 # the log holds its processes' output too, and a line there that looks like an export runs nothing.
@@ -571,7 +586,7 @@ DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 # request at /{tenant}/oauth2/v2.0/token, and leaves every other request to its own body, so
 # one process plays the authority and the service an access token is spent at. The anthropic
 # stand carries api.anthropic.com, the Admin API a call behind the proxy reaches. The GitHub stand
-# holds an installation on POD_GITHUB_OWNER that holds POD_GITHUB_HELD, and with
+# holds an installation on each of POD_GITHUB_OWNERS that holds POD_GITHUB_HELD, and with
 # DEV_AIRLOCK_PROXIED_GITHUB=1 its github-tls copy answers GitHub's three names on
 # GITHUB_PROXIED_ADDRESS. ---
 echo "dev-airlock: starting dev-airlock-stands..." >&2
@@ -585,10 +600,11 @@ STANDS_ARGS=(--dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE"
   --host "microsoft=$MICROSOFT_HOST" --host "microsoft=$AZURE_RESOURCE_HOST"
   --address "aws=$AWS_ADDRESS" --host "aws=$AWS_HOST"
   --address "anthropic=$ANTHROPIC_ADDRESS" --host "anthropic=$ANTHROPIC_HOST"
-  --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
-  --installation "$POD_GITHUB_OWNER=$POD_GITHUB_INSTALLATION"
-  --installation-permissions "$POD_GITHUB_OWNER=$POD_GITHUB_HELD"
-  --github-token-lifetime "$GITHUB_TOKEN_LIFETIME"
+  --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION")
+for installation in "${POD_GITHUB_INSTALLATIONS[@]}"; do
+  STANDS_ARGS+=(--installation "$installation" --installation-permissions "${installation%=*}=$POD_GITHUB_HELD")
+done
+STANDS_ARGS+=(--github-token-lifetime "$GITHUB_TOKEN_LIFETIME"
   --google-lifetime 7m
   --aws-session-token "$AWS_SESSION_TOKEN"
   --ask-answered-by "$APPROVER_LOGIN")
@@ -675,11 +691,12 @@ fi
 # kind that sets one refuses every secret of it with no max-grant tag. podgithub binds GitHub's
 # three names, as a deployment's GitHub profiles do. The profiles are the github-app secret's own,
 # with the github block every GitHub profile carries; AIRLOCK_PLAIN_GITHUB (the header);
-# POD_GITHUB_WRITE, a pod's value token of GITHUB_WRITE's permissions; and the narrowed anthropic
-# secret's, whose own allow is the three rows of ANTHROPIC_ADMIN_HDO's profile, which its
-# proxy-narrowed tag requires it to have. No profile has a proxy object: this stack holds no
-# dpop capability. ---
+# POD_GITHUB_WRITE, a pod's value token of GITHUB_WRITE's permissions on POD_GITHUB_OWNERS; and the
+# narrowed anthropic secret's, whose own allow is the three rows of ANTHROPIC_ADMIN_HDO's profile,
+# which its proxy-narrowed tag requires it to have. No profile has a proxy object: this stack holds
+# no dpop capability. ---
 GITHUB_NAMES_JSON="$(printf '%s\n' "${GITHUB_NAMES[@]}" | jq -Rnc '[inputs]')"
+POD_GITHUB_OWNERS_JSON="$(printf '%s\n' "${POD_GITHUB_INSTALLATIONS[@]%=*}" | jq -Rnc '[inputs]')"
 cat >"$PROFILES_FILE" <<EOF
 {"kinds": [
   {"name": "stest", "hosts": ["$S_HOST"], "ways": ["swap"]},
@@ -699,7 +716,7 @@ cat >"$PROFILES_FILE" <<EOF
   {"name": "$PLAIN_GITHUB_PROFILE", "source": "$PLAIN_GITHUB_SOURCE",
    "github": {"accounts": ["$GITHUB_OWNER"], "permissions": $GITHUB_PERMISSIONS}},
   {"name": "$POD_GITHUB_PROFILE", "source": "$POD_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
-   "github": {"accounts": ["$POD_GITHUB_OWNER"], "permissions": $POD_GITHUB_PERMISSIONS, "value": "token"}},
+   "github": {"accounts": $POD_GITHUB_OWNERS_JSON, "permissions": $POD_GITHUB_PERMISSIONS, "value": "token"}},
   {"name": "$ANTHROPIC_NARROWED_SECRET", "allow": $ANTHROPIC_ALLOW}
 ]}
 EOF
@@ -744,7 +761,7 @@ jq -n \
   --arg judge "$JUDGE_SECONDS" --arg secondjudge "$SECOND_JUDGE_SECONDS" \
   --arg guidance "$JUDGE_GUIDANCE" --arg secondguidance "$SECOND_JUDGE_GUIDANCE" \
   --arg appid "$GITHUB_APP_ID" --rawfile appkey "$GITHUB_APP_KEY_FILE" \
-  --arg owner "$GITHUB_OWNER" --arg podowner "$POD_GITHUB_OWNER" --arg podkind "$POD_GITHUB_KIND" \
+  --arg owner "$GITHUB_OWNER" --arg podowners "$POD_GITHUB_OWNERS" --arg podkind "$POD_GITHUB_KIND" \
   --arg awskey "$AWS_KEY_ID" --arg awssecret "$AWS_SECRET_KEY" --arg awssession "$AWS_SESSION_TOKEN" \
   --arg anthropicgrant "$ANTHROPIC_MAX_GRANT" \
   --arg narrowedaccount "$ANTHROPIC_NARROWED_ACCOUNT" --arg kindaccount "$ANTHROPIC_KIND_ACCOUNT" \
@@ -760,7 +777,7 @@ jq -n \
       tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner},
       value: ({app_id: $appid, private_key: $appkey} | tojson)},
      {name: ($prefix + "airlock-pod-github-app"),
-      tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $podowner, proxy: $podkind},
+      tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $podowners, proxy: $podkind},
       value: ({app_id: $appid, private_key: $appkey} | tojson)},
      {name: ($prefix + "airlock-google-login"),
       tags: {owner: $service, tier: "agent", type: "google-login", proxy: "glogin"},
@@ -863,10 +880,13 @@ PROXY_FRONT_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 # is one deployed in a cluster: it refuses to start unless BROKER_AIRLOCK_CLUSTER_RANGES holds that
 # cluster's Service range, which a pod cannot read. These brokers are local processes on loopback,
 # so they start as a local run does, and a BROKER_AIRLOCK_CLUSTER_RANGES the caller exports still
-# reaches them. ---
+# reaches them.
+#
+# start_broker <n> <log> [kept] starts broker n logging to log, which it empties first unless kept
+# is given: the drill below starts each broker again on the log its first run wrote. ---
 start_broker() {
   local n="$1" log="$2"
-  : >"$log"
+  [ -n "${3:-}" ] || : >"$log"
   BROKER_DATABASE_URL="$POSTGRES_URL" \
   BROKER_PUBLIC_URL="$API_FRONT_URL" \
   BROKER_LISTEN_ADDR="127.0.0.1:0" \
@@ -927,22 +947,28 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   echo "dev-airlock: starting broker $n of $BROKER_COUNT..." >&2
   start_broker "$n" "$log"
 done
-for n in $(seq 1 "$BROKER_COUNT"); do
-  await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
-  # A broker on a pool is not ready until the ca stand has answered its first request.
-  await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
-  BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
-  BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
-  if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
-    echo "dev-airlock: broker $n logged no API or proxy address" >&2
-    exit 1
-  fi
-done
-
-# --- The fronts learn their backends. Each front rereads this file when it changes, so writing
-# it here is all it takes. ---
-printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
-printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
+# await_brokers [byte offset of each broker's log...] waits until each broker is ready, reading its
+# log past the offset given for it, records the API and proxy addresses it bound, and points the
+# fronts at them. Each front rereads its backends file when it changes, so writing it there is all
+# it takes.
+await_brokers() {
+  local n offset offsets=("" "$@")
+  for n in $(seq 1 "$BROKER_COUNT"); do
+    offset="${offsets[n]:-0}"
+    await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}" "$offset"
+    # A broker on a pool is not ready until the ca stand has answered its first request.
+    await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}" "$offset"
+    BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}" "$offset")"
+    BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}" "$offset")"
+    if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
+      echo "dev-airlock: broker $n logged no API or proxy address" >&2
+      exit 1
+    fi
+  done
+  printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
+  printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
+}
+await_brokers
 
 ready=false
 for _ in $(seq 1 60); do
@@ -1000,6 +1026,35 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
+
+# --- The brokers' drill, for a check that needs every broker down and then up again
+# (scripts/e2e/pod-airlock.sh's p7 and p7b): SIGUSR1 stops every broker, and SIGUSR2 starts each
+# again on the log its first run wrote, on ports of its own that the fronts are then pointed at.
+# The fronts, the stands, the database and the session's renewer stay up, so a client meanwhile
+# meets a front with no broker behind it, and afterwards brokers that serve every grant from the
+# database they share. Each step logs one line, which a check waits for. The traps are set before
+# the banner: a caller acts once it reads the banner, and a SIGUSR1 that came before its trap would
+# end the run. ---
+DRILL=""
+trap 'DRILL=stop' USR1
+trap 'DRILL=start' USR2
+stop_brokers() {
+  local n
+  for n in $(seq 1 "$BROKER_COUNT"); do
+    kill "${BROKER_PIDS[n]}" 2>/dev/null || true
+    wait "${BROKER_PIDS[n]}" 2>/dev/null || true
+  done
+  echo "dev-airlock: drill: every broker stopped" >&2
+}
+start_brokers_again() {
+  local n offsets=()
+  for n in $(seq 1 "$BROKER_COUNT"); do
+    offsets+=("$(stat -c %s "${BROKER_LOGS[n]}")")
+    start_broker "$n" "${BROKER_LOGS[n]}" kept
+  done
+  await_brokers "${offsets[@]}"
+  echo "dev-airlock: drill: every broker started again, api ${BROKER_API_ADDRS[*]}, proxy ${BROKER_PROXY_ADDRS[*]}" >&2
+}
 
 # Each path an export below names is printed with printf %q, so it is one shell word for the shell
 # that sources the line, whatever TMPDIR's own name holds.
@@ -1086,6 +1141,11 @@ dev-airlock: ready.
   export AIRLOCK_POD_GITHUB_PROFILE=$POD_GITHUB_PROFILE
   export AIRLOCK_POD_GITHUB_OWNER=$POD_GITHUB_OWNER
   export AIRLOCK_POD_GITHUB_INSTALLATION=$POD_GITHUB_INSTALLATION
+  export AIRLOCK_POD_GITHUB_OWNERS='$POD_GITHUB_OWNERS'
+  export AIRLOCK_GITHUB_APP_ID=$GITHUB_APP_ID
+  export AIRLOCK_POD_UID=$POD_UID
+  export AIRLOCK_REGISTRAR_TOKEN_FILE=$(printf %q "$REGISTRAR_TOKEN_FILE")
+  export AIRLOCK_POD_TOKEN_FILE=$(printf %q "$POD_TOKEN_FILE")
   export DEV_BROKER_DIR=$(printf %q "$BASE_DIR")
   export PATH=$(printf %q "$BASE_BIN_DIR"):\$PATH
 
@@ -1095,8 +1155,8 @@ $BROKER_BANNER
                        $GITHUB_SECRET (github-app, kind ghapp, installation $GITHUB_INSTALLATION on
                        $GITHUB_OWNER; $PLAIN_GITHUB_PROFILE is a profile of $PLAIN_GITHUB_SOURCE, the
                        same App with no proxy tag, released as its value; $POD_GITHUB_PROFILE is a
-                       value token of $POD_GITHUB_SOURCE on $POD_GITHUB_OWNER, installation
-                       $POD_GITHUB_INSTALLATION, behind kind $POD_GITHUB_KIND, GitHub's own names,
+                       value token of $POD_GITHUB_SOURCE on each of $POD_GITHUB_OWNERS (installations
+                       ${POD_GITHUB_INSTALLATIONS[*]#*=}), behind kind $POD_GITHUB_KIND, GitHub's own names,
                        answered at ${GITHUB_PROXIED:-no address, since DEV_AIRLOCK_PROXIED_GITHUB is unset}), $GOOGLE_SECRET
                        (google-login, kind glogin), $AZURE_SECRET (kind azure, human tier),
                        $AWS_SECRET (kind aws), and $ANTHROPIC_NARROWED_SECRET and $ANTHROPIC_KIND_SECRET
@@ -1148,4 +1208,33 @@ $BROKER_BANNER
   airlock's stack and the one to export.
 EOF
 
-wait "${BROKER_PIDS[1]}"
+# The run lasts as long as its first broker does, and while the drill holds every broker down, as
+# long as its stands do.
+BROKERS_UP=true
+while :; do
+  status=0
+  if [ -z "$DRILL" ]; then
+    if [ "$BROKERS_UP" = true ]; then
+      wait "${BROKER_PIDS[1]}" || status=$?
+    else
+      wait "$STANDS_PID" || status=$?
+    fi
+  fi
+  drill="$DRILL"
+  DRILL=""
+  case "$drill" in
+    stop)
+      if [ "$BROKERS_UP" = true ]; then
+        stop_brokers
+        BROKERS_UP=false
+      fi
+      ;;
+    start)
+      if [ "$BROKERS_UP" = false ]; then
+        start_brokers_again
+        BROKERS_UP=true
+      fi
+      ;;
+    *) exit "$status" ;;
+  esac
+done

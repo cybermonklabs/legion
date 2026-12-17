@@ -449,7 +449,9 @@ done
 # The airlock stack's own stands are the ones started with the clock file; dev-broker.sh starts
 # stands of its own with none.
 stands_call="$(grep -- '^stands .*--clock-offset-file' "$stands_calls" || true)"
-for want in '--installation acme=8 ' '--installation-permissions acme=actions:write,attestations:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,security_events:read,statuses:read,workflows:write ' '--github-token-lifetime 1h '; do
+pod_held='actions:write,attestations:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,security_events:read,statuses:read,workflows:write'
+for want in '--installation acme=8 ' "--installation-permissions acme=$pod_held " '--installation globex=9 ' "--installation-permissions globex=$pod_held " \
+  '--installation initech=10 ' "--installation-permissions initech=$pod_held " '--github-token-lifetime 1h '; do
   if [[ "$stands_call" != *"$want"* ]]; then
     echo "FAIL: the stands were started without $want: $stands_call" >&2
     exit 1
@@ -459,7 +461,7 @@ if [[ "$stands_call" == *'github-tls='* ]]; then
   echo "FAIL: the github-tls stand was given an address or names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $stands_call" >&2
   exit 1
 fi
-printf 'PASS: two broker processes are started, each with the profiles file and the whole BROKER_AIRLOCK_* block (proxy URL, no mounted authority, idle limit, the stand-ins, the token authority the azure exchange is held to and the addresses it may dial, the Admin API stand at api.anthropic.com among them, and GitHub'"'"'s names neither resolved to loopback nor dialled), and the GitHub stand holds an installation on acme with GITHUB_WRITE'"'"'s permissions and tokens of an hour\n'
+printf 'PASS: two broker processes are started, each with the profiles file and the whole BROKER_AIRLOCK_* block (proxy URL, no mounted authority, idle limit, the stand-ins, the token authority the azure exchange is held to and the addresses it may dial, the Admin API stand at api.anthropic.com among them, and GitHub'"'"'s names neither resolved to loopback nor dialled), and the GitHub stand holds an installation on each of acme, globex and initech with GITHUB_WRITE'"'"'s permissions and tokens of an hour\n'
 
 # The proxy's chain: each broker names the pool, sends its requests to the ca stand the report
 # names, and dates its certificates by the clock file, which holds 0s, with no renewal margin of
@@ -518,20 +520,22 @@ undeclared="$(jq -r --slurpfile profiles "$profiles_file" '($profiles[0].kinds |
   | [.secrets[] | select(.tags.proxy != null) | select(.tags.proxy as $k | $kinds | index($k) | not) | .name | sub("^.*/"; "")] | join(" ")' "$store_file" 2>/dev/null || echo unread)"
 untagged="$(jq -r '[.secrets[] | select(.tags.proxy == null) | .name | sub("^.*/"; "")] | join(" ")' "$store_file" 2>/dev/null || echo unread)"
 store_apps="$(jq -r '[.secrets[] | select(.tags.type == "github-app") | .name | sub("^example/agent-secrets/"; "")] | join(" ")' "$store_file" 2>/dev/null || true)"
-if [[ "$github_profiles" != "AIRLOCK_GITHUB_APP AIRLOCK_GITHUB_APP acme-org ghapp; AIRLOCK_PLAIN_GITHUB AIRLOCK_PLAIN_GITHUB_APP acme-org no-proxy; POD_GITHUB_WRITE AIRLOCK_POD_GITHUB_APP acme podgithub" ]] \
+if [[ "$github_profiles" != "AIRLOCK_GITHUB_APP AIRLOCK_GITHUB_APP acme-org ghapp; AIRLOCK_PLAIN_GITHUB AIRLOCK_PLAIN_GITHUB_APP acme-org no-proxy; POD_GITHUB_WRITE AIRLOCK_POD_GITHUB_APP acme,globex,initech podgithub" ]] \
   || [[ "$store_apps" != "airlock-github-app airlock-plain-github-app airlock-pod-github-app" ]] || [[ -n "$proxy_objects" ]] || [[ -n "$hostless" ]] \
   || [[ -n "$undeclared" ]] || [[ "$untagged" != "airlock-plain-github-app" ]]; then
-  echo "FAIL: the profiles file's GitHub profiles are [${github_profiles:-unread}] for the store's github-app secrets [${store_apps:-none}]; profiles with a proxy object [${proxy_objects}], host-less kinds [${hostless}], secrets whose proxy tag names no kind of the file [${undeclared}], secrets with no proxy tag [${untagged}]; want AIRLOCK_GITHUB_APP's own behind kind ghapp, AIRLOCK_PLAIN_GITHUB of the untagged airlock-plain-github-app and POD_GITHUB_WRITE of airlock-pod-github-app behind kind podgithub, no proxy object, every kind with a host, and every secret but airlock-plain-github-app tagged with a kind of the file" >&2
+  echo "FAIL: the profiles file's GitHub profiles are [${github_profiles:-unread}] for the store's github-app secrets [${store_apps:-none}]; profiles with a proxy object [${proxy_objects}], host-less kinds [${hostless}], secrets whose proxy tag names no kind of the file [${undeclared}], secrets with no proxy tag [${untagged}]; want AIRLOCK_GITHUB_APP's own behind kind ghapp, AIRLOCK_PLAIN_GITHUB of the untagged airlock-plain-github-app and POD_GITHUB_WRITE of airlock-pod-github-app on acme, globex and initech behind kind podgithub, no proxy object, every kind with a host, and every secret but airlock-plain-github-app tagged with a kind of the file" >&2
   exit 1
 fi
 pod_profile="$(jq -c '.profiles[] | select(.name == "POD_GITHUB_WRITE") | {tier, requesters, value: .github.value, permissions: .github.permissions}' "$profiles_file" 2>/dev/null || true)"
+pod_owners="$(jq -r '.secrets[] | select(.name | endswith("/airlock-pod-github-app")) | .tags["github-owners"]' "$store_file" 2>/dev/null || true)"
 pod_kind="$(jq -c '.kinds[] | select(.name == "podgithub") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
 want_pod_profile='{"tier":"agent","requesters":["legion-daemon"],"value":"token","permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}'
-if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github.com","api.github.com","uploads.github.com"],"headers":["Authorization"],"ways":["mint"]}' ]]; then
-  echo "FAIL: POD_GITHUB_WRITE is [${pod_profile:-none}], want [$want_pod_profile]; its kind is [${pod_kind:-none}], want GitHub's three names in Authorization by the way mint" >&2
+if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github.com","api.github.com","uploads.github.com"],"headers":["Authorization"],"ways":["mint"]}' \
+  || "$pod_owners" != "acme globex initech" || "$(exported AIRLOCK_POD_GITHUB_OWNERS)" != "acme globex initech" ]]; then
+  echo "FAIL: POD_GITHUB_WRITE is [${pod_profile:-none}], want [$want_pod_profile]; its kind is [${pod_kind:-none}], want GitHub's three names in Authorization by the way mint; its source's github-owners tag is [${pod_owners:-none}] and the banner exports AIRLOCK_POD_GITHUB_OWNERS=[$(exported AIRLOCK_POD_GITHUB_OWNERS)], want acme globex initech" >&2
   exit 1
 fi
-printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions behind GitHub'"'"'s three names, asked for by legion-daemon\n'
+printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions on acme, globex and initech behind GitHub'"'"'s three names, asked for by legion-daemon\n'
 
 # The run above was started as a pod's, with KUBERNETES_SERVICE_HOST set. A broker with an airlock
 # that sees it is a broker in a cluster and refuses to start without that cluster's ranges, which a
@@ -825,6 +829,77 @@ if ! grep -q "session renewer: .*agent-secrets renew --pod-token-file $dev_broke
 fi
 printf 'PASS: the session'"'"'s lease is renewed by one agent-secrets renew against the API front, with its key directory and the pod'"'"'s token file (%s)\n' \
   "$dev_broker_dir/pod-token"
+
+# What a check needs to enrol a pod session of its own as the run enrolled its one: the pod's uid
+# the enrolment named, the registrar's and the pod's token files, and the App the stand mints for.
+enroll_uid="$(sed -E 's/.*--pod-uid ([^ ]+).*/\1/' <<<"$enroll_call")"
+for want in "AIRLOCK_POD_UID=$enroll_uid" "AIRLOCK_REGISTRAR_TOKEN_FILE=$dev_broker_dir/registrar-token" \
+  "AIRLOCK_POD_TOKEN_FILE=$dev_broker_dir/pod-token" "AIRLOCK_GITHUB_APP_ID=123456"; do
+  if [[ -z "$enroll_uid" || "$(exported "${want%%=*}")" != "${want#*=}" ]]; then
+    echo "FAIL: the banner exports ${want%%=*}=$(exported "${want%%=*}"); want ${want#*=}" >&2
+    exit 1
+  fi
+done
+printf 'PASS: the banner exports the pod uid, the registrar'"'"'s and the pod'"'"'s token files the enrolment used and the App id the GitHub stand mints for\n'
+
+# The brokers' drill: SIGUSR1 stops every broker of the stack and SIGUSR2 starts each again with
+# the settings it had, logging on in its own log, behind the same two fronts, which then name the
+# new ports alone; the run itself and every other process of it stay up throughout.
+await_line() { # <fixed string>: waits up to ten seconds for a line of the run's log holding it
+  for _ in $(seq 1 100); do
+    grep -qF -- "$1" "$log" && return 0
+    kill -0 "$driver_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  cat "$log" >&2
+  echo "FAIL: the run logged no line holding [$1]" >&2
+  exit 1
+}
+broker_pid() { sed -E 's/.*pid=([0-9]+).*/\1/' <<<"$1"; }
+first_pids=()
+for line in "${airlock_lines[@]}"; do first_pids+=("$(broker_pid "$line")"); done
+kill -USR1 "$driver_pid"
+await_line 'dev-airlock: drill: every broker stopped'
+for pid in "${first_pids[@]}"; do
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL: broker $pid is still running after the drill stopped every broker" >&2
+    exit 1
+  fi
+done
+if ! kill -0 "$driver_pid" 2>/dev/null; then
+  cat "$log" >&2
+  echo "FAIL: the run ended when the drill stopped its brokers" >&2
+  exit 1
+fi
+kill -USR2 "$driver_pid"
+await_line 'dev-airlock: drill: every broker started again'
+mapfile -t again_lines < <(grep -o 'fake broker airlock: .*' "$log" | grep -F "profiles=$profiles_file " | tail -n +3)
+if [[ "${#again_lines[@]}" -ne 2 ]]; then
+  echo "FAIL: the drill started ${#again_lines[@]} broker(s) again with the airlock's profiles file; want 2" >&2
+  exit 1
+fi
+for i in 0 1; do
+  pid="$(broker_pid "${again_lines[i]}")"
+  if [[ " ${first_pids[*]} " == *" $pid "* ]] || ! kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL: the drill's broker $pid is one of the first or is not running" >&2
+    exit 1
+  fi
+  if [[ "${again_lines[i]//pid=$pid /}" != "${airlock_lines[i]//pid=${first_pids[i]} /}" ]]; then
+    echo "FAIL: broker $((i + 1)) was started again with other settings: [${again_lines[i]}], first [${airlock_lines[i]}]" >&2
+    exit 1
+  fi
+  if ! grep -qxF "127.0.0.1:$pid" "$api_backends" || ! grep -qxF "127.0.0.1:1$pid" "$proxy_backends" \
+    || grep -qxF "127.0.0.1:${first_pids[i]}" "$api_backends" || grep -qxF "127.0.0.1:1${first_pids[i]}" "$proxy_backends"; then
+    cat "$api_backends" "$proxy_backends" >&2
+    echo "FAIL: the fronts do not stand over broker $((i + 1))'s new ports alone" >&2
+    exit 1
+  fi
+  if [[ "$(grep -c 'fake broker airlock: ' "$airlock_dir/broker$((i + 1)).log")" -ne 2 ]]; then
+    echo "FAIL: broker$((i + 1)).log does not hold both of its brokers' lines; the drill's start must log on in it" >&2
+    exit 1
+  fi
+done
+printf 'PASS: SIGUSR1 stops every broker and SIGUSR2 starts each again with its settings, logging on in its own log, behind the same fronts, while the run stays up\n'
 
 # The cleanup: every process this run started is gone, and the database it created is dropped.
 mapfile -t started_pids <"$pids_file"

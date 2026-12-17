@@ -13,6 +13,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -933,5 +934,150 @@ func TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag(t *testing
 				t.Errorf("a credential the stand never minted read %s: %d %s; want 401", route.path, status, body)
 			}
 		})
+	}
+}
+
+// standCall makes one request of the stand with credential as its Authorization ("" for none) and
+// answers its status, its body and the GitHubCall the stand recorded of it.
+func standCall(t *testing.T, service *Service, stand *GitHubStand, method, path, credential, body string) (int, string, GitHubCall) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential != "" {
+		request.Header.Set("Authorization", credential)
+	}
+	before := len(stand.Calls())
+	status, answered := answerOf(t, clientOf(service), request)
+	calls := stand.Calls()
+	if len(calls) != before+1 || calls[before].Method != method || calls[before].Path != path || calls[before].Status != status {
+		t.Fatalf("%s %s answered %d; the stand recorded %+v, want the one call with that status", method, path, status, calls[before:])
+	}
+	return status, answered, calls[before]
+}
+
+// TestGitHubStandAnswersAnInstallationToTheAppsKey: GET /app/installations/{id} answers the App's
+// JSON Web Token with the installation as GitHub does, its id, its account and the permissions it
+// holds, and suspended_at null, which is what a key-mode mint reads before every exchange
+// (packages/daemon's appauth, grantedPermissions); it refuses every other credential 401 and an id
+// no owner's installation is 404, and records each call.
+func TestGitHubStandAnswersAnInstallationToTheAppsKey(t *testing.T) {
+	appKey, _ := githubtest.Key(t)
+	held := map[string]string{"contents": "write", "metadata": "read", "pull_requests": "write"}
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme": 7, "zed-org": 9}, AppKey: &appKey.PublicKey,
+		Permissions: map[string]map[string]string{"acme": held}, DistinctTokens: true})
+	service.AnswerWith(stand.Answer)
+	signed, err := githubappjwt.Sign("123456", appKey, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := standCall(t, service, stand, http.MethodGet, "/app/installations/7", "Bearer "+signed, "")
+	var installation struct {
+		ID          int64             `json:"id"`
+		Account     map[string]string `json:"account"`
+		Permissions map[string]string `json:"permissions"`
+		SuspendedAt *string           `json:"suspended_at"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &installation) != nil || installation.ID != 7 ||
+		installation.Account["login"] != "acme" || !maps.Equal(installation.Permissions, held) || installation.SuspendedAt != nil ||
+		!strings.Contains(body, `"suspended_at":null`) {
+		t.Fatalf("GET /app/installations/7 answered %d %s; want 200, installation 7 of acme holding %v, suspended_at null", status, body, held)
+	}
+	minted := standToken(t, service, map[string]string{"contents": "read"})
+	for _, row := range []struct {
+		name, path, credential string
+		want                   int
+	}{
+		{"an id no installation is", "/app/installations/10", "Bearer " + signed, http.StatusNotFound},
+		{"an installation token", "/app/installations/7", "Bearer " + minted, http.StatusUnauthorized},
+		{"no credential", "/app/installations/7", "", http.StatusUnauthorized},
+	} {
+		if status, body, _ := standCall(t, service, stand, http.MethodGet, row.path, row.credential, ""); status != row.want {
+			t.Errorf("%s: GET %s answered %d %s; want %d", row.name, row.path, status, body, row.want)
+		}
+	}
+}
+
+// TestGitHubStandAnswersTheAPIRootToAMintedToken: GET /, the API's root, where `gh auth status`
+// reads a token's OAuth scopes before it shows the token, answers a token the stand minted 200 with
+// no X-OAuth-Scopes, as GitHub answers an installation token, which has none, and refuses a
+// credential it never minted 401; each call is recorded under the credential's SHA-256.
+func TestGitHubStandAnswersTheAPIRootToAMintedToken(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme": 7}, DistinctTokens: true})
+	service.AnswerWith(stand.Answer)
+	minted := standToken(t, service, map[string]string{"contents": "read"}, "widget")
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "token "+minted)
+	answer, err := clientOf(service).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusOK || answer.Header.Values("X-OAuth-Scopes") != nil {
+		t.Errorf("GET / with a minted token answered %d with X-OAuth-Scopes %q; want 200 and no such header", answer.StatusCode, answer.Header.Values("X-OAuth-Scopes"))
+	}
+	sum := sha256.Sum256([]byte(minted))
+	if calls := stand.Calls(); calls[len(calls)-1].Path != "/" || calls[len(calls)-1].TokenSHA256 != hex.EncodeToString(sum[:]) || !calls[len(calls)-1].Minted {
+		t.Errorf("the stand recorded %+v; want GET / under the minted token's SHA-256", calls[len(calls)-1])
+	}
+	for _, credential := range []string{"token ghs_minted_by_nobody", ""} {
+		if status, body, _ := standCall(t, service, stand, http.MethodGet, "/", credential, ""); status != http.StatusUnauthorized {
+			t.Errorf("GET / with [%s] answered %d %s; want 401", credential, status, body)
+		}
+	}
+}
+
+// TestGitHubStandAnswersGhsRepositoryQuery: POST /graphql with the query gh makes of a repository
+// before it clones it (gh repo clone's RepositoryInfo, repository(owner: $owner, name: $name))
+// answers a minted token whose scope reaches the repository with the repository's id, names,
+// default branch and no parent; a token of another repository with data.repository null and a
+// NOT_FOUND error, as GitHub answers a repository a token cannot see; a credential the stand never
+// minted 401; and any other query 400. Each call is recorded.
+func TestGitHubStandAnswersGhsRepositoryQuery(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme": 7}, DistinctTokens: true})
+	service.AnswerWith(stand.Answer)
+	contents := map[string]string{"contents": "read"}
+	widget, other := standToken(t, service, contents, "widget"), standToken(t, service, contents, "other")
+	const query = `query RepositoryInfo($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ...repo parent { ...repo } } }`
+	asked, err := json.Marshal(map[string]any{"query": query, "variables": map[string]string{"owner": "acme", "name": "widget"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := standCall(t, service, stand, http.MethodPost, "/graphql", "bearer "+widget, string(asked))
+	var answer struct {
+		Data struct {
+			Repository *struct {
+				ID               string            `json:"id"`
+				Name             string            `json:"name"`
+				Owner            map[string]string `json:"owner"`
+				DefaultBranchRef map[string]string `json:"defaultBranchRef"`
+				Parent           *json.RawMessage  `json:"parent"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []map[string]any `json:"errors"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.Data.Repository == nil ||
+		answer.Data.Repository.Name != "widget" || answer.Data.Repository.Owner["login"] != "acme" || answer.Data.Repository.ID == "" ||
+		answer.Data.Repository.DefaultBranchRef["name"] != "main" || answer.Data.Repository.Parent != nil || len(answer.Errors) != 0 {
+		t.Fatalf("the repository query answered %d %s; want 200 and acme/widget with its default branch main and no parent", status, body)
+	}
+	status, body, _ = standCall(t, service, stand, http.MethodPost, "/graphql", "bearer "+other, string(asked))
+	answer.Data.Repository, answer.Errors = nil, nil
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.Data.Repository != nil ||
+		len(answer.Errors) != 1 || answer.Errors[0]["type"] != "NOT_FOUND" {
+		t.Errorf("the repository query with a token of another repository answered %d %s; want 200, repository null and one NOT_FOUND error", status, body)
+	}
+	if status, body, _ := standCall(t, service, stand, http.MethodPost, "/graphql", "bearer ghs_minted_by_nobody", string(asked)); status != http.StatusUnauthorized {
+		t.Errorf("the repository query with a credential the stand never minted answered %d %s; want 401", status, body)
+	}
+	if status, body, _ := standCall(t, service, stand, http.MethodPost, "/graphql", "bearer "+widget, `{"query":"{ viewer { login } }"}`); status != http.StatusBadRequest {
+		t.Errorf("another query answered %d %s; want 400", status, body)
 	}
 }
