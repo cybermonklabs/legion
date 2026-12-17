@@ -1506,7 +1506,7 @@ func identifierAccessCountOf(agent string, span identifierAccessSpan) (identifie
 	if linesBefore > len(before) {
 		return count, fmt.Errorf("%d access lines with User-Agent %q were written before the window opened, but the harness recorded %d requests carrying it by then: a line no recorded presentation explains", linesBefore, agent, len(before))
 	}
-	count.inFlight, count.window, count.after = len(before)-linesBefore, len(window), len(after)
+	count.inFlight, count.window, count.after = 0, len(window), len(after)
 	if count.inFlight > 0 {
 		count.counted = before
 	}
