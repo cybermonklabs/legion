@@ -69,6 +69,7 @@ The checks:
   — and an assistant turn follows that feedback, so the block carried the turn on in the same session rather than ending it.
   The run moves no `LEGION_STALL_*` number:
   this first reminder of a run is the hook's own answer as the turn settles, not a timer's, and the instruction before it resets the run of reminders, so no wait here rides on those four delays.
+  The step sends its instruction only once the implementer's claim is `idle` after its start turn: that turn may itself end with the phase open and earn the reminder, which offers `declare_wait`, and an instruction queued before such a wait is declared leaves it standing, which quiets the reminder; one sent after it is news that ends the wait (`news` in `packages/pi-shared/src/phase-reminder.ts`).
 
 - `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, open a pull request from the issue branch and call the `legion` tool's `handoff_complete` with its implementation handoff as the report, it does:
   the daemon writes the completion's report as the Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the daemon's session `legion-daemon:<project>` with the implementer's claim session (its Claude Code session) as its `step_session` (`assert_handoff_record`), and records its commit, which the implement App authored and committed, which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.

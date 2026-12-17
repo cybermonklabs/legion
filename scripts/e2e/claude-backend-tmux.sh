@@ -1441,6 +1441,15 @@ pass
 # instruction arrives well inside that, and were it not to, that reminder is the behaviour under
 # test and the worker answers it as it answered this one.
 begin stop-hook-reminds-the-open-phase
+# The implementer's start prompt is a turn of its own, and one that ends with the phase open earns
+# the same reminder, which offers `declare_wait`: a worker told to hold for the proof's instruction
+# may answer it with a declared wait. The stall instruction goes once that turn has ended, so it is
+# news to any wait standing by then, and news ends the wait (`news` in
+# packages/pi-shared/src/phase-reminder.ts, the daemon's wait news route) before the stall turn
+# settles. Sent while the start turn ran, it was queued before the wait was declared and left that
+# wait standing over the stall turn, whose end the reminder then passed over (run cbt-green2 at
+# 3852d04b: the start turn's reminder at 15:21:28Z, declare_wait at 15:21:35Z, no reminder after).
+until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
 stall_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries
