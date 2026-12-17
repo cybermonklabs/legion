@@ -63,7 +63,7 @@ import { signIn } from "./users";
 /**
  * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
  * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves this tree's `web/dist`, and Dispatch B serves the web
+ * one asked for them. Here Dispatch A serves this tree's web dist, and Dispatch B serves the web
  * dist of a release: CI's previous release, or the deployed release a tester names, as
  * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
  * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
@@ -380,11 +380,18 @@ function highlightsCode(dist: Dist): boolean {
  *  whether the tab shows the map is chosen by the build that served the page. */
 const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
 
+/** The page of the edits a browser keeps and cannot send, as a build's dist names it:
+ *  `KeptEditsPage`, which the router loads lazily (route-data.ts). A build from before the kept
+ *  edits holds no such page, and like the issue map (`issueMapChunk`) whether the walk meets it
+ *  is chosen by the build that served the page. */
+const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
+  const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -397,6 +404,31 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     // The replies entry of ROUTES (`web/src/route-data.ts`) redirects to the Inbox's Reply rows.
     { route: "/replies", shows: (page) => [heading(page, "Inbox")], url: "/replies" },
+    {
+      // The edits this browser keeps and cannot send, of which the walk's browser keeps none. A
+      // build from before the kept edits has no such page, and draws its not-found page there.
+      route: "/unsent-edits",
+      shows: (page) =>
+        keepsEdits
+          ? [
+              heading(page, "Unsent edits that could not be sent"),
+              page.getByText("No unsent edits are kept in this browser."),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/unsent-edits",
+    },
+    {
+      // One document's kept edits, under the list's link back; the walk's browser keeps none.
+      route: "/unsent-edits/:artifactId",
+      shows: (page) =>
+        keepsEdits
+          ? [
+              heading(page, "Unsent edits that could not be sent"),
+              page.getByRole("link", { name: "All unsent edits" }),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
+    },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       route: "/agents/workspace",
@@ -1550,7 +1582,7 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
       // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(

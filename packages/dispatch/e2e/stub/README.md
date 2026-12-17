@@ -17,8 +17,8 @@ reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
 `e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the
-tool. CI generates the map in each run of `dispatch-ui-harness`, the job of
-`.github/workflows/ci-job-dispatch-ui.yaml` that runs that test.
+tool. CI generates the map in each run of //packages/dispatch:bun_test_harness_cached, the target
+that runs that test in ci.yaml's test-arm64 legs.
 
 Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
 JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.
@@ -74,10 +74,6 @@ writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries
 the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
-
-The static server also reads the real harness's `DISPATCH_E2E_SERVER_WEB_DIST`.
-An absolute path selects that build, and a relative path resolves from `packages/envoy`, as in `e2e/run-server.sh`.
-Unset or empty, it serves this checkout's `web/dist`.
 
 Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
 (`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps

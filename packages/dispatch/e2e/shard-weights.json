@@ -3767,7 +3767,7 @@
       },
       "offline-edits.e2e.ts": {
         "a reopened issue's page names no unsent edit before typing, and an edit typed after its reconnect survives a reload": 6.06,
-        "an edit applied before its acknowledgement clears its row on reload": 5.52,
+        "an edit applied before its acknowledgement keeps its row across a reload until the server answers the row's bytes": 5.52,
         "an edit typed while the document transport is down survives a reload @webkit @firefox": 5.08,
         "read-only admission preserves edits until a later read-write reload @pr": 5.99,
         "two disconnected tabs restore each browser-held edit once @webkit @firefox @pr": 6.56,

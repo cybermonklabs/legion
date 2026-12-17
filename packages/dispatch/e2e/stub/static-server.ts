@@ -1,11 +1,12 @@
 /** `bun e2e/stub/static-server.ts`: the one server the stubbed layer runs, which
  *  e2e/playwright.config.ts starts as the `stub` project's `webServer`.
  *
- *  It serves `packages/dispatch/web/dist` by default, or `DISPATCH_E2E_SERVER_WEB_DIST` as the
- *  real harness does (relative to packages/envoy, absolute paths unchanged), the way the Go router
- *  serves it (`packages/envoy/internal/dispatch/routes/router.go`, `servePage`): a file that
- *  exists is answered verbatim, and every other path is answered with `index.html`, the SPA fallback
- *  every route of the dashboard relies on. It sends no `ETag`, and the comment below says why.
+ *  It serves this tree's web dist (`webDistOf("a")`, e2e/harness-processes.ts) - the build under
+ *  test, built fresh by Bazel (`//packages/dispatch:web_dist`) or by the command that runs the
+ *  suite - the way the Go router serves it (`packages/envoy/internal/dispatch/routes/router.go`,
+ *  `servePage`): a file that exists is answered verbatim, and every other
+ *  path is answered with `index.html`, which is the SPA fallback every route of the dashboard
+ *  relies on. It sends no `ETag`, and the comment at the answer below says why.
  *
  *  Why a file server and not a recording of the document and its assets: `web/vite.config.ts`
  *  keeps the entry chunk's hash distinct for every build, so a recording that answered `/assets`
@@ -17,15 +18,12 @@
  *  It serves no API route at all: a stub row's API answers come from its recording, and a request
  *  the recording has none of is aborted by the fixture rather than answered here. */
 import { existsSync, statSync } from "node:fs";
-import { basename, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, extname, join, normalize } from "node:path";
 
+import { webDistOf } from "../harness-processes";
 import { stubPort } from "./origin";
 
-const dist = resolve(
-  fileURLToPath(new URL("../../../envoy/", import.meta.url)),
-  process.env.DISPATCH_E2E_SERVER_WEB_DIST || "../dispatch/web/dist"
-);
+const dist = webDistOf("a");
 
 /** The content types the built SPA holds. A file whose extension is none of these is answered as
  *  bytes. */

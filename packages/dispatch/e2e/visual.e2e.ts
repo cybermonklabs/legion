@@ -44,6 +44,8 @@
  *    by rows that drive time themselves. Here each row installs it a minute after the moment
  *    `e2e/visual-seed.ts` wrote the corpus (`seededAt`), so every relative label reads the same
  *    gap on every run - a fixed literal would drift against a corpus written at wall-clock time.
+ *    The day headings ("Today", "Yesterday") read that same clock, so the seed is written on one
+ *    UTC day with the rows' reach after it (`e2e/visual-day.ts`) and the rows draw in UTC.
  *    The `<time>` elements (`web/src/features/refs/Timestamp.tsx`, `web/src/features/inbox/
  *    Inbox.tsx`, `web/src/features/ask-body/EarlierApproval.tsx`) are painted over as well, by the
  *    page itself (`e2e/visual-time.css`; the mask list below says why that is not a mask). The
@@ -97,6 +99,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { withAlice } from "./users";
+import { CLOCK_AFTER_SEED_MS } from "./visual-day";
 import {
   CORPUS_WRITE_MESSAGE,
   guardSharedCorpus,
@@ -199,7 +202,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     //
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
-    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
+    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + CLOCK_AFTER_SEED_MS) });
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))

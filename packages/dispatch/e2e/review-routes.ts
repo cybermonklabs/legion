@@ -12,12 +12,13 @@
  *  the settled page and each state of every scanned entry, one row of the scan each
  *  (`e2e/accessibility.e2e.ts`), and `e2e/review-state-open.ts` opens them.
  *
- *  This module holds data, locators, the states and the presses they make, the one wait built
- *  from the locators, and the two sources that wait reads requests in flight from, each saying
- *  what answers its page: `listedRequests`, Playwright's own list, for a real server, and
- *  `trackDocumentRequests`, which opens a CDP session on the test's own page, for routes. The
- *  visual review runs in a container that carries no `psql` binary, and a bun unit test imports
- *  this module, so its value imports reach no `./psql`, `./seed` or `./delivery-seed`.
+ *  This module holds data, locators, the states and the presses they make, the waits built from
+ *  the locators (`waitForRouteSettled`, and its first half, `waitForRouteDrawn`), and the two
+ *  sources `waitForRouteSettled` reads requests in flight from, each saying what answers its page:
+ *  `listedRequests`, Playwright's own list, for a real server, and `trackDocumentRequests`, which
+ *  opens a CDP session on the test's own page, for routes. The visual review runs in a container
+ *  that carries no `psql` binary, and a bun unit test imports this module, so its value imports
+ *  reach no `./psql`, `./seed` or `./delivery-seed`.
  *  A state's server and model preparation goes through `ReviewWrites`, which
  *  `e2e/review-state-open.ts` implements. */
 import { createHash } from "node:crypto";
@@ -221,7 +222,8 @@ export type ReviewRoute =
       /** Everything whose content has to be on the screen before this page has settled, one
        *  locator per fact: a page draws in parts, and the part that arrives last is not always the
        *  part a heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone; the sweep
+       *  of boxes that scroll waits on its first half, `waitForRouteDrawn`, which reads them all. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
       /** Whether the settled page draws a fixed or sticky part of its own: one inside the
@@ -5084,6 +5086,23 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       "With no architecture source it redirects to /projects/:key/issues, which the " +
       "`project-issues` entry already reviews (e2e/architecture.e2e.ts).",
   },
+  {
+    kind: "excluded",
+    name: "unsent-edits",
+    pattern: "/unsent-edits",
+    reason:
+      "It lists only the edits this browser saved and could not send, which a review browser " +
+      "starts with none of, so it would show its empty state alone; the rows that fill it " +
+      "review the page (e2e/kept-edits.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "unsent-edits-document",
+    pattern: "/unsent-edits/:artifactId",
+    reason:
+      "The same page narrowed to one document's saved edits, which a review browser holds none " +
+      "of (e2e/kept-edits.e2e.ts).",
+  },
   // The three pages below are scanned and not shot. Each was excluded whole until the first run
   // of the two layers, and each of its reasons argues only against the shot: a scan reads the
   // DOM, which none of registry freshness, a tmux layout or a blinking probe changes. So they
@@ -6060,10 +6079,7 @@ export async function waitForRouteSettled(
   route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests
 ): Promise<void> {
-  for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
-  }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);
@@ -6077,6 +6093,23 @@ export async function waitForRouteSettled(
         `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
       );
   }
+}
+
+/** Waits until `route`'s page has drawn everything its row names (`ready`) and no element carries
+ *  `data-markdown-pending`: the first half of `waitForRouteSettled`, which waits on this before
+ *  the artifact header's ring and the Inbox number. A reader that reads neither of those two waits
+ *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
+ *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
+ *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
+ *  second a page for nothing it reads. */
+export async function waitForRouteDrawn(
+  page: Page,
+  route: Pick<ReviewedRoute, "ready">
+): Promise<void> {
+  for (const locator of route.ready(page)) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing
