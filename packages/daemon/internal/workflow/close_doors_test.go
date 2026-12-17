@@ -390,3 +390,47 @@ func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
 		})
 	}
 }
+
+// The managing architect sets its own child todo in Dispatch, which Dispatch takes only from
+// triage, before the child starts and while no person or controller parked it (R35, design row
+// 14). The daemon takes that todo on a child it holds no record of as it takes a person's: the
+// child enters the root's tree, and nothing is set back.
+func TestTheManagingArchitectsTodoOnItsTriageChildEntersTheTree(t *testing.T) {
+	t.Parallel()
+	entered := func(session, person string) record.Issue {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		rig.engine.cfg.Repositories = testRepositories
+		rig.seedRoot(phase.Implementing, "in_progress")
+		// The root's architect claim: session-architect, on the root's tree and issue.
+		seedArchitectClaim(t, rig.pool, waitRoot)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1,
+				Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
+		})
+		rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+			PriorStatus: "triage", StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: session, PersonActor: person})
+		var setBacks int
+		if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`,
+			waitChild).Scan(&setBacks); err != nil {
+			t.Fatal(err)
+		}
+		if setBacks != 0 {
+			t.Errorf("the daemon queued %d set-backs of %s after the todo of session %q, person %q; want none", setBacks, waitChild, session, person)
+		}
+		got := issueRecord(t, rig.pool, waitChild)
+		if got == nil || got.Tree != waitRoot {
+			t.Fatalf("%s after the todo of session %q, person %q = %+v, want it recorded in %s's tree", waitChild, session, person, got, waitRoot)
+		}
+		return *got
+	}
+	person := entered("", "person-1")
+	if person.Phase != phase.Admitted || person.Status != "todo" {
+		t.Fatalf("%s after a person's todo stands at %s with status %s, want admitted at todo", waitChild, person.Phase, person.Status)
+	}
+	if architect := entered("session-architect", ""); architect.Phase != person.Phase || architect.Generation != person.Generation ||
+		architect.Status != person.Status {
+		t.Fatalf("%s after its architect's todo stands at %s, generation %d, status %s; want it where a person's todo puts it: %s, generation %d, status %s",
+			waitChild, architect.Phase, architect.Generation, architect.Status, person.Phase, person.Generation, person.Status)
+	}
+}
