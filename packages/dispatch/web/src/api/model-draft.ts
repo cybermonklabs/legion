@@ -1,6 +1,6 @@
 /**
  * The draft a model aid writes, read as it is written: Dispatch's draft streams (`GET
- * /api/v1/asks/{id}/rewrite/stream`) send the whole draft so far as each `draft` event's data, and
+ * /api/v1/asks/{id}/rewrites/stream`) send the whole draft so far as each `draft` event's data, and
  * one `end` event once the run stops.
  */
 
