@@ -46,9 +46,16 @@ rig_binaries(
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads. merge-group-placement: the build ran only in the merge
-# group and the daily run before the graph chose CI's work, as the image job of the suite whose
-# tests need an image built at the head, and keeps that placement, which is no hold.
+# data hold only files the build reads. The build's one cache source is the registry cache that
+# worker-image.yaml's build writes on main, read at the digest that build saved under main's
+# Actions cache scope and never by a tag: a test-x86_64 leg restores that digest into
+# WORKER_IMAGE_CACHE_DIGEST, which the target inherits with GITHUB_REPOSITORY, and the wrapper names
+# `--cache-from type=registry,ref=ghcr.io/<GITHUB_REPOSITORY>/worker-image-cache@<digest>`, a
+# public package it pulls with no login; with no digest, every step builds. merge-group-placement:
+# the build ran only in the merge group and the daily run before the graph chose CI's work, as the
+# image job of the suite whose tests need an image built at the head, and keeps that placement,
+# which is no hold.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
 # keep
 step_test(
     name = "worker_image",
@@ -120,9 +127,11 @@ step_test(
     ],
     deadline = 3600,
     env_inherit = [
+        "GITHUB_REPOSITORY",
         "HOME",
         "PI_ENVOY_VERSION",
         "PI_LEGION_VERSION",
+        "WORKER_IMAGE_CACHE_DIGEST",
     ],
     tags = [
         "merge-group-placement",
