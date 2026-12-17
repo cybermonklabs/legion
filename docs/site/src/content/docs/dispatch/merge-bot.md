@@ -335,8 +335,9 @@ CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the c
 dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
 `merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
 durable dispatch identity. This checks the histories of every queued entry the group can land.
-A dispatch carrying that identity must use the workflow's default `round-trips`, `every-job` and
-formal-models inputs, so a recovered run matches the bot's intended CI scope.
+[ci-route.sh](https://github.com/cybermonklabs/legion/blob/main/.github/scripts/ci-route.sh)
+refuses a `job` or `two-builds-previous` input beside that identity, so a recovered run selects
+the scope the bot intended.
 GitHub answers that run's ID, which the claimed send records at once. Missing group
 membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
 canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
@@ -412,11 +413,16 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset.
+- `required-set` checks the exact required-check set in the repository ruleset, each check pinned
+  to the App that posts it, a bypass list that lets only the repository Admin role bypass, through
+  a pull request, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
+  protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
+  has no `merge_group` trigger.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `github-groups` changes a separately named scratch repository to test merge-group behavior.
   It refuses the production repository. Never use this check as a read-only production query.
-- `writer` compares queue entry/removal evidence with the journal and bypass list.
+- `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
+  `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 

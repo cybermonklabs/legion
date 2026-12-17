@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -96,7 +98,7 @@ func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	}
 }
 
-func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t *testing.T) {
+func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
 	r := newAttestingTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
 		plannedTask{id: "d", needs: []string{"a"}}, plannedTask{id: "e", needs: []string{"c", "d"}, stepType: stepplan.TypeReview})
@@ -178,17 +180,6 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 		t.Fatal(err)
 	}
 	row.ID = 9001
-	err = r.runner.execute(ctx, row)
-	if err == nil {
-		t.Fatal("D finished although its head lacks the head that attested A")
-	}
-	// The wait names the one input D's head lacks, C's attestation of A, at the head C read.
-	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("D's held read = %v, want a wait that ends %q", err, want)
-	}
-	if task := r.task(t, "d"); task.State != record.TaskPassed {
-		t.Fatalf("a pass at another head released D: %+v", task)
-	}
 	// Moving the branch is not a step pass. E's read still attests D at its old own-pass head.
 	tree := git.Run(r.github.Dir(), "git", "merge-tree", "--write-tree", d, attested)
 	merged := git.Run(r.github.Dir(), "git", "commit-tree", tree, "-p", d, "-p", attested, "-m", "include the attested input")
@@ -217,6 +208,25 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 	}
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", d, merged)
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", attested, merged)
+
+	// At D's own-pass head the read finds that head lacks C's attestation of A, at the head C read.
+	// The head cannot change, so D goes back to its implementation step, whose start names that head.
+	git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+r.branch(t, "d"), d, merged)
+	err = r.runner.execute(ctx, row)
+	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("D's read = %v, want a wait that ends %q", err, want)
+	}
+	if task := r.task(t, "d"); task.State != record.TaskRunning || task.Place.Position != 1 || task.Counts.Pass != 1 {
+		t.Fatalf("D, whose head lacks the head that attested A, = %+v, want it running again at its implementation step, one pass counted", task)
+	}
+	var starts string
+	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(payload->>'task', ' '), '') from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'planTask' = 'd'`, taskBranchIssue.Key).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(starts, "attestation:a:c:1="+attested) {
+		t.Fatalf("D's starts after its return = %q, want one naming the head that attested A", starts)
+	}
 }
 
 func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *testing.T) {
@@ -226,11 +236,15 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 		state      record.PullRequestState
 		otherHead  bool
 		lacksInput bool
+		readBefore bool
 	}{
 		{name: "merged head contains the input", state: record.PullRequestMerged},
 		{name: "merged head lacks the input", state: record.PullRequestMerged, lacksInput: true},
 		{name: "open at the joined head", state: record.PullRequestOpen},
 		{name: "merged at another head", state: record.PullRequestMerged, otherHead: true},
+		// The release before read this same head and applied the answer under its key, and the
+		// upgrade dropped the head:c marker that answer wrote, as the carried inputs here hold none.
+		{name: "merged head read by the release before", state: record.PullRequestMerged, readBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -249,8 +263,8 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			r.start(t, "c")
 			r.run(t, "c")
 			branch := r.branch(t, "c")
-			if joined := r.task(t, "c"); joined.JoinedHead != r.github.Head(t, branch) || joined.JoinedInputs["a"] != a ||
-				joined.StepWait != record.StepWaitNone {
+			joined := r.task(t, "c")
+			if joined.JoinedHead != r.github.Head(t, branch) || joined.JoinedInputs["a"] != a || joined.StepWait != record.StepWaitNone {
 				t.Fatalf("C's join did not record A's passed head and start its step: %+v", joined)
 			}
 			git := fixturegit.Isolated(t, t.TempDir())
@@ -265,17 +279,6 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("c", record.TaskPassed, head)}); err != nil {
 					return err
-				}
-				if tc.lacksInput {
-					// The daemon's pass carries the inputs C's join read to the head it passed
-					// (record.Store.PassStep), and the engine keeps that claim of A beside what a
-					// read of that head finds, so it would finish C on a head reset off the join.
-					// Until a read's answer alone stands for its head, C's pass here keeps none of
-					// the join's coverage, a write the daemon does not make, so that only the read's
-					// compare says whether the head contains A.
-					if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, nil); err != nil {
-						return err
-					}
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
 					Number: 42, Branch: branch, Base: aBranch, HeadSHA: prHead, State: tc.state})
@@ -298,6 +301,20 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				t.Fatal(err)
 			}
 			row.ID = 9003
+			if tc.readBefore {
+				snapshot, err := json.Marshal(map[string]string{"a": a})
+				if err != nil {
+					t.Fatal(err)
+				}
+				processed := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%d:%s:%x", taskBranchIssue.Key, 1, "c", before.JoinAttempt,
+					before.Place.Position, run.Entry.Entry, run.Ref.Starts(), head, sha256.Sum256(snapshot))
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := r.records.MarkProcessed(ctx, tx, "outbox", processed)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			git.Run(r.github.Dir(), "git", "update-ref", "-d", "refs/heads/"+branch, head)
 			if got := r.github.Head(t, branch); got != "" {
 				t.Fatalf("the merged branch still exists at %s", got)
@@ -337,7 +354,7 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			if want := []string{"GET /repos/acme/widgets/compare/" + a + "..." + head}; !slices.Equal(seen, want) {
 				t.Fatalf("GitHub requests = %v, want only the input comparison %v and no deleted branch read", seen, want)
 			}
-			wantInputs := map[string]string{"head:c": head}
+			wantInputs := map[string]string{"head:c": head, record.ReadInputsKey("c"): record.ReadInputsDigest(map[string]string{"a": a})}
 			wantState := record.TaskPassed
 			if tc.lacksInput {
 				if !errors.Is(err, wait.ErrWaiting) {
@@ -353,6 +370,20 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				!reflect.DeepEqual(after.JoinedInputs, wantInputs) {
 				t.Fatalf("TaskJoined did not persist the merged head and the compared input coverage: %+v; want state %s and inputs %v",
 					after, wantState, wantInputs)
+			}
+			if !tc.lacksInput {
+				return
+			}
+			// C stands as merged on the read that lacks A. A head is read once: the outbox's retry
+			// of the same row finishes without acting and asks GitHub nothing more.
+			if err := r.runner.execute(ctx, row); err != nil {
+				t.Fatalf("the retried read of a head whose read stands = %v, want it finished without acting", err)
+			}
+			mu.Lock()
+			again := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(again, seen) {
+				t.Fatalf("GitHub requests after the retried read = %v, want only the first read's %v", again, seen)
 			}
 		})
 	}

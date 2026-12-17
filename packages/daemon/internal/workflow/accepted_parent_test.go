@@ -29,7 +29,7 @@ func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at 
 func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -324,7 +324,7 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 
 	closeNow := func(id string) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
@@ -356,7 +356,7 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	t.Parallel()
 	closeNow := func(t *testing.T, pool *pgxpool.Pool, id string) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
@@ -509,7 +509,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Planning, "in_progress")
-			result, err := intake.ApplyFact(context.Background(), pool, "api", "close-held", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "close-held", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" {
 				t.Fatalf("close_root with an issue beneath = %+v, %v; want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal, err)

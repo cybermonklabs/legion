@@ -62,21 +62,7 @@
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
 #      applied. The allowed hosts of rules 3 and 4 are exceptions to those rules alone, never to a
-#      term. A line of the form `key:<KEY>` (capitals and digits) is no term: it names one Dispatch
-#      project of the deployment's own, whose issue keys the sixth rule refuses;
-#   6. an issue key of one of those projects: the key, a "-" and a number, with no letter or digit
-#      on either side (`(^|[^[:alnum:]])<KEY>-[0-9]+([^[:alnum:]]|$)`, case-sensitive, so the bare
-#      word and a lowercase slug pass, and a key beside a "_", which a GNU "\b" would pass, is
-#      refused). `LEGION` is never such a project, so Legion's own `LEGION-<n>` keys always pass.
-#      A run that reads this rule with terms in the list and no `key:` line fails with exit 2, since
-#      it would report a clean result over no project at all. A Dispatch link is no private name
-#      by itself: no rule refuses a link for being one; a name, term or issue key
-#      in it is still refused.
-#
-# Rule 6 reads new text only: it does not ask to remove the keys the tree held before it.
-# PRIVATE_NAME_RULES picks the rules a run reads: `names`
-# (the default) reads rules 1 to 5, and `keys` reads rule 6 alone, which check-pr-text.sh asks for
-# over a pull request's new text (its header says which text, and from when).
+#      term.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
@@ -91,12 +77,11 @@
 # branch's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
-# handed a list anyway (a term or a `key:` line). Without it, with the variable unset or empty (no
+# handed a list anyway. Without it, with the variable unset or empty (no
 # term left after the dropping above) the fifth rule cannot run, and GITHUB_EVENT_NAME decides what
 # follows. On a pull_request or a pull_request_review event, which GitHub runs with no secret for a
 # fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
-# that only the first four rules ran and keeps their exit; a keys run with no `key:` line left
-# checks nothing, and its warning and its last line say so, with exit 0. On any other event (a
+# that only the first four rules ran and keeps their exit. On any other event (a
 # pull_request_target, a merge_group, a push, a workflow_dispatch), it fails with exit 2 before it
 # scans anything: a job there that means to check the list and maps none would pass unread.
 #
@@ -150,17 +135,20 @@
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in ci.yaml's
-# private-names job and in the Bazel test //.github/scripts:check_private_names; over the built
-# site in docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed
-# plugin in the Bazel test //packages/claude-envoy:pack (tests/pack-check.sh); and over a pull
-# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
-# that is not a draft, when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, the Bazel tests
-# check_private_names_test, check_private_names_terms_test, check_private_names_keys_test and
-# check_private_names_port_test, which run with placeholder terms of their own and no release
-# credential. ci.yaml's test-arm64 legs run these Bazel tests and receive only the four R2 cache
-# secrets; its other public-only runs here receive no secret.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
+# test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
+# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
+# docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
+# plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
+# tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
+# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
+# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
+# is edited); and in its tests, the Bazel tests check_private_names_test,
+# check_private_names_terms_test and check_private_names_port_test,
+# which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
+# these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
+# receive no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -237,15 +225,6 @@ company_label='names the company'
 private_host_label='names a private internal host'
 tailnet_host_label='names a Tailscale MagicDNS host'
 term_label="names a term of the deployment's own list (PRIVATE_NAME_TERMS)"
-issue_key_label="names an issue key of the deployment's own projects (PRIVATE_NAME_TERMS key: lines)"
-rules=${PRIVATE_NAME_RULES:-names}
-case $rules in
-  names | keys) ;;
-  *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be names or keys" >&2
-    exit 2
-    ;;
-esac
 # The third rule's reading of a pull request's own text (PRIVATE_NAME_BARE_HOSTS=yes, the header
 # says what it refuses): a host that ends in `.internal`, every label before it included, each
 # starting with a letter or a digit. Its whole matches that name no private host: the two
@@ -281,8 +260,8 @@ paths=$(mktemp)
 files=$(mktemp)
 errors=$(mktemp)
 patterns_file=$(mktemp)
-# One file for each pattern a search reads alone (term_spans, and the sixth rule's key pattern), so
-# no term or key reaches grep's arguments, which any process of the job can read.
+# One file for each term's pattern, which term_spans reads alone, so no term reaches grep's
+# arguments, which any process of the job can read.
 pattern_dir=$(mktemp -d)
 trap 'rm -f "$matches" "$hits" "$paths" "$files" "$errors" "$patterns_file"; rm -rf "$pattern_dir"' EXIT
 
@@ -323,15 +302,13 @@ term_pattern() {
 }
 
 # The fifth rule's terms: each line of PRIVATE_NAME_TERMS with the blanks around it dropped, and
-# none left empty (the header says why), each beside its pattern; and the sixth rule's projects,
-# each line of the form `key:<KEY>`, LEGION never among them. They are read before this script
+# none left empty (the header says why), each beside its pattern. They are read before this script
 # prints anything, since every line below that carries a path or another command's message is
 # masked with them. A byte-order mark is dropped wherever it is, and a no-break space counts as a
 # blank at either end: [[:space:]] holds neither, and a term that kept one would match nothing
 # while the count line still reported it read.
 terms=()
 term_patterns=()
-keys=()
 bom=$'\xef\xbb\xbf'
 nbsp=$'\xc2\xa0'
 while IFS= read -r term; do
@@ -345,48 +322,27 @@ while IFS= read -r term; do
       *) break ;;
     esac
   done
-  if [[ $term =~ ^key:([A-Z][A-Z0-9]*)$ ]]; then
-    if [ "${BASH_REMATCH[1]}" != LEGION ]; then keys+=("${BASH_REMATCH[1]}"); fi
-  elif [ -n "$term" ]; then
+  if [ -n "$term" ]; then
     terms+=("$term")
     term_patterns+=("$(term_pattern "$term")")
   fi
 done <<< "${PRIVATE_NAME_TERMS:-}"
 # A public-only run's job runs a pull request's own workflow files, which could print a list it
 # held, so a list there is a mapping to remove, and the run stops before it prints a count.
-if [ "$public_only" = yes ] && [ $((${#terms[@]} + ${#keys[@]})) -gt 0 ]; then
+if [ "$public_only" = yes ] && [ ${#terms[@]} -gt 0 ]; then
   echo "::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds" \
     "the deployment's list: a public-only run's job runs a pull request's own workflow files, so" \
     "it maps no secret. Drop the mapping, or run the check where a pull request cannot change the" \
     "code, from a GitHub Environment that admits main only" >&2
   exit 2
 fi
-# The sixth rule's pattern: any of the keys, a "-" and a number, with no letter or digit on either
-# side (a GNU "\b" would pass a key beside a "_", as the tailnet rule's comment says).
-key_pattern=''
-key_file="$pattern_dir/key"
-if [ ${#keys[@]} -gt 0 ]; then
-  key_pattern="(^|[^[:alnum:]])($(IFS='|'; echo "${keys[*]}"))-[0-9]+([^[:alnum:]]|\$)"
-  printf '%s\n' "$key_pattern" > "$key_file"
-fi
 for i in "${!term_patterns[@]}"; do printf '%s\n' "${term_patterns[i]}" > "$pattern_dir/term.$i"; done
-# One line says how many terms and keys the run read, and never a term or a key: on a pull
-# request's own run, the proof that the job holds the list. It counts a key as read only in a
-# `keys` run, the one run that checks it: a `names` run reads the `key:` lines too, since its
-# masking hides a key, but checks none, so its line says that its keys were not checked. An empty
-# list prints the warning below instead.
+# One line says how many terms the run read, and never a term: on a pull request's own run, the
+# proof that the job holds the list. An empty list prints the warning below instead.
 if [ ${#terms[@]} -gt 0 ]; then
   printf '%s\n' "${term_patterns[@]}" > "$patterns_file"
   if [ ${#terms[@]} -eq 1 ]; then read_count="1 term"; else read_count="${#terms[@]} terms"; fi
-  if [ ${#keys[@]} -eq 1 ]; then key_count="1 issue key"; else key_count="${#keys[@]} issue keys"; fi
-  if [ ${#keys[@]} -eq 0 ]; then
-    read_count+=" read"
-  elif [ "$rules" = keys ]; then
-    read_count+=" and $key_count read"
-  else
-    read_count+=" read; $key_count not checked: rule 6 runs only with PRIVATE_NAME_RULES=keys"
-  fi
-  echo "check-private-names: PRIVATE_NAME_TERMS: $read_count"
+  echo "check-private-names: PRIVATE_NAME_TERMS: $read_count read"
 fi
 
 named_parts() {
@@ -398,23 +354,17 @@ named_parts() {
 }
 
 names_term() {
-  { [ ${#terms[@]} -gt 0 ] && grep -q -E -i -f "$patterns_file" <<< "$1"; } ||
-    { [ -n "$key_pattern" ] && grep -q -E -f "$key_file" <<< "$1"; }
+  [ ${#terms[@]} -gt 0 ] && grep -q -E -i -f "$patterns_file" <<< "$1"
 }
 
 # byte_length <text>: text's length in bytes, the unit of grep's -b offsets.
 byte_length() { (LC_ALL=C; printf '%s' "${#1}"); }
 
 term_spans() {
-  local text=$1 pattern_file at found start match case_flag i
-  local -a pattern_files=()
-  for i in "${!term_patterns[@]}"; do pattern_files+=("$pattern_dir/term.$i"); done
-  if [ -n "$key_pattern" ]; then pattern_files+=("$key_file"); fi
-  for pattern_file in "${pattern_files[@]}"; do
-    case_flag=-i
-    if [ "$pattern_file" = "$key_file" ]; then case_flag=-E; fi
+  local text=$1 at found start match i
+  for i in "${!term_patterns[@]}"; do
     at=0
-    while found=$(grep -a -o -b -E "$case_flag" -f "$pattern_file" <<< "$(LC_ALL=C; printf '%s' "${text:at}")"); do
+    while found=$(grep -a -o -b -E -i -f "$pattern_dir/term.$i" <<< "$(LC_ALL=C; printf '%s' "${text:at}")"); do
       found=${found%%$'\n'*}
       start=$((at + ${found%%:*}))
       match=${found#*:}
@@ -472,30 +422,20 @@ for target in "${targets[@]}"; do
 done
 
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
-  if [ "$rules" = names ]; then
-    echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
-      "the rules this script spells; the deployment's own list is checked where a pull request" \
-      "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
-  else
-    echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked no" \
-      "issue key of the deployment's own projects; .github/workflows/private-names.yaml checks them" >&2
-  fi
+  echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
+    "the rules this script spells; the deployment's own list is checked where a pull request" \
+    "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
 elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
-      if [ "$rules" = names ]; then
-        # Outside Actions the run is a person's or an agent's: name the command that reads the list.
-        local_list=''
-        if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
-          local_list=". Where a secrets broker holds the list under that name, run the check under it:"
-          local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
-        fi
-        echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
-          "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
-      elif [ ${#keys[@]} -eq 0 ]; then
-        echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so no issue" \
-          "key of the deployment's own projects was checked" >&2
+      # Outside Actions the run is a person's or an agent's: name the command that reads the list.
+      local_list=''
+      if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
+        local_list=". Where a secrets broker holds the list under that name, run the check under it:"
+        local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
       fi
+      echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
+        "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
       ;;
     *)
       echo "::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a" \
@@ -506,15 +446,6 @@ elif [ ${#terms[@]} -eq 0 ]; then
       exit 2
       ;;
   esac
-fi
-# Rule 6 reads the `key:` lines of the list. A keys run under a list that holds terms and no `key:`
-# line would check no project and report clean, so it fails instead. A list with no term at all is
-# handled above.
-if [ "$rules" = keys ] && [ ${#terms[@]} -gt 0 ] && [ ${#keys[@]} -eq 0 ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_TERMS holds no key: line, so the issue-key" \
-    "rule has no project to read; add one key:<KEY> line for each of the deployment's own" \
-    "Dispatch projects to that Actions secret" >&2
-  exit 2
 fi
 
 # sanitized <command...>: runs the command with its error output masked line by line, since a
@@ -603,9 +534,6 @@ search() {
 search_paths() {
   local label=$1 path
   shift
-  # PRIVATE_NAME_CHECK_PATHS=no reads the text alone: check-pr-text.sh's run over the lines a
-  # commit adds to a file it did not add or rename, whose path is no new text.
-  [ "${PRIVATE_NAME_CHECK_PATHS:-yes}" = no ] && return 0
   : > "$matches"
   run grep -z "$@" "$paths"
   while IFS= read -r -d '' path; do
@@ -613,28 +541,20 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-if [ "$rules" = names ]; then
-  search "$repository_label" committed -E -i -e "$repository_rule"
-  search "$company_label" committed -E -i -e "$company_rule"
-  search "$company_label" committed -E -e "$proper_noun_rule"
-  search "$private_host_label" committed -E -i -e "$private_host_rule"
-  if [ "$bare_hosts" = yes ]; then
-    search "$private_host_label" committed -E -i -e "$bare_host_rule"
-  fi
-  search "$tailnet_host_label" committed -E -i -e "$tailnet_host_rule"
-  search_paths "$repository_label" -E -i -e "$repository_rule"
-  search_paths "$company_label" -E -i -e "$company_rule"
-  search_paths "$company_label" -E -e "$proper_noun_rule"
-  if [ ${#terms[@]} -gt 0 ]; then
-    search "$term_label" term -E -i -f "$patterns_file"
-    search_paths "$term_label" -E -i -f "$patterns_file"
-  fi
+search "$repository_label" committed -E -i -e "$repository_rule"
+search "$company_label" committed -E -i -e "$company_rule"
+search "$company_label" committed -E -e "$proper_noun_rule"
+search "$private_host_label" committed -E -i -e "$private_host_rule"
+if [ "$bare_hosts" = yes ]; then
+  search "$private_host_label" committed -E -i -e "$bare_host_rule"
 fi
-# Rule 6: over everything a `keys` run reads. A key has no allowed form, so it is a `term` search,
-# which drops nothing.
-if [ "$rules" = keys ] && [ -n "$key_pattern" ]; then
-  search "$issue_key_label" term -E -f "$key_file"
-  search_paths "$issue_key_label" -E -f "$key_file"
+search "$tailnet_host_label" committed -E -i -e "$tailnet_host_rule"
+search_paths "$repository_label" -E -i -e "$repository_rule"
+search_paths "$company_label" -E -i -e "$company_rule"
+search_paths "$company_label" -E -e "$proper_noun_rule"
+if [ ${#terms[@]} -gt 0 ]; then
+  search "$term_label" term -E -i -f "$patterns_file"
+  search_paths "$term_label" -E -i -f "$patterns_file"
 fi
 
 # escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
@@ -688,23 +608,10 @@ if [ -s "$hits" ]; then
   echo "  - for a term of PRIVATE_NAME_TERMS, the deployment's own list, write the neutral form above"
   echo "    that fits it (\"the deployment repository\", \"the company\", a placeholder id). The list"
   echo "    is an Actions secret, so this log never prints the term: read the reported line;"
-  echo "  - for an issue key of the deployment's own projects write none, in a Dispatch link too: a"
-  echo "    pull request's title, body, commits, comments and reviews carry no key but Legion's own"
-  echo "    LEGION-<n>; the Dispatch issue links the pull request instead;"
   echo "  - for a file or directory whose path is reported with <name> in it, rename it."
   exit 1
 fi
 
-if [ "$rules" = keys ]; then
-  if [ ${#keys[@]} -eq 0 ]; then
-    echo "check-private-names: no issue key was checked: PRIVATE_NAME_TERMS is unset or empty" \
-      "($scanned)"
-  else
-    echo "check-private-names: no text names an issue key of the deployment's own projects" \
-      "(${#keys[@]} keys; $scanned)"
-  fi
-  exit 0
-fi
 named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"

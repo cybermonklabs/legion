@@ -12,6 +12,7 @@
 # packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
 # files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
 # check_states_live_ci_results_test.go say each row and each assertion.
+# It expects a Dispatch build that appends check.state_changed (F0 withholds it): an F0 build fails it.
 #
 # The cases, chosen with CHECK_STATES_E2E_CASES (a comma- or space-separated list of case names;
 # every case when it is unset or empty):
@@ -73,7 +74,8 @@
 # carries pgvector; this script starts none. That server must be this machine's: prerequisites
 # reads the DSN with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not
 # 127.0.0.1, localhost or ::1 with exit 2, before it builds or starts anything. The broker is the
-# run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one installed with `go install`.
+# run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one built into a directory of
+# the run's own.
 # The driver builds envoy-dispatch and envoy-listener from this checkout, unless
 # CHECK_STATES_DISPATCH_BIN and CHECK_STATES_LISTENER_BIN name binaries built from it; and the
 # script builds the driver, unless CHECK_STATES_DRIVER names one built with
