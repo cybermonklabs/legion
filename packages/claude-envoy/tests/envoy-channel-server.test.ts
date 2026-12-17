@@ -22,7 +22,6 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import { z } from "zod"
@@ -77,7 +76,13 @@ import {
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import {
+  beforeTheGuard,
+  collected,
+  NAMED_BEFORE_GUARD_MS,
+  ROW_GUARD_MS,
+  rowStarted,
+} from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
@@ -1070,8 +1075,10 @@ const EMPTY_TURN_RECORD = `${JSON.stringify({ handled: [], commands: [], rows: [
  * The `held` of a `paneSendHarness` row whose session's turn record is a named pipe at `record`:
  * the start's read of it waits until something writes the pipe and closes it, which makes it the
  * row's latch. It waits until the start has the pipe open to read, runs `whileHeld` with the read
- * still held, releases the read, runs `afterRelease`, and answers the started session. `openFile`
- * opens the pipe; a row that tests the latch itself gives its own.
+ * still held, releases the read, runs `afterRelease`, and answers the started session.
+ * `options.open` opens the pipe; a row that tests the latch itself gives its own. `options.guardMs`
+ * is the row's guard, `ROW_GUARD_MS` unless the row states another: a wait for the start gives up
+ * by its own name before it (`beforeTheGuard`).
  */
 function heldOnTurnRecord(
   record: string,
@@ -1079,8 +1086,12 @@ function heldOnTurnRecord(
     readonly whileHeld: (seen: HeldSeen) => void | Promise<void>
     readonly afterRelease: (seen: HeldSeen) => void | Promise<void>
   },
-  openFile: (path: string, flags: number) => Promise<FileHandle> = open,
+  options: {
+    readonly open?: (path: string, flags: number) => Promise<FileHandle>
+    readonly guardMs?: number
+  } = {},
 ): (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession> {
+  const openFile = options.open ?? open
   return async (starting, seen) => {
     let writer: FileHandle | undefined
     let releasing: Promise<void> | undefined
@@ -1118,23 +1129,32 @@ function heldOnTurnRecord(
       return await starting
     } catch (error) {
       // The read is released, so the start goes on and ends, and a session it made is stopped. The
-      // wait for it ends at the row's deadline should the release not have reached the read.
+      // wait for it gives up by its own name before the row's guard, should the start never end.
+      const failures: unknown[] = [error]
       const unreleased = await release().then(
         () => undefined,
         (failure: unknown) => failure,
       )
-      await settled(
-        "the held start to end once its turn record is released",
+      if (unreleased !== undefined && unreleased !== error) failures.push(unreleased)
+      const late = await beforeTheGuard(
         starting.then(
           (session) => session.shutdown(),
           () => undefined,
         ),
+        "the held start to end once its turn record was released",
+        () =>
+          unreleased === undefined
+            ? "the release wrote the empty record"
+            : `the release failed: ${String(unreleased)}`,
+        undefined,
+        options.guardMs,
+      ).then(
+        () => undefined,
+        (failure: unknown) => failure,
       )
-      if (unreleased === undefined || unreleased === error) throw error
-      throw new AggregateError(
-        [error, unreleased],
-        "the row failed, and so did its latch's release",
-      )
+      if (late !== undefined) failures.push(late)
+      if (failures.length === 1) throw error
+      throw new AggregateError(failures, "the row failed, and its latch did not end cleanly")
     }
   }
 }
@@ -1188,12 +1208,14 @@ test("a held row whose latch fails before it holds the pipe still releases the s
   const start = pipeReadingStart(record, reading.promise)
   let opens = 0
   const error = await start.run(
-    heldOnTurnRecord(record, NOTHING_HELD, async (path, flags) => {
-      opens += 1
-      if (opens > 1) return open(path, flags)
-      // The start reaches its read as the latch's first open is refused.
-      reading.resolve()
-      throw refused
+    heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        opens += 1
+        if (opens > 1) return open(path, flags)
+        // The start reaches its read as the latch's first open is refused.
+        reading.resolve()
+        throw refused
+      },
     }),
   )
   expect(error).toBe(refused)
@@ -1208,23 +1230,65 @@ test("a held row whose release cannot write the pipe still closes it, so the sta
   const start = pipeReadingStart(record, Promise.resolve())
   let closes = 0
   const error = await start.run(
-    heldOnTurnRecord(record, NOTHING_HELD, async (path, flags) => {
-      const handle = await open(path, flags)
-      const close = handle.close.bind(handle)
-      handle.writeFile = (async () => {
-        throw refused
-      }) as FileHandle["writeFile"]
-      handle.close = async () => {
-        closes += 1
-        await close()
-      }
-      return handle
+    heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        const handle = await open(path, flags)
+        const close = handle.close.bind(handle)
+        handle.writeFile = (async () => {
+          throw refused
+        }) as FileHandle["writeFile"]
+        handle.close = async () => {
+          closes += 1
+          await close()
+        }
+        return handle
+      },
     }),
   )
   expect(error).toBe(refused)
   expect(closes).toBe(1)
   expect(start.stops()).toBe(1)
 })
+
+/** The guard of the row below: short, so a wait that misses it is seen in seconds, not minutes. */
+const NEVER_ENDING_START_GUARD_MS = 10_000
+
+// A start that never ends once its read is released must not hold the row to Bun's guard, which
+// names nothing: the wait for it gives up by its own name before the row's guard.
+test(
+  "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
+  async () => {
+    const record = join(scratchState(), "turn-record.json")
+    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+    const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
+    const never = Promise.withResolvers<ChannelSession>()
+    let opens = 0
+    const held = heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        opens += 1
+        if (opens > 1) return open(path, flags)
+        throw refused
+      },
+      guardMs: NEVER_ENDING_START_GUARD_MS,
+    })
+    const began = performance.now()
+    const error = await held(never.promise, { nats: new FakeNats(), registrations: [] }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    )
+    // It waited for the start until its own deadline, which comes before the row's guard.
+    expect(performance.now() - began).toBeGreaterThan(
+      NEVER_ENDING_START_GUARD_MS - NAMED_BEFORE_GUARD_MS - 1_000,
+    )
+    expect(error).toBeInstanceOf(AggregateError)
+    const [first, late] = (error as AggregateError).errors
+    expect(first).toBe(refused)
+    expect(String(late)).toContain(
+      "the held start to end once its turn record was released had not happened",
+    )
+  },
+  NEVER_ENDING_START_GUARD_MS,
+)
 
 // At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
 // the routing was restored found none and became a card: a person's slash command to a Codex
