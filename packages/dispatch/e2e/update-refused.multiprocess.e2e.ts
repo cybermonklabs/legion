@@ -175,11 +175,14 @@ async function openWithPendingRows(
 }
 
 /** One pending row: the update, the clocks of its client it takes, and the text it inserts, which
- *  the server stores once it keeps the row and the kept-edits panel shows once it is set aside. */
+ *  the server stores once it keeps the row and the kept-edits panel shows once it is set aside.
+ *  `drawn` marks a row whose text the editor shows while the page holds it: a list inside a
+ *  requirement or a paragraph, which the editor draws nowhere, is not. */
 interface Row {
   readonly update: Uint8Array;
   readonly range: ClientClockRange;
   readonly words?: string;
+  readonly drawn?: true;
 }
 
 /** The text of the paragraph of the first list item of the first bullet list `doc` holds. */
@@ -238,7 +241,7 @@ function caseOneRows(state: Uint8Array, x: number, y: number, z: number) {
   return {
     a: { ...a, words: WORDS.a.trim() },
     b: { ...b, words: WORDS.b.trim() },
-    c: { ...c, words: WORDS.c.trim() },
+    c: { ...c, drawn: true, words: WORDS.c.trim() },
     d: { ...d, words: WORDS.d.trim() },
     invalid: { ...invalid, words: WORDS.listed },
   };
@@ -451,7 +454,7 @@ async function holdsWhatTheServerKept(
     )
     .toBe("as the server kept it");
   for (const row of setAside) {
-    if (row.words === undefined) continue;
+    if (row.words === undefined || row.drawn !== true) continue;
     await expect(
       documentEditor(page),
       `the page's document holds none of ${JSON.stringify(row.words)}`
@@ -1113,6 +1116,7 @@ async function refusedDepthRow(
       })
       .toBe(1);
     const refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
+    expectRefusalClose(transport, refusedSocket);
     const sent = transport
       .clientFrames()
       .filter((frame) => frame.socket === refusedSocket && frame.sync === "update");
