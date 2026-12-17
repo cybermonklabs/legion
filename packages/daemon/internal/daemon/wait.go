@@ -14,8 +14,7 @@ import (
 )
 
 // waitHolds compares and ends a declaration under the project barrier held exclusive, as every
-// fact runs, before new work is sent. It runs through the runner (store.TransactScoped), which
-// counts its connection in facts.
+// fact runs, before new work is sent.
 func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
 	err := store.TransactScoped(ctx, w.pool, "end a declared wait at a send", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

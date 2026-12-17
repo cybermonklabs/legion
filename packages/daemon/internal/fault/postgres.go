@@ -394,17 +394,12 @@ var postgresRows = [...]ruleRow[postgresInput]{
 		},
 	}},
 	{TreeLockFallback, Controller, []rule[postgresInput]{
-		// The same scope can serve the next attempt: another write moved a tree first, or the
-		// server broke a deadlock or a serialization conflict.
 		{input: "LGT02", class: Transient, code: "placement", matches: postgresSQLStateIs("LGT02")},
 		{input: "40P01", class: Transient, code: "deadlock", matches: postgresSQLStateIs("40P01")},
 		{input: "40001", class: Transient, code: "aborted", matches: postgresSQLStateIs("40001")},
-		// Only the exclusive barrier serves the write: a fence, a tree no record names, or a
-		// transaction the server has already aborted.
 		{input: "LGT01", class: Permanent, code: "fence", matches: postgresSQLStateIs("LGT01")},
 		{input: "LGT03", class: Permanent, code: "unrecorded", matches: postgresSQLStateIs("LGT03")},
 		{input: "25P02", class: Permanent, code: "aborted", matches: postgresSQLStateIs("25P02")},
-		// Any other failure is no fallback: the write's own error returns to its caller.
 		{input: "any other failure"},
 	}},
 }

@@ -614,17 +614,6 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 // countLateFinal settles pending counts after the launch key's final totals are kept
 // (supervision.finalKept), in a transaction under the project barrier held exclusive, bounded by
 // keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
-//
-// It runs through the runner (store.TransactScoped), which takes the pool's fact gate before it
-// begins the transaction, as every fact does (intake.ApplyFact). The transaction holds the barrier
-// until it commits, so a connection taken before the gate would be held for the whole wait on the
-// barrier, and a burst of ended launches — a pod's roles released, a pause — would hold every
-// connection of the pool behind one long fact, the cycle poolguard.ErrNestedAcquire and the gate
-// describe, and each count would wait its bound (which feeds the end's own bound). The gate moves
-// that wait out of the pool: at most one count waits on the barrier holding a connection. The
-// launch's final write is already kept before this runs (writeFinal in keepFinal), so a ctx that
-// ends while it waits for the gate — the bound passed, or the daemon stopping — leaves the line
-// holding nothing, and the count is retried the next time a final is kept or counted.
 func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
