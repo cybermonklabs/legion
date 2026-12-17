@@ -1,10 +1,14 @@
 """The ported copy inputs still draw what the copy measurement drew, and the writer's classes sum to
-its offered rate. Run with `uvx --with numpy pytest scripts/e2e/index-upkeep-copy`."""
+its offered rate. `bazel test //scripts:index_upkeep_copy_ported_test` runs it on the Python and
+numpy of the copy's builds Jobs; in this directory, a python3 that imports numpy runs it with
+`python3 -m unittest -v test_ported`."""
 import heapq
 import json
 import math
 import os
+import tempfile
 import types
+import unittest
 
 import numpy as np
 
@@ -21,7 +25,7 @@ def committed(name):
     return json.load(open(os.path.join(HERE, "expected", name)))
 
 
-def test_the_generator_reproduces_the_committed_geometry():
+def check_the_generator_reproduces_the_committed_geometry():
     want = committed("generator.json")
     model = corpus.Model(corpus.Params(**corpus.FITTED), seed=corpus.SEED)
     got = calibrate.stats(calibrate.sample(model))
@@ -32,7 +36,7 @@ def test_the_generator_reproduces_the_committed_geometry():
     assert calibrate.loss(got) <= want["loss"] + 1e-6
 
 
-def test_the_generator_reproduces_the_committed_starting_state():
+def check_the_generator_reproduces_the_committed_starting_state():
     want = committed("copy-100000.json")
     got = summary.expect(100000)
     text_want, text_got = want.pop("text_bytes"), got.pop("text_bytes")
@@ -42,7 +46,7 @@ def test_the_generator_reproduces_the_committed_starting_state():
         assert np.allclose(text_got[kind], pct, rtol=1e-12, atol=0), kind
 
 
-def test_a_copy_that_differs_fails_the_comparison():
+def check_a_copy_that_differs_fails_the_comparison():
     want = committed("copy-100000.json")
     read = json.loads(json.dumps(want))
     read.update({"reembed_update_rows": want["reembedded_rows"], "pass1_rows": want["loaded_rows"],
@@ -59,7 +63,7 @@ def test_a_copy_that_differs_fails_the_comparison():
     assert not summary.compare(want, altered)["checks"]["text_bytes"]["pass"]
 
 
-def test_the_writers_classes_sum_to_its_offered_rate():
+def check_the_writers_classes_sum_to_its_offered_rate():
     for mix in writer.RATES:
         per_class = writer.offered_per_hour(mix, 1.0)
         per_statement = writer.statements_per_hour(mix, 1.0)
@@ -97,7 +101,7 @@ def simulate(tmp_path, mix, seconds, warm, step=0.2):
     return rows
 
 
-def test_the_writers_scheduler_offers_each_statement_at_its_rate(tmp_path):
+def check_the_writers_scheduler_offers_each_statement_at_its_rate(tmp_path):
     rows = simulate(tmp_path, "today", 3720, 120)
     counts = {}
     for _, typ, nb, _, _ in rows:
@@ -106,7 +110,7 @@ def test_the_writers_scheduler_offers_each_statement_at_its_rate(tmp_path):
         assert abs(counts.get(typ, 0) - rate) <= 4.5 * math.sqrt(rate), (typ, counts.get(typ), rate)
 
 
-def test_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp_path):
+def check_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp_path):
     rows = simulate(tmp_path, "today", 1320, 120)
     assert rates.judge(rows, "today", 1.0, 1200)["pass"]
     failed = list(rows)
@@ -118,3 +122,27 @@ def test_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp_path):
     verdict = rates.judge(short, "today", 1.0, 1200)
     assert not verdict["pass"] and not verdict["classes"]["delete"]["within_rate"]
     assert not rates.judge(rows, "today", 1.0, 3600)["pass"]
+
+
+class TestPorted(unittest.TestCase):
+    """Each check above as a test, each simulation in a directory of its own."""
+
+    def test_the_generator_reproduces_the_committed_geometry(self):
+        check_the_generator_reproduces_the_committed_geometry()
+
+    def test_the_generator_reproduces_the_committed_starting_state(self):
+        check_the_generator_reproduces_the_committed_starting_state()
+
+    def test_a_copy_that_differs_fails_the_comparison(self):
+        check_a_copy_that_differs_fails_the_comparison()
+
+    def test_the_writers_classes_sum_to_its_offered_rate(self):
+        check_the_writers_classes_sum_to_its_offered_rate()
+
+    def test_the_writers_scheduler_offers_each_statement_at_its_rate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            check_the_writers_scheduler_offers_each_statement_at_its_rate(tmp)
+
+    def test_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            check_the_rate_check_fails_on_a_shortfall_or_a_failed_statement(tmp)
