@@ -71,7 +71,7 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 
 ## The bridge each row runs on
 
-Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first` and `taken-at-answer`.
+Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first`, `taken-at-answer` and the four `reoffer-` rows.
 The rest run on the test binary, each for a fault no release path reaches:
 
 - `unread-own` (`arm_pipe`, `snapshot_pipe`): the held reader keeps Claude Code's whole turn unread in the stdout pipe at the kill, as a hand-over record waiting for its sync holds the bridge's loop.
@@ -184,6 +184,13 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   The restart restores the journal the session table held and a transcript without the message's row.
   Before it replays or repairs anything of the message, it logs that it takes the message with its turn incomplete on the journal's take, answers its redelivery taken, hands nothing over, starts no turn, records the take decided with its row not found, and keeps the handover's exact line.
 
+- `reoffer-hook-block`, `reoffer-hook-drop`, `reoffer-stop-cancel` and `reoffer-stop-interrupt`: in one session, three times, Claude Code shows a sign that a frame left its queue unrun, a sign after which it never runs that line.
+  A `UserPromptSubmit` hook of the person's own settings blocks a person's Send at its own turn's start (`-hook-block`), or drops it at a fold point of Claude Code's own turn after a background task, where it waited queued (`-hook-drop`).
+  In `-stop-cancel` the Send waits queued in that turn and a Stop's cancel and interrupt reach a Claude Code stopped with SIGSTOP, so the Stop answers `not_taken` at its 1 s bound and gives back what it took, and Claude Code, continued, drops the Send at the cancel.
+  In `-stop-interrupt` an agent's message goes into the stdin of a stopped Claude Code, then a Stop's cancel and interrupt, so once continued Claude Code ends its turn before its prompt is checked or drops it at the cancel.
+  The fixture plays the plugin: it reads and acknowledges each receipts line, a `rehand` line at once, and, as Envoy, delivers the line again after a not-taken answer or a `refused` line.
+  Each time the frame goes to Claude Code once more under a row id of the bridge's own, announced on a `rehand` line first for a person's Send, and runs once: one transcript row, under that row id, and no row under the frame's own uuid; no model request holds the frame's text twice; its take answers the line's own id, naming the row; and the bridge writes nothing more of it.
+
 ## Negative controls
 
 Each control removes the rule under test inside its row, after the row's claim passed, and the row then requires the claim to fail with the bridge's own outcome.
@@ -237,6 +244,8 @@ Each control removes the rule under test inside its row, after the row's claim p
 - `hook-removal-decides-nothing`, in `refused-fold`: a restart decides nothing on a hook's removal of a Send from Claude Code's queue, so it leaves D2 undecided on P1's output, hands nothing over, and the claim of one safe hand-over fails.
 
 - `answer-before-take`, in both `taken-` rows: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
+
+- `rehand-same-uuid`, in the four `reoffer-` rows, after a restart and one more sign: the bridge writes the frame again under the uuid Claude Code read, which Claude Code skips, so the frame never runs again and the claim of a row id of the bridge's own fails.
 
 ## Evidence and exit
 
