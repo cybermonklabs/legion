@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -372,21 +373,25 @@ func TestARelayRestartWhoseTermEndsAfterItsRestartAtFloorStartsNoPull(t *testing
 // delivers with no lease: its relays serve a term with no loss deadline whose context is the
 // receive loop's own, which the decision leaves live. When the grant arrives over another pod's
 // live record, the join clears the relays' term (durableReceiver.joinTerm,
-// sessionRelays.setOwned(nil)). The row holds the relay loop in its lookup of another session
-// (relayLoopGate) before it registers the session, so the loop starts no relay of it and stops no
-// run, and drives the restarts itself. It cuts the session-consumer link, so the restart, past its
-// term check (sessionRelays.termContext), meets the link down at RestartAtFloor: the session
-// consumers' client answers that request's loss at once, unsent (bus.ErrRequestLostWithConnection),
-// and the restart returns relayReconnected with the loss in relayRun.connLost, holding neither the
-// session's lock nor its turn, for the relay's wait for the connection (sessionRelays.relay). The
-// row clears the term there, with the term's context live, brings the link back, and drives the
-// restart the relay makes once that wait has found the connection back: it finds no term and sends
-// nothing. A restart that waited for its connection inside RestartAtFloor with only the term's
-// context to end the wait, or a next restart that skipped the term check, would send
-// RestartAtFloor's calls once the link was back: the pod would act on the consumer after another
-// pod's record decided that it stands by.
+// sessionRelays.setOwned(nil)), and the clear ends each act begun under the term at once, though
+// the term's context lives on (sessionRelays.termContext, relayFence). The row holds the relay
+// loop in its lookup of another session (relayLoopGate) before it registers the session, so the
+// loop starts no relay of it and stops no run, and drives the restarts itself. It holds every
+// answer the server sends on the session-consumer link (testnats.Proxy.FreezeServerReplies), so
+// the restart, past its term check, sends RestartAtFloor's first consumer call and waits for its
+// answer inside RestartAtFloor. The row clears the term there, with the term's context live. The
+// clear cuts the restart off while the link still holds that answer: the restart logs its cut-off
+// line, records no restart, starts no pull and answers relayRetry, and the context termContext
+// gave an act before the clear has ended. Once the link answers again, the restart the relay makes
+// next finds no term, and neither restart sends the session's consumer a call after the clear. A
+// restart held only to the term's context goes on waiting for that answer, since the relays' clock
+// that times its call budget is the row's and stands still, and once the link lets the answer
+// through it records the restart and settles the filter: the pod would act on the consumer after
+// another pod's record decided that it stands by. The row gives the clear the restart's own call
+// budget (relayRestartCallBudget) of wall time to end the restart's call.
 func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing(t *testing.T) {
-	// Not parallel: it holds the relay loop (relayLoopGate).
+	// Not parallel: it holds the relay loop (relayLoopGate), and it reads every goroutine's trace
+	// to see the restart wait inside RestartAtFloor.
 	url := testnats.URL(t)
 	link := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
@@ -416,19 +421,25 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	testwait.Receive(t, "the relay loop to read the session cache's clock in its lookup of a session", gate.held)
 	sessionID := "ses_restart_before_standby_" + id.New()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	// Every consumer API request that names the session's consumer, from any connection.
+	// Every consumer API request that names the session's consumer, from any connection, noted as
+	// reaching the server before or after the clear.
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("no consumer name for %s", sessionID)
 	}
 	watcher := testnats.Connect(t, url)
 	t.Cleanup(watcher.Close)
+	var cleared atomic.Bool
 	var callsMu sync.Mutex
-	var calls []string
+	var before, after []string
 	if _, err := watcher.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
 		if slices.Contains(strings.Split(msg.Subject, "."), name) {
 			callsMu.Lock()
-			calls = append(calls, msg.Subject)
+			if cleared.Load() {
+				after = append(after, msg.Subject)
+			} else {
+				before = append(before, msg.Subject)
+			}
 			callsMu.Unlock()
 		}
 	}); err != nil {
@@ -443,38 +454,77 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 		t.Fatalf("flush the watcher: %v", err)
 	}
 
-	conn := consumersClient.Connection()
-	link.Cut()
-	waitFor(t, "the session-consumer connection to be down", func() bool { return !conn.IsConnected() })
+	link.FreezeServerReplies()
 	type restarted struct {
 		pull    *bus.SessionPull
 		outcome relayOutcome
 	}
 	run := &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)}
-	var first restarted
-	testwait.Returns(t, "the restart of session "+sessionID+", past its term check with the link cut, to return", func() {
-		_, first.pull, first.outcome = rig.relays.restart(testwait.Context(t), run)
+	done := make(chan restarted, 1)
+	go func() {
+		_, pull, outcome := rig.relays.restart(testwait.Context(t), run)
+		done <- restarted{pull: pull, outcome: outcome}
+	}()
+	testwait.Until(t, "the restart of session "+sessionID+" to wait inside RestartAtFloor for the answer to its consumer call", func() (string, bool) {
+		callsMu.Lock()
+		sent := slices.ContainsFunc(before, func(subject string) bool { return strings.HasPrefix(subject, "$JS.API.CONSUMER.INFO.") })
+		callsMu.Unlock()
+		if !sent {
+			return "the server has no consumer call of the restart", false
+		}
+		if !restartWaitsInsideRestartAtFloor() {
+			return "no restart waits inside RestartAtFloor", false
+		}
+		return "the restart waits for the answer to its consumer call", true
 	})
+	// An act of the relays begun under the term, as the restart's calls are: the context
+	// termContext gives it.
+	act, endAct, current := rig.relays.termContext(context.Background())
+	if !current {
+		t.Fatal("termContext answered no term current before the standby decision")
+	}
+	defer endAct()
+
+	// The standby decision: the term is cleared and its context stays live. The link still holds
+	// the answer to the restart's consumer call.
+	cleared.Store(true)
+	rig.relays.setOwned(nil)
+	var first restarted
+	select {
+	case first = <-done:
+	case <-time.After(relayRestartCallBudget()):
+		t.Fatalf("the restart of session %s that passed its term check before the standby decision still waited for the answer to its consumer call %s after the decision cleared the term, the restart's own call budget: the clear did not end its call, and the restart acts on that answer once the link lets it through", sessionID, relayRestartCallBudget())
+	}
 	if first.pull != nil {
 		first.pull.Stop()
-		t.Fatal("a restart whose session-consumer link was cut started a pull")
 	}
-	if first.outcome != relayReconnected || !errors.Is(run.connLost, bus.ErrRequestLostWithConnection) {
-		t.Fatalf("the restart past its term check with the link cut answered %d with loss %v, want relayReconnected (%d) with its request's loss, unsent",
-			first.outcome, run.connLost, relayReconnected)
+	const cutOff = "session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's"
+	logs := rig.harness.logs.String()
+	if cut := linesIn(logs, cutOff, map[string]any{"session_id": sessionID}); len(cut) != 1 {
+		t.Fatalf("the restart of session %s that passed its term check before the standby decision logged %d cut-off lines while the link held the answer to its consumer call, want 1: the decision's clear did not end its call, which waits for that answer until its call budget (%s) and acts on it if it comes:\n%s", sessionID, len(cut), relayRestartCallBudget(), logs)
+	}
+	if at := run.restartedAt.Load(); at != 0 {
+		t.Fatalf("the restart that passed its term check before the standby decision recorded a restart at mark %d, want none", at)
+	}
+	if first.pull != nil {
+		t.Fatal("the restart that passed its term check before the standby decision started a pull")
+	}
+	if first.outcome != relayRetry {
+		t.Fatalf("the restart that passed its term check before the standby decision answered %d, want relayRetry (%d)", first.outcome, relayRetry)
+	}
+	testwait.Receive(t, "the context termContext gave an act before the standby decision to end at it", act.Done())
+	if termCtx.Err() != nil {
+		t.Fatal("the term's context ended, want it live: the decision clears the term and leaves the receive loop's context running")
 	}
 
-	// The standby decision: the term is cleared and its context stays live.
-	rig.relays.setOwned(nil)
 	link.Restore()
-	waitFor(t, "the session-consumer connection to reconnect", func() bool { return consumersClient.Connection().IsConnected() })
-	// The restart the relay makes once its wait has found the connection back.
-	var r restarted
-	testwait.Returns(t, "the restart of session "+sessionID+" after the reconnect to return", func() {
-		_, r.pull, r.outcome = rig.relays.restart(testwait.Context(t), run)
+	// The restart the relay makes once its retry wait is over.
+	var next restarted
+	testwait.Returns(t, "the restart of session "+sessionID+" after the standby decision to return", func() {
+		_, next.pull, next.outcome = rig.relays.restart(testwait.Context(t), run)
 	})
-	if r.pull != nil {
-		r.pull.Stop()
+	if next.pull != nil {
+		next.pull.Stop()
 	}
 	// The server hands one connection's messages on in the order it took them, so once the marker
 	// sent after the restarts returned has reached the watcher, every consumer call they sent has
@@ -484,7 +534,7 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	}
 	testwait.Receive(t, "the marker sent after the restarts returned", markers)
 	callsMu.Lock()
-	sent := slices.Clone(calls)
+	sent := slices.Clone(after)
 	callsMu.Unlock()
 	if len(sent) != 0 {
 		t.Fatalf("a restart that passed its term check before the standby decision, and the restart after it, sent the session's consumer %d calls once the decision had cleared the term, want none: %v", len(sent), sent)
@@ -492,12 +542,22 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	if at := run.restartedAt.Load(); at != 0 {
 		t.Fatalf("the restarts recorded a restart at mark %d after the standby decision, want none", at)
 	}
-	if r.pull != nil {
+	if next.pull != nil {
 		t.Fatal("the restart after the standby decision started a pull")
 	}
-	if r.outcome != relayRetry {
-		t.Fatalf("the restart after the standby decision answered %d, want relayRetry (%d)", r.outcome, relayRetry)
+	if next.outcome != relayRetry {
+		t.Fatalf("the restart after the standby decision answered %d, want relayRetry (%d)", next.outcome, relayRetry)
 	}
+}
+
+// restartWaitsInsideRestartAtFloor reports whether a goroutine of the process is in a relay
+// restart's RestartAtFloor (sessionRelays.restart), as one waiting for the answer to its consumer
+// call is.
+func restartWaitsInsideRestartAtFloor() bool {
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, ".(*SessionConsumers).RestartAtFloor(") &&
+			strings.Contains(trace, relayMethodFrame("restart"))
+	})
 }
 
 // consumerCounts reads sessionID's consumer through rig's own view of the session consumers: the
