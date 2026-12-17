@@ -2249,6 +2249,9 @@ const identifierGraphTuplesTable = "graph_tuples"
 // key is its serial seq, which no own row holds (20261109013400_graph_store.up.sql:51-60 at B
 // b8d58194).
 func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers map[string]bool) bool {
+	if row.table != "" {
+		return false
+	}
 	image := row.after
 	if image == nil {
 		image = row.before
