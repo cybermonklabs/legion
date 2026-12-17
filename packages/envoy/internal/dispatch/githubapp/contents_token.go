@@ -28,14 +28,6 @@ type scopedToken struct {
 // ErrNoChecksWrite means the installation has not granted the merge window Checks write.
 var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 
-// ErrNoContentsWrite means the installation has not granted Contents write.
-var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
-
-// RepositoryContentsWriteToken is the repository-scoped staging writer's token.
-func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
-}
-
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)
@@ -45,24 +37,6 @@ func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string
 // repository. It never enters the ordinary installation token cache.
 func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
-}
-
-// RepositoryQueueToken mints the repository-scoped token used for queue writes.
-func (c *Client) RepositoryQueueToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	id, err := c.RepositoryInstallation(ctx, owner, repo)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "pull_requests": "write"}, func(permission string) error {
-		if permission == "contents" {
-			return ErrNoContentsWrite
-		}
-		return &PullRequestsGrantError{InstallationID: id}
-	})
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
-	}
-	return token, expires, nil
 }
 
 // ScopedMintError is a repository-scoped token mint that failed once GitHub had named the

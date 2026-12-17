@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -473,7 +472,7 @@ func TestMergeBotStagingAConflictLeavesTheConflictingMember(t *testing.T) {
 func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
