@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -429,55 +427,4 @@ func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime
 		object.SetResourceVersion(fmt.Sprintf("rv-%d", t.writes.Add(1)))
 	}
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
-}
-
-// Adoption goes over the claim's connection, to the recorded process only, naming the branch of
-// the task whose working copy it is.
-func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	conn := fake.NewConn()
-	g.conns.Register(workerToken, conn)
-	loc := g.spawn(workerSpec(t))
-	id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
-	if err := g.r.AdoptWorkingCopy(g.ctx, loc, id, "legion/INFRA-1.d"); err != nil {
-		t.Fatal(err)
-	}
-	if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id || adoptions[0].Branch != "legion/INFRA-1.d" {
-		t.Fatalf("adoptions %+v, want one of %s for legion/INFRA-1.d", adoptions, id.Name)
-	}
-	if err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id, ""); err == nil {
-		t.Fatal("a stale locator's adoption was asked")
-	}
-}
-
-// The start of a next change's working copy at its branch goes over the claim's connection, to the
-// recorded process only, within the runtime's budget, and answers what the shim answered. A shim's
-// refusal comes back as that refusal, and a stale locator asks nothing.
-func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	conn := fake.NewConn()
-	g.conns.Register(workerToken, conn)
-	loc := g.spawn(workerSpec(t))
-	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
-	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
-	conn.SetStartAtBranch(answer)
-	started, err := g.r.StartAtBranch(g.ctx, loc, at)
-	if err != nil || started != answer {
-		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)
-	}
-	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != runtime.StartAtBranchTimeout {
-		t.Fatalf("starts asked %+v, want one of %+v within the runtime's budget", asked, at)
-	}
-	conn.FailStartAtBranch(fmt.Errorf("worker-stream: refused start-at-branch: %w", runtime.ErrStartAtRefused))
-	if _, err := g.r.StartAtBranch(g.ctx, loc, at); !errors.Is(err, runtime.ErrStartAtRefused) {
-		t.Fatalf("StartAtBranch the shim refused = %v, want runtime.ErrStartAtRefused", err)
-	}
-	if _, err := g.r.StartAtBranch(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), at); err == nil {
-		t.Fatal("a stale locator's start was asked")
-	}
-	if asked := conn.StartAts(); len(asked) != 2 {
-		t.Fatalf("starts asked %+v, want none for the stale locator", asked)
-	}
 }

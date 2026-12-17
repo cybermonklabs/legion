@@ -333,7 +333,7 @@ type Store interface {
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
 	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// (workflow's PhaseFinished, MergingAt, closeMerged's callers).
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
@@ -591,9 +591,8 @@ type Store interface {
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
 	// moment its start under way began where it has not reached its agent's ready, when a report
 	// first found gone the process it records and when the launch it is owed was raised, the
-	// oldest start that names the claim the outbox holds and the wake of a released pod coming
-	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
-	// an issue that the project holds no claims row of.
+	// oldest start that names the claim the outbox holds, keyed by the claim, and each claim a
+	// start the outbox holds names on such an issue that the project holds no claims row of.
 	// It is what the admission pass reads for the slots reading of the tick notice, and what the
 	// daemon's state source reads for its projection, so the two read a holder's roles through
 	// one statement. The slots are the ones the caller's transaction holds. projectToken is the
@@ -1048,10 +1047,6 @@ type Store interface {
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -1435,9 +1430,9 @@ type Store interface {
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
 	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
-	// the supervisor marks it once the shim has started the working copy there, before the task
-	// reaches the agent. It only raises the mark — a generation at or below the recorded one
+	// working copy at the issue's branch a role read (Issue.BranchStartedGeneration), its only
+	// writer: the supervisor marks it once a turn began of a task whose acknowledged prompt carried
+	// the `legion working-copy` line. It only raises the mark — a generation at or below the recorded one
 	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
 	// key with no record matches no row and writes nothing.
 	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -1613,7 +1608,7 @@ type Store interface {
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 	// issue's pod was built without the slot its claim runs in or the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch
+	// start whose role runs `legion working-copy`, by a daemon below that command's entry
 	// (pods.StartWaitsForPodSQL), one for each role, claim and task branch ("" for none) and in the
 	// order of its oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its
 	// row names, else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, and

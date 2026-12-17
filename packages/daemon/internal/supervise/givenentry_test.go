@@ -153,8 +153,7 @@ func TestAnUnconfirmedRetirementBelowTheGivenEntryLowersNothing(t *testing.T) {
 	}
 }
 
-// A delivery that carries no entry — here the resume of a cancelled idle release, which hands
-// the role no new work — leaves both numbers where they are, queued and retired alike.
+// A delivery that carries no entry leaves both numbers where they are, queued and retired alike.
 func TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

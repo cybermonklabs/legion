@@ -10,14 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A CI settlement on the pull request of a parent waiting in awaiting_children wakes no role of
+// A CI settlement on the pull request of a parent waiting in awaiting_children starts no role of
 // it and tells none, its tree's architect included (dispatch://INFRA-3320 R11): no role works the
-// parent while it waits.
-// The rig's implementer and architect are both released, as the idle rule leaves a waiting
-// parent's quiet pod, so the settlement that wakes a released implementer at work
-// (TestACISettlementWakesTheReleasedPhaseWorker) is the control: here it wakes nobody, queues no
-// start, records no resume, and the settlement's own role messages (tellChecks) go to nobody.
-func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
+// parent while it waits. The settlement that tells the implementer and the architect of an issue
+// at work (TestASettlementMovesNothingAndTellsTheThreeRoles) is the control: here it queues no
+// start, and the settlement's own role messages (tellChecks) go to nobody.
+func TestASettlementOnAWaitingParentStartsNoRoleAndTellsNone(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	waited := wakeAt.Add(-time.Hour)
@@ -31,9 +29,6 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 		t.Fatalf("supervise start rows after a settlement on a waiting parent = %+v, want none", starts)
-	}
-	if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
-		t.Fatalf("pod resumes after a settlement on a waiting parent = %v, want none", resumes)
 	}
 	if told := roleMessageTokens(t, rig.pool); len(told) != 0 {
 		t.Fatalf("role messages after a settlement on a waiting parent = %v, want none: no role of it, and not its architect, is told", told)

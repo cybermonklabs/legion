@@ -172,7 +172,6 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 			{name: "its architect failed", state: supervise.StateFailed, starts: 1},
 			{name: "its architect ready", state: supervise.StateReady},
 			{name: "its architect suspended with it", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-			{name: "its architect released by the idle rule", state: supervise.StateSuspended, by: supervise.SuspendedByReleased},
 			{name: "its architect retired", state: supervise.StateRetired},
 			{name: "its architect never started"},
 		} {

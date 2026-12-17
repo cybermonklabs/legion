@@ -286,7 +286,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // every cause: the merger's retry in merging, the implementer's next start in its retro, or an
 // operator's retry of either. The held workers stay held meanwhile, since the merge stays owed.
 // Each launch is told the ask once. While a row of the ask is still queued the ready sends nothing
-// and leaves the ask to that row - the row that woke a released role among them, whose wake is
+// and leaves the ask to that row - the row that woke a stopped role among them, whose wake is
 // that launch, and the row the move into merging sent the merger at the launch before it
 // (askMergerAtEntry) - and the row's end, delivered or not, settles under the fact lock with the
 // claim's launch read again (MergeForwardAskEnded): it records the launch the row reached, so the
@@ -343,7 +343,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // a claim write still owed - the row waits for the later launch's session and is credited to the
 // launch it reaches. A claim the store holds failed or retired, and one it holds none of, read as
 // launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
-// of the next launch asks; a released claim reads as its launch, and the row wakes it.
+// of the next launch asks; a stopped claim reads as its launch, and the row wakes it.
 //
 // As with every row of a merge-forward ask (the daemon's deliverHeld), a launch may be told
 // twice, never zero times. For example, where the launch read before the publish is behind a
@@ -386,7 +386,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // the head owed to another role keeps waiting (heldWorker), by the rule that holds a worker a move
 // or a retry starts (holdStartedWorker). Its callers are every other way the daemon brings a worker
 // back to its phase's work: the ready of each launch of the worker's claim (claimReady), which the
-// daemon makes on its own - a process that died and is relaunched within its budgets, a released
+// daemon makes on its own - a process that died and is relaunched within its budgets, a stopped
 // pod a message wakes, a session the runtime cannot resume and replaces with a fresh one in the
 // same launch (supervise's startFresh) - and whose fresh session holds none of its predecessor's
 // messages, the hold among them; the silence repair's send of the work to a worker up between
@@ -1239,7 +1239,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // other state the message would tell its role of work nobody wants any more. The roles of a tree
 // that lingers are suspended. A role the deployment no longer defines is one a restart dropped
 // after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
-// (stopLostRoles), and a delivery would wake its released claim, whose launch then fails for want
+// (stopLostRoles), and a delivery would wake its stopped claim, whose launch then fails for want
 // of the role. The workflow drops the ask on a move into the task's implementation step or
 // awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends

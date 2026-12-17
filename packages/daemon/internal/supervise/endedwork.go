@@ -414,20 +414,15 @@ const (
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
 
-// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
-var (
-	endSuspendedByController = endSuspended(SuspendedByController)
-	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
-)
-
 // keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
-// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
-// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
-// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
-// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
-// claim's next let-out or ready agent ends it (Machine.letGo).
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped). A
+// fresh session's suspension keeps one too, by its request rather than its cause
+// (RequestSuspend.KeepsWakePlace, suspendedFor). Any other end — a daemon's park or close, a pause,
+// a retirement — keeps no position of its own: the waiting launch gives its place up, and a
+// position an earlier stop kept stays as it stands unless the pacer let out a place it returned,
+// which spends it, or the claim's next let-out or ready agent ends it (Machine.letGo).
 func keepsWakePlace(cause string) bool {
-	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+	return cause == endStopped
 }
 
 // stopsFirst is whether a launch that lets the claim's process go under cause stops that process

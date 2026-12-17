@@ -567,7 +567,7 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 
 	// The operator suspends the claim while its refresh waits: the stop lets the process go, and
 	// the wake parked over that process goes with it (the table's suspend row, suspendNow, letGo).
-	h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByDaemon})
 
 	h.wantState(StateSuspended)
 	h.wantStarts(h.token, 1)
@@ -605,7 +605,7 @@ func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:42", Row: 42, Generation: 7})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByOperator}); !suspensionHeld(err) {
+	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByDaemon}); !suspensionHeld(err) {
 		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
 	}
 

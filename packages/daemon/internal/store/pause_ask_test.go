@@ -248,39 +248,3 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 		t.Fatalf("the queued claim's stops ended stopped owing nothing = %d, want 1", got)
 	}
 }
-
-// A pause's stop refuses a backstop for another role or claim and writes nothing.
-func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	seedPauseClaims(t, st)
-	pause, stops := pauseLegion(t, st, pausedAt)
-	implementer := stops[0]
-
-	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		token claim.Token
-	}{
-		{"another role", claim.RoleTester, implementer.Claim},
-		{"another claim of the same role", implementer.Role, "legion-legion-legion-208-implementer-2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: tc.token, Role: tc.role,
-						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
-				return err
-			})
-			wantRefusedRow(t, err, supervise.RulePauseStop)
-		})
-	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,
-		string(implementer.Claim)); got != 0 {
-		t.Fatalf("the implementer's stops recorded by the refused record = %d, want none", got)
-	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_pod_holds`) + pauseCount(t, st, `select count(*) from pod_wake_backstops`); got != 0 {
-		t.Fatalf("holds and backstops written by the refused record = %d, want none", got)
-	}
-}

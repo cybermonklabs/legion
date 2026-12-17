@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -262,69 +261,6 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 			if line := settledChecks(pr); strings.Contains(line, "failure") {
 				t.Fatalf("after settlement %d the CI line reads %q, want no failed status in it", i+1, line)
 			}
-		}
-	}
-}
-
-// The task of a role that a settlement wakes names each commit status the settlement names failed,
-// in context order, after each of the three texts it gives today: the failed check runs, the
-// cancelled ones, and, where neither, that the head passed every check run. A settlement whose list
-// the daemon could not read names the failed statuses the pull request keeps for the head, which
-// applying it leaves as they are, rather than telling the role the head passed every check. A
-// settlement that names no failed status gives today's text, "passed every check" included.
-func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
-	t.Parallel()
-	checks := func(failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
-		fact := settlement("head1", failing...)
-		fact.Cancelled, fact.Statuses = cancelled, statuses
-		return fact
-	}
-	for _, shape := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
-	}{
-		{"a failed check run", checks([]string{"build"}, nil, status("deploy", "success", 1), status("ci", "failure", 1)),
-			"head1 failed build; failed commit status ci"},
-		{"a cancelled check run", checks(nil, []string{"build"}, status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1)),
-			"head1 had build cancelled; failed commit statuses ci/untested-draft, sched-suite"},
-		{"no failed check run", checks(nil, nil, status("ci/untested-draft", "failure", 1)),
-			"head1 passed every check run; failed commit status ci/untested-draft"},
-	} {
-		t.Run(shape.name, func(t *testing.T) {
-			if got := settlementDetail(shape.fact); got != shape.detail {
-				t.Fatalf("settlementDetail = %q, want %q", got, shape.detail)
-			}
-			rig := newWakeRig(t)
-			rig.apply("settled", shape.fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "The wake is a CI settlement on your pull request's head: "+shape.detail)
-		})
-	}
-	t.Run("a list the daemon could not read", func(t *testing.T) {
-		rig := newWakeRig(t)
-		seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}, Cancelled: []string{},
-			CheckedHead: "head1", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
-			Generation: 1, Snapshot: "head1-snapshot",
-			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, "head1"), keptStatus("deploy", "success", 1, "head1")}})
-		unread := checks(nil, nil)
-		unread.Generation, unread.Snapshot, unread.StatusesUnread = 2, "head1-2", true
-		rig.apply("settled", unread)
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks,
-			"The wake is a CI settlement on your pull request's head: head1 passed every check run; failed commit status ci")
-	})
-	for _, today := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
-	}{
-		{"no failed status", checks(nil, nil, status("deploy", "success", 1)), "head1 passed every check"},
-		{"no status", checks(nil, nil), "head1 passed every check"},
-		{"a failed check run and no failed status", checks([]string{"build"}, nil, status("deploy", "success", 1)), "head1 failed build"},
-		{"a cancelled check run and no status", checks(nil, []string{"build"}), "head1 had build cancelled"},
-	} {
-		if got := settlementDetail(today.fact); got != today.detail {
-			t.Errorf("%s: settlementDetail = %q, want today's %q", today.name, got, today.detail)
 		}
 	}
 }

@@ -19,7 +19,7 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	for name, sent := range map[string]Frame{
 		"the request": WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000},
 		"a request with every merged head the wire carries": WorkspaceWork{
-			ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: mergedHeads,
+			ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, MergedHeads: mergedHeads,
 		},
 		"a reading with work": WorkspaceWorkResult{
 			ID: "read-1", OK: true, Head: strings.Repeat("a", 40), Changed: true, Commits: commits, Count: 270,
@@ -66,7 +66,6 @@ type olderWorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	AllHeads  bool   `json:"allHeads,omitempty"`
 }
 
 func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
@@ -75,9 +74,10 @@ func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
 // cross both ways. A request that carries them decodes, through the frame decoder's own body, into
 // the frame a shim or launcher built before the field reads, whole but for the heads; a request
 // with none puts nothing new on the wire. A line from a daemon built before the field decodes into
-// the frame with no head, which validates.
+// the frame with no head, which validates, and the all-heads member such a daemon could send is
+// read as nothing.
 func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *testing.T) {
-	sent := WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}}
+	sent := WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, MergedHeads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}}
 	line, err := json.Marshal(sent)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	if err != nil {
 		t.Fatalf("a shim built before mergedHeads cannot decode %s: %v", line, err)
 	}
-	if want := (olderWorkspaceWork{ID: sent.ID, Issue: sent.Issue, TimeoutMs: sent.TimeoutMs, AllHeads: sent.AllHeads}); older != want {
+	if want := (olderWorkspaceWork{ID: sent.ID, Issue: sent.Issue, TimeoutMs: sent.TimeoutMs}); older != want {
 		t.Fatalf("a shim built before mergedHeads decodes %s as %#v, want %#v", line, older, want)
 	}
 
@@ -103,7 +103,7 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (WorkspaceWork{ID: "read-3", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true}); !reflect.DeepEqual(got, want) {
+	if want := (WorkspaceWork{ID: "read-3", Issue: "INFRA-945", TimeoutMs: 30_000}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a line from a daemon built before mergedHeads decodes as %#v, want %#v", got, want)
 	}
 	if err := got.(WorkspaceWork).Validate(); err != nil {

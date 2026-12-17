@@ -240,7 +240,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the daemon drains it", By: SuspendedByDaemon})
 
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.
@@ -401,7 +401,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
-	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
 	h.wantStarts(pulledToken, 1)
 	ran := h.ranLineOf(pulledToken)
 	wantTime(t, ran, "dueAtJoin", pulledDue)
@@ -446,11 +446,8 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //     the write: the section ends by building the machine again over the claim's row, which holds
 //     no wake. The section decides no event, and the cause is its name, EntryGiven.
 //
-// The negative control is the drop line written only where the daemon was told the launch waits
-// (Machine.queueTold): the turn tells the daemon the wait ended before the pause's
-// gate holds the launch, and a refused park ends its decision before the daemon is told of the
-// wait, so neither writes a drop line. A record of the join that the second join overwrites
-// writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
+// The negative controls: a record of the join that the second join overwrites writes no drop line
+// for the first, and a cause named by the Go type of the event in flight (fmt's %T) names
 // supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
 func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	t.Parallel()
@@ -592,7 +589,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
 	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
 	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
-	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
+	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: AskedByOperator})
 	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
 	forgot.Wait()
 	ranOnce(forgotToken, forgotJoin)

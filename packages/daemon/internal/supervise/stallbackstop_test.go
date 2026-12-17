@@ -244,7 +244,7 @@ func TestTheBackstopWithAHeldSuspensionSuspendsTheClaim(t *testing.T) {
 	h.workingOnATask("implement the plan")
 	last := h.clock.Now()
 	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	h.advance(backstopBound + time.Minute)
@@ -344,7 +344,7 @@ func TestTheBackstopReportsASuspendedEndAsSuspended(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
 	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	loc := h.locator()
@@ -574,7 +574,7 @@ func podBackstopReports(t *testing.T) (*harness, *[]StallBackstopStop, time.Time
 	h.start(c)
 	last, swept := stalledSweep(h)
 	loading := h.podRole(claim.RoleArchitect, StateSuspended)
-	h.mustPostTo(loading.m, RequestResume{Claim: loading.token, By: SuspendedByOperator})
+	h.mustPostTo(loading.m, RequestResume{Claim: loading.token, By: AskedByOperator})
 	h.wantStarts(loading.token, 1)
 	return h, stops, last, swept, loading
 }
@@ -631,7 +631,7 @@ func TestTheBackstopTellsTheOwnerOfASuspendedEndWhoseWriteFailed(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
 	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	loc := h.locator()
@@ -718,7 +718,7 @@ func TestEveryProcessEndTellsItsOwnerExactlyOnce(t *testing.T) {
 		EndSuspended: func(t *testing.T) []StallBackstopStop {
 			h, stops := backstopReports(t)
 			h.workingOnATask("implement the plan")
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 			}
 			last := h.clock.Now().Add(-backstopBound - time.Minute)

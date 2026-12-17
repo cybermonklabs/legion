@@ -321,9 +321,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
 		}
-		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
-			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
-		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
 				return fmt.Errorf("only a supervise start with a task names the decisions it kept")
@@ -764,18 +761,18 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false
 	}
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
-// vocabulary a start's WakeKind is held to.
+// validWakeKind says whether kind is one of the pods wake kinds, the one vocabulary a start's
+// WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakePause,
 		pods.WakeWaitTime:
 		return true
 	default:

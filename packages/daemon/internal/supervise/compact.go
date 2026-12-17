@@ -68,9 +68,8 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 // a turn gives the claim back itself. A claim whose death the daemon relaunches is sent the owed
 // task when its agent is ready again (sendPending). An agent whose death failed its claim runs
 // again only on a retry, the workflow's or one the operator or the controller asks (retry,
-// askedRetry), and an agent a held suspension stopped runs again only on a resume that may lift
-// it: the operator's lifts every one, and the controller's every one but the operator's own
-// (Claim.HeldAgainst). The task waits for that.
+// askedRetry), and an agent a held suspension stopped runs again on a resume. The task waits for
+// that.
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
 // ErrCompactSuspended is a compaction whose end found a suspension held over the claim: one
@@ -82,15 +81,9 @@ var ErrCompactProcessGone = errors.New("the claim lost its process while its ses
 // compaction and the hold runs at that turn's end instead (compactEnded). Either way the task
 // the claim owes was not sent.
 //
-// What becomes of that task is the hold's own, and settle is what decides it. A suspension by
-// a source whose resume restarts this same agent in the same phase — one that holds, and a
-// release — keeps the task through the suspension, and it goes when the agent runs
-// again (SuspendSource.RetiresPhaseTask, settle). The daemon's own suspension ends the
-// claim's phase, so settle retires the task queued for that phase with it and nothing sends
-// it; the claim's next phase brings a task of its own. A hold of the daemon's that a start
-// drops before it runs is neither: the claim runs on, and the turn this answer left it
-// working for ends as any other turn does and sends the task (StartedBy, dropHeld,
-// turnEnded).
+// A suspension retires a task queued for a phase; a task of no phase remains owed (settle).
+// A hold dropped by a start leaves the claim running, and the turn this answer left it working
+// for ends as any other turn does and sends the task (StartedBy, dropHeld, turnEnded).
 //
 // It is the end's answer rather than a failure of it, as ErrSuspendHeld is the answer of a
 // suspension the machine holds: nothing of the claim is left half written, and the caller is
@@ -132,11 +125,8 @@ type compacting struct {
 // three steps: the claim is taken under the lock (RequestCompact), Oh My Pi is asked with no lock
 // held, and the claim is given back under the lock (CompactEnded).
 //
-// While it runs the claim is working, which is the daemon's one record of a busy agent: the
-// ladder's re-send waits, a newer task waits, a second compaction and a fresh session are
-// refused, and the idle release does not take the pod — each because the site that decides it
-// already asks whether the claim is working, and none of them has learned a second word for busy
-// (compactStart).
+// While it runs the claim is working, which is the daemon's record of a busy agent: the ladder's
+// re-send and a newer task wait, and a second compaction and a fresh session are refused.
 //
 // Nil is a session shortened and the claim given back. A handoff Oh My Pi refused — one asked
 // for in a turn, a session with nothing to hand off, a model call that failed — carries its
@@ -497,8 +487,8 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 
 // compactEnded gives the claim back once Oh My Pi has answered, or once the wait for it ran out.
 // It is turnEnded's shape, for the same reason: the claim was working, nothing of it is working
-// now, and what was held for that is owed now — the suspension an operator asked for while the
-// compaction ran, and the task the claim owes, which goes again whether the compaction ran or was
+// now, and what was held for that is owed now — a suspension asked for while the compaction ran,
+// and the task the claim owes, which goes again whether the compaction ran or was
 // refused (dispatch://INFRA-956 R3). A claim that owes none is sent nothing.
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, so the notice

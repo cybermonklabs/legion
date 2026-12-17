@@ -315,8 +315,8 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	stopped := func(t *testing.T, h *harness, stops *stopTransaction, starts int) {
 		t.Helper()
 		h.wantState(StateSuspended)
-		if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("the claim is suspended by %q, want released", by)
+		if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+			t.Fatalf("the claim is suspended by %q, want the daemon's suspension", by)
 		}
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: false}, landed: true})
 		h.advance(testProbe)
@@ -354,8 +354,7 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 
 // A task a false death took back goes to the process a read found running behind the one
 // sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
-// runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
+// runs it to its result, the process is let go or the task retires. The mark names the task's
 // id, which the task keeps: a provider error that ends the turn of the task sent again takes the
 // task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
 // and a send that rewrites the task for news of the approved design the record no longer reads as
@@ -900,7 +899,7 @@ func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 	h.runs(second)
 	dead := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
 	h.wantStarts(first.token, 1)
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
 	// parked is whether the second's machine holds a start parked at the gate.

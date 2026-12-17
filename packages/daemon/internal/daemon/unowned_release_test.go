@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -90,70 +89,6 @@ func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 		t.Fatalf("no stored claim for %s", token)
 	}
 	return c
-}
-
-// awaitedWake leaves the issue what an earlier release of its pod left behind: the backstop that
-// release armed for the pod's phase worker, still open, and the mark of a wake that pod has
-// already taken. Both belong to that release and to the pod it took.
-func (r *idleRig) awaitedWake(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
-		t.Fatalf("arm the earlier release's backstop: %v", err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
-		values (0, 'legion', $1, 'implementer', $3, $2, now())`,
-		r.issue.Key, pods.WakeChecks, string(r.token)); err != nil {
-		t.Fatalf("seed the open resume the earlier release's wake left: %v", err)
-	}
-}
-
-// podWakes is every open backstop of the issue and every resume no first turn has stamped and
-// nothing has closed, each as one line, so a test can compare what a release found with what it
-// left. A teardown that armed a backstop would have cancelled the open ones of the issue first
-// (outbox.armBackstops), and the open resume is what tells the daemon a pod is already coming
-// back for that role (migration 20261105183200, one open resume per role).
-func (r *idleRig) podWakes(t *testing.T) []string {
-	t.Helper()
-	ctx := context.Background()
-	var lines []string
-	backstops, err := r.pool.Query(ctx, `select id, role, fired from pod_wake_backstops
-		where issue = $1 order by id`, r.issue.Key)
-	if err != nil {
-		t.Fatalf("read the pod's backstops: %v", err)
-	}
-	for backstops.Next() {
-		var id int64
-		var role string
-		var fired bool
-		if err := backstops.Scan(&id, &role, &fired); err != nil {
-			backstops.Close()
-			t.Fatalf("read the pod's backstops: %v", err)
-		}
-		lines = append(lines, fmt.Sprintf("backstop:%d:%s:fired=%t", id, role, fired))
-	}
-	backstops.Close()
-	if err := backstops.Err(); err != nil {
-		t.Fatalf("read the pod's backstops: %v", err)
-	}
-	resumes, err := r.pool.Query(ctx, `select role, kind from pod_resumes
-		where issue = $1 and first_turn_at is null and closed_at is null order by role, kind`, r.issue.Key)
-	if err != nil {
-		t.Fatalf("read the pod's open resumes: %v", err)
-	}
-	defer resumes.Close()
-	for resumes.Next() {
-		var role, kind string
-		if err := resumes.Scan(&role, &kind); err != nil {
-			t.Fatalf("read the pod's open resumes: %v", err)
-		}
-		lines = append(lines, fmt.Sprintf("resume:%s:%s", role, kind))
-	}
-	if err := resumes.Err(); err != nil {
-		t.Fatalf("read the pod's open resumes: %v", err)
-	}
-	return lines
 }
 
 // closedIssuesWithStoppedClaims seeds count issues of the project as a deployment's finished ones
@@ -321,39 +256,6 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 			t.Fatalf("holds = %+v, want the one %s", holds, workflow.IdleHoldUnownedClaimProcess)
 		}
 	})
-
-	t.Run("the pod holding a claim an earlier release left released", func(t *testing.T) {
-		rig := newIdleRig(t)
-		architect := rig.releasedArchitect(t)
-		rig.stoppedImplementer(t, false)
-		// What that earlier release left owed: the backstop it armed over the pod it took, and
-		// the open resume of the wake that pod is already coming back for. This teardown arms no
-		// backstop of its own, which is the one act of the idle release it must not make — arming
-		// cancels the issue's open backstops first, and the pod this teardown deletes is not the
-		// pod that released claim is waiting to come back to.
-		rig.awaitedWake(t)
-		owed := rig.podWakes(t)
-		if len(owed) != 2 {
-			t.Fatalf("the pod was left owing %v, want the earlier release's backstop and open resume", owed)
-		}
-
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: the released architect is already stopped", got)
-		}
-
-		rig.drain(t)
-
-		if _, suspended := rig.rt.reads(); suspended != 1 {
-			t.Fatalf("Sandbox teardowns = %d, want the one this release is made of", suspended)
-		}
-		if got := rig.podWakes(t); !slices.Equal(got, owed) {
-			t.Fatalf("the pod's wakes after the release = %v, want the earlier release's %v left as they were", got, owed)
-		}
-		if got := architect.Claim(); !got.Released() {
-			t.Fatalf("the architect = %s by %s, want the release that touched no claim to have left it released",
-				got.State, got.SuspendedBy)
-		}
-	})
 }
 
 // The quiet period is the last conjunct of the rule, and it reads the newest write of any claim
@@ -361,15 +263,15 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 // this rule is not yet entitled to, and the pass neither releases it nor records a hold of it,
 // since nothing was kept — it is simply not this rule's pod yet.
 //
-// The four rows run on one rig, and in this order because the last of them writes the release's
-// mark: a mark standing is a state no later row could read around, so the three readings that
+// The three rows run on one rig, and in this order because the last of them writes the release's
+// mark: a mark standing is a state no later row could read around, so the two readings that
 // keep the pod come first and the release that takes it is last.
 func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
-	rig.releasedArchitect(t)
+	rig.suspendedArchitect(t)
 	architect := mustClaimToken(t, rig.issue.Key, claim.RoleArchitect)
 
 	quiet := func(t *testing.T, why string, act func()) {
@@ -400,27 +302,6 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 		if holds := rig.records(t).Holds; len(holds) != 0 {
 			t.Fatalf("holds = %+v, want none: a pod inside the period is not one this rule kept", holds)
 		}
-	})
-
-	t.Run("release is off", func(t *testing.T) {
-		rig.wrote(t, rig.token, 11)
-		rig.wrote(t, architect, 11)
-		// `idle_minutes: 0` is how a deployment turns release off, and one period carries both
-		// rules: the tick runs no ticker at all, so neither pass ever decides this pod, which the
-		// row below shows the rule would otherwise release.
-		period := rig.w.idlePeriod
-		rig.w.idlePeriod = 0
-		defer func() { rig.w.idlePeriod = period }()
-
-		quiet(t, "release is off", func() {
-			done := make(chan struct{})
-			go func() { defer close(done); rig.w.tickIdle(ctx) }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("tickIdle kept running with release off")
-			}
-		})
 	})
 
 	t.Run("the whole pod has been quiet for the period", func(t *testing.T) {
@@ -892,7 +773,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 
 	t.Run("a release that stopped after its Secret deletes and before its record", func(t *testing.T) {
 		rig, writes, rt, name := overKeptSandbox(t)
-		pausedUnusedPod(t, rig)
 		writes.refuseRecords(1)
 		releasesOnce(t, rig, "the kept Sandbox runs and owns its Secrets")
 		// The runner's clock stands still, so the row that the refusal returns to the outbox
@@ -903,9 +783,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		rig.drain(t)
 		if !rig.marked(t) {
 			t.Fatal("the release whose record was refused finished, want its row to run again")
-		}
-		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
-			t.Fatalf("the failed teardown ended its pause hold %q", end)
 		}
 		stopped := writes.since(from)
 		if refused := slices.IndexFunc(stopped, func(w apiWrite) bool { return w.setsRecord(name) && w.status == http.StatusForbidden }); refused < 0 {
@@ -930,9 +807,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		recordedAfterDeletes(t, writes.since(from), name, http.StatusNotFound)
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
-		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "deleted" {
-			t.Fatalf("the retried teardown ended its pause hold %q, want deleted", end)
-		}
 		writes.api.requireServed(t)
 	})
 }

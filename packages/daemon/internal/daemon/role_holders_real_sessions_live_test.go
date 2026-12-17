@@ -118,23 +118,20 @@ func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	case "":
 		r.step("7-a-row-of-an-old-kind-queued-before-the-boot-runs", r.oldKindRow)
 		r.step("1-the-try-each-running-role-is-listed", r.try)
-		r.step("1b-a-suspended-role-leaves-the-list", r.endBySuspend)
 		r.step("1c-a-stopped-role-leaves-the-list", r.endByStop)
 		r.step("1d-a-role-the-daemon-starts-is-listed", r.daemonStartedRole)
 		r.step("5c-the-enqueue-fails-at-the-boot-ready", r.enqueueFailsAtReady)
 		r.step("5a-dispatch-is-down-when-a-claim-starts", r.dispatchDownAtStart)
-		r.step("4-a-burst-ready-suspend-resume-ready-on-one-issue", r.burst)
+		r.step("4-a-burst-ready-stop-retry-ready-on-one-issue", r.burst)
 		r.step("5e-the-fleet-readies-at-once", r.bulkReady)
 		r.step("5d-the-daemon-stops-between-an-end-and-its-publication-and-5e-the-restart", r.stopBetweenEndAndPublication)
 	case "owed":
-		r.step("r3-1c-an-end-whose-write-the-daemon-owes-suspend", func() { r.refusedEndOwed(r.bulk[4], "suspend") })
 		r.step("r3-1d-an-end-whose-write-the-daemon-owes-stop", func() { r.refusedEndOwed(r.bulk[5], "stop") })
 	case "r4":
 		r.step("r4-4a-the-daemon-stops-after-the-commit-before-the-put", func() { r.stopBeforePut(r.bulk[0]) })
 		r.step("r4-4b-the-store-refuses-the-outbox-insert", func() { r.refusedQueue(r.bulk[1]) })
 		r.step("r4-c-a-deleted-row-the-boot-publishes", func() { r.deletedRowBoot(r.bulk[2]) })
 	case "landed":
-		r.step("r3-1-an-end-whose-first-write-the-store-refused-suspend", func() { r.refusedEnd(r.bulk[0], "suspend") })
 		r.step("r3-1b-an-end-whose-first-write-the-store-refused-stop", func() { r.refusedEnd(r.bulk[1], "stop") })
 		r.step("r3-2-a-registration-and-a-fresh-session-relaunch", func() { r.freshRelaunch(r.bulk[2]) })
 		r.step("r3-2b-a-same-session-relaunch", func() { r.sameSessionRelaunch(r.bulk[3]) })
@@ -1061,16 +1058,6 @@ func (r *rhrRun) try() {
 	r.note("curl-equivalent: GET %s/api/v1/issues/%s/role-holders -> %s", r.dispatch.base, r.t1, body)
 }
 
-func (r *rhrRun) endBySuspend() {
-	token := r.token(r.t1, claim.RoleImplementer)
-	r.settled(token)
-	session := r.claim(token).Session
-	r.operator(token, "suspend")
-	r.waitState(token, "suspended")
-	r.converge(r.t1, 90*time.Second)
-	r.check(!rhrNames(r.listed(r.t1), session), "the suspended session %s is still listed on %s", session, r.t1)
-}
-
 func (r *rhrRun) endByStop() {
 	token := r.token(r.t1, claim.RoleTester)
 	r.settled(token)
@@ -1190,27 +1177,27 @@ func (r *rhrRun) dispatchDownAtStart() {
 	}
 }
 
-// Item 4: a ready, a suspension, a resume and the next ready of one issue; after each the set
-// Dispatch holds is the live set. The suspension ends the real process, and the resume starts Oh
-// My Pi again over the session it kept.
+// Item 4: a ready, a stop, a retry and the next ready of one issue; after each the set Dispatch
+// holds is the live set. The stop ends the real process, and the retry starts Oh My Pi again over
+// the session it kept.
 func (r *rhrRun) burst() {
 	held := r.up(claim.RolePlanner, r.x)
 	r.idle(held.Token)
 	r.converge(r.x, 90*time.Second)
 	pid := held.Locator.Label()
-	r.operator(held.Token, "suspend")
-	r.waitState(held.Token, "suspended")
-	r.note("suspended; the process %s is gone: %v", pid, r.claim(held.Token).Locator == nil || r.claim(held.Token).Locator.Label() != pid)
+	r.operator(held.Token, "stop")
+	r.waitState(held.Token, "retired")
+	r.note("stopped; the process %s is gone: %v", pid, r.claim(held.Token).Locator == nil || r.claim(held.Token).Locator.Label() != pid)
 	r.converge(r.x, 90*time.Second)
 	before := r.newestGeneration(held.Token)
 	mark := r.daemon.count()
-	r.operator(held.Token, "resume")
+	r.operator(held.Token, "retry")
 	if _, ok := r.launchedFrom(held.Token, before+1, 2*time.Minute); !ok {
-		r.t.Fatalf("the resume started no generation %d of %s's planner", before+1, r.x)
+		r.t.Fatalf("the retry started no generation %d of %s's planner", before+1, r.x)
 	}
 	registered := r.registeredAfter(held.Token, mark, paneReady)
-	r.note("the resumed pane registered as session %v (the session before the suspension: %s)", registered.Attrs["session"], held.Session)
-	r.check(registered.Attrs["session"] == held.Session, "the resumed planner of %s registered as %v, not the session it kept, %s", r.x, registered.Attrs["session"], held.Session)
+	r.note("the retried pane registered as session %v (the session before the stop: %s)", registered.Attrs["session"], held.Session)
+	r.check(registered.Attrs["session"] == held.Session, "the retried planner of %s registered as %v, not the session it kept, %s", r.x, registered.Attrs["session"], held.Session)
 	r.awaitReady(held.Token)
 	r.converge(r.x, 90*time.Second)
 }
@@ -1251,8 +1238,8 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.converge(r.z, 90*time.Second)
 
 	r.refuseRolePublications()
-	status, answer := r.operatorStatus(y.Token, "suspend", nil)
-	r.note("operator suspend of %s with the store refusing the queue: %d %.220s", y.Token, status, answer)
+	status, answer := r.operatorStatus(y.Token, "stop", nil)
+	r.note("operator stop of %s with the store refusing the queue: %d %.220s", y.Token, status, answer)
 	time.Sleep(3 * time.Second)
 	ys, _ := r.storedState(y.Token)
 	r.note("3 s later the store holds %s for %s; the daemon's machine shows %s", ys, y.Token, r.claim(y.Token).State)
@@ -1265,14 +1252,14 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.note("Dispatch lists %v on %s; the daemon's live set is %v", got, r.y, r.live(r.y))
 	oldToken := r.token(r.bulk[0], claim.RolePlanner)
 	r.idle(oldToken)
-	status, answer = r.operatorStatus(oldToken, "suspend", nil)
-	r.note("operator suspend of %s with the store refusing the queue: %d %.160s", oldToken, status, answer)
+	status, answer = r.operatorStatus(oldToken, "stop", nil)
+	r.note("operator stop of %s with the store refusing the queue: %d %.160s", oldToken, status, answer)
 	time.Sleep(3 * time.Second)
 	r.allowRolePublications()
 
 	r.dispatch.stop()
-	r.operator(z.Token, "suspend")
-	r.waitState(z.Token, "suspended")
+	r.operator(z.Token, "stop")
+	r.waitState(z.Token, "retired")
 	time.Sleep(3 * time.Second)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.z)
 	r.note("with Dispatch down, %s's publication row is queued: %d row(s)", r.z, rows)
@@ -1516,16 +1503,16 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	refusal := &rhrFault{name: "503", status: http.StatusServiceUnavailable}
 	r.setFault(refusal)
 	start := time.Now()
-	status, _ := r.operatorStatus(c.Token, "suspend", nil)
-	r.waitState(c.Token, "suspended")
+	status, _ := r.operatorStatus(c.Token, "stop", nil)
+	r.waitState(c.Token, "retired")
 	time.Sleep(2 * time.Second)
 	refused := r.holdsWithin(10*time.Second, func() bool {
 		return slices.ContainsFunc(r.putsOf(issue, start), func(p rhrPut) bool { return p.fault == refusal })
 	})
 	stored, _ := r.storedState(c.Token)
-	r.note("operator suspend while Dispatch answers 503: %d; the store holds %s; %s; the pane's process %s", status, stored, r.rowLease(issue), r.processOf(c.Token))
-	r.notePuts(issue, start, "PUTs from the suspend on, before the daemon stops")
-	r.check(refused, "%s: no role-holder PUT reached the proxy and was answered by this step's 503 fault in the 12 s after the suspension, so the daemon would stop with no publication refused", issue)
+	r.note("operator stop while Dispatch answers 503: %d; the store holds %s; %s; the pane's process %s", status, stored, r.rowLease(issue), r.processOf(c.Token))
+	r.notePuts(issue, start, "PUTs from the stop on, before the daemon stops")
+	r.check(refused, "%s: no role-holder PUT reached the proxy and was answered by this step's 503 fault in the 12 s after the stop, so the daemon would stop with no publication refused", issue)
 	r.d.stop()
 	r.exec(`delete from outbox where kind = 'role_holders_publish'`)
 	r.note("the daemon stopped; delete from outbox where kind = 'role_holders_publish' (the rollback section's statement); rows of the issue now %d",
@@ -1535,7 +1522,7 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	took, ok := r.gone(issue, c.Session, 90*time.Second)
 	r.note("booted again; %s after the boot Dispatch lists %v; the daemon's live set %v", took.Round(time.Millisecond), r.listed(issue), r.live(issue))
 	r.notePuts(issue, booted, "PUTs after the boot")
-	r.check(ok, "%s: 90 s after the restart Dispatch still lists the suspended session %s, whose row was deleted", issue, c.Session)
+	r.check(ok, "%s: 90 s after the restart Dispatch still lists the stopped session %s, whose row was deleted", issue, c.Session)
 }
 
 // ---- mode landed -------------------------------------------------------------------------------------
@@ -1609,43 +1596,43 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	}
 }
 
-// A relaunch in the same session: a suspension ends the real process, and a resume starts Oh My Pi
-// again over the session it kept, which registers again. After the suspension Dispatch's set names
-// the session no more. The resumed process's start is then held at the runtime, so no registration
+// A relaunch in the same session: a stop ends the real process, and a retry starts Oh My Pi again
+// over the session it kept, which registers again. After the stop Dispatch's set names the session
+// no more. The retried process's start is then held at the runtime, so no registration
 // can be made: a claim launched again over the session it kept holds its role through the launch
 // (supervise.HoldsRole), so while the start is held the set names the session again, with nothing
 // registered. Once the start is let go, the pane registers and readies, and the set is the live set.
 func (r *rhrRun) sameSessionRelaunch(issue string) {
 	c := r.idleUp(issue)
 	start := time.Now()
-	r.operator(c.Token, "suspend")
-	r.waitState(c.Token, "suspended")
+	r.operator(c.Token, "stop")
+	r.waitState(c.Token, "retired")
 	r.converge(issue, 30*time.Second)
-	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the suspension Dispatch still lists the session %s", issue, c.Session)
+	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the stop Dispatch still lists the session %s", issue, c.Session)
 	before := r.newestGeneration(c.Token)
 	r.gate.hold(c.Token)
 	answered := make(chan string, 1)
 	go func() {
-		status, body := r.operatorStatusLong(c.Token, "resume")
+		status, body := r.operatorStatusLong(c.Token, "retry")
 		answered <- fmt.Sprintf("%d %.200s", status, body)
 	}()
 	want := []rhrPair{{string(claim.RolePlanner), c.Session}}
 	listed := r.holdsWithin(15*time.Second, func() bool { return slices.Equal(r.listed(issue), want) })
 	stored, storedSession := r.storedState(c.Token)
 	_, held, body := r.holders(issue)
-	r.note("the resume's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
-	r.check(storedSession == c.Session && listed, "%s: while the resumed process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
+	r.note("the retry's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
+	r.check(storedSession == c.Session && listed, "%s: while the retried process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
 	mark := r.daemon.count()
 	r.gate.open(c.Token)
-	r.note("the start is let go; operator resume answered %s", <-answered)
+	r.note("the start is let go; operator retry answered %s", <-answered)
 	if _, ok := r.launchedFrom(c.Token, before+1, 2*time.Minute); !ok {
-		r.t.Fatalf("the resume started no generation %d of %s", before+1, issue)
+		r.t.Fatalf("the retry started no generation %d of %s", before+1, issue)
 	}
 	registered := r.registeredAfter(c.Token, mark, paneReady)
-	r.note("the resumed pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
+	r.note("the retried pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	r.notePuts(issue, start, "the suspend, resume, registration and ready")
+	r.notePuts(issue, start, "the stop, retry, registration and ready")
 }
 
 // A claim that fails: the operator delivers a task, the real pane's turn is refused by its model

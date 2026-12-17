@@ -26,12 +26,12 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // of the two the controller runs its prioritization pass and its deployment's intake. A tick is
 // the daemon's periodic wake, whose issue is the project key. An update-stalled notice names an
 // issue whose update round has passed its bound (`pod_update_grace_minutes` after it opened)
-// while something still holds it: a holding suspension of a role the round asks, a pod
+// while something still holds it: a pod
 // replacement the runtime refused (ReplacePod, or ReplaceIssuePod for a pod with no role process
 // in it), no claim recording a process in the round's pod (or in any pod), claims recording two
 // pods, or a pod the runtime cannot read. No process in the round's pod holds the round past its
-// bound only where a suspension that holds (an operator's or the controller's) holds a role of
-// it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
+// bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the
+// replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
@@ -80,16 +80,14 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait: the
-// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
-// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
-// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
-// a decline of it or a limit of the project on its update rounds holds that round back (the last
-// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
-// Reason what the controller is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// refused for the pod's update round — where something holds back what would end that wait: no
+// claim records the pod, so no update round can open, and a decline of the pod holds it against the
+// release of a pod no claim holds (releaseUnownedPod), which otherwise ends the wait (told once per
+// wait by the start's fence); or a claim records the pod and a decline of it or a limit of the
+// project on its update rounds holds that round back (told by the daemon's walk, once per holder).
+// Its Role is the first waiting role, and its Reason what the controller is told, in words built
+// from structured fields alone.
+// It tells nobody to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -177,7 +175,7 @@ const (
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
-//     workflow.StrandedReleaseWake has passed since the later of the first queueing of that entry,
+//     workflow.NoTurnBound has passed since the later of the first queueing of that entry,
 //     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
 //     queued that entry's task again, and the last ready of the claim's agent. The task is counted
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts

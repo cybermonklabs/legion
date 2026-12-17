@@ -79,7 +79,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 // task a new id while it was held left a hold under the old id that no retirement ended, and it
 // dated the claim's later held messages from the old task's moment.
 func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
-	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)

@@ -81,18 +81,16 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 }
 
 // resumeOrWake is whether payload is a resume or a wake, each carrying a mark of its own: the boot's
-// rule resume (RuleResume, workflow's started), a cancelled idle release's resume (ReleaseResume, the
-// daemon's releaseResume) and a wake (WakeKind, which workflow's wakeRow, PauseWakeRow and the retro
-// wake set).
+// rule resume (RuleResume, workflow's started) and a wake (WakeKind, which workflow's wakeRow sets).
 func resumeOrWake(payload record.SuperviseRequest) bool {
-	return payload.RuleResume || payload.ReleaseResume || payload.WakeKind != ""
+	return payload.RuleResume || payload.WakeKind != ""
 }
 
 // startOnStepSuspension decides a start that names no agent on a claim the step preparation suspended
 // as the daemon for another step's or the retro's agent (supervise.Claim.StepSuspends): the claim
-// holds that agent's session. A resume or a wake naming none (resumeOrWake) — the boot's rule resume,
-// a cancelled idle release's resume, a wake — would run it into that session, so it finishes here,
-// above StartedBy. A start that must act — a production check's look, an owner's step — decides on the
+// holds that agent's session. A resume or a wake naming none (resumeOrWake) — the boot's rule
+// resume, a wake — would run it into that session, so it finishes here, above StartedBy. A start
+// that must act — a production check's look, an owner's step — decides on the
 // step the issue stands at now (workflow.StandingStepAgent): while that step is this role's and names
 // an agent other than the claim's session (Claim.SessionOfAnotherAgent), the start of that agent is
 // still to come and resolves the suspension (prepareClaimForStep, revive), so this start waits, and
@@ -133,9 +131,9 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 }
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
-// production check (payload.CheckLook), not a wake or a cancelled release's resume of a checker
-// that waits between looks (checkWaitStart), and not a start of the retro after a close
-// (afterCloseStart). A phase worker's start, an architect's, a wake that serves neither the check
+// production check (payload.CheckLook), not a wake of a checker that waits between looks
+// (checkWaitStart), and not a start of the retro after a close (afterCloseStart). A phase worker's
+// start, an architect's, a wake that serves neither the check
 // nor the retro, and a news start are all of this kind. Such a start is retired where its issue
 // has left the workflow, and fenced on the issue's generation, phase and entry, where a look is
 // fenced on its check, a checker's resume on its open check and worker claim
@@ -144,10 +142,10 @@ func workflowStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !checkWaitStart(payload) && !afterCloseStart(payload)
 }
 
-// checkWaitStart resumes a released checking session without opening a look. It reuses the
+// checkWaitStart is a wake of a checking session between looks, which opens no look. It reuses the
 // check opening as its fence, so an older daemon can still decode the row.
 func checkWaitStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
+	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && payload.WakeKind != ""
 }
 
 // entryHolds compares a task's entry with the current entry of its stored run, or the

@@ -31,7 +31,6 @@ type outboxExactCounts struct {
 	Claims     int    `json:"claims"`
 	Issues     int    `json:"issues"`
 	LiveClaims int    `json:"claims_not_retired"`
-	Resumes    int    `json:"pod_resumes"`
 	Pauses     int    `json:"project_pauses"`
 	Slots      int    `json:"slots"`
 	Deliveries int    `json:"pending_task_deliveries"`
@@ -63,7 +62,7 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if _, err := time.Parse(time.RFC3339Nano, read.At); err != nil {
 			t.Fatalf("production count transaction time %q: %v", read.At, err)
 		}
-		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Resumes < 0 || read.Pauses < 1 {
+		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Pauses < 1 {
 			t.Fatalf("invalid production counts: %+v", read)
 		}
 		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
@@ -112,10 +111,6 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{size.Deliveries}},
-		{`insert into pod_resumes (release_id, project, issue, role, claim, kind, at, closed_at)
-		 with numbered as (select project, issue, role, token, row_number() over (order by token) as rn from claims)
-		 select 0, c.project, c.issue, c.role, c.token, 'checks', now() - interval '1 day', now()
-		 from generate_series(1, $1::int) i join numbered c on c.rn = ((i - 1) % $2::int) + 1`, []any{size.Resumes, size.Claims}},
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
 		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
@@ -147,7 +142,6 @@ func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outbo
 		"outbox":                  selected.Outbox,
 		"claims":                  selected.Claims,
 		"issues":                  selected.Issues,
-		"pod_resumes":             selected.Resumes,
 		"project_pauses":          selected.Pauses,
 		"slots":                   selected.Slots,
 		"pending_task_deliveries": selected.Deliveries,

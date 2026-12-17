@@ -41,9 +41,7 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 			t.Fatalf("seed the open resume of %s: %v", role, err)
 		}
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the pod resume claim: %v", err)
-	}
+	migrateThrough(t, store, podResumeClaimVersion)
 	if migrated := rowsAsText(t, store, columns); !slices.Contains(migrated, "claim") {
 		t.Fatalf("the pod_resumes after the migration have no column claim: %v", migrated)
 	}

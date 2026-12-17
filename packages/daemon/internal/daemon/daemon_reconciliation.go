@@ -12,9 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// waitingWakes is every wake this daemon's machines hold, as each machine last published itself,
-// which the state names beside the catch-ups waiting on their rows (api.WakesWaitingOf,
-// source.wakes): the published view rather than the claim, so the read never waits on a decision
+// waitingWakes is every wake this daemon's machines hold, as each machine last published itself
+// (source.wakes): the published view rather than the claim, so the read never waits on a decision
 // in flight — a Sandbox relaunch holds its machine for as long as the runtime waits out its pods,
 // and with many claims one is nearly always relaunching — exactly as the operator's claim listing
 // and the capability report read their claims. Only the wakes are taken, and nothing is allocated
@@ -430,14 +429,14 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the claims the daemon has not retired, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
-// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
-// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
-// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
-// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
-// periodic pass that already reads the claims, rather than running a timer of their own; its
-// minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
+// without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
+// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every claim
+// whose agent has stopped stepping (backstopStalledTurns). All four ride the sweep because it is
+// the one periodic pass that already reads the claims, rather than running a timer of their own;
+// its minute is far below the smallest backstop bound a configuration can hold. Every one of them
+// takes the one list sweepClaims reads. A worker's silence is no part of it: each claim between
+// turns holds a deadline the daemon wakes at (runSilenceDeadlines).
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -461,7 +460,6 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
 	}
 }
 

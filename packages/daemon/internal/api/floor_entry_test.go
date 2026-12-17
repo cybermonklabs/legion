@@ -8,12 +8,23 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
+<<<<<<< ours
 // stable-delivery-id (20261215201949): every entry main held below it at main a12aec53, among
 // them state-read-credential (20261130025255), the floor's entry before it. Every new entry takes
 // the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts above
 // every merged one. A change that raises the floor (version.go's rule) adds here each merged entry
 // that then sorts below the new floor's entry, since a merged entry is never renamed
 // (CONTRIBUTING.md).
+||||||| base
+// stable-delivery-id (20261214145907): the 77 entries this branch's base held below it at
+// (CONTRIBUTING.md).
+=======
+// stable-delivery-id (20261214145907): the 82 entries this branch holds below it, main's at
+// 0ba29150 with idle-release-removed and working-copy-command. Every new entry takes the UTC
+// second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts above every
+// merged one. A change that raises the floor (version.go's rule) adds here each merged entry that
+// then sorts below the new floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
+>>>>>>> theirs
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -97,9 +108,16 @@ var mainEntriesBelowTheFloor = []int{
 	20261214022113, // gone-review-give-ups
 	20261214065839, // completion-run-phase
 	20261214073354, // phase-entry-role
+<<<<<<< ours
 	20261214162916, // open-steps-task-required
 	20261214231304, // repository-visibility
 	20261215031312, // gh-session-rest-budget-removed
+||||||| base
+	20261214113738, // working-copy-command
+=======
+	20261214082110, // idle-release-removed
+	20261214113738, // working-copy-command
+>>>>>>> theirs
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

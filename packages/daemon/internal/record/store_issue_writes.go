@@ -356,7 +356,7 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 }
 
 // MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
-// nowhere, so a copy of the issue read before the supervisor marked a start at the branch never writes the
+// nowhere, so a copy of the issue read before the supervisor marked a carried start never writes the
 // mark away or writes an older one back. The statement matches the row only where it raises the
 // mark, so a second mark of the same generation, and a late one of an earlier generation, write
 // nothing. A key with no record matches no row and writes nothing. The column is no observed

@@ -257,7 +257,7 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 			for _, state := range all {
 				t.Run(door.op.name+" over a "+string(role)+" that is "+string(state), func(t *testing.T) {
 					recorder := httptest.NewRecorder()
-					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op, nil) {
+					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op) {
 						t.Fatal("the refusal reported true, want the false every caller returns as its own answer")
 					}
 					wantCode := claimUnsettled
@@ -340,14 +340,14 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 			role:  claim.RoleController,
 			want: "INFRA-controller has a suspension held over it, and a compaction reaches no agent a suspension " +
 				"waits over, whatever state it is in. Of the agents with no suspension held over them, the daemon's " +
-				"controller keeper (whose resume an operator's own suspension holds) reaches those that are " +
-				"suspended, failed or retired, and a compaction reaches those that are ready or idle. Ask " +
+				"controller keeper reaches those that are suspended, failed or retired, and a compaction reaches " +
+				"those that are ready or idle. Ask " +
 				"again later; `read_state` (`legion claims list`) shows its state",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
+			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op)
 			var failure Failure
 			decodeInto(t, recorder, &failure)
 			if failure.Error != row.want {

@@ -7,7 +7,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
@@ -30,7 +29,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",

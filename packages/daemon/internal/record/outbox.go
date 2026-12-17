@@ -299,13 +299,12 @@ type pauseHold struct {
 }
 
 // pauseHolds is the one list of the rows a project's pause holds: every row that launches a role,
-// hands it a task or a message, or starts or ends a production check's look.
-// Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the six messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward), the
-// merger's merge-queue message, the three rows of a production check (check_wake, check_look,
-// check_bound), and the time of a worker's declared wait (wait_due), whose fact hands the worker
-// the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
+// hands it a task or a message, or starts or ends a production check's look. Those are a
+// supervise row whose op is `start`, an architect's notice, the six messages to one role
+// (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward), the merger's
+// merge-queue message, the three rows of a production check (check_wake, check_look, check_bound),
+// and the time of a worker's declared wait (wait_due), whose fact hands the worker the task of its
+// wait's time: a wake of a role the pause stopped
 // waits for the resume, as each task and notice of such a role does, and the wait stands until
 // then. Every other row runs while the project is paused: the stops (a supervise row of
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
@@ -454,11 +453,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the issue's architect that a worker's own report of
+// background work has stood past `worker_background_hours` (workflow's workerBackgroundStalled).
+// It prompts nobody.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -540,9 +537,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
@@ -752,9 +747,9 @@ type OutboxRow struct {
 	LeaseUntil *time.Time
 	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
 	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
-	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
-	// a row that runs after the resume carries it, so the wake the row takes of a released role
-	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
+	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it.
+	// A row that runs after the resume carries it so the daemon can identify the held message
+	// (internal/daemon's heldMessageOwed).
 	HeldByPause int64
 	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise

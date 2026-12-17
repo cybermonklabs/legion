@@ -118,8 +118,7 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 // while its issue is one the daemon records as waiting on another issue: the issue gave its
 // admission slot back for a Dispatch blocker that is not done, or for an open child its own first
 // phase waits for (record.Issue.ReleasedForWaitAt, admit's releaseSlotsForWaits). It is used in
-// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
-// `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
+// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker).
 //
 // It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
 // so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker
@@ -159,10 +158,8 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 //     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+func SilentPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
+	if !unpromptedPhaseWorker(issue, root, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -173,25 +170,27 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its run names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
-func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
+// of the worker of one of issue's open steps (readyStep: a running step that takes work,
+// OpenStepsOf), whatever phase the issue's record names, in a tree that does not linger, up and
+// between turns, in no update round, holding no task it still works, with no acting stop and no
+// queued start and recorded in root's tree. The open step is the key: a step stands open only
+// while its task runs there unheld (record.Issue.TakesWork), so an issue at admitted, waiting on
+// a person or its children, held, verifying or done has none. Ready and idle are both a process
+// waiting to be prompted; the role, not the state, tells a fault from health. The last three
+// terms are StartFor's, read the other way, so no claim a start of the daemon's is already on its
+// way to is named. Admission's repair of a role behind its entry (admit's owedEntryRoles) can
+// name the same claim when it is behind the entry its run names, and both then send that entry's
+// work (repairSilence, SendOwedEntry); whichever writes first leaves a queued start the other's
+// rule reads and passes over. BackgroundStalledWorker stands on it too, so the two rules agree on
+// which claim they are about. current is the phase of the selected task's step.
+func unpromptedPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if root.Lingers() {
 		return false
 	}
 	c := run.Claim

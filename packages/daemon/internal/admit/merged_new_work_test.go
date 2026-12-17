@@ -1298,8 +1298,8 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		}
 	})
 	if _, err := pool.Exec(context.Background(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 5, 6, 10, 0, 'implementer', '{}', now())`, mnwMember); err != nil {
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at)
+		values ('legion', $1, 1, 5, 6, 10, 0, 'implementer', now())`, mnwMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", mnwMember, err)
 	}
 	before := issue(t, pool, mnwRoot)

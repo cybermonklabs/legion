@@ -409,9 +409,9 @@ type leftSessionRoute struct {
 }
 
 var leftSessionRoutes = []leftSessionRoute{
-	{"the operator's legion claims forget-session, of a worker it suspended", func(t *testing.T, h *harness) (claim.Token, string, string) {
+	{"the operator's legion claims forget-session, of a worker it stopped", func(t *testing.T, h *harness) (claim.Token, string, string) {
 		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "suspend", nil, http.StatusOK)
+		operatorOn(t, h, token, "stop", nil, http.StatusOK)
 		operatorOn(t, h, token, "forget-session", ForgetSessionRequest{Session: "ses_implementer"}, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +61,6 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 		{"with nothing held, as after a restart", false, turnEnds},
 		{"with the close's suspension held and a turn that never ends", true, lingerExpires},
 		{"with nothing held and a turn that never ends", false, lingerExpires},
-		{"with the close's suspension held and the operator stopping a hung turn", true, operatorStops},
 	}
 	for _, cc := range carries {
 		for _, sc := range stops {
@@ -81,8 +79,6 @@ const (
 	turnEnds turnEnd = "turn"
 	// lingerExpires is a turn that never ends, stopped at the old root's linger expiry.
 	lingerExpires turnEnd = "expiry"
-	// operatorStops is a hung turn the operator suspends, stopped at the stop timeout from then.
-	operatorStops turnEnd = "operator"
 )
 
 // carriedChildStops runs one case of TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches:
@@ -242,27 +238,17 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 			got.State, got.Tree, got.SuspensionHeld, got.SuspensionHeldBy, rootKey)
 	}
 
-	wantBy := supervise.SuspendedByDaemon
 	switch end {
 	case lingerExpires:
 		if fired := machineClock.fire(linger); fired != 1 {
 			t.Fatalf("fired %d deadlines at the old root's linger expiry, want the held suspension's one", fired)
 		}
-	case operatorStops:
-		wantBy = supervise.SuspendedByOperator
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: implementer, By: supervise.SuspendedByOperator,
-			Reason: "the turn hangs inside the linger"}); !errors.Is(err, supervise.ErrSuspendHeld) {
-			t.Fatalf("the operator's suspend of the hung turn = %v, want it held for the turn", err)
-		}
-		if fired := machineClock.fire(stopTimeout); fired != 1 {
-			t.Fatalf("fired %d stop timeouts after the operator's suspend, want the held suspension's one", fired)
-		}
 	default:
 		endTurn(ctx, t, machine, implementer)
 	}
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != wantBy ||
+	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
-		t.Fatalf("the implementer after its turn = %+v; want suspended by %q with its session kept", got, wantBy)
+		t.Fatalf("the implementer after its turn = %+v; want suspended by the daemon with its session kept", got)
 	}
 	if end != lingerExpires {
 		if fired := machineClock.fire(linger); fired != 0 {
@@ -284,17 +270,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
 		t.Fatalf("the architect's launches = %+v; want one, in tree %s", spawns, childKey)
-	}
-	if end == operatorStops {
-		// The operator's suspension holds the claim, so its start waits for the operator; the claim
-		// is re-pointed to its new tree while it waits, so the operator's resume relaunches it there.
-		if got := machine.Claim(); got.Tree != childKey || got.State != supervise.StateSuspended || len(launchesOf("Resume", implementer)) != 0 {
-			t.Fatalf("the operator-held implementer while its start waits = %s in tree %s, resumed %d times; want suspended, re-pointed to %s and not resumed",
-				got.State, got.Tree, len(launchesOf("Resume", implementer)), childKey)
-		}
-		if err := machine.Handle(ctx, supervise.RequestResume{Claim: implementer, By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's resume: %v", err)
-		}
 	}
 	resumes := launchesOf("Resume", implementer)
 	if len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
@@ -342,7 +317,7 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 // A carried child's role still running in its old tree is stopped where that tree's close would
 // have ended it: at the old root's linger expiry while the root lingers. A root that no longer
 // lingers, or none recorded, leaves no close to wait for, so the stop is bounded at the stop timeout
-// from now, as an operator's is.
+// from now.
 func TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)

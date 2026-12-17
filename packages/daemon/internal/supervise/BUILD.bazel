@@ -10,7 +10,6 @@ TABLE_PINS = [
 go_library(
     name = "supervise",
     srcs = [
-        "adoption_background.go",
         "answer.go",
         "budgets.go",
         "compact.go",
@@ -72,10 +71,6 @@ go_test(
     name = "supervise_test",
     srcs = [
         "abandonedsession_test.go",
-        "adopt_branch_test.go",
-        "adoption_copy_test.go",
-        "adoption_refusal_test.go",
-        "adoption_retry_test.go",
         "agedsession_test.go",
         "answer_test.go",
         "backgroundturn_test.go",
@@ -87,13 +82,14 @@ go_test(
         "claudebridge_consumer_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",
-        "controller_hold_test.go",
         "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",
         "death_cause_test.go",
+        "delivery_branch_test.go",
         "delivery_round_test.go",
         "delivery_test.go",
+        "delivery_working_copy_test.go",
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
@@ -105,8 +101,6 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
-        "identity_joined_review_test.go",
-        "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
@@ -122,11 +116,7 @@ go_test(
         "news_meets_entry_test.go",
         "nul_event_test.go",
         "nul_session_test.go",
-        "operator_hold_precedence_test.go",
-        "operator_hold_task_test.go",
         "operator_retry_test.go",
-        "operator_timeout_task_test.go",
-        "operator_timeout_write_test.go",
         "outcome_source_relaunch_test.go",
         "outcome_source_rows_test.go",
         "outcome_source_test.go",
@@ -142,6 +132,7 @@ go_test(
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",
+        "phase_task_at_once_test.go",
         "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_gate_test.go",
@@ -169,6 +160,7 @@ go_test(
         "refusedend_test.go",
         "refusedpod_test.go",
         "registration_test.go",
+        "registration_watch_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",
         "relaunch_waits_test.go",
@@ -213,7 +205,6 @@ go_test(
         "stale_contract_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
-        "start_at_branch_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -240,6 +231,7 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        "//:bazel_pins",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
@@ -257,6 +249,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
@@ -277,6 +270,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
