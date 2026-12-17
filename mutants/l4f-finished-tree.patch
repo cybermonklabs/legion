@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..cf1ad948c6 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2963,7 +2963,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+ 			return err
+ 		}
+-		if err := r.handToController(ctx, noArchitectWillHear, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
++		// Mutant l4f-finished-tree: this ending hands over a disk notice alone, so a refresh-held
++		// telling ends here with nobody told.
++		if err := r.handToController(ctx, diskNotice, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+ 			return err
+ 		}
+ 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
